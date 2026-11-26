@@ -14,8 +14,9 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from aidev_agent.pydantic_models import ExecuteKwargs
 from langchain_core.messages import AIMessage, HumanMessage
+
+from aidev_agent.pydantic_models import ExecuteKwargs
 
 # 直接从 pv.py 文件加载模块，避免 __init__.py 的 NotRequired 兼容性问题
 
@@ -737,3 +738,15 @@ def test_pv_node_creates_pv_for_read_image_paas_runtime():
 
     client.create_agent_sandbox_volume.request.assert_called_once()
     assert result["runtime_paas_sbx_pv"][0]["mount_path"] == "session"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"name": "execute_python", "args": {}},
+        {"name": "execute", "args": {"target_runtime": "ptc"}},
+    ],
+)
+def test_ptc_tools_need_pv_only_when_bound_to_paas(enabled, call):
+    assert _tool_call_needs_pv(call, enable_pv_by_ptc=enabled) is enabled

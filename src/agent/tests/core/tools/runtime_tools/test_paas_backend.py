@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import inspect
 import re
+import shlex
+import subprocess
 import threading
 from unittest.mock import MagicMock
 
 import pytest
+from requests.exceptions import HTTPError
+
 from aidev_agent.core.tools.runtime_tools.paas_backend import ExecResult, PaasSandboxBackend
 from aidev_agent.core.tools.runtime_tools.types import EditResult, ExecuteResult, ReadResult, WriteResult
 from aidev_agent.utils.tracing import set_agent_tracer
-from requests.exceptions import HTTPError
 
 # ---------------------------------------------------------------------------
 # Mock helpers
@@ -347,31 +350,55 @@ class TestPaasSandboxBackendRead:
 
 
 class TestPaasSandboxBackendWrite:
-    def test_write_success(self, backend, mock_ops):
-        def handler(sandbox_id, cmd, **kw):
-            if cmd.startswith("test -e "):
-                return ExecResult(stdout="", stderr="", exit_code=1)  # 文件不存在
-            return ExecResult(stdout="", stderr="", exit_code=0)
-
-        mock_ops.exec_handler = handler
-
+    def test_write_success_uses_one_preparation_request(self, backend, mock_ops):
+        mock_ops.exec_handler = MagicMock(return_value=ExecResult(stdout="", stderr="", exit_code=0))
         res = backend.write("/app/new.txt", "hello")
-        assert isinstance(res, WriteResult)
-        assert res.error is None
+        assert isinstance(res, WriteResult) and res.error is None
         assert res.path == "/app/new.txt"
-        assert "/app/new.txt" in mock_ops.uploaded_files
         assert mock_ops.uploaded_files["/app/new.txt"] == b"hello"
+        mock_ops.exec_handler.assert_called_once()
+        command = mock_ops.exec_handler.call_args.args[1]
+        assert command[:2] == ["bash", "-c"]
+        assert "test -e /app/new.txt" in command[2] and "mkdir -p /app" in command[2]
 
     def test_write_existing_fails(self, backend, mock_ops):
-        def handler(sandbox_id, cmd, **kw):
-            if cmd.startswith("test -e "):
-                return ExecResult(stdout="", stderr="", exit_code=0)  # 文件存在
-            return ExecResult(stdout="", stderr="", exit_code=0)
-
-        mock_ops.exec_handler = handler
-
+        mock_ops.exec_handler = MagicMock(return_value=ExecResult(stdout="", stderr="", exit_code=17))
         with pytest.raises(FileExistsError, match="already exists"):
             backend.write("/app/existing.txt", "hello")
+        assert not mock_ops.uploaded_files
+        mock_ops.exec_handler.assert_called_once()
+
+    @pytest.mark.parametrize("exit_code", [1, None, -1])
+    def test_failed_preparation_does_not_upload(self, backend, mock_ops, exit_code):
+        mock_ops.exec_handler = MagicMock(
+            return_value=ExecResult(stdout="", stderr="permission denied", exit_code=exit_code)
+        )
+        with pytest.raises(OSError, match="permission denied"):
+            backend.write("/app/new.txt", "hello")
+        assert not mock_ops.uploaded_files
+
+    def test_preparation_uses_explicit_shell_without_implicit_interpretation(self, backend, mock_ops, tmp_path):
+        def execute(sandbox_id, command, **kwargs):
+            process = subprocess.run(command, capture_output=True, text=True, check=False)
+            return ExecResult(stdout=process.stdout, stderr=process.stderr, exit_code=process.returncode)
+
+        mock_ops.exec_handler = MagicMock(side_effect=execute)
+        target = tmp_path / "nested dir" / "quote'file.txt"
+        backend.write(str(target), "hello")
+        assert target.parent.is_dir()
+        assert mock_ops.uploaded_files[str(target)] == b"hello"
+        target.write_text("existing")
+        with pytest.raises(FileExistsError, match="already exists"):
+            backend.write(str(target), "overwrite")
+        assert target.read_text() == "existing"
+        assert mock_ops.uploaded_files[str(target)] == b"hello"
+        assert mock_ops.exec_handler.call_count == 2
+
+    def test_preparation_error_includes_exit_code_when_stderr_is_empty(self, backend, mock_ops):
+        mock_ops.exec_handler = MagicMock(return_value=ExecResult(stdout="", stderr="", exit_code=-1))
+        with pytest.raises(OSError, match="exit_code=-1"):
+            backend.write("/app/new.txt", "hello")
+        assert not mock_ops.uploaded_files
 
 
 class TestPaasSandboxBackendEdit:
@@ -644,6 +671,10 @@ class TestTildePathIntegration:
                 return ExecResult(stdout="/root\n", stderr="", exit_code=0)
             # ls_info 传 ["bash", "-c", cmd_str]，其余方法传字符串
             actual_cmd = cmd[-1] if isinstance(cmd, list) and len(cmd) >= 1 else cmd
+            if actual_cmd.startswith("if test -e "):
+                quoted_path = actual_cmd[len("if test -e ") :].split("; then", 1)[0]
+                path = shlex.split(quoted_path)[0]
+                return ExecResult(stdout="", stderr="", exit_code=17 if path in mock_ops.uploaded_files else 0)
             # test -e / test -f
             if actual_cmd.startswith(("test -e ", "test -f ")):
                 path = _extract_path(actual_cmd)
@@ -837,7 +868,8 @@ class TestPaasSandboxBackendErrors:
 class TestPaasSandboxBackendHTTPMethods:
     """测试各 HTTP API 方法（通过 mock client）。"""
 
-    def test_exec_command_records_sandbox_client_span(self, http_backend):
+    def test_exec_command_records_sandbox_client_span(self, http_backend, monkeypatch):
+        monkeypatch.setenv("BKAI_AGENT_OTEL_DEBUG", "true")
         TracerProvider = pytest.importorskip("opentelemetry.sdk.trace").TracerProvider
         SimpleSpanProcessor = pytest.importorskip("opentelemetry.sdk.trace.export").SimpleSpanProcessor
         InMemorySpanExporter = pytest.importorskip(
@@ -859,8 +891,10 @@ class TestPaasSandboxBackendHTTPMethods:
         span = exporter.get_finished_spans()[0]
         assert span.name == "sandbox.execute"
         assert span.kind.name == "CLIENT"
-        assert span.attributes["sandbox.operation.name"] == "execute"
-        assert "echo hello" not in str(span.attributes)
+        assert "sandbox.operation.name" not in span.attributes
+        assert span.attributes["process.command_line"] == "echo hello"
+        assert span.attributes["process.stdout"] == "ok"
+        assert span.attributes["process.exit.code"] == 0
 
     def test_exec_command_propagates_current_trace_context(self, http_backend, monkeypatch):
         traceparent = "00-992eea94222b572e883ab78b23e73d64-99e019654b49749a-01"

@@ -293,6 +293,7 @@ class RuntimeBackendResolver:
     ) -> None:
         self._lazy_backends: dict[str, Callable[[], RuntimeBackend]] = {}
         self._lazy_lock = Lock()
+        self._aliases: dict[str, str] = {}
         self._backends: dict[str, RuntimeBackend] = {}
         self._backend_cls: dict[str, type] = {}  # runtime 类型名 -> backend 类（唯一事实源）
         self._default_runtime = default_runtime
@@ -348,6 +349,8 @@ class RuntimeBackendResolver:
 
         if not name:
             raise ValueError("runtime name must be non-empty")
+        if name in self._aliases:
+            raise ValueError(f"Runtime '{name}' is already a target alias")
         existing = self._backends.get(name)
         if existing is not None:
             if existing is backend:
@@ -417,16 +420,34 @@ class RuntimeBackendResolver:
 
         return self._resolve_backend(runtime)
 
+    def has_runtime(self, name: str) -> bool:
+        """Whether a named backend is registered, without initializing lazy skills."""
+        return name in self._backends or name in self._lazy_backends or name in self._aliases
+
+    def canonical_runtime(self, name: str) -> str:
+        return self._aliases.get(name, name)
+
+    def register_alias(self, name: str, target: str) -> None:
+        """Route a logical target to an existing backend without another resource owner."""
+        target = self.canonical_runtime(target)
+        if not name or name == target or not self.has_runtime(target):
+            raise ValueError("Invalid runtime target alias")
+        if name in self._backends or name in self._lazy_backends:
+            raise ValueError(f"Runtime '{name}' already owns a backend")
+        if name in self._aliases and self._aliases[name] != target:
+            raise ValueError(f"Runtime alias '{name}' is already bound")
+        self._aliases[name] = target
+
     def register_lazy_backend(self, name: str, factory: Callable[[], RuntimeBackend]) -> None:
         self._lazy_backends[name] = factory
 
     def _runtime_param_description(self) -> str:
-        names = sorted(self._backends.keys() | self._lazy_backends.keys())
+        names = sorted(self._backends.keys() | self._lazy_backends.keys() | self._aliases.keys())
         joined = ", ".join(names) if names else "(none)"
         return f"运行此工具的目标运行时（必填）。可选值: {joined}。"
 
     def _resolve_backend(self, runtime: str) -> RuntimeBackend | str:
-        resolved_runtime = runtime
+        resolved_runtime = self.canonical_runtime(runtime)
 
         if resolved_runtime in self._lazy_backends:
             with self._lazy_lock:
@@ -471,6 +492,8 @@ class RuntimeBackendResolver:
             ValueError: ``runtime_cls_name`` 未注册（带当前注册表内容，便于定位
                 误传的类名/未注册类型）。
         """
+        if runtime_name in self._aliases:
+            return self.resolve_backend(runtime_name)
         construct_params = construct_params or {}
         backend_cls = self._backend_cls.get(runtime_cls_name)
         if backend_cls is None:
@@ -504,6 +527,7 @@ class RuntimeBackendResolver:
         Returns:
             完整沙箱生命周期标识。
         """
+        name = self.canonical_runtime(name)
         if self._agent_code and self._session_code and name:
             return f"{self._agent_code}:{self._session_code}:{name}"
         return name
@@ -519,6 +543,7 @@ class RuntimeBackendResolver:
         此方法是幂等的 — 多次调用不会产生副作用。
         """
         self._lazy_backends.clear()
+        self._aliases.clear()
         if not self._enable_deferred_destroy:
             try:
                 self._exit_stack.close()

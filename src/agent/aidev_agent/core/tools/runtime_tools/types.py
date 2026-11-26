@@ -193,6 +193,10 @@ class ExecuteResult:
     exit_code: int | None = None
     truncated: bool = False
 
+    # Complete streams for programmatic consumers; output keeps its display contract.
+    stdout: str | None = None
+    stderr: str | None = None
+
 
 class FileUploadResponse(TypedDict):
     """文件上传响应结构。"""

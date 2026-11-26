@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+
 from aidev_agent.utils import tracing
 
 
@@ -19,6 +20,14 @@ def test_get_current_trace_id_without_otel(monkeypatch):
     monkeypatch.setattr(tracing, "trace", None)
 
     assert tracing.get_current_trace_id() is None
+
+
+def test_current_span_events_noop_without_otel(monkeypatch):
+    monkeypatch.setattr(tracing, "trace", None)
+    span = tracing.get_current_span()
+    span.add_event("sandbox.retry", {"retry.count": 1})
+    span.set_attribute("sandbox.retry_count", 1)
+    assert not span.is_recording()
 
 
 def test_recording_span_can_force_a_new_root(monkeypatch):
