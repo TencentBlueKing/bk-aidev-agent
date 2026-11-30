@@ -15,6 +15,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
+from opentelemetry import trace
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
 from ..base import RuntimeLauncher
@@ -26,8 +28,11 @@ from ...services.adapter import Adapter
 from ...services.config_sync import ConfigSynchronizer, Snapshot
 from ...services.runner import serve_runner
 from ...telemetry.otel import configure_otel
+from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
+_PROPAGATOR = TraceContextTextMapPropagator()
 GATEWAY_PORT = 18789
 GATEWAY_READY_TIMEOUT = 60
 DEFAULT_MAX_CONCURRENT_TURNS = 10
@@ -220,9 +225,14 @@ async def run(config: Path, prompt: str | None) -> None:
 async def supervise(settings, preview, binary, prompt):
     receipt = {}
     previous = None
+    carrier = {
+        field: os.environ[name]
+        for field, name in (("traceparent", "AIDEV_STARTUP_TRACEPARENT"), ("tracestate", "AIDEV_STARTUP_TRACESTATE"))
+        if name in os.environ
+    }
     while True:
         try:
-            change = await run_generation(settings, preview, binary, prompt, receipt)
+            change = await run_generation(settings, preview, binary, prompt, receipt, carrier)
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
             if previous is None or not receipt.get("reload_proof") or receipt.get("reload_failed"):
                 raise
@@ -233,6 +243,7 @@ async def supervise(settings, preview, binary, prompt):
             continue
         if change is None:
             return
+        carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
         previous = settings, preview
         settings = settings.model_copy(deep=True)
         settings.source_revision = change["revision"]
@@ -249,26 +260,42 @@ async def supervise(settings, preview, binary, prompt):
         receipt = {"reload_proof": change["proof"]}
 
 
-async def run_generation(settings, preview, binary, prompt, receipt):
-    client = PlatformClient(settings)
-    client.preview_config = preview
+async def prepare_generation(stack, settings, preview, binary):
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
-    try:
-        snapshot = await ConfigSynchronizer(settings, client).sync()
-    finally:
-        await client.close()
+    with startup_span(tracer, "adapter.config.sync"):
+        client = PlatformClient(settings)
+        client.preview_config = preview
+        try:
+            snapshot = await ConfigSynchronizer(settings, client).sync()
+        finally:
+            await client.close()
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
-    async with AsyncExitStack() as stack:
+    with startup_span(tracer, "openclaw.gateway.start"):
         adapter = await stack.enter_async_context(Adapter(settings, snapshot))
         gateway_log = stack.enter_context(
             open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
         )
         gateway_started = loop.time()
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
+    with startup_span(tracer, "openclaw.gateway.wait_ready"):
         await wait_for_gateway(gateway)
-        gateway_ready_ms = round((loop.time() - gateway_started) * 1000)
+    return adapter, gateway, round((loop.time() - gateway_started) * 1000)
+
+
+async def run_generation(settings, preview, binary, prompt, receipt, carrier):
+    registration_trace = {}
+    mode = "rollback" if receipt.get("reload_failed") else "reload" if receipt else "startup"
+    async with AsyncExitStack() as stack:
+        with startup_span(
+            tracer,
+            "adapter.prepare",
+            context=_PROPAGATOR.extract(carrier),
+            attributes={"aidev.config.mode": mode, "aidev.config.generation": settings.generation},
+        ):
+            adapter, gateway, gateway_ready_ms = await prepare_generation(stack, settings, preview, binary)
+            _PROPAGATOR.inject(registration_trace)
         logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
         if prompt is None:
             return await run_runner_with_gateway(
@@ -280,6 +307,7 @@ async def run_generation(settings, preview, binary, prompt, receipt):
                     os.environ["SANDBOX_ID"],
                     receipt=receipt,
                     gateway_ready_ms=gateway_ready_ms,
+                    startup_trace=registration_trace,
                 ),
             )
         run_id = uuid.uuid4().hex

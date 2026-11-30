@@ -6,10 +6,17 @@ from types import SimpleNamespace
 
 from aidev_agent_adapter.services import runner as runner_module
 from aidev_agent_adapter.services.runner import send_frame, serve_runner
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from websockets.asyncio.server import serve
 
 
 async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_path, monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(runner_module.trace, "get_tracer", provider.get_tracer)
     cert = tmp_path / "localhost.pem"
     key = tmp_path / "localhost.key"
     subprocess.run(
@@ -48,11 +55,17 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
 
     async with serve(accept, "127.0.0.1", 0, ssl=tls) as server:
         base = f"wss://localhost:{server.sockets[0].getsockname()[1]}"
-        runner = asyncio.create_task(serve_runner(adapter, base + "/runner", ticket, "instance", gateway_ready_ms=1234))
+        carrier = {"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01"}
+        runner = asyncio.create_task(
+            serve_runner(adapter, base + "/runner", ticket, "instance", gateway_ready_ms=1234, startup_trace=carrier)
+        )
         try:
             async with asyncio.timeout(12):
                 control = await connections.get()
-                assert json.loads(await control.recv()) == {
+                frame = json.loads(await control.recv())
+                _, trace_id, handshake_id, _ = frame.pop("traceparent").split("-")
+                assert trace_id == "1" * 32
+                assert frame == {
                     "type": "runner.register",
                     "sandbox_id": "instance",
                     "ticket": "runner-test",
@@ -82,6 +95,9 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
                 first = await open_session("thread")
                 await send_frame(first, "chat.submit", run_id="run", text="hello")
                 started = json.loads(await first.recv())
+                handshake = next(span for span in exporter.get_finished_spans() if span.name == "runner.connect")
+                assert handshake.context.span_id == int(handshake_id, 16)
+                assert handshake.parent.span_id == int("2" * 16, 16)
                 assert started["event"]["type"] == "RUN_STARTED"
                 await first.close()
                 other = await open_session("another")
