@@ -20,6 +20,7 @@ from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 15.0
+FIRST_REGISTRATION_TIMEOUT = 60.0
 _PROPAGATOR = TraceContextTextMapPropagator()
 
 
@@ -148,9 +149,17 @@ async def serve_runner(
         if not done.cancelled() and done.exception() is not None:
             logger.warning("Session connection closed before completion: error=%s", type(done.exception()).__name__)
 
+    async def close_sessions():
+        pending = list(sessions.values())
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
     delay = 1
-    try:
+    async with asyncio.timeout(FIRST_REGISTRATION_TIMEOUT) as registration, AsyncExitStack() as lifetime:
+        lifetime.push_async_callback(close_sessions)
         while True:
+            connected = False
             try:
                 async with AsyncExitStack() as stack:
                     with startup_span(
@@ -186,6 +195,8 @@ async def serve_runner(
                         ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
                         if ready.get("type") != "runner.ready":
                             raise ValueError("runner registration rejected")
+                    registration.reschedule(None)
+                    connected = True
                     gateway_ready_ms = None
                     receipt.clear()
                     startup_trace = None
@@ -227,13 +238,14 @@ async def serve_runner(
                     await asyncio.sleep(delay)
                     delay = min(30, delay * 2)
                     continue
+                logger.warning("Runner handshake rejected: HTTP %s", status_code)
                 raise
             except (ConnectionClosed, InvalidHandshake, OSError, TimeoutError) as exc:
+                policy_rejected = isinstance(exc, ConnectionClosed) and exc.rcvd and exc.rcvd.code == 1008
+                # A lost reload acknowledgement may require replaying registration without its receipt.
+                if policy_rejected and not connected and not receipt:
+                    logger.warning("Channel rejected Runner registration (1008)")
+                    raise ValueError("Channel rejected Runner registration (1008)") from exc
                 logger.warning("Runner connection interrupted (%s); retrying in %ss", type(exc).__name__, delay)
                 await asyncio.sleep(delay)
                 delay = min(30, delay * 2)
-    finally:
-        pending = list(sessions.values())
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)

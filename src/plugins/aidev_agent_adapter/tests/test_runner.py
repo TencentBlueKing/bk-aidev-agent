@@ -4,12 +4,15 @@ import ssl
 import subprocess
 from types import SimpleNamespace
 
+import pytest
 from aidev_agent_adapter.services import runner as runner_module
 from aidev_agent_adapter.services.runner import send_frame, serve_runner
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 
 
 async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_path, monkeypatch):
@@ -143,6 +146,7 @@ async def test_busy_control_connection_still_sends_heartbeats(tmp_path, monkeypa
             return json.dumps({"type": "session.open", "epoch": 2})
 
     monkeypatch.setattr(runner_module, "HEARTBEAT_INTERVAL", interval)
+    monkeypatch.setattr(runner_module, "FIRST_REGISTRATION_TIMEOUT", interval / 2)
     monkeypatch.setattr(runner_module, "DirectConnection", lambda *args, **kwargs: BusyControl())
     ticket = tmp_path / "ticket"
     ticket.write_text("test-ticket")
@@ -155,3 +159,27 @@ async def test_busy_control_connection_still_sends_heartbeats(tmp_path, monkeypa
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_runner_exits_on_registration_policy_rejection(adapter, tmp_path, monkeypatch):
+    class Rejected:
+        async def __aenter__(self):
+            raise ConnectionClosedError(Close(1008, ""), None)
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(runner_module, "DirectConnection", lambda *a, **kw: Rejected())
+    with pytest.raises(ValueError, match="1008"):
+        await asyncio.wait_for(serve_runner(adapter, "wss://channel.example/", tmp_path / "ticket", "3"), 1)
+
+
+async def test_runner_initial_deadline_includes_retry_backoff(adapter, tmp_path, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("connection unavailable")
+
+    monkeypatch.setattr(runner_module, "DirectConnection", unavailable)
+    monkeypatch.setattr(runner_module, "FIRST_REGISTRATION_TIMEOUT", 0.025)
+    async with asyncio.timeout(1):
+        with pytest.raises(TimeoutError):
+            await serve_runner(adapter, "wss://channel.example/", tmp_path / "ticket", "3")

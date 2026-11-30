@@ -89,7 +89,7 @@ Skill 首版同步包文件，不安装包内依赖、不执行安装脚本，�
 
 ## 配置生效与引擎前提
 
-OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.9` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"`。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`。Adapter 校验只读 agent 卷中的目标快照，用新配置重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的修订后恢复接流。
+OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.10` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"`。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`。Adapter 校验只读 agent 卷中的目标快照，用新配置重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的修订后恢复接流。
 
 `/app/agent` 是固定目录，目录内的受管文件经 `.revisions/current` 原子切换，保留 OpenClaw 记住的工作区身份。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
 
