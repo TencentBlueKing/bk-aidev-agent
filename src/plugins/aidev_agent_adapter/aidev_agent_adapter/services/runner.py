@@ -126,7 +126,9 @@ async def _open_session(
     sessions[session].add_done_callback(lambda done, key=session: finish_cb(key, done))
 
 
-async def serve_runner(adapter: Adapter, url: str, ticket_file: Path, sandbox_id: str, *, receipt=None) -> dict | None:
+async def serve_runner(
+    adapter: Adapter, url: str, ticket_file: Path, sandbox_id: str, *, receipt=None, gateway_ready_ms: int | None = None
+) -> dict | None:
     receipt = receipt if receipt is not None else {}
     send_receipt = True
     expected_origin = origin(url)
@@ -163,11 +165,13 @@ async def serve_runner(adapter: Adapter, url: str, ticket_file: Path, sandbox_id
                             else {}
                         ),
                         **grant,
+                        **({"gateway_ready_ms": gateway_ready_ms} if gateway_ready_ms is not None else {}),
                         **({"traceparent": startup_parent} if startup_parent else {}),
                     )
                     ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
                     if ready.get("type") != "runner.ready":
                         raise ValueError("runner registration rejected")
+                    gateway_ready_ms = None
                     receipt.clear()
                     startup_parent = None
                     epoch = ready["epoch"]

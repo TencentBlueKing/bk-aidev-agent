@@ -48,7 +48,7 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
 
     async with serve(accept, "127.0.0.1", 0, ssl=tls) as server:
         base = f"wss://localhost:{server.sockets[0].getsockname()[1]}"
-        runner = asyncio.create_task(serve_runner(adapter, base + "/runner", ticket, "instance"))
+        runner = asyncio.create_task(serve_runner(adapter, base + "/runner", ticket, "instance", gateway_ready_ms=1234))
         try:
             async with asyncio.timeout(12):
                 control = await connections.get()
@@ -56,6 +56,7 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
                     "type": "runner.register",
                     "sandbox_id": "instance",
                     "ticket": "runner-test",
+                    "gateway_ready_ms": 1234,
                 }
                 await send_frame(control, "runner.ready", epoch=1)
 
