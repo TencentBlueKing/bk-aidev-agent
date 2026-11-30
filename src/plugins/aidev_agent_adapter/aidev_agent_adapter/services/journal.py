@@ -50,6 +50,7 @@ class Journal:
         self.db.executescript("""
             PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS identity (value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS acp_sessions (thread TEXT PRIMARY KEY, remote_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
                 terminal INTEGER NOT NULL DEFAULT 0, dispatched INTEGER NOT NULL DEFAULT 0);
@@ -68,6 +69,10 @@ class Journal:
                 # 旧日志无法证明未执行，按已发送处理，防止静默丢失上下文。
                 self.db.execute("ALTER TABLE runs ADD COLUMN dispatched INTEGER NOT NULL DEFAULT 1")
             self.db.execute("CREATE INDEX IF NOT EXISTS runs_thread ON runs(thread_id, dispatched)")
+        with self.db:
+            self.db.execute(
+                "DELETE FROM acp_sessions WHERE thread IN (SELECT thread_id FROM runs WHERE dispatched=1 AND terminal=0)"
+            )
         for (run_id,) in self.db.execute("SELECT run_id FROM runs WHERE terminal=0").fetchall():
             self.abort(run_id, "EXECUTION_UNKNOWN", "Adapter restarted; execution outcome unknown")
 
@@ -75,6 +80,18 @@ class Journal:
         if self.db is not None:
             self.db.close()
         self._lock.close()
+
+    def remember_session(self, thread: str, remote_id: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO acp_sessions VALUES (?, ?)", (thread, remote_id))
+
+    def remote_session(self, thread: str) -> str | None:
+        row = self.db.execute("SELECT remote_id FROM acp_sessions WHERE thread=?", (thread,)).fetchone()
+        return row[0] if row else None
+
+    def forget_session(self, thread: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM acp_sessions WHERE thread=?", (thread,))
 
     def contains(self, run_id: str) -> bool:
         return self.db.execute("SELECT 1 FROM runs WHERE run_id=?", (run_id,)).fetchone() is not None

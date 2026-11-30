@@ -89,7 +89,9 @@ Skill 首版同步包文件，不安装包内依赖、不执行安装脚本，�
 
 ## 配置生效与引擎前提
 
-配置同步与 ACP Chat 是两条独立路径。`sync` / `watch` 发布配置，**不表示运行中的引擎已加载新配置**。`Adapter` 固定使用创建时的快照；切换版本须在空闲边界关闭旧 Adapter、按新快照启动引擎和 Adapter。首版不在进行中的对话里热切换配置。
+OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.8` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"`。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`。Adapter 校验只读 agent 卷中的目标快照，用新配置重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的修订后恢复接流。
+
+`/app/agent` 是固定目录，目录内的受管文件经 `.revisions/current` 原子切换，保留 OpenClaw 记住的工作区身份。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
 
 OpenClaw 的 `openclaw acp` 是连接现有 Gateway 的桥接进程，并不启动 Gateway。部署方必须使用 `sync` 输出的 `OPENCLAW_CONFIG_PATH` 启动对应的专用 Gateway，并为 ACP bridge 配置相同的连接地址 / 鉴权。向 bridge 传递配置文件不能证明远端 Gateway 已使用该文件。Hermes 使用 `HERMES_HOME` 启动 `hermes acp`。两者的模型配置由部署方提供。
 
@@ -110,7 +112,7 @@ OpenClaw 的 `openclaw acp` 是连接现有 Gateway 的桥接进程，并不启�
 ```
 
 - 每个实例最多接受 `max_pending_runs` 个未完成请求（默认 32），过载拒绝新请求，已接收 run 的重连续传仍可进行。
-- 同一实例串行调用引擎，运行期间按 thread 复用 ACP session；事件关联 run / thread / message / tool id。
+- 同一 thread 的请求串行，不同 thread 可以并发执行。调试沙箱在原地重载后通过 Journal 中的 ACP session ID 恢复旧会话。
 - 文本生成 START / CONTENT / END，在工具调用和 messageId 切换处结束文本段；工具后的无 messageId 文本开启新消息。工具 rawInput 按完整快照更新，在终态输出一次 ARGS，再输出 END / RESULT。计划、思考和非文本消息以 CUSTOM 保留。
 - 正常 prompt 响应产生一次 RUN_FINISHED，保留 stopReason（包括 cancelled）；断连、超时、主动中止等产生 RUN_ERROR，执行结果标记未知，不把工具执行结果假定为失败或成功。
 - 相同 run_id + thread_id + 输入 + 配置版本只执行一次；冲突复用拒绝。事件先持久化再交给消费者，按 sequence 补发，拒绝超出已持久化范围或非整数的游标。下游按 eventId 去重，不按文本内容去重。

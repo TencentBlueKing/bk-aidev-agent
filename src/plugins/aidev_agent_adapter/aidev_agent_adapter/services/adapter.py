@@ -70,7 +70,8 @@ class Adapter:
             return self.snapshot.workspace
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", thread_id):
             raise ValueError("invalid session code")
-        return private_directory(SESSION_VOLUME / thread_id)
+        root = self.settings.root / "sessions" if self.settings.ephemeral_state else SESSION_VOLUME
+        return private_directory(root / thread_id)
 
     async def _reset_dead_connection(self) -> None:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
@@ -213,8 +214,9 @@ class Adapter:
         span = trace.get_current_span()
         span.set_attribute("aidev.engine", self.settings.engine)
         try:
+            saved_session = self.journal.remote_session(thread_id) if self.settings.source_revision else None
             if thread_id in self._unrecoverable or (
-                thread_id not in self._sessions and self.journal.has_thread(thread_id, run_id)
+                not saved_session and thread_id not in self._sessions and self.journal.has_thread(thread_id, run_id)
             ):
                 outcome = "unrecoverable"
                 span.set_status(trace.StatusCode.ERROR)
@@ -227,8 +229,19 @@ class Adapter:
                     text = f"[Save this session's output artifacts in {artifact_dir}/]\n\n{text}"
                 connection = await self._ensure_connected()
                 if thread_id not in self._sessions:
-                    session = await connection.new_session(cwd=str(self.working_directory), mcp_servers=[])
-                    self._sessions[thread_id] = session.session_id
+                    if saved_session:
+                        await connection.load_session(
+                            session_id=saved_session,
+                            cwd=str(self.working_directory),
+                            mcp_servers=[],
+                            _meta={"sessionKey": f"acp-bridge:{saved_session}", "requireExisting": True},
+                        )
+                        self._sessions[thread_id] = saved_session
+                    else:
+                        session = await connection.new_session(cwd=str(self.working_directory), mcp_servers=[])
+                        self._sessions[thread_id] = session.session_id
+                        if self.settings.source_revision:
+                            self.journal.remember_session(thread_id, session.session_id)
                 session_id = self._sessions[thread_id]
                 self._active[session_id] = entry
                 self.journal.mark_dispatched(run_id)
@@ -253,6 +266,8 @@ class Adapter:
             attrs = {"engine": self.settings.engine, "outcome": outcome}
             _ACP_RUNS.add(1, attrs)
             _ACP_RUN_DURATION.record(time.monotonic() - started, attrs)
+            if thread_id in self._unrecoverable and self.settings.source_revision:
+                self.journal.forget_session(thread_id)
             if session_id is not None:
                 if self._active.get(session_id) is entry:
                     self._active.pop(session_id, None)

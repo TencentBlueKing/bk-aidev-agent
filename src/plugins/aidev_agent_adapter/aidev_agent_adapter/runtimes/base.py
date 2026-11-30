@@ -41,6 +41,9 @@ class RuntimeSpec(ABC):
     """引擎配置布局与快照渲染规范（不依赖运行期服务层）。"""
 
     engine: EngineType
+    agent_dir: Path | None = None
+    mounted_config_name: str | None = None
+    mounted_resources: tuple[str, ...] = ()
 
     @abstractmethod
     def managed_files(self) -> list[str]:

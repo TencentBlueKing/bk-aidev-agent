@@ -2,6 +2,7 @@ import asyncio
 import json
 import ssl
 import subprocess
+from types import SimpleNamespace
 
 from aidev_agent_adapter.services import runner as runner_module
 from aidev_agent_adapter.services.runner import send_frame, serve_runner
@@ -127,7 +128,8 @@ async def test_busy_control_connection_still_sends_heartbeats(tmp_path, monkeypa
     monkeypatch.setattr(runner_module, "DirectConnection", lambda *args, **kwargs: BusyControl())
     ticket = tmp_path / "ticket"
     ticket.write_text("test-ticket")
-    task = asyncio.create_task(serve_runner(None, "wss://channel.example/runner", ticket, "instance"))
+    adapter = SimpleNamespace(settings=SimpleNamespace(source_revision=""))
+    task = asyncio.create_task(serve_runner(adapter, "wss://channel.example/runner", ticket, "instance"))
     try:
         assert (await asyncio.wait_for(messages.get(), 1))["type"] == "runner.register"
         for _ in range(2):

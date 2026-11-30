@@ -10,10 +10,12 @@ from urllib.parse import urlsplit
 
 from opentelemetry import context
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from pydantic import ValidationError
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 from .adapter import Adapter
+from ..protocols.models import ReloadConfiguration
 
 logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 15.0
@@ -124,7 +126,9 @@ async def _open_session(
     sessions[session].add_done_callback(lambda done, key=session: finish_cb(key, done))
 
 
-async def serve_runner(adapter: Adapter, url: str, ticket_file: Path, sandbox_id: str) -> None:
+async def serve_runner(adapter: Adapter, url: str, ticket_file: Path, sandbox_id: str, *, receipt=None) -> dict | None:
+    receipt = receipt if receipt is not None else {}
+    send_receipt = True
     expected_origin = origin(url)
     sessions: dict[str, asyncio.Task] = {}
     startup_parent = os.environ.get("AIDEV_STARTUP_TRACEPARENT")
@@ -139,17 +143,32 @@ async def serve_runner(adapter: Adapter, url: str, ticket_file: Path, sandbox_id
     try:
         while True:
             try:
-                async with DirectConnection(url, max_size=65536) as socket:
+                async with DirectConnection(url, max_size=2**21) as socket:
+                    # If the registration reply was lost, the server already advanced the epoch.
+                    # Retry both the signed change and a reconnect to the durably applied revision.
+                    grant = receipt if send_receipt else {}
+                    if receipt:
+                        send_receipt = not send_receipt
                     await send_frame(
                         socket,
                         "runner.register",
                         sandbox_id=sandbox_id,
                         ticket=ticket_file.read_text(encoding="utf-8").strip(),
+                        **(
+                            {
+                                "applied_revision": adapter.settings.source_revision,
+                                "generation": adapter.settings.generation,
+                            }
+                            if adapter.settings.source_revision
+                            else {}
+                        ),
+                        **grant,
                         **({"traceparent": startup_parent} if startup_parent else {}),
                     )
                     ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
                     if ready.get("type") != "runner.ready":
                         raise ValueError("runner registration rejected")
+                    receipt.clear()
                     startup_parent = None
                     epoch = ready["epoch"]
                     delay = 1
@@ -166,6 +185,16 @@ async def serve_runner(adapter: Adapter, url: str, ticket_file: Path, sandbox_id
                         except TimeoutError:
                             continue
                         frame = json.loads(raw)
+                        if (
+                            frame.get("type") == "config.reload"
+                            and frame.get("epoch") == epoch
+                            and adapter.settings.source_revision
+                        ):
+                            try:
+                                return ReloadConfiguration.model_validate(frame).model_dump()
+                            except ValidationError:
+                                logger.warning("Invalid configuration reload frame")
+                                continue
                         if frame.get("epoch") != epoch or frame.get("type") != "session.open":
                             continue
                         await _open_session(adapter, sessions, expected_origin, epoch, frame, finish)

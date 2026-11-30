@@ -11,6 +11,14 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from ..enums import EngineType
 
 
+class ReloadConfiguration(BaseModel):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    generation: int = Field(gt=0, strict=True)
+    mcp: dict
+    access_token: str = Field(min_length=1, repr=False)
+    proof: str = Field(min_length=1, repr=False)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -25,6 +33,9 @@ class Settings(BaseModel):
     version: str = Field(min_length=1)
     engine: EngineType
     mounted_storage: bool = False
+    ephemeral_state: bool = False
+    source_revision: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
+    generation: int = Field(default=0, ge=0)
     root: Path
     mcp_names: list[str] | None = None
     skill_ids: list[int] | None = None

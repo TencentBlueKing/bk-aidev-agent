@@ -29,6 +29,31 @@ def sandbox_layout(settings, tmp_path, monkeypatch):
     return app
 
 
+async def test_config_switch_preserves_workspace_identity(settings, platform, sandbox_layout):
+    agent = sandbox_layout / "agent"
+    agent.unlink()
+    revisions = agent / ".revisions"
+    revisions.mkdir(parents=True)
+    for name in (*OpenClawSpec.mounted_resources, "openclaw.json", "mcp.json"):
+        (agent / name).symlink_to(f".revisions/current/{name}")
+    settings.ephemeral_state = True
+    platform.preview_config = {
+        "agent_code": settings.agent_app_code,
+        "allowed_access": True,
+        "prompt_setting": {"content": "first", "llm_code": "demo"},
+    }
+    configure_gateway(settings)
+    synchronizer = ConfigSynchronizer(settings, platform)
+    first = await synchronizer.sync()
+    identity = agent.stat().st_ino, agent.resolve()
+    platform.preview_config["prompt_setting"]["content"] = "second"
+    second = await synchronizer.sync()
+    assert first.revision != second.revision
+    assert (agent.stat().st_ino, agent.resolve()) == identity
+    assert (agent / "AGENTS.md").read_text() == "second"
+    assert (sandbox_layout / "workspace" / "AGENTS.md").read_text() == "project instructions\n"
+
+
 @pytest.mark.parametrize("preview", [True, False], ids=["draft", "published"])
 async def test_openclaw_configuration_is_separate_from_project_and_user_state(
     settings, api_data, platform, sandbox_layout, preview

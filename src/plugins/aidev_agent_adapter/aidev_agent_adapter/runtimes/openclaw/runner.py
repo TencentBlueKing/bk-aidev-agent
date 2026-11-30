@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
+from pydantic import SecretStr
 
 from ..base import RuntimeLauncher
 from ...api.platform import PlatformClient
@@ -117,7 +118,7 @@ async def wait_for_gateway(gateway: asyncio.subprocess.Process) -> None:
             raise RuntimeError(f"OpenClaw Gateway readiness timed out; last probe: {last_status}") from exc
 
 
-async def run_runner_with_gateway(gateway: asyncio.subprocess.Process, runner_coro) -> None:
+async def run_runner_with_gateway(gateway: asyncio.subprocess.Process, runner_coro) -> dict | None:
     """联动监控 Gateway 与 Runner；Gateway 异常退出时立即中止 Runner，避免僵尸心跳。"""
     runner_task = asyncio.create_task(runner_coro)
     gateway_task = asyncio.create_task(gateway.wait())
@@ -128,7 +129,7 @@ async def run_runner_with_gateway(gateway: asyncio.subprocess.Process, runner_co
         await asyncio.gather(*pending, return_exceptions=True)
         if gateway_task in done and runner_task not in done:
             raise RuntimeError(f"OpenClaw Gateway exited unexpectedly with status {gateway_task.result()}")
-        runner_task.result()
+        return runner_task.result()
     finally:
         for task in (runner_task, gateway_task):
             if not task.done():
@@ -180,13 +181,8 @@ async def run(config: Path, prompt: str | None) -> None:
     if endpoint:
         otel_providers = configure_otel(settings, endpoint)
 
-    client = PlatformClient(settings)
-    if prompt is None and "AIDEV_PREVIEW_CONFIG" in os.environ:
-        client.preview_config = json.loads(os.environ.pop("AIDEV_PREVIEW_CONFIG"))
-    try:
-        snapshot = await ConfigSynchronizer(settings, client).sync()
-    finally:
-        await client.close()
+    raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
+    preview = json.loads(raw_preview) if raw_preview is not None else None
     if prompt is None:
         os.environ.pop("AIDEV_ACCESS_TOKEN", None)
 
@@ -197,7 +193,9 @@ async def run(config: Path, prompt: str | None) -> None:
             "HOME": str(private_directory(settings.root / "engine-home")),
             "OPENCLAW_STATE_DIR": str(
                 private_directory(
-                    Path("/app/.storage/user/state") if settings.mounted_storage else settings.root / "openclaw-state"
+                    Path("/app/.storage/user/state")
+                    if settings.mounted_storage and not settings.ephemeral_state
+                    else settings.root / "openclaw-state"
                 )
             ),
             "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
@@ -212,14 +210,55 @@ async def run(config: Path, prompt: str | None) -> None:
     ):
         if name in os.environ:
             settings.engine_env[name] = os.environ[name]
-    env = {**settings.engine_env, **snapshot.environment}
     settings.command = [binary, "acp"]
+    try:
+        await supervise(settings, preview, binary, prompt)
+    finally:
+        for provider in otel_providers or ():
+            provider.shutdown()
 
+
+async def supervise(settings, preview, binary, prompt):
+    receipt = {}
+    previous = None
+    while True:
+        try:
+            change = await run_generation(settings, preview, binary, prompt, receipt)
+        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+            if previous is None or not receipt.get("reload_proof") or receipt.get("reload_failed"):
+                raise
+            logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
+            settings, preview = previous
+            previous = None
+            receipt["reload_failed"] = True
+            continue
+        if change is None:
+            return
+        previous = settings, preview
+        settings = settings.model_copy(deep=True)
+        settings.source_revision = change["revision"]
+        settings.generation = change["generation"]
+        settings.access_token = SecretStr(change["access_token"])
+        settings.engine_env = {
+            key: value for key, value in settings.engine_env.items() if not key.startswith("AIDEV_MCP_")
+        }
+        settings.engine_env["OPENCLAW_MODEL_KEY"] = change["access_token"]
+        settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
+            {"bk_app_code": settings.agent_app_code, "access_token": change["access_token"]}
+        )
+        preview = {"mcp_server_config": change["mcp"]}
+        receipt = {"reload_proof": change["proof"]}
+
+
+async def run_generation(settings, preview, binary, prompt, receipt):
+    client = PlatformClient(settings)
+    client.preview_config = preview
+    try:
+        snapshot = await ConfigSynchronizer(settings, client).sync()
+    finally:
+        await client.close()
+    env = {**settings.engine_env, **snapshot.environment}
     async with AsyncExitStack() as stack:
-        if otel_providers is not None:
-            tracer_provider, meter_provider = otel_providers
-            stack.callback(tracer_provider.shutdown)
-            stack.callback(meter_provider.shutdown)
         adapter = await stack.enter_async_context(Adapter(settings, snapshot))
         gateway_log = stack.enter_context(
             open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
@@ -227,16 +266,16 @@ async def run(config: Path, prompt: str | None) -> None:
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
         await wait_for_gateway(gateway)
         if prompt is None:
-            await run_runner_with_gateway(
+            return await run_runner_with_gateway(
                 gateway,
                 serve_runner(
                     adapter,
                     os.environ["CHANNEL_RUNNER_URL"],
                     Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
                     os.environ["SANDBOX_ID"],
+                    receipt=receipt,
                 ),
             )
-            return
         run_id = uuid.uuid4().hex
         await adapter.submit(run_id, uuid.uuid4().hex, prompt)
         async for item in adapter.events(run_id):

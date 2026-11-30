@@ -22,7 +22,6 @@ from ..exceptions import PlatformError
 from ..packages.storage import directory_fd, private_directory, write_private
 from ..protocols.models import Bundle, Settings
 from ..runtimes.base import NAME
-from ..runtimes.openclaw.spec import OpenClawSpec
 from ..runtimes.specs import get_runtime_spec
 
 AGENT_VOLUME = Path("/app/.storage/agent")
@@ -108,16 +107,23 @@ class ConfigSynchronizer:
         self.settings = settings
         self.platform = platform
         self.spec = get_runtime_spec(settings.engine)
-        self.mounted_openclaw = settings.mounted_storage and isinstance(self.spec, OpenClawSpec)
+        self.mounted_layout = settings.mounted_storage and self.spec.agent_dir is not None
         root = settings.root
-        if self.mounted_openclaw:
-            root = OpenClawSpec.agent_dir.parent / ".agent-config"
-            if (
-                not root.is_dir()
-                or not OpenClawSpec.agent_dir.is_symlink()
-                or (OpenClawSpec.agent_dir.readlink() != root / "current")
-            ):
-                raise ValueError("OpenClaw sandbox image requires /app/agent linked to /app/.agent-config/current")
+        if self.mounted_layout:
+            agent_dir = self.spec.agent_dir
+            if agent_dir.is_symlink():
+                root = agent_dir.parent / ".agent-config"
+                if settings.ephemeral_state or not root.is_dir() or agent_dir.readlink() != root / "current":
+                    raise ValueError("unsupported agent workspace layout for this sandbox")
+            else:
+                # OpenClaw persists the workspace identity; only its contents may change between runs.
+                root = agent_dir / ".revisions"
+                if not root.is_dir() or root.is_symlink():
+                    raise ValueError("agent workspace requires an internal revisions directory")
+                for name in (*self.spec.mounted_resources, self.spec.mounted_config_name, "mcp.json"):
+                    link = agent_dir / name
+                    if not link.is_symlink() or link.readlink() != Path(".revisions/current") / name:
+                        raise ValueError("invalid agent workspace entry")
         self.root = private_directory(root)
         self._lock = asyncio.Lock()
 
@@ -139,19 +145,55 @@ class ConfigSynchronizer:
                         raise ValueError("configuration identity mismatch; use a separate instance directory")
                 else:
                     write_private(owner, json.dumps({"identity": self.settings.identity}))
-                bundle = await self.platform.fetch()
                 shared = self._shared_workspace()
+                if self.settings.source_revision:
+                    manifest = yaml.safe_load((shared / "agent.yaml").read_text(encoding="utf-8"))
+                    private = (self.platform.preview_config or {}).get("mcp_server_config") or {}
+                    public = json.loads((shared / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+                    servers = private.get("mcpServers") or {}
+                    if public.keys() != servers.keys() or any(
+                        public[name]["url"] != servers[name].get("url") for name in public
+                    ):
+                        raise PlatformError("MCP configuration does not match resource revision")
+                    self.platform.preview_config = {
+                        "allowed_access": True,
+                        "agent_code": self.settings.agent_app_code,
+                        "prompt_setting": {**manifest["model"], "content": []},
+                        "mcp_server_config": private,
+                    }
+                bundle = await self.platform.fetch()
                 packages = []
-                if not self.mounted_openclaw or shared is None:
+                if not self.mounted_layout or shared is None:
                     packages = [(skill, await self.platform.download(skill)) for skill in bundle.skills]
                 return self._publish(bundle, packages, shared)
 
     def _shared_workspace(self) -> Path | None:
-        if not self.settings.mounted_storage or self.platform.preview_config is not None:
+        root = AGENT_VOLUME
+        if self.settings.source_revision:
+            root = root / "preview"
+            shared = (root / "revisions" / self.settings.source_revision).resolve(strict=True)
+            if shared.name != self.settings.source_revision:
+                raise PlatformError("unexpected preview resource revision")
+        elif self.settings.mounted_storage and self.platform.preview_config is None:
+            shared = (root / "current").resolve(strict=True)
+        else:
             return None
-        shared = (AGENT_VOLUME / "current").resolve(strict=True)
-        if shared.parent != AGENT_VOLUME / "revisions" or not re.fullmatch(r"[a-f0-9]{64}", shared.name):
+        if shared.parent != root / "revisions" or not re.fullmatch(r"[a-f0-9]{64}", shared.name):
             raise PlatformError("invalid platform resource revision")
+        if self.settings.source_revision:
+            digest = hashlib.sha256()
+            for entry in sorted(shared.rglob("*")):
+                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                    raise PlatformError("invalid entry in pinned agent revision")
+                checksum = None
+                if entry.is_file():
+                    with entry.open("rb") as stream:
+                        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest.update(
+                    json.dumps([entry.relative_to(shared).as_posix(), checksum, entry.stat().st_mode & 0o777]).encode()
+                )
+            if digest.hexdigest() != self.settings.source_revision:
+                raise PlatformError("agent revision checksum mismatch")
         manifest = yaml.safe_load((shared / "agent.yaml").read_text(encoding="utf-8"))
         if (manifest["tenant_id"], manifest["agent_code"], manifest["version"]) != (
             self.settings.tenant_id,
@@ -211,7 +253,7 @@ class ConfigSynchronizer:
             os.replace(temporary_link, self.root / "current")
             with directory_fd(self.root) as descriptor:
                 os.fsync(descriptor)
-            engine_config = OpenClawSpec.agent_dir / "openclaw.json" if self.mounted_openclaw else None
+            engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
             return Snapshot(final, revision, self.settings.engine, engine_config)
         finally:
             if stage.exists():
@@ -219,8 +261,8 @@ class ConfigSynchronizer:
 
     def _verify_managed_files(self, stage: Path, final: Path) -> None:
         managed = [*self.spec.managed_files(), "manifest.json"]
-        if self.mounted_openclaw:
-            managed = ["manifest.json", "openclaw.json", "mcp.json", "AGENTS.md", "SOUL.md", "skills", "plugins"]
+        if self.mounted_layout:
+            managed = ["manifest.json", self.spec.mounted_config_name, "mcp.json", *self.spec.mounted_resources]
         for name in managed:
             expected, actual = stage / name, final / name
             if any(part.is_symlink() for part in (actual, *actual.parents)):
@@ -246,9 +288,9 @@ class ConfigSynchronizer:
     def _render(
         self, stage: Path, final: Path, bundle: Bundle, packages: list[tuple[dict, bytes]], shared: Path | None
     ) -> None:
-        if self.mounted_openclaw:
+        if self.mounted_layout:
             if shared is not None:
-                for name in ("AGENTS.md", "SOUL.md", "skills", "plugins"):
+                for name in self.spec.mounted_resources:
                     self._copy_published_resource(shared / name, stage / name)
             elif bundle.prompt is not None:
                 write_private(stage / "AGENTS.md", bundle.prompt)
