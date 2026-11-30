@@ -17,6 +17,7 @@ from .journal import Journal
 from ..packages.storage import PROJECT_WORKSPACE, private_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
+from ..telemetry.startup import runtime_attributes
 
 logger = logging.getLogger(__name__)
 SESSION_VOLUME = Path("/app/.storage/session")
@@ -184,14 +185,15 @@ class Adapter:
 
     async def _execute(self, run_id: str, thread_id: str, text: str, queued_ns: int) -> None:
         tracer = trace.get_tracer(__name__)
-        queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes={"aidev.run.id": run_id})
+        attributes = {**runtime_attributes(), "aidev.run.id": run_id, "aidev.session.code": thread_id}
+        queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes=attributes)
         ended = False
         lock = self._thread_locks.setdefault(thread_id, asyncio.Lock())
         try:
             async with lock:
                 queue_span.end()
                 ended = True
-                with tracer.start_as_current_span("agent.run", attributes={"aidev.run.id": run_id}):
+                with tracer.start_as_current_span("agent.run", attributes=attributes):
                     await self._run_locked(run_id, thread_id, text)
         except asyncio.CancelledError:
             # 取消发生在获取串行锁之前，也需要完整 RUN_STARTED / RUN_ERROR。

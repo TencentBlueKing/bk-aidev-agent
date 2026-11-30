@@ -154,7 +154,11 @@ async def serve_runner(
             try:
                 async with AsyncExitStack() as stack:
                     with startup_span(
-                        trace.get_tracer(__name__), "runner.connect", context=_PROPAGATOR.extract(startup_trace or {})
+                        trace.get_tracer(__name__),
+                        "runner.connect",
+                        context=_PROPAGATOR.extract(startup_trace or {}),
+                        include_runtime_identity=False,
+                        attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
                     ):
                         socket = await stack.enter_async_context(DirectConnection(url, max_size=2**21))
                         grant = receipt if send_receipt else {}

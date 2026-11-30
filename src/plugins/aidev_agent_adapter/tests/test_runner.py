@@ -96,6 +96,7 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
                 await send_frame(first, "chat.submit", run_id="run", text="hello")
                 started = json.loads(await first.recv())
                 handshake = next(span for span in exporter.get_finished_spans() if span.name == "runner.connect")
+                assert dict(handshake.attributes) == {"aidev.sandbox.id": "instance"}
                 assert handshake.context.span_id == int(handshake_id, 16)
                 assert handshake.parent.span_id == int("2" * 16, 16)
                 assert started["event"]["type"] == "RUN_STARTED"

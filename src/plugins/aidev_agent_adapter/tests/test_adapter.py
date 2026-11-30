@@ -199,6 +199,19 @@ async def test_interleaved_runs_propagate_own_parent_to_acp(adapter, controlled_
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer(__name__)
     monkeypatch.setattr(trace, "get_tracer", lambda name: tracer)
+    monkeypatch.setenv(
+        "AIDEV_TRACE_IDENTITY",
+        json.dumps(
+            {
+                "aidev.agent.code": "demo",
+                "aidev.username": "alice",
+                "aidev.sandbox.id": 5,
+                "aidev.engine.code": "openclaw",
+                "aidev.engine.version": "0.0.3",
+                "access_token": "private",
+            }
+        ),
+    )
     seen = {}
     original_prompt = controlled_connection.prompt
 
@@ -227,6 +240,11 @@ async def test_interleaved_runs_propagate_own_parent_to_acp(adapter, controlled_
         assert len(children) == 2
         for span in children:
             run = span.attributes["aidev.run.id"]
+            assert span.attributes["aidev.session.code"] == run
+            assert span.attributes["aidev.agent.code"] == "demo"
+            assert span.attributes["aidev.sandbox.id"] == 5
+            assert span.attributes["aidev.engine.version"] == "0.0.3"
+            assert "access_token" not in span.attributes
             assert span.parent.span_id == parents[run].span_id
             if span_name == "agent.run":
                 carrier = seen["first" if run == "a" else "second"].split("-")
