@@ -1,0 +1,46 @@
+"""Runtime 启动器注册表与统一分发入口。"""
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from .base import RuntimeLauncher
+from .hermes.runner import HermesLauncher
+from .openclaw.runner import OpenClawLauncher
+from ..enums import EngineType
+from ..packages.storage import write_private
+from ..protocols.models import load_settings
+
+_LAUNCHERS: dict[str, RuntimeLauncher] = {
+    EngineType.OPENCLAW: OpenClawLauncher(),
+    EngineType.HERMES: HermesLauncher(),
+}
+
+
+def get_runtime_launcher(engine: str) -> RuntimeLauncher:
+    try:
+        return _LAUNCHERS[engine]
+    except KeyError:
+        raise ValueError(f"unsupported runtime engine: {engine}") from None
+
+
+async def run_runtime(config: Path, prompt: str | None) -> None:
+    """根据配置文件中的 engine 字段自动路由到对应 Runtime 启动器。"""
+    settings = load_settings(config)
+    launcher = get_runtime_launcher(settings.engine)
+    await launcher.run(config, prompt)
+
+
+async def run_from_env() -> None:
+    """从 PaaS 沙箱环境变量读取引导配置与 Runner 票据，按引擎类型路由启动常驻 Runner。"""
+    with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
+        raw_profile = os.environ.pop("AIDEV_ADAPTER_CONFIG")
+        profile = Path(directory) / "profile.json"
+        write_private(profile, raw_profile)
+        ticket = Path(directory) / "runner.ticket"
+        write_private(ticket, os.environ.pop("CHANNEL_RUNNER_TICKET"))
+        os.environ["CHANNEL_RUNNER_TICKET_FILE"] = str(ticket)
+        engine = json.loads(raw_profile).get("engine")
+        launcher = get_runtime_launcher(engine)
+        await launcher.run(profile, None)
