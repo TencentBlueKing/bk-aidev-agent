@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -97,6 +98,28 @@ async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, mon
     assert resource.context.trace_id == info.context.trace_id == sync.get_span_context().trace_id
     assert info.parent.span_id == sync.get_span_context().span_id
     assert resource.parent.is_remote and resource.parent.span_id == info.context.span_id
+
+
+async def test_mounted_startup_records_kernel_mount_flag_before_config_fetch(tmp_path, monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(runner, "tracer", provider.get_tracer(__name__))
+    monkeypatch.setattr(runner, "AGENT_VOLUME", tmp_path)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", tmp_path / "agent")
+    fetch = AsyncMock(side_effect=PlatformError("test config fetch"))
+    monkeypatch.setattr(PlatformClient, "fetch", fetch)
+    try:
+        with pytest.raises(PlatformError, match="test config fetch"):
+            await runner.prepare_generation(None, _build_settings(tmp_path), None, "openclaw")
+        fetch.assert_awaited_once()
+        (sync,) = exporter.get_finished_spans()
+        assert sync.name == "adapter.config.sync"
+        assert sync.attributes["aidev.sandbox.agent_volume.read_only"] == bool(
+            os.statvfs(tmp_path).f_flag & os.ST_RDONLY
+        )
+    finally:
+        provider.shutdown()
 
 
 @pytest.mark.parametrize(("result", "code"), [(False, "success"), (True, "failed")])
