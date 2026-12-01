@@ -25,6 +25,7 @@ from ..runtimes.base import NAME
 from ..runtimes.specs import get_runtime_spec
 
 AGENT_VOLUME = Path("/app/.storage/agent")
+_SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK_SIZE = 65536
 
 
@@ -145,8 +146,8 @@ class ConfigSynchronizer:
                         raise ValueError("configuration identity mismatch; use a separate instance directory")
                 else:
                     write_private(owner, json.dumps({"identity": self.settings.identity}))
-                shared = self._shared_workspace()
-                if self.settings.source_revision:
+                shared = None if self.settings.config_source == "agent_info" else self._shared_workspace()
+                if self.settings.source_revision and self.settings.config_source != "agent_info":
                     manifest = yaml.safe_load((shared / "agent.yaml").read_text(encoding="utf-8"))
                     private = (self.platform.preview_config or {}).get("mcp_server_config") or {}
                     public = json.loads((shared / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
@@ -162,10 +163,54 @@ class ConfigSynchronizer:
                         "mcp_server_config": private,
                     }
                 bundle = await self.platform.fetch()
-                packages = []
-                if not self.mounted_layout or shared is None:
+                packages: list[tuple[dict, bytes]] = []
+                volume_skills: list[tuple[dict, Path, str]] = []
+                if self.settings.config_source == "agent_info":
+                    volume_skills = self._resolve_volume_skills(bundle.skills)
+                elif not self.mounted_layout or shared is None:
                     packages = [(skill, await self.platform.download(skill)) for skill in bundle.skills]
-                return self._publish(bundle, packages, shared)
+                return self._publish(bundle, packages, shared, volume_skills)
+
+    def _resolve_volume_skills(self, skills: list[dict[str, Any]]) -> list[tuple[dict, Path, str]]:
+        """按 agent.info 绑定的精确 Skill 标识与版本读取 agent PV，不下载、不回退。"""
+        skills_root = AGENT_VOLUME / "skills"
+        seen: set[str] = set()
+        resolved: list[tuple[dict, Path, str]] = []
+        for skill in skills:
+            code = skill.get("skill_code", "")
+            version = skill.get("version", "")
+            if not NAME.fullmatch(code) or code in seen:
+                raise PlatformError("invalid or duplicate Skill code")
+            if not _SKILL_VERSION.fullmatch(version) or version in {".", ".."}:
+                raise PlatformError(f"invalid Skill version for {code}")
+            seen.add(code)
+            skill_dir = skills_root / code / version
+            for candidate in (skills_root, skills_root / code, skill_dir):
+                if candidate.is_symlink():
+                    raise PlatformError("unexpected symlink in agent volume skills")
+            skill_md = skill_dir / "SKILL.md"
+            if (
+                not skill_dir.is_dir()
+                or skill_md.is_symlink()
+                or not skill_md.is_file()
+                or not skill_md.read_text(encoding="utf-8").strip()
+            ):
+                raise PlatformError(f"agent volume missing Skill {code} version {version}")
+            digest = hashlib.sha256()
+            for entry in sorted(skill_dir.rglob("*")):
+                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                    raise PlatformError("invalid entry in agent volume skill")
+                checksum = None
+                if entry.is_file():
+                    with entry.open("rb") as stream:
+                        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest.update(
+                    json.dumps(
+                        [entry.relative_to(skill_dir).as_posix(), checksum, entry.stat().st_mode & 0o777]
+                    ).encode()
+                )
+            resolved.append((skill, skill_dir, digest.hexdigest()))
+        return resolved
 
     def _shared_workspace(self) -> Path | None:
         root = AGENT_VOLUME
@@ -203,7 +248,13 @@ class ConfigSynchronizer:
             raise PlatformError("platform resource revision belongs to a different agent or version")
         return shared
 
-    def _compute_revision(self, bundle: Bundle, packages: list[tuple[dict, bytes]], shared: Path | None) -> str:
+    def _compute_revision(
+        self,
+        bundle: Bundle,
+        packages: list[tuple[dict, bytes]],
+        shared: Path | None,
+        volume_skills: list[tuple[dict, Path, str]] | None = None,
+    ) -> str:
         # Avoid storing signed artifact URLs in metadata or fingerprint; archive digest suffices.
         identity: dict[str, Any] = {
             "renderer_version": 2,
@@ -218,18 +269,28 @@ class ConfigSynchronizer:
                 (s["id"], s["version"], s.get("skill_code"), hashlib.sha256(b).hexdigest()) for s, b in packages
             ],
         }
+        if volume_skills:
+            identity["volume_skills"] = [
+                (s.get("id"), s["version"], s["skill_code"], digest) for s, _path, digest in volume_skills
+            ]
         if shared:
             identity["resource_revision"] = shared.name
         if bundle.model_code:
             identity["model"] = [self.settings.openclaw_model_provider, bundle.model_code]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
 
-    def _publish(self, bundle: Bundle, packages: list[tuple[dict, bytes]], shared: Path | None) -> Snapshot:
+    def _publish(
+        self,
+        bundle: Bundle,
+        packages: list[tuple[dict, bytes]],
+        shared: Path | None,
+        volume_skills: list[tuple[dict, Path, str]] | None = None,
+    ) -> Snapshot:
         stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
         try:
-            revision = self._compute_revision(bundle, packages, shared)
+            revision = self._compute_revision(bundle, packages, shared, volume_skills)
             final = self.root / revision
-            self._render(stage, final, bundle, packages, shared)
+            self._render(stage, final, bundle, packages, shared, volume_skills or [])
             write_private(
                 stage / "manifest.json",
                 json.dumps(
@@ -286,20 +347,34 @@ class ConfigSynchronizer:
                     raise ValueError("managed snapshot was modified")
 
     def _render(
-        self, stage: Path, final: Path, bundle: Bundle, packages: list[tuple[dict, bytes]], shared: Path | None
+        self,
+        stage: Path,
+        final: Path,
+        bundle: Bundle,
+        packages: list[tuple[dict, bytes]],
+        shared: Path | None,
+        volume_skills: list[tuple[dict, Path, str]] | None = None,
     ) -> None:
         if self.mounted_layout:
             if shared is not None:
                 for name in self.spec.mounted_resources:
                     self._copy_published_resource(shared / name, stage / name)
-            elif bundle.prompt is not None:
-                write_private(stage / "AGENTS.md", bundle.prompt)
+            else:
+                if bundle.prompt is not None:
+                    write_private(stage / "AGENTS.md", bundle.prompt)
+                (stage / "skills").mkdir(mode=0o700, exist_ok=True)
+                (stage / "plugins").mkdir(mode=0o700, exist_ok=True)
             skills_dir = stage / "skills"
         else:
             (stage / "workspace").mkdir(mode=0o700)
             if bundle.prompt is not None:
                 write_private(self.spec.prompt_path(stage), bundle.prompt)
             skills_dir = self.spec.skills_dir(stage)
+        for skill, skill_dir, _digest in volume_skills or []:
+            name = skill.get("skill_code", "")
+            if not NAME.fullmatch(name) or (skills_dir / name).exists():
+                raise PlatformError("invalid or duplicate Skill code")
+            self._copy_published_resource(skill_dir, skills_dir / name)
         for skill, data in packages:
             name = skill.get("skill_code", "")
             if not NAME.fullmatch(name) or (skills_dir / name).exists():

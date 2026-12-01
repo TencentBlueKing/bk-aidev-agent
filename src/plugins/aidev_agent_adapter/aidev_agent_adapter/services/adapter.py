@@ -14,7 +14,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 from .config_sync import Snapshot
 from .journal import Journal
-from ..packages.storage import PROJECT_WORKSPACE, private_directory
+from ..packages.storage import PROJECT_WORKSPACE, private_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..telemetry.startup import runtime_attributes
@@ -71,7 +71,11 @@ class Adapter:
             return self.snapshot.workspace
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", thread_id):
             raise ValueError("invalid session code")
-        root = self.settings.root / "sessions" if self.settings.ephemeral_state else SESSION_VOLUME
+        root = (
+            resolve_writable_directory(SESSION_VOLUME, self.settings.root / "sessions")
+            if self.settings.ephemeral_state
+            else SESSION_VOLUME
+        )
         return private_directory(root / thread_id)
 
     async def _reset_dead_connection(self) -> None:

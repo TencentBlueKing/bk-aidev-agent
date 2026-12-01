@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from ..base import RuntimeLauncher
 from ...api.platform import PlatformClient
 from ...enums import EngineType
-from ...packages.storage import open_private_log, private_directory, write_private
+from ...packages.storage import open_private_log, private_directory, resolve_writable_directory, write_private
 from ...protocols.models import Settings, load_settings
 from ...services.adapter import Adapter
 from ...services.config_sync import ConfigSynchronizer, Snapshot
@@ -186,22 +186,25 @@ async def run(config: Path, prompt: str | None) -> None:
         otel_providers = configure_otel(settings, endpoint)
 
     raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
-    preview = json.loads(raw_preview) if raw_preview is not None else None
+    preview = (
+        None if settings.config_source == "agent_info" else json.loads(raw_preview) if raw_preview is not None else None
+    )
     if prompt is None:
         os.environ.pop("AIDEV_ACCESS_TOKEN", None)
 
     # Both processes share the same user-private state, token and immutable config.
+    if settings.mounted_storage and not settings.ephemeral_state:
+        state_dir = private_directory(Path("/app/.storage/user/state"))
+    elif settings.mounted_storage and settings.ephemeral_state:
+        user_local = resolve_writable_directory(Path("/app/.storage/user"), settings.root / "openclaw-user")
+        state_dir = private_directory(user_local / "state")
+    else:
+        state_dir = private_directory(settings.root / "openclaw-state")
     settings.engine_env.update(
         {
             "PATH": os.environ["PATH"],
             "HOME": str(private_directory(settings.root / "engine-home")),
-            "OPENCLAW_STATE_DIR": str(
-                private_directory(
-                    Path("/app/.storage/user/state")
-                    if settings.mounted_storage and not settings.ephemeral_state
-                    else settings.root / "openclaw-state"
-                )
-            ),
+            "OPENCLAW_STATE_DIR": str(state_dir),
             "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
         }
     )
@@ -256,7 +259,7 @@ async def supervise(settings, preview, binary, prompt):
         settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
             {"bk_app_code": settings.agent_app_code, "access_token": change["access_token"]}
         )
-        preview = {"mcp_server_config": change["mcp"]}
+        preview = None if settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
         receipt = {"reload_proof": change["proof"]}
 
 

@@ -49,8 +49,8 @@ class PlatformClient:
         await self.client.aclose()
         await self.download_client.aclose()
 
-    async def get(self, path: str, params: dict) -> dict:
-        url = self.settings.endpoint.rstrip("/") + "/openapi/aidev/resource/v1/" + path
+    async def get_openapi(self, path: str, params: dict) -> dict:
+        url = self.settings.endpoint.rstrip("/") + "/openapi/aidev/" + path.lstrip("/")
         try:
             response = await self.client.get(url, params=params)
             response.raise_for_status()
@@ -66,8 +66,127 @@ class PlatformClient:
         except (httpx.HTTPError, ValueError):
             raise PlatformError("AIDev request failed") from None
 
+    async def get(self, path: str, params: dict) -> dict:
+        return await self.get_openapi("resource/v1/" + path.lstrip("/"), params)
+
+    @staticmethod
+    def _parse_prompt(prompt_obj: dict | None, *, allow_empty: bool = False) -> str:
+        prompt_data = prompt_obj or {}
+        if not isinstance(prompt_data, dict):
+            raise PlatformError("prompt must be a mapping")
+        content = prompt_data.get("content")
+        if content is None and allow_empty:
+            fallback = prompt_data.get("prompt_content")
+            if fallback is None:
+                return ""
+            if isinstance(fallback, str):
+                return fallback
+            raise PlatformError("prompt must contain system/developer instructions only")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list) and all(
+            isinstance(item, dict)
+            and item.get("role") in {"system", "developer"}
+            and isinstance(item.get("content"), str)
+            for item in content
+        ):
+            if not content and allow_empty:
+                fallback = prompt_data.get("prompt_content")
+                if isinstance(fallback, str):
+                    return fallback
+            return "\n\n".join(item["content"] for item in content)
+        raise PlatformError("prompt must contain system/developer instructions only")
+
+    async def fetch_agent_info(self) -> Bundle:
+        settings = self.settings
+        data = await self.get_openapi(
+            f"agents/v1/agents/{quote(settings.agent_app_code, safe='')}/",
+            {"version": settings.version},
+        )
+        if data.get("allowed_access") is not True:
+            raise PlatformError("agent access is not authorized")
+        if data.get("agent_code") not in {settings.agent_code, settings.agent_app_code}:
+            raise PlatformError("agent identity mismatch")
+        prompt = self._parse_prompt(data.get("prompt"), allow_empty=True) if settings.include_prompt else None
+        raw_mcps = data.get("related_mcps")
+        if raw_mcps is None:
+            raw_mcps = []
+        if not isinstance(raw_mcps, list):
+            raise PlatformError("invalid MCP configuration")
+        servers: dict[str, dict] = {}
+        for item in raw_mcps:
+            if not isinstance(item, dict) or not isinstance(item.get("mcp_code"), str) or not item["mcp_code"]:
+                raise PlatformError("invalid MCP configuration")
+            code = item["mcp_code"]
+            if code in servers:
+                raise PlatformError("duplicate MCP configuration")
+            servers[code] = {key: value for key, value in item.items() if key != "mcp_code"}
+        names = list(servers) if settings.mcp_names is None else settings.mcp_names
+        if not set(names) <= servers.keys():
+            raise PlatformError("selected MCP is not bound to this agent")
+        related = data.get("related_skills") or []
+        if isinstance(related, dict):
+            related = related.get("skills", [])
+        if not isinstance(related, list):
+            raise PlatformError("invalid Skill configuration")
+        bound_by_id: dict[int, dict] = {}
+        skills: list[dict] = []
+        for item in related:
+            if not isinstance(item, dict):
+                raise PlatformError("invalid Skill configuration")
+            skill_code = item.get("skill_code")
+            if not isinstance(skill_code, str) or not skill_code.strip():
+                raise PlatformError("Skill code must be explicit")
+            skill_id = int(item["id"]) if item.get("id") is not None else None
+            if skill_id is not None:
+                bound_by_id[skill_id] = item
+        if settings.skill_ids is not None:
+            if not set(settings.skill_ids) <= bound_by_id.keys():
+                raise PlatformError("selected Skill is not bound to this agent")
+            if not settings.skill_versions.keys() <= set(settings.skill_ids):
+                raise PlatformError("Skill version pins must refer to selected bound Skills")
+            selected_items = [bound_by_id[skill_id] for skill_id in settings.skill_ids]
+        else:
+            if not settings.skill_versions.keys() <= bound_by_id.keys():
+                raise PlatformError("Skill version pins must refer to selected bound Skills")
+            selected_items = list(related)
+        for item in selected_items:
+            skill_id = int(item["id"]) if item.get("id") is not None else None
+            expected = (
+                settings.skill_versions.get(skill_id, item.get("version"))
+                if skill_id is not None
+                else item.get("version")
+            )
+            if not isinstance(expected, str) or not expected.strip():
+                raise PlatformError("Skill version must be explicit")
+            skills.append(
+                {
+                    "id": skill_id,
+                    "skill_code": item["skill_code"],
+                    "version": expected,
+                }
+            )
+        model_code = None
+        if settings.openclaw_model_provider:
+            model_data = data.get("model") or {}
+            model_code = model_data.get("llm_code") if isinstance(model_data, dict) else None
+            if settings.engine != "openclaw" or not isinstance(model_code, str) or not model_code.strip():
+                raise PlatformError("OpenClaw platform model selection requires a bound model")
+            if not model_code.isascii() or not model_code.isprintable() or model_code != model_code.strip():
+                raise PlatformError("invalid platform model code")
+        return Bundle(
+            model_code=model_code,
+            agent_code=settings.agent_code,
+            version=settings.version,
+            prompt=prompt,
+            mcp_servers={name: self.prepare_mcp(servers[name]) for name in names},
+            skills=skills,
+        )
+
     async def fetch(self) -> Bundle:
         settings = self.settings
+        if settings.config_source == "agent_info" and self.preview_config is None:
+            return await self.fetch_agent_info()
         data = self.preview_config
         if data is None:
             data = await self.get(f"agent/{quote(settings.agent_app_code, safe='')}/", {"version": settings.version})
@@ -75,20 +194,7 @@ class PlatformClient:
             raise PlatformError("agent access is not authorized")
         if data.get("agent_code") != settings.agent_app_code:
             raise PlatformError("agent identity mismatch")
-        prompt = None
-        if settings.include_prompt:
-            content = (data.get("prompt_setting") or {}).get("content")
-            if isinstance(content, str):
-                prompt = content
-            elif isinstance(content, list) and all(
-                isinstance(item, dict)
-                and item.get("role") in {"system", "developer"}
-                and isinstance(item.get("content"), str)
-                for item in content
-            ):
-                prompt = "\n\n".join(item["content"] for item in content)
-            else:
-                raise PlatformError("prompt must contain system/developer instructions only")
+        prompt = self._parse_prompt(data.get("prompt_setting")) if settings.include_prompt else None
         servers = (data.get("mcp_server_config") or {}).get("mcpServers", {})
         if not isinstance(servers, dict):
             raise PlatformError("invalid MCP configuration")

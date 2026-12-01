@@ -1,5 +1,6 @@
 FROM python:3.11-slim-bookworm
 LABEL io.blueking.aidev.preview-protocol="2"
+LABEL io.blueking.aidev.config-source="agent-info"
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git \
@@ -16,12 +17,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m venv /app/.venv \
-    && /app/.venv/bin/pip install --no-cache-dir --index-url https://mirrors.tencent.com/repository/pypi/tencent_pypi/simple aidev-agent-adapter==0.2.10 \
+    && /app/.venv/bin/pip install --no-cache-dir --index-url https://mirrors.tencent.com/repository/pypi/tencent_pypi/simple aidev-agent-adapter==0.2.11 \
     && /app/.venv/bin/python -m aidev_agent_adapter.runtimes.openclaw.trace_bridge /app/runtime/node_modules/openclaw \
     && /app/.venv/bin/aidev-openclaw-adapter --help
 RUN useradd --uid 1000 --create-home adapter \
-    && install -d /app/.storage/agent /app/.storage/user /app/.storage/session \
-    && install -d -o adapter -g adapter -m 700 /app/workspace /app/runtime-cache /app/agent /app/agent/.revisions \
+    && install -d /app/.storage/agent \
+    && install -d -o adapter -g adapter -m 700 /app/.storage/user /app/.storage/session /app/workspace /app/runtime-cache /app/agent /app/agent/.revisions \
     && for file in AGENTS.md SOUL.md skills plugins mcp.json openclaw.json manifest.json; do ln -s ".revisions/current/$file" "/app/agent/$file"; done
 # The adapter constructs the engine environment, so set the cache in the launcher.
 RUN printf '%s\n' '#!/bin/sh' \

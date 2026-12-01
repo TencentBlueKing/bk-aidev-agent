@@ -28,6 +28,18 @@ def private_directory(path: Path) -> Path:
     return path
 
 
+def resolve_writable_directory(preferred: Path, fallback: Path) -> Path:
+    """优先使用镜像内可写本地目录（如 /app/.storage/user），不可写时回退到 fallback。"""
+    target = preferred.absolute()
+    if (
+        not any(part.is_symlink() for part in (target, *target.parents))
+        and target.is_dir()
+        and target.stat().st_uid == os.getuid()
+    ):
+        return private_directory(target)
+    return private_directory(fallback)
+
+
 def write_private(path: Path, data: str | bytes) -> None:
     """以原子 0o600 权限及 O_NOFOLLOW 创建私有文件，避免先建再 chmod 的权限窗口。"""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
