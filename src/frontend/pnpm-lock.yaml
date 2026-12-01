@@ -455,8 +455,8 @@ importers:
   web:
     dependencies:
       '@blueking/ai-blueking':
-        specifier: 3.2.0-beta.3
-        version: 3.2.0-beta.3(@blueking/chat-x@3.2.0-beta.3(typescript@5.9.3))(highlight.js@11.11.1)(vue@3.5.27(typescript@5.9.3))
+        specifier: 3.2.0-beta.5
+        version: 3.2.0-beta.5(@blueking/chat-x@3.2.0-beta.3(typescript@5.9.3))(highlight.js@11.11.1)(vue@3.5.27(typescript@5.9.3))
       '@blueking/chat-helper':
         specifier: 3.2.0-beta.3
         version: 3.2.0-beta.3(vue@3.5.27(typescript@5.9.3))
@@ -678,8 +678,8 @@ packages:
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
     engines: {node: '>=18'}
 
-  '@blueking/ai-blueking@3.2.0-beta.3':
-    resolution: {integrity: sha512-vd2F7Ugqy++DAl9x/noQIORAF3ZZxSMJPf8ER7r22Wbim0HyJzdDFwoBCe/ztQMG2G9d0gdy3pCT/tCt8NilLg==}
+  '@blueking/ai-blueking@3.2.0-beta.5':
+    resolution: {integrity: sha512-nmjekaMcSALouyDE8w/oyQXxCg9aFKce/uTne6YFBEJets+KJP/J0kvRUHsZKTei7o5prp1GASgsRnZxqGz8dQ==}
     peerDependencies:
       '@blueking/chat-x': '>=3.1.2-beta.1'
       vue: ^3.5.24
@@ -2315,19 +2315,16 @@ packages:
     resolution: {integrity: sha512-VSvgvQeIcsEvY4bKDHEDWcpW4Yw7BtlKG1GUT4FzBUlEKQK0rWHYBqQt6Fm2taXS+1bXvJT6kICu5ZwqKCnvlQ==}
     cpu: [loong64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-loong64-musl@4.60.1':
     resolution: {integrity: sha512-4LqhUomJqwe641gsPp6xLfhqWMbQV04KtPp7/dIp0nzPxAkNY1AbwL5W0MQpcalLYk07vaW9Kp1PBhdpZYYcEw==}
     cpu: [loong64]
     os: [linux]
-    libc: [musl]
 
   '@rollup/rollup-linux-ppc64-gnu@4.60.1':
     resolution: {integrity: sha512-tLQQ9aPvkBxOc/EUT6j3pyeMD6Hb8QF2BTBnCQWP/uu1lhc9AIrIjKnLYMEroIz/JvtGYgI9dF3AxHZNaEH0rw==}
     cpu: [ppc64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-ppc64-musl@4.60.1':
     resolution: {integrity: sha512-RMxFhJwc9fSXP6PqmAz4cbv3kAyvD1etJFjTx4ONqFP9DkTkXsAMU4v3Vyc5BgzC+anz7nS/9tp4obsKfqkDHg==}
@@ -2338,7 +2335,6 @@ packages:
     resolution: {integrity: sha512-QKgFl+Yc1eEk6MmOBfRHYF6lTxiiiV3/z/BRrbSiW2I7AFTXoBFvdMEyglohPj//2mZS4hDOqeB0H1ACh3sBbg==}
     cpu: [riscv64]
     os: [linux]
-    libc: [glibc]
 
   '@rollup/rollup-linux-riscv64-musl@4.60.1':
     resolution: {integrity: sha512-RAjXjP/8c6ZtzatZcA1RaQr6O1TRhzC+adn8YZDnChliZHviqIjmvFwHcxi4JKPSDAt6Uhf/7vqcBzQJy0PDJg==}
@@ -4657,6 +4653,7 @@ packages:
   eslint@9.39.4:
     resolution: {integrity: sha512-XoMjdBOwe/esVgEvLmNsD3IRHkm7fbKIUGvrleloJXUZgDHig2IPWNniv+GwjyJXzuNqVjlr5+4yVUZjycJwfQ==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
+    deprecated: This version is no longer supported. Please see https://eslint.org/version-support for other options.
     hasBin: true
     peerDependencies:
       jiti: '*'
@@ -6002,6 +5999,7 @@ packages:
 
   node-abort-controller@3.1.1:
     resolution: {integrity: sha512-AGK2yQKIjRuqnc6VkX2Xj5d+QW8xZ87pa1UK6yA6ouUyuxfHuMP6umE5QK7UmTeOAymo+Zx1Fxiuw9rVx8taHQ==}
+    deprecated: This package is no longer needed on supported Node.js versions. Node.js 16+ includes AbortController and AbortSignal as built-in globals. All Node.js versions requiring this polyfill are end-of-life. Use the built-in globals instead.
 
   node-addon-api@7.1.1:
     resolution: {integrity: sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ==}
@@ -6945,6 +6943,7 @@ packages:
   rolldown-vite@7.2.5:
     resolution: {integrity: sha512-u09tdk/huMiN8xwoiBbig197jKdCamQTtOruSalOzbqGje3jdHiV0njQlAW0YvzoahkirFePNQ4RYlfnRQpXZA==}
     engines: {node: ^20.19.0 || >=22.12.0}
+    deprecated: Use 7.3.1 for migration purposes. For the most recent updates, migrate to Vite 8 once you're ready.
     hasBin: true
     peerDependencies:
       '@types/node': ^20.19.0 || >=22.12.0
@@ -8611,7 +8610,7 @@ snapshots:
 
   '@bcoe/v8-coverage@1.0.2': {}
 
-  '@blueking/ai-blueking@3.2.0-beta.3(@blueking/chat-x@3.2.0-beta.3(typescript@5.9.3))(highlight.js@11.11.1)(vue@3.5.27(typescript@5.9.3))':
+  '@blueking/ai-blueking@3.2.0-beta.5(@blueking/chat-x@3.2.0-beta.3(typescript@5.9.3))(highlight.js@11.11.1)(vue@3.5.27(typescript@5.9.3))':
     dependencies:
       '@blueking/chat-helper': 3.2.0-beta.3(vue@3.5.27(typescript@5.9.3))
       '@blueking/chat-x': 3.2.0-beta.3(typescript@5.9.3)

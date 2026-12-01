@@ -25,6 +25,47 @@ const GLOBAL_ENV_KEYS = [
 ];
 
 const app = express();
+
+function loadOptionalEnvFile() {
+  const envFile = process.env.DOCS_ENV_FILE;
+  if (!envFile) {
+    return;
+  }
+  const fullPath = path.resolve(__dirname, envFile);
+  if (!fs.existsSync(fullPath)) {
+    return;
+  }
+  if (typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(fullPath);
+    return;
+  }
+  // 兼容 Node 20.11（未内置 process.loadEnvFile）
+  const lines = fs.readFileSync(fullPath, 'utf-8').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) {
+      continue;
+    }
+    const eqIndex = line.indexOf('=');
+    if (eqIndex <= 0) {
+      continue;
+    }
+    const key = line.slice(0, eqIndex).trim();
+    if (!key || process.env[key] !== undefined) {
+      continue;
+    }
+    let val = line.slice(eqIndex + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    process.env[key] = val;
+  }
+}
+
+loadOptionalEnvFile();
 const PORT = Number(process.env.PORT) || 5000;
 
 function resolveStaticDir() {
