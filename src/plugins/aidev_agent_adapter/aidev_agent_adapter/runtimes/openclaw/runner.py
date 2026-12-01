@@ -25,7 +25,7 @@ from ...enums import EngineType
 from ...packages.storage import open_private_log, private_directory, resolve_writable_directory, write_private
 from ...protocols.models import Settings, load_settings
 from ...services.adapter import Adapter
-from ...services.config_sync import ConfigSynchronizer, Snapshot
+from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
 from ...services.runner import serve_runner
 from ...telemetry import progress
 from ...telemetry.otel import configure_otel
@@ -267,7 +267,15 @@ async def supervise(settings, preview, binary, prompt):
 async def prepare_generation(stack, settings, preview, binary):
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
-    with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync"):
+    with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync") as span:
+        if settings.mounted_storage:
+            try:
+                read_only = bool(os.statvfs(AGENT_VOLUME).f_flag & os.ST_RDONLY)
+            except OSError:
+                logger.warning("Could not read mount flags for %s", AGENT_VOLUME)
+            else:
+                span.set_attribute("aidev.sandbox.agent_volume.read_only", read_only)
+                logger.info("Agent volume %s read_only=%s", AGENT_VOLUME, read_only)
         client = PlatformClient(settings)
         client.preview_config = preview
         try:

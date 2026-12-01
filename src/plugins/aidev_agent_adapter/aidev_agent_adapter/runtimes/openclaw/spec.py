@@ -15,7 +15,7 @@ class OpenClawSpec(RuntimeSpec):
     engine = EngineType.OPENCLAW
     agent_dir = Path("/app/agent")
     mounted_config_name = "openclaw.json"
-    mounted_resources = ("AGENTS.md", "SOUL.md", "skills", "plugins")
+    mounted_resources = ("SOUL.md", "skills", "plugins")
 
     def managed_files(self) -> list[str]:
         return ["openclaw.json", "workspace/SOUL.md", "workspace/skills"]

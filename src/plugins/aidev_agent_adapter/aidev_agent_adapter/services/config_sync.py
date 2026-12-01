@@ -117,14 +117,9 @@ class ConfigSynchronizer:
                 if settings.ephemeral_state or not root.is_dir() or agent_dir.readlink() != root / "current":
                     raise ValueError("unsupported agent workspace layout for this sandbox")
             else:
-                # OpenClaw persists the workspace identity; only its contents may change between runs.
-                root = agent_dir / ".revisions"
-                if not root.is_dir() or root.is_symlink():
-                    raise ValueError("agent workspace requires an internal revisions directory")
-                for name in (*self.spec.mounted_resources, self.spec.mounted_config_name, "mcp.json"):
-                    link = agent_dir / name
-                    if not link.is_symlink() or link.readlink() != Path(".revisions/current") / name:
-                        raise ValueError("invalid agent workspace entry")
+                # Keep the workspace inode stable; the Runner drains a generation before reconfiguring it.
+                root = agent_dir
+        self.direct_layout = self.mounted_layout and root == self.spec.agent_dir
         self.root = private_directory(root)
         self._lock = asyncio.Lock()
 
@@ -257,7 +252,7 @@ class ConfigSynchronizer:
     ) -> str:
         # Avoid storing signed artifact URLs in metadata or fingerprint; archive digest suffices.
         identity: dict[str, Any] = {
-            "renderer_version": 2,
+            "renderer_version": 3 if self.mounted_layout else 2,
             "agent_code": bundle.agent_code,
             "version": bundle.version,
             "tenant": self.settings.tenant_id,
@@ -289,7 +284,7 @@ class ConfigSynchronizer:
         stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
         try:
             revision = self._compute_revision(bundle, packages, shared, volume_skills)
-            final = self.root / revision
+            final = self.root if self.direct_layout else self.root / revision
             self._render(stage, final, bundle, packages, shared, volume_skills or [])
             write_private(
                 stage / "manifest.json",
@@ -302,6 +297,9 @@ class ConfigSynchronizer:
                     }
                 ),
             )
+            if self.direct_layout:
+                self._install_agent_files(stage)
+                return Snapshot(final, revision, self.settings.engine, final / self.spec.mounted_config_name)
             if final.exists():
                 if final.is_symlink():
                     raise ValueError("invalid snapshot path")
@@ -319,6 +317,49 @@ class ConfigSynchronizer:
         finally:
             if stage.exists():
                 shutil.rmtree(stage)
+
+    def _install_agent_files(self, stage: Path) -> None:
+        """Replace just the managed entries under the sync lock. Keep the old files until commit."""
+        names = [*self.spec.mounted_resources, self.spec.mounted_config_name, "mcp.json", "manifest.json", "AGENTS.md"]
+        revisions = self.root / ".revisions"
+        if revisions.exists() or revisions.is_symlink():
+            # Only retire the layout installed by the previous adapter image.
+            if (
+                revisions.is_symlink()
+                or not revisions.is_dir()
+                or not any(
+                    (self.root / name).is_symlink()
+                    and (self.root / name).readlink() == Path(".revisions/current") / name
+                    for name in names
+                )
+            ):
+                raise ValueError("unexpected legacy agent configuration directory")
+            names.append(".revisions")
+        for name in names:
+            target = self.root / name
+            if target.is_symlink() and target.readlink() != Path(".revisions/current") / name:
+                raise ValueError("unexpected symlink in managed agent configuration")
+        with tempfile.TemporaryDirectory(prefix=".previous-", dir=self.root) as tmp:
+            backup = Path(tmp)
+            moved, installed = [], []
+            try:
+                for name in names:
+                    target = self.root / name
+                    if target.exists() or target.is_symlink():
+                        target.rename(backup / name)
+                        moved.append(name)
+                    source = stage / name
+                    if source.exists():
+                        source.rename(target)
+                        installed.append(name)
+                with directory_fd(self.root) as descriptor:
+                    os.fsync(descriptor)
+            except OSError:
+                for name in reversed(installed):
+                    (self.root / name).rename(stage / name)
+                for name in reversed(moved):
+                    (backup / name).rename(self.root / name)
+                raise
 
     def _verify_managed_files(self, stage: Path, final: Path) -> None:
         managed = [*self.spec.managed_files(), "manifest.json"]
@@ -359,9 +400,11 @@ class ConfigSynchronizer:
             if shared is not None:
                 for name in self.spec.mounted_resources:
                     self._copy_published_resource(shared / name, stage / name)
+                if not (stage / "SOUL.md").exists():
+                    self._copy_published_resource(shared / "AGENTS.md", stage / "SOUL.md")
             else:
                 if bundle.prompt is not None:
-                    write_private(stage / "AGENTS.md", bundle.prompt)
+                    write_private(stage / "SOUL.md", bundle.prompt)
                 (stage / "skills").mkdir(mode=0o700, exist_ok=True)
                 (stage / "plugins").mkdir(mode=0o700, exist_ok=True)
             skills_dir = stage / "skills"

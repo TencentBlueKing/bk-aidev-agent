@@ -25,10 +25,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 def _setup_agent_dir(tmp_path: Path) -> Path:
     agent_dir = tmp_path / "agent"
-    revisions = agent_dir / ".revisions"
-    revisions.mkdir(parents=True)
-    for name in ("AGENTS.md", "SOUL.md", "skills", "plugins", "mcp.json", "openclaw.json", "manifest.json"):
-        (agent_dir / name).symlink_to(Path(".revisions/current") / name)
+    agent_dir.mkdir()
     return agent_dir
 
 
@@ -172,7 +169,11 @@ async def test_agent_info_sync_reads_exact_skill_version_without_download(
         await client.close()
 
     assert requests_seen == [("/openapi/aidev/agents/v1/agents/demo_app/", {"version": version})]
-    assert (agent_dir / "AGENTS.md").read_text(encoding="utf-8") == f"PROMPT-{version}"
+    assert snapshot.path == agent_dir
+    assert not any(entry.is_symlink() for entry in agent_dir.iterdir())
+    assert not (agent_dir / "AGENTS.md").exists()
+    assert not (agent_dir / ".revisions").exists()
+    assert (agent_dir / "SOUL.md").read_text(encoding="utf-8") == f"PROMPT-{version}"
     assert expected_marker in (agent_dir / "skills" / "abc_skill" / "SKILL.md").read_text(encoding="utf-8")
     rendered = json.loads((agent_dir / "openclaw.json").read_text(encoding="utf-8"))
     assert rendered["agents"]["defaults"]["workspace"] == str(agent_dir)
@@ -190,6 +191,8 @@ async def test_agent_info_sync_rejects_missing_skill_version_without_fallback(tm
     monkeypatch.setattr(config_sync, "AGENT_VOLUME", agent_volume)
     monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
 
+    skill_version = "0.0.1"
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -203,7 +206,7 @@ async def test_agent_info_sync_rejects_missing_skill_version_without_fallback(tm
                     "model": {"llm_code": "deepseek-r1"},
                     "prompt": {"content": "hello"},
                     "related_mcps": [],
-                    "related_skills": [{"id": 10, "skill_code": "abc_skill", "version": "0.0.3"}],
+                    "related_skills": [{"id": 10, "skill_code": "abc_skill", "version": skill_version}],
                 },
             },
         )
@@ -211,8 +214,13 @@ async def test_agent_info_sync_rejects_missing_skill_version_without_fallback(tm
     settings = _build_settings(tmp_path)
     client = PlatformClient(settings, transport=httpx.MockTransport(handler))
     try:
+        synchronizer = ConfigSynchronizer(settings, client)
+        original = await synchronizer.sync()
+        skill_version = "0.0.3"
         with pytest.raises(PlatformError, match="missing Skill abc_skill version 0.0.3"):
-            await ConfigSynchronizer(settings, client).sync()
+            await synchronizer.sync()
+        assert json.loads((agent_dir / "manifest.json").read_text())["revision"] == original.revision
+        assert (agent_dir / "skills/abc_skill/SKILL.md").read_text() == "# v1\n"
     finally:
         await client.close()
 

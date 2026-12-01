@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from aidev_agent_adapter.runtimes.openclaw import spec as openclaw_spec
@@ -29,12 +30,12 @@ def sandbox_layout(settings, tmp_path, monkeypatch):
     return app
 
 
-async def test_config_switch_preserves_workspace_identity(settings, platform, sandbox_layout):
+async def test_config_switch_preserves_workspace_identity(settings, platform, sandbox_layout, monkeypatch):
     agent = sandbox_layout / "agent"
     agent.unlink()
     revisions = agent / ".revisions"
     revisions.mkdir(parents=True)
-    for name in (*OpenClawSpec.mounted_resources, "openclaw.json", "mcp.json"):
+    for name in (*OpenClawSpec.mounted_resources, "openclaw.json", "mcp.json", "manifest.json", "AGENTS.md"):
         (agent / name).symlink_to(f".revisions/current/{name}")
     settings.ephemeral_state = True
     platform.preview_config = {
@@ -46,11 +47,28 @@ async def test_config_switch_preserves_workspace_identity(settings, platform, sa
     synchronizer = ConfigSynchronizer(settings, platform)
     first = await synchronizer.sync()
     identity = agent.stat().st_ino, agent.resolve()
+    (agent / "unmanaged").write_text("keep")
     platform.preview_config["prompt_setting"]["content"] = "second"
+    rename = Path.rename
+
+    def fail_install(path, target):
+        if path.parent.name.startswith(".staging-") and path.name == "openclaw.json":
+            raise OSError("install failed")
+        return rename(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_install)
+        with pytest.raises(OSError, match="install failed"):
+            await synchronizer.sync()
+    assert (agent / "SOUL.md").read_text() == "first"
+    assert json.loads((agent / "manifest.json").read_text())["revision"] == first.revision
     second = await synchronizer.sync()
     assert first.revision != second.revision
     assert (agent.stat().st_ino, agent.resolve()) == identity
-    assert (agent / "AGENTS.md").read_text() == "second"
+    assert (agent / "SOUL.md").read_text() == "second"
+    assert (agent / "unmanaged").read_text() == "keep"
+    assert not (agent / ".revisions").exists()
+    assert not os.path.lexists(agent / "AGENTS.md")
     assert (sandbox_layout / "workspace" / "AGENTS.md").read_text() == "project instructions\n"
 
 
@@ -76,8 +94,8 @@ async def test_openclaw_configuration_is_separate_from_project_and_user_state(
         (published / "skills" / "sample").mkdir(parents=True)
         (config_sync.AGENT_VOLUME / "current").symlink_to(published)
         (published / "agent.yaml").write_text("tenant_id: tenant\nagent_code: agent\nversion: 1.0.0")
-        expected_prompt = "Published agent"
-        (published / "AGENTS.md").write_text(expected_prompt)
+        expected_prompt = "Published personality"
+        (published / "AGENTS.md").write_text("legacy prompt")
         (published / "SOUL.md").write_text("Published personality")
         expected_skill = "Published Skill"
         (published / "skills" / "sample" / "SKILL.md").write_text(expected_skill)
@@ -89,10 +107,9 @@ async def test_openclaw_configuration_is_separate_from_project_and_user_state(
     native = json.loads((agent / "openclaw.json").read_text())
     assert native["agents"]["defaults"]["workspace"] == str(agent)
     assert native["agents"]["defaults"]["cwd"] == str(project)
-    assert (agent / "AGENTS.md").read_text() == expected_prompt
+    assert (agent / "SOUL.md").read_text() == expected_prompt
+    assert not (agent / "AGENTS.md").exists()
     assert (agent / "skills" / "sample" / "SKILL.md").read_text() == expected_skill
-    if not preview:
-        assert (agent / "SOUL.md").read_text() == "Published personality"
     assert native["mcp"]["servers"]["docs"]["headers"]["X-Example"] == "${AIDEV_MCP_0_HEADER_0}"
     assert "header-value" not in (agent / "mcp.json").read_text()
     assert settings.engine_env["AIDEV_MCP_0_HEADER_0"] == "header-value"
