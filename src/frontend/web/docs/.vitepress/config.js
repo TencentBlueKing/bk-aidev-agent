@@ -5,12 +5,14 @@ import { resolveDevRuntimeGlobalsScript } from "./utils/dev-runtime-globals.js"
 import { aiBluekingVersion as version } from "./utils/resolve-changelog-version.js"
 
 const base = process.env.VITEPRESS_BASE || '/__DOCS_BASE__/'
+const faviconHref = `${base.endsWith("/") ? base : `${base}/`}ai-logo.svg`
 
 export default defineConfig({
   title: "AI 小鲸",
   description: "智能对话组件文档 — v3.2",
   lang: "zh-CN",
   base,
+  head: [["link", { rel: "icon", type: "image/svg+xml", href: faviconHref }]],
   /** 文档内嵌 bkui-vue / chat-x 等组件仅针对浅色主题调优，固定浅色避免深色模式样式错乱 */
   appearance: false,
   outDir: "../dist",
