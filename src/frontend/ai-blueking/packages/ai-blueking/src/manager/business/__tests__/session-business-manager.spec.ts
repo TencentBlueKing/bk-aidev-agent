@@ -645,3 +645,106 @@ describe('SessionBusinessManager.openForkSource', () => {
     expect(sessionModule.current.value?.sessionName).toBe('新会话');
   });
 });
+
+describe('SessionBusinessManager.canRenameSession', () => {
+  let sessionModule: ReturnType<typeof createSessionModule>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionModule = createSessionModule();
+  });
+
+  it('returns false for empty session with sessionContentCount === 0', () => {
+    const emptySession: ISession = { sessionCode: 'empty-1', sessionName: '新会话', sessionContentCount: 0 };
+    sessionModule.list.value = [emptySession];
+    const manager = new SessionBusinessManager(sessionModule as never, null, null, {});
+
+    expect(manager.canRenameSession(emptySession)).toBe(false);
+  });
+
+  it('returns true for session with sessionContentCount > 0', () => {
+    const session: ISession = { sessionCode: 'chat-1', sessionName: '排查问题', sessionContentCount: 2 };
+    sessionModule.list.value = [session];
+    const manager = new SessionBusinessManager(sessionModule as never, null, null, {});
+
+    expect(manager.canRenameSession(session)).toBe(true);
+  });
+
+  it('returns false for newly created session even when API omits sessionContentCount and after switching away', async () => {
+    sessionModule.createSession.mockImplementation(async (session: ISession) => {
+      // 模拟后端 POST session/ 未返回 session_content_count
+      const created: ISession = { sessionCode: session.sessionCode, sessionName: session.sessionName };
+      sessionModule.list.value.unshift(created);
+      sessionModule.current.value = created;
+    });
+    const oldSession: ISession = { sessionCode: 'old-1', sessionName: '旧会话', sessionContentCount: 3 };
+    sessionModule.list.value = [oldSession];
+
+    const messageModule = { list: ref([]) };
+    const manager = new SessionBusinessManager(sessionModule as never, null, null, {}, messageModule as never);
+
+    await manager.createSession({ sessionCode: 'new-1', name: '新会话' });
+    const createdSession = sessionModule.current.value!;
+    expect(manager.canRenameSession(createdSession)).toBe(false);
+
+    // 切到旧会话后，新建但未发消息的会话依然不允许重命名
+    await manager.switchSession('old-1');
+    expect(manager.canRenameSession(createdSession)).toBe(false);
+    expect(manager.canRenameSession(oldSession)).toBe(true);
+  });
+
+  it('returns true for current session once live messages arrive despite stale sessionContentCount: 0', () => {
+    const current: ISession = { sessionCode: 's-live', sessionName: '新会话', sessionContentCount: 0 };
+    sessionModule.current.value = current;
+    sessionModule.list.value = [current];
+
+    const messageModule = { list: ref<unknown[]>([]) };
+    const manager = new SessionBusinessManager(sessionModule as never, null, null, {}, messageModule as never);
+
+    expect(manager.canRenameSession(current)).toBe(false);
+
+    // 仅有 pause 预设消息时仍为空会话
+    messageModule.list.value = [{ role: 'pause', content: 'preset', property: { extra: { pause: true } } }];
+    expect(manager.canRenameSession(current)).toBe(false);
+
+    // 发出真实用户消息后立即允许重命名
+    messageModule.list.value = [{ role: 'user', content: 'hello' }];
+    expect(manager.canRenameSession(current)).toBe(true);
+  });
+
+  it('keeps session renameable after markSessionHasContent even when switched away before list refresh', async () => {
+    const sessionA: ISession = { sessionCode: 's-a', sessionName: '新会话', sessionContentCount: 0 };
+    const sessionB: ISession = { sessionCode: 's-b', sessionName: '旧会话', sessionContentCount: 2 };
+    sessionModule.current.value = sessionA;
+    sessionModule.list.value = [sessionA, sessionB];
+
+    const manager = new SessionBusinessManager(sessionModule as never, null, null, {});
+    expect(manager.canRenameSession(sessionA)).toBe(false);
+
+    manager.markSessionHasContent('s-a');
+    await manager.switchSession('s-b');
+
+    expect(manager.canRenameSession(sessionA)).toBe(true);
+  });
+
+  it('returns true conservatively for historical session when backend omits sessionContentCount', () => {
+    const legacySession: ISession = { sessionCode: 'legacy-1', sessionName: '历史会话' };
+    sessionModule.list.value = [legacySession];
+    const manager = new SessionBusinessManager(sessionModule as never, null, null, {});
+
+    expect(manager.canRenameSession(legacySession)).toBe(true);
+  });
+
+  it('clears local tracking sets after loadSessions fetches fresh counts from backend', async () => {
+    const sessionA: ISession = { sessionCode: 's-a', sessionName: '新会话', sessionContentCount: 0 };
+    sessionModule.list.value = [sessionA];
+    const manager = new SessionBusinessManager(sessionModule as never, null, null, {});
+
+    manager.markSessionHasContent('s-a');
+    expect(manager.canRenameSession(sessionA)).toBe(true);
+
+    // 模拟刷新列表后服务端返回最新快照为 0（例如消息被清空）
+    await manager.loadSessions();
+    expect(manager.canRenameSession(sessionA)).toBe(false);
+  });
+});

@@ -25,6 +25,7 @@ function createParams(reportSdkError = vi.fn()) {
     reportSdkError,
     sessionBusinessManager: {
       deleteSession: vi.fn().mockRejectedValue(new Error('delete failed')),
+      markSessionHasContent: vi.fn(),
       switchSession: vi.fn().mockRejectedValue(new Error('switch failed')),
       updateSessionName: vi.fn().mockRejectedValue(new Error('update name failed')),
     },
@@ -143,5 +144,29 @@ describe('useSessionHandlers error reporting', () => {
       await handleNewChat();
 
       expect(setCiteText).toHaveBeenCalledWith('');
+    });
+  });
+
+  describe('hasSessionContents and markSessionHasContent sync', () => {
+    it('marks session as having content when real message is added, and ignores pause preset messages', async () => {
+      const { nextTick } = await import('vue');
+      const params = createParams();
+      const { hasSessionContents } = useSessionHandlers(params);
+
+      // 仅添加 pause 预设消息，不算真实内容
+      (params.chatHelper.message.list as unknown as { value: unknown[] }).value = [
+        { role: 'pause', content: 'preset', property: { extra: { pause: true } } },
+      ];
+      await nextTick();
+      expect(hasSessionContents.value).toBe(false);
+      expect(params.sessionBusinessManager.markSessionHasContent).not.toHaveBeenCalled();
+
+      // 添加真实用户消息后同步标记
+      (params.chatHelper.message.list as unknown as { value: unknown[] }).value = [
+        { role: 'user', content: 'hello' },
+      ];
+      await nextTick();
+      expect(hasSessionContents.value).toBe(true);
+      expect(params.sessionBusinessManager.markSessionHasContent).toHaveBeenCalledWith('s-1');
     });
   });

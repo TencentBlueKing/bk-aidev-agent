@@ -5,11 +5,12 @@
     @click="handleClick"
   >
     <template v-if="!props.isEditing">
-      <bk-overflow-title style="width: calc(100% - 42px)">
+      <bk-overflow-title :style="{ width: props.canRename ? 'calc(100% - 42px)' : 'calc(100% - 22px)' }">
         {{ props.session.sessionName }}
       </bk-overflow-title>
       <span class="history-item-actions">
         <i
+          v-if="props.canRename"
           v-bk-tooltips="{
             content: t('编辑'),
             boundary: 'parent',
@@ -62,7 +63,9 @@
   import { t } from '../../../lang';
   import type { HistoryItemProps, HistoryItemEmits } from './types';
 
-  const props = defineProps<HistoryItemProps>();
+  const props = withDefaults(defineProps<HistoryItemProps>(), {
+    canRename: true,
+  });
   const emit = defineEmits<HistoryItemEmits>();
 
   const vBkTooltips = bkTooltips;
@@ -102,6 +105,7 @@
   };
 
   const handleEdit = () => {
+    if (!props.canRename) return;
     emit('edit', props.session);
   };
 

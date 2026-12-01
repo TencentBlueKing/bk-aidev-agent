@@ -359,6 +359,9 @@
   // ==================== 消息发送桥接 ====================
   const handleSendMessage = (message: string) => {
     hasSessionContents.value = true;
+    if (currentSession.value?.sessionCode) {
+      sessionBusinessManager.markSessionHasContent(currentSession.value.sessionCode);
+    }
     forwarders.sendMessage(message);
   };
 

@@ -22,6 +22,7 @@
           <history-item
             v-for="session in group.sessionList"
             :key="session.sessionCode"
+            :can-rename="canRenameSession(session)"
             :is-active="isActiveSession(session.sessionCode)"
             :is-editing="editingSessionCode === session.sessionCode"
             :session="session"
@@ -178,9 +179,17 @@
   };
 
   /**
+   * 判断会话是否允许重命名（空会话不允许）
+   */
+  const canRenameSession = (session: ISession) => {
+    return props.sessionBusinessManager.canRenameSession(session);
+  };
+
+  /**
    * 处理会话编辑
    */
   const handleSessionEdit = (session: ISession) => {
+    if (!canRenameSession(session)) return;
     editingSessionCode.value = session.sessionCode;
   };
 

@@ -7,12 +7,14 @@
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
  */
 
+import { reactive } from 'vue';
+import type { ComputedRef, Ref } from 'vue';
+
 import { hasRealMessageContent, resolveForkContentId, resolveTurnLastContentId } from '../../utils/message-utils';
 import { ModelSelectionManager } from './model-selection-manager';
 
 import type { CreateSessionOptions, IEventEmitter, SessionBusinessConfig } from './types';
 import type { IAgentModule, IMessage, IMessageModule, ISession, ISessionModule } from '@blueking/chat-helper';
-import type { ComputedRef, Ref } from 'vue';
 
 /**
  * 会话业务管理器
@@ -30,6 +32,10 @@ export class SessionBusinessManager {
   private messageModule: IMessageModule | null;
   private modelSelection: ModelSelectionManager;
   private sessionModule: ISessionModule;
+  /** 本次会话周期内前端新建且尚未发出真实消息的空会话（兜底 POST session/ 未返回 session_content_count 的场景） */
+  private createdEmptySessionCodes = reactive(new Set<string>());
+  /** 已确认有真实消息的会话（兜底发消息后未刷新 sessionList 导致的 sessionContentCount: 0 滞后） */
+  private nonEmptySessionCodes = reactive(new Set<string>());
 
   /**
    * 发射事件（内部方法）
@@ -201,6 +207,12 @@ export class SessionBusinessManager {
       // 调用 AG-UI SDK 创建会话
       await this.sessionModule.createSession(sessionData);
 
+      const createdCode = this.sessionModule.current.value?.sessionCode ?? sessionData.sessionCode;
+      if (createdCode) {
+        this.nonEmptySessionCodes.delete(createdCode);
+        this.createdEmptySessionCodes.add(createdCode);
+      }
+
       // 新会话创建后处理角色消息（如开场提示）
       const agentInfo = this.agentModule?.info?.value;
       if (agentInfo) {
@@ -229,6 +241,9 @@ export class SessionBusinessManager {
     try {
       // 调用 AG-UI SDK 删除会话
       await this.sessionModule.deleteSession(sessionCode);
+
+      this.createdEmptySessionCodes.delete(sessionCode);
+      this.nonEmptySessionCodes.delete(sessionCode);
 
       // 触发事件
       this.emit('session-deleted', {
@@ -262,14 +277,38 @@ export class SessionBusinessManager {
   }
 
   /**
+   * 标记会话已产生真实消息内容，修正 sessionList 中尚未刷新的 sessionContentCount 快照
+   */
+  markSessionHasContent(sessionCode: string): void {
+    if (!sessionCode) return;
+    this.createdEmptySessionCodes.delete(sessionCode);
+    this.nonEmptySessionCodes.add(sessionCode);
+  }
+
+  /**
+   * 判断指定会话是否允许重命名（空会话不允许重命名）
+   * 当前会话优先以实时消息列表为准，非当前会话结合本地状态与后端 sessionContentCount 判断
+   */
+  canRenameSession(session: ISession): boolean {
+    const isCurrent = this.currentSession.value?.sessionCode === session.sessionCode;
+    return isCurrent ? !this.isCurrentSessionEmpty(session) : !this.isSessionEmpty(session);
+  }
+
+  /**
    * 判断会话是否为空（无历史消息）
    *
-   * 同时检查 sessionContentCount 和 list 中的最新值。
+   * 优先参考本地已知状态（已发消息 / 本轮刚新建空会话），再检查 list 与 session 上的 sessionContentCount。
    * 因为单条会话 API（getSession）可能不返回 session_content_count，
    * 但列表 API（getSessions）始终包含该字段，所以优先使用 list 中的值。
-   * 如果两者都没有，保守处理：当作有内容（loadMessages）。
+   * 如果两者都没有，保守处理：当作有内容（loadMessages / 允许重命名）。
    */
   private isSessionEmpty(session: ISession): boolean {
+    if (this.nonEmptySessionCodes.has(session.sessionCode)) {
+      return false;
+    }
+    if (this.createdEmptySessionCodes.has(session.sessionCode)) {
+      return true;
+    }
     const listEntry = this.findSession(session.sessionCode);
     const count = listEntry?.sessionContentCount ?? session.sessionContentCount;
     if (count == null) return false;
@@ -373,6 +412,9 @@ export class SessionBusinessManager {
   async loadSessions(): Promise<void> {
     try {
       await this.sessionModule.getSessions();
+      // 列表已刷新为服务端最新快照，清空本地兜底状态
+      this.createdEmptySessionCodes.clear();
+      this.nonEmptySessionCodes.clear();
 
       this.emit('sessions-loaded', {
         sessions: this.sessionList.value,

@@ -51,6 +51,7 @@ export const langData = {
   请求失败: 'Request failed',
   当前已是新会话: 'Already in a new session',
   '正在创建会话...': 'Creating session...',
+  请先发起会话: 'Please start a conversation first',
 } as const;
 
 export const zhLangData = {
