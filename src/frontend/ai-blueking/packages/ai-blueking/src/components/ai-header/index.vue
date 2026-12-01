@@ -69,7 +69,15 @@
           >
             <div
               v-if="props.dropdownMenuConfig?.showRename"
+              v-tippy="{
+                content: !props.hasSessionContents ? t('请先发起会话') : '',
+                theme: 'ai-blueking-tooltip',
+                arrow: true,
+                delay: [300, 0],
+                appendTo: tippyAppendTo,
+              }"
               class="tippy-menu-item"
+              :class="{ disabled: !props.hasSessionContents }"
               @click="handleRenameAction"
             >
               <i class="bkai-icon bkai-bianji"></i>
@@ -399,6 +407,7 @@
 
   // 菜单项点击处理
   const handleRenameAction = () => {
+    if (!props.hasSessionContents) return;
     moreMenuTippyRef.value?.hide();
     handleRename();
   };
@@ -486,6 +495,16 @@
     (isLoading, wasLoading) => {
       if (wasLoading && !isLoading && moreMenuVisible.value) {
         moreMenuTippyRef.value?.hide();
+      }
+    },
+  );
+
+  // 切换到空会话时，关闭可能残留的重命名输入框
+  watch(
+    () => props.hasSessionContents,
+    hasContents => {
+      if (!hasContents && showRenameTooltip.value) {
+        handleRenameCancel();
       }
     },
   );

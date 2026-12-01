@@ -59,9 +59,12 @@ export function useSessionHandlers(params: UseSessionHandlersParams) {
   );
 
   watch(
-    () => chatHelper.message.list.value.length,
-    () => {
-      hasSessionContents.value = checkHasRealContents();
+    () => checkHasRealContents(),
+    hasReal => {
+      hasSessionContents.value = hasReal;
+      if (hasReal && currentSession.value?.sessionCode) {
+        sessionBusinessManager.markSessionHasContent?.(currentSession.value.sessionCode);
+      }
     },
   );
 

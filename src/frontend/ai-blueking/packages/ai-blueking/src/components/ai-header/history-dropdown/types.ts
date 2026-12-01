@@ -54,6 +54,8 @@ export type HistoryItemEmits = {
  * 历史会话项 Props 定义
  */
 export interface HistoryItemProps {
+  /** 是否允许重命名（空会话不允许重命名） */
+  canRename?: boolean;
   isActive: boolean;
   isEditing: boolean;
   session: ISession;
