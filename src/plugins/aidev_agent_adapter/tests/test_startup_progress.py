@@ -1,3 +1,5 @@
+import json as json_module
+
 import httpx
 import pytest
 from aidev_agent_adapter.telemetry import progress
@@ -8,12 +10,20 @@ async def test_bootstrap_failure_report_is_redacted_and_preserves_exception(monk
     events = []
 
     async def post(client, url, *, json, headers):
+        assert json_module.loads(client.headers["X-Bkapi-Authorization"]) == {
+            "bk_app_code": "test-app",
+            "access_token": "test-auth",
+        }
+        assert client.headers["X-Bk-Tenant-Id"] == "test-tenant"
         assert headers == {"X-Startup-Ticket": "grant"}
         events.append(json)
         if not online:
             raise httpx.ConnectError("connection refused")
         return httpx.Response(204)
 
+    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "test-auth")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_APP_CODE", "test-app")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TENANT_ID", "test-tenant")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
     monkeypatch.setattr(httpx.AsyncClient, "post", post)

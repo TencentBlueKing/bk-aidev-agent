@@ -50,7 +50,7 @@ async def serve_session(
     epoch: int,
     carrier: dict[str, str] | None = None,
 ) -> None:
-    async with DirectConnection(url, max_size=2**21) as socket:
+    async with DirectConnection(url, max_size=2**21, additional_headers=adapter.settings.gateway_headers()) as socket:
         await send_frame(
             socket, "session.register", session_code=session, ticket=ticket, epoch=epoch, **(carrier or {})
         )
@@ -170,7 +170,9 @@ async def serve_runner(
                         include_runtime_identity=False,
                         attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
                     ):
-                        socket = await stack.enter_async_context(DirectConnection(url, max_size=2**21))
+                        socket = await stack.enter_async_context(
+                            DirectConnection(url, max_size=2**21, additional_headers=adapter.settings.gateway_headers())
+                        )
                         grant = receipt if send_receipt else {}
                         if receipt:
                             send_receipt = not send_receipt

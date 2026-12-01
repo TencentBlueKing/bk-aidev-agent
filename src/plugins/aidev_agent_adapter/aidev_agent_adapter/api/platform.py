@@ -32,15 +32,12 @@ class PlatformClient:
         origin(settings.endpoint)
         if urlsplit(settings.endpoint).query:
             raise PlatformError("platform endpoint must not contain a query")
-        auth = {"bk_app_code": settings.agent_app_code, "access_token": settings.access_token.get_secret_value()}
-        if settings.app_secret.get_secret_value():
-            auth["bk_app_secret"] = settings.app_secret.get_secret_value()
         self.client = httpx.AsyncClient(
             transport=transport,
             timeout=30,
             follow_redirects=False,
             trust_env=False,
-            headers={"X-Bkapi-Authorization": json.dumps(auth), "X-Bk-Tenant-Id": settings.tenant_id},
+            headers=settings.gateway_headers(),
         )
         # 下载使用无认证独立客户端，绝不泄露平台凭据给制品域名。
         self.download_client = httpx.AsyncClient(

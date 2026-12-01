@@ -10,6 +10,8 @@ from contextvars import ContextVar
 
 import httpx
 
+from ..protocols.models import gateway_headers
+
 logger = logging.getLogger(__name__)
 _active = ContextVar("startup_progress", default=None)
 
@@ -139,7 +141,12 @@ async def reporting():
     if not url.startswith("https://") or not ticket:
         yield
         return
-    async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
+    # Bootstrap identity is independent of the profile so invalid profiles can still report failures.
+    app_code = os.environ.pop("AIDEV_STARTUP_PROGRESS_APP_CODE", "")
+    tenant = os.environ.pop("AIDEV_STARTUP_PROGRESS_TENANT_ID", "")
+    token = os.environ.get("AIDEV_ACCESS_TOKEN", "")
+    headers = gateway_headers(app_code, tenant, token) if app_code and token else {}
+    async with httpx.AsyncClient(follow_redirects=False, trust_env=False, headers=headers) as client:
         reporter = StartupReporter(url, ticket, client)
         token = _active.set(reporter)
         try:

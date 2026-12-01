@@ -53,6 +53,10 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
     connections = asyncio.Queue()
 
     async def accept(ws):
+        assert ws.request.headers["X-Bk-Tenant-Id"] == adapter.settings.tenant_id
+        assert (
+            ws.request.headers["X-Bkapi-Authorization"] == adapter.settings.gateway_headers()["X-Bkapi-Authorization"]
+        )
         await connections.put(ws)
         await ws.wait_closed()
 
@@ -122,7 +126,7 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
             await asyncio.gather(runner, return_exceptions=True)
 
 
-async def test_busy_control_connection_still_sends_heartbeats(tmp_path, monkeypatch):
+async def test_busy_control_connection_still_sends_heartbeats(tmp_path, monkeypatch, settings):
     interval = 0.05
     messages = asyncio.Queue()
 
@@ -150,7 +154,7 @@ async def test_busy_control_connection_still_sends_heartbeats(tmp_path, monkeypa
     monkeypatch.setattr(runner_module, "DirectConnection", lambda *args, **kwargs: BusyControl())
     ticket = tmp_path / "ticket"
     ticket.write_text("test-ticket")
-    adapter = SimpleNamespace(settings=SimpleNamespace(source_revision=""))
+    adapter = SimpleNamespace(settings=settings)
     task = asyncio.create_task(serve_runner(adapter, "wss://channel.example/runner", ticket, "instance"))
     try:
         assert (await asyncio.wait_for(messages.get(), 1))["type"] == "runner.register"

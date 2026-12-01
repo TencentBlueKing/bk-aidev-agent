@@ -11,6 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from ..enums import EngineType
 
 
+def gateway_headers(app_code: str, tenant_id: str, access_token: str, app_secret: str = "") -> dict[str, str]:
+    auth = {"bk_app_code": app_code, "access_token": access_token}
+    if app_secret:
+        auth["bk_app_secret"] = app_secret
+    return {"X-Bkapi-Authorization": json.dumps(auth), "X-Bk-Tenant-Id": tenant_id}
+
+
 class ReloadConfiguration(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     generation: int = Field(gt=0, strict=True)
@@ -54,6 +61,14 @@ class Settings(BaseModel):
     # Enable platform model selection for a deployment-owned OpenClaw provider.
     openclaw_model_provider: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]+$")
     native_config: dict[str, Any] = Field(default_factory=dict, repr=False)
+
+    def gateway_headers(self) -> dict[str, str]:
+        return gateway_headers(
+            self.agent_app_code,
+            self.tenant_id,
+            self.access_token.get_secret_value(),
+            self.app_secret.get_secret_value(),
+        )
 
     @property
     def identity(self) -> str:
