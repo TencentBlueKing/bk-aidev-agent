@@ -102,6 +102,19 @@ async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, mon
     assert resource.parent.is_remote and resource.parent.span_id == info.context.span_id
 
 
+@pytest.mark.parametrize(("result", "code"), [(False, "success"), (True, "failed")])
+async def test_openapi_rejects_unsuccessful_envelope_on_http_200(tmp_path, result, code):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"result": result, "code": code, "data": {}})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(PlatformError, match="AIDev API rejected the request"):
+            await client.fetch_agent_info()
+    finally:
+        await client.close()
+
+
 @pytest.mark.parametrize(
     ("version", "skill_version", "expected_marker"),
     [
@@ -129,7 +142,7 @@ async def test_agent_info_sync_reads_exact_skill_version_without_download(
             200,
             json={
                 "result": True,
-                "code": 0,
+                "code": "success",
                 "data": {
                     "id": 42,
                     "agent_code": "demo_agent",

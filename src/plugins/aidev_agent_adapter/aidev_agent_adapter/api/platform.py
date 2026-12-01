@@ -65,7 +65,7 @@ class PlatformClient:
             payload = response.json()
             if not isinstance(payload, dict):
                 raise PlatformError("AIDev API returned invalid envelope")
-            if payload.get("result") is False or payload.get("code", 0) not in (0, "0"):
+            if payload.get("result") is False or payload.get("code", 0) not in (0, "0", "success"):
                 raise PlatformError("AIDev API rejected the request")
             data = payload.get("data")
             if not isinstance(data, dict):
