@@ -16,6 +16,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 from .adapter import Adapter
 from ..protocols.models import ReloadConfiguration
+from ..telemetry import progress
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -196,6 +197,7 @@ async def serve_runner(
                         if ready.get("type") != "runner.ready":
                             raise ValueError("runner registration rejected")
                     registration.reschedule(None)
+                    progress.registered()
                     connected = True
                     gateway_ready_ms = None
                     receipt.clear()

@@ -27,6 +27,7 @@ from ...protocols.models import Settings, load_settings
 from ...services.adapter import Adapter
 from ...services.config_sync import ConfigSynchronizer, Snapshot
 from ...services.runner import serve_runner
+from ...telemetry import progress
 from ...telemetry.otel import configure_otel
 from ...telemetry.startup import startup_span
 
@@ -266,7 +267,7 @@ async def supervise(settings, preview, binary, prompt):
 async def prepare_generation(stack, settings, preview, binary):
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
-    with startup_span(tracer, "adapter.config.sync"):
+    with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync"):
         client = PlatformClient(settings)
         client.preview_config = preview
         try:
@@ -275,14 +276,14 @@ async def prepare_generation(stack, settings, preview, binary):
             await client.close()
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
-    with startup_span(tracer, "openclaw.gateway.start"):
+    with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
         adapter = await stack.enter_async_context(Adapter(settings, snapshot))
         gateway_log = stack.enter_context(
             open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
         )
         gateway_started = loop.time()
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
-    with startup_span(tracer, "openclaw.gateway.wait_ready"):
+    with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
         await wait_for_gateway(gateway)
     return adapter, gateway, round((loop.time() - gateway_started) * 1000)
 
@@ -301,18 +302,19 @@ async def run_generation(settings, preview, binary, prompt, receipt, carrier):
             _PROPAGATOR.inject(registration_trace)
         logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
         if prompt is None:
-            return await run_runner_with_gateway(
-                gateway,
-                serve_runner(
-                    adapter,
-                    os.environ["CHANNEL_RUNNER_URL"],
-                    Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
-                    os.environ["SANDBOX_ID"],
-                    receipt=receipt,
-                    gateway_ready_ms=gateway_ready_ms,
-                    startup_trace=registration_trace,
-                ),
-            )
+            with progress.phase("runner.connect"):
+                return await run_runner_with_gateway(
+                    gateway,
+                    serve_runner(
+                        adapter,
+                        os.environ["CHANNEL_RUNNER_URL"],
+                        Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
+                        os.environ["SANDBOX_ID"],
+                        receipt=receipt,
+                        gateway_ready_ms=gateway_ready_ms,
+                        startup_trace=registration_trace,
+                    ),
+                )
         run_id = uuid.uuid4().hex
         await adapter.submit(run_id, uuid.uuid4().hex, prompt)
         async for item in adapter.events(run_id):
@@ -328,6 +330,18 @@ class OpenClawLauncher(RuntimeLauncher):
         await run(config, prompt)
 
 
+async def run_bootstrap():
+    async with progress.reporting():
+        # PaaS supplies bootstrap data as environment variables. Keep credentials off the user PV.
+        with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
+            profile = Path(directory) / "profile.json"
+            write_private(profile, os.environ.pop("AIDEV_ADAPTER_CONFIG"))
+            ticket = Path(directory) / "runner.ticket"
+            write_private(ticket, os.environ.pop("CHANNEL_RUNNER_TICKET"))
+            os.environ["CHANNEL_RUNNER_TICKET_FILE"] = str(ticket)
+            await run(profile, None)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path)
@@ -337,14 +351,7 @@ def main() -> None:
         if args.config:
             asyncio.run(run(args.config, None if args.runner else sys.stdin.read()))
         elif args.runner:
-            # PaaS supplies bootstrap data as environment variables. Keep credentials off the user PV.
-            with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
-                profile = Path(directory) / "profile.json"
-                write_private(profile, os.environ.pop("AIDEV_ADAPTER_CONFIG"))
-                ticket = Path(directory) / "runner.ticket"
-                write_private(ticket, os.environ.pop("CHANNEL_RUNNER_TICKET"))
-                os.environ["CHANNEL_RUNNER_TICKET_FILE"] = str(ticket)
-                asyncio.run(run(profile, None))
+            asyncio.run(run_bootstrap())
         else:
             parser.error("--config is required for a single prompt")
     except Exception as exc:
