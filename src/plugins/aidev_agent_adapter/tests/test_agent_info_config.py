@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from aidev_agent_adapter.api import platform
 from aidev_agent_adapter.api.platform import PlatformClient
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.exceptions import PlatformError
@@ -15,6 +16,11 @@ from aidev_agent_adapter.services import adapter as adapter_module
 from aidev_agent_adapter.services import config_sync
 from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 
 def _setup_agent_dir(tmp_path: Path) -> Path:
@@ -60,6 +66,40 @@ def _build_settings(tmp_path: Path, *, version: str = "draft", ephemeral_state: 
             }
         },
     )
+
+
+async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(platform, "tracer", tracer)
+    propagator = TraceContextTextMapPropagator()
+    parent = propagator.extract({"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01", "tracestate": "bk=dev"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["tracestate"] == "bk=dev"
+        with tracer.start_as_current_span("Resource GET", context=propagator.extract(request.headers)):
+            return httpx.Response(503)
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        with (
+            tracer.start_as_current_span("adapter.config.sync", context=parent) as sync,
+            pytest.raises(PlatformError, match="AIDev request failed"),
+        ):
+            await client.fetch_agent_info()
+    finally:
+        await client.close()
+        provider.shutdown()
+
+    resource, info, _ = exporter.get_finished_spans()
+    assert info.name == "agent.info"
+    assert info.kind == trace.SpanKind.CLIENT
+    assert info.status.status_code == trace.StatusCode.ERROR
+    assert resource.context.trace_id == info.context.trace_id == sync.get_span_context().trace_id
+    assert info.parent.span_id == sync.get_span_context().span_id
+    assert resource.parent.is_remote and resource.parent.span_id == info.context.span_id
 
 
 @pytest.mark.parametrize(

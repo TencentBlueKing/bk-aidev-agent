@@ -5,9 +5,15 @@ import json
 from urllib.parse import quote, urlsplit
 
 import httpx
+from opentelemetry import trace
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from ..exceptions import PlatformError
 from ..protocols.models import Bundle, Settings
+from ..telemetry.startup import startup_span
+
+tracer = trace.get_tracer(__name__)
+_PROPAGATOR = TraceContextTextMapPropagator()
 
 
 def origin(url: str) -> str:
@@ -51,8 +57,10 @@ class PlatformClient:
 
     async def get_openapi(self, path: str, params: dict) -> dict:
         url = self.settings.endpoint.rstrip("/") + "/openapi/aidev/" + path.lstrip("/")
+        headers: dict[str, str] = {}
+        _PROPAGATOR.inject(headers)
         try:
-            response = await self.client.get(url, params=params)
+            response = await self.client.get(url, params=params, headers=headers)
             response.raise_for_status()
             payload = response.json()
             if not isinstance(payload, dict):
@@ -99,10 +107,11 @@ class PlatformClient:
 
     async def fetch_agent_info(self) -> Bundle:
         settings = self.settings
-        data = await self.get_openapi(
-            f"agents/v1/agents/{quote(settings.agent_app_code, safe='')}/",
-            {"version": settings.version},
-        )
+        with startup_span(tracer, "agent.info", kind=trace.SpanKind.CLIENT):
+            data = await self.get_openapi(
+                f"agents/v1/agents/{quote(settings.agent_app_code, safe='')}/",
+                {"version": settings.version},
+            )
         if data.get("allowed_access") is not True:
             raise PlatformError("agent access is not authorized")
         if data.get("agent_code") not in {settings.agent_code, settings.agent_app_code}:
