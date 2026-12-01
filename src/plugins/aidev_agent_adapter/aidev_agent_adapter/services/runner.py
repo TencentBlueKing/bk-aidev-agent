@@ -17,11 +17,13 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from .adapter import Adapter
 from ..protocols.models import ReloadConfiguration
 from ..telemetry import progress
+from ..telemetry.otel import drain_relay_spans, relay_enabled
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 15.0
 FIRST_REGISTRATION_TIMEOUT = 60.0
+RUNNER_SPAN_BATCH_SIZE = 32
 _PROPAGATOR = TraceContextTextMapPropagator()
 
 
@@ -33,6 +35,12 @@ class DirectConnection(connect):
 
 async def send_frame(socket, kind: str, **fields: Any) -> None:
     await socket.send(json.dumps({"type": kind, **fields}, ensure_ascii=False))
+
+
+async def send_relay_spans(socket, epoch: int) -> None:
+    """注册后的阶段 Span（Runner 重连、配置轮转、会话执行）经 Runner 连接交给 Channel 导出。"""
+    while spans := drain_relay_spans(RUNNER_SPAN_BATCH_SIZE):
+        await send_frame(socket, "runner.spans", epoch=epoch, spans=spans)
 
 
 def origin(url: str) -> tuple[str, int]:
@@ -205,6 +213,10 @@ async def serve_runner(
                     receipt.clear()
                     startup_trace = None
                     epoch = ready["epoch"]
+                    # 旧版 Channel 会以 1008 关闭未知帧，只在对方声明支持时转交 Span。
+                    relay = relay_enabled() and ready.get("span_relay") is True
+                    if relay:
+                        await send_relay_spans(socket, epoch)
                     delay = 1
                     loop = asyncio.get_running_loop()
                     next_heartbeat = loop.time() + HEARTBEAT_INTERVAL
@@ -212,6 +224,8 @@ async def serve_runner(
                         remaining = next_heartbeat - loop.time()
                         if remaining <= 0:
                             await send_frame(socket, "runner.heartbeat", epoch=epoch)
+                            if relay:
+                                await send_relay_spans(socket, epoch)
                             next_heartbeat = loop.time() + HEARTBEAT_INTERVAL
                             continue
                         try:

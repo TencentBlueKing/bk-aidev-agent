@@ -89,13 +89,17 @@ Skill 首版同步包文件，不安装包内依赖、不执行安装脚本，�
 
 ## 配置生效与引擎前提
 
-OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.16` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"` 与 `LABEL io.blueking.aidev.config-source="agent-info"`。Adapter 直接调用平台 `agent.info`（调试显式传 `version=draft`，正式会话传发布版本）获取 Prompt、模型、MCP 与 Skill 绑定，并按精确版本从只读 `/app/.storage/agent/skills/<skill_code>/<version>/` 读取 Skill 文件渲染到 `/app/agent/`。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`，Adapter 重新拉取配置并重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的代次后恢复接流。
+OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.17` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"` 与 `LABEL io.blueking.aidev.config-source="agent-info"`。Adapter 直接调用平台 `agent.info`（调试显式传 `version=draft`，正式会话传发布版本）获取 Prompt、模型、MCP 与 Skill 绑定，并按精确版本从只读 `/app/.storage/agent/skills/<skill_code>/<version>/` 读取 Skill 文件渲染到 `/app/agent/`。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`，Adapter 重新拉取配置并重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的代次后恢复接流。
 
-`/app/agent` 是固定目录，Adapter 在配置锁内根据 `agent.info` 直接更新目录中的受管文件。`prompt` 写入 `SOUL.md`，`model.llm_code` 设置默认模型，`related_mcps` 渲染到 MCP 配置，`related_skills` 按绑定版本从 agent 卷复制到 `skills/`。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
+`/app/agent` 是固定目录，Adapter 在配置锁内根据 `agent.info` 直接更新目录中的受管文件。返回的 `code` 和 `app_code` 须与启动配置一致。`prompt` 优先取平台渲染后的 `collection_content`（只接受 system / developer 消息），缺失时取 inline 的 `content`，写入 `SOUL.md`；`model.llm_code` 设置默认模型；`mcps` 只渲染 `status=ready` 且有地址的条目，未全选时把 `selected_tools[].tool_name` 转为工具白名单；`skills` 按绑定版本从 agent 卷复制到 `skills/`。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
 
 OpenClaw 的 `openclaw acp` 是连接现有 Gateway 的桥接进程，并不启动 Gateway。部署方必须使用 `sync` 输出的 `OPENCLAW_CONFIG_PATH` 启动对应的专用 Gateway，并为 ACP bridge 配置相同的连接地址 / 鉴权。向 bridge 传递配置文件不能证明远端 Gateway 已使用该文件。Hermes 使用 `HERMES_HOME` 启动 `hermes acp`。两者的模型配置由部署方提供。
 
 参考：[OpenClaw ACP](https://docs.openclaw.ai/cli/acp)、[OpenClaw MCP](https://docs.openclaw.ai/tools/mcp)、[Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp)、[ACP Python SDK](https://agentclientprotocol.github.io/python-sdk/quickstart/)。原生配置格式按这些公开契约实现，真实部署应固定引擎版本并联调验收。
+
+## 链路追踪
+
+Adapter 在进入每个阶段时创建该阶段的 Span，后续调用继承它：启动链路为 `adapter.prepare → adapter.config.sync → agent.info`，`agent.info` 把自身的 traceparent 注入平台请求；`runner.connect` 的 traceparent 随注册帧交给 Channel。配置了 `OTEL_EXPORTER_OTLP_ENDPOINT` 时直接导出；Runner 模式没有 OTLP 出口时，Adapter 在内存中缓存白名单内的阶段 Span，启动阶段随进度回调、注册后随 Runner 心跳交给 Channel，由 Channel 按原始 trace_id / span_id / parent_span_id 导出。转交只保留 `aidev.*` 与 HTTP 方法、状态码属性；Channel 未声明 `span_relay` 时不发送 `runner.spans` 帧。
 
 ## ACP → AG-UI 与重连
 

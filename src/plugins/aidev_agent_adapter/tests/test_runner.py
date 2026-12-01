@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from aidev_agent_adapter.services import runner as runner_module
 from aidev_agent_adapter.services.runner import send_frame, serve_runner
+from aidev_agent_adapter.telemetry import otel
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -160,6 +161,62 @@ async def test_busy_control_connection_still_sends_heartbeats(tmp_path, monkeypa
         assert (await asyncio.wait_for(messages.get(), 1))["type"] == "runner.register"
         for _ in range(2):
             assert await asyncio.wait_for(messages.get(), 1) == {"type": "runner.heartbeat", "epoch": 3}
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("supported", [True, False])
+async def test_runner_relays_spans_only_when_channel_supports_it(tmp_path, monkeypatch, settings, supported):
+    interval = 0.05
+    messages = asyncio.Queue()
+    relay = otel.RelaySpanProcessor()
+    provider = TracerProvider()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(otel, "_relay", relay)
+    monkeypatch.setattr(runner_module.trace, "get_tracer", provider.get_tracer)
+
+    class Control:
+        registered = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, raw):
+            await messages.put(json.loads(raw))
+
+        async def recv(self):
+            if not self.registered:
+                self.registered = True
+                return json.dumps({"type": "runner.ready", "epoch": 4, **({"span_relay": True} if supported else {})})
+            await asyncio.sleep(1)
+            raise TimeoutError
+
+    monkeypatch.setattr(runner_module, "HEARTBEAT_INTERVAL", interval)
+    monkeypatch.setattr(runner_module, "DirectConnection", lambda *args, **kwargs: Control())
+    ticket = tmp_path / "ticket"
+    ticket.write_text("test-ticket")
+    adapter = SimpleNamespace(settings=settings)
+    carrier = {"traceparent": "00-" + "7" * 32 + "-" + "8" * 16 + "-01"}
+    task = asyncio.create_task(
+        serve_runner(adapter, "wss://channel.example/runner", ticket, "9", startup_trace=carrier)
+    )
+    try:
+        register = await asyncio.wait_for(messages.get(), 1)
+        assert register["type"] == "runner.register"
+        following = await asyncio.wait_for(messages.get(), 1)
+        if supported:
+            assert following["type"] == "runner.spans" and following["epoch"] == 4
+            (span,) = following["spans"]
+            assert span["name"] == "runner.connect"
+            assert span["parent_span_id"] == "8" * 16
+            assert register["traceparent"].split("-")[2] == span["span_id"]
+        else:
+            assert following == {"type": "runner.heartbeat", "epoch": 4}
+            assert [span["name"] for span in relay.drain(16)] == ["runner.connect"]
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

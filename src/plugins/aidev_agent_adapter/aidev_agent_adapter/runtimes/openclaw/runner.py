@@ -28,7 +28,7 @@ from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
 from ...services.runner import serve_runner
 from ...telemetry import progress
-from ...telemetry.otel import configure_otel
+from ...telemetry.otel import configure_otel, configure_relay_otel
 from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -185,6 +185,9 @@ async def run(config: Path, prompt: str | None) -> None:
     endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
     if endpoint:
         otel_providers = configure_otel(settings, endpoint)
+    elif prompt is None:
+        # Runner 模式没有 OTLP 出口时，阶段 Span 经 Channel 转交，保持与平台同一条 Trace。
+        otel_providers = configure_relay_otel()
 
     raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
     preview = (

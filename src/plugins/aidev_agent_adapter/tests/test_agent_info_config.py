@@ -17,6 +17,7 @@ from aidev_agent_adapter.services import adapter as adapter_module
 from aidev_agent_adapter.services import config_sync
 from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
+from aidev_agent_adapter.telemetry import otel
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -66,6 +67,65 @@ def _build_settings(tmp_path: Path, *, version: str = "draft", ephemeral_state: 
     )
 
 
+def _agent_info(*, prompt_text: str = "P", skill_version: str = "0.0.1", **overrides) -> dict:
+    """按 develop 的 AgentInfoResponse 构造 agent.info 数据。"""
+    data = {
+        "code": "demo_agent",
+        "app_code": "demo_app",
+        "name": "Demo",
+        "allowed_access": True,
+        "model": {"llm_code": "deepseek-r1", "support_upload": {"vision": False}},
+        "prompt": {
+            "type": "inline",
+            "content": prompt_text,
+            "prompt_content": [{"role": "system", "content": prompt_text}],
+            "collection_content": [{"role": "system", "content": prompt_text}],
+            "collection_id": None,
+            "collection_variables": None,
+        },
+        "mcps": [
+            {
+                "id": 1,
+                "type": "resource",
+                "code": "ops_mcp",
+                "mcp_code": "ops_mcp",
+                "mcp_type": "resource",
+                "mcp_name": "Ops",
+                "description": "",
+                "status": "ready",
+                "url": "https://aidev.example/mcp/ops",
+                "transport": "streamable_http",
+                "is_selected_all": True,
+                "selected_tools": [],
+            }
+        ],
+        "skills": [
+            {
+                "code": "abc_skill",
+                "id": 10,
+                "skill_code": "abc_skill",
+                "skill_name": "ABC",
+                "version": skill_version,
+                "discovery": None,
+                "envs": [],
+            }
+        ],
+    }
+    data.update(overrides)
+    return data
+
+
+async def _fetch_bundle(tmp_path: Path, data: dict):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"result": True, "code": "success", "data": data})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        return await client.fetch_agent_info()
+    finally:
+        await client.close()
+
+
 async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, monkeypatch):
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
@@ -84,7 +144,7 @@ async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, mon
     try:
         with (
             tracer.start_as_current_span("adapter.config.sync", context=parent) as sync,
-            pytest.raises(PlatformError, match="AIDev request failed"),
+            pytest.raises(PlatformError, match="AIDev request failed: HTTP 503"),
         ):
             await client.fetch_agent_info()
     finally:
@@ -95,6 +155,7 @@ async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, mon
     assert info.name == "agent.info"
     assert info.kind == trace.SpanKind.CLIENT
     assert info.status.status_code == trace.StatusCode.ERROR
+    assert info.attributes["http.response.status_code"] == 503
     assert resource.context.trace_id == info.context.trace_id == sync.get_span_context().trace_id
     assert info.parent.span_id == sync.get_span_context().span_id
     assert resource.parent.is_remote and resource.parent.span_id == info.context.span_id
@@ -163,24 +224,7 @@ async def test_agent_info_sync_reads_exact_skill_version_without_download(
             json={
                 "result": True,
                 "code": "success",
-                "data": {
-                    "id": 42,
-                    "agent_code": "demo_agent",
-                    "allowed_access": True,
-                    "model": {"llm_code": "deepseek-r1"},
-                    "prompt": {"content": [{"role": "system", "content": f"PROMPT-{version}"}]},
-                    "related_mcps": [
-                        {
-                            "mcp_code": "ops_mcp",
-                            "url": "https://aidev.example/mcp/ops",
-                            "transport": "http",
-                            "headers": {"X-Api-Key": "secret-key"},
-                        }
-                    ],
-                    "related_skills": [
-                        {"id": 10, "skill_code": "abc_skill", "version": skill_version, "latest_version": "0.0.2"}
-                    ],
-                },
+                "data": _agent_info(prompt_text=f"PROMPT-{version}", skill_version=skill_version),
             },
         )
 
@@ -222,15 +266,7 @@ async def test_agent_info_sync_rejects_missing_skill_version_without_fallback(tm
             json={
                 "result": True,
                 "code": 0,
-                "data": {
-                    "id": 42,
-                    "agent_code": "demo_agent",
-                    "allowed_access": True,
-                    "model": {"llm_code": "deepseek-r1"},
-                    "prompt": {"content": "hello"},
-                    "related_mcps": [],
-                    "related_skills": [{"id": 10, "skill_code": "abc_skill", "version": skill_version}],
-                },
+                "data": _agent_info(prompt_text="hello", skill_version=skill_version, mcps=[]),
             },
         )
 
@@ -281,3 +317,110 @@ def test_ephemeral_debug_prefers_writable_local_storage_dirs(tmp_path, monkeypat
     snapshot = config_sync.Snapshot(tmp_path / "snap", "a" * 64, EngineType.OPENCLAW)
     adapter = Adapter(settings, snapshot)
     assert adapter.session_directory("sess_1") == preferred_session / "sess_1"
+
+
+async def test_agent_info_collection_prompt_uses_rendered_messages(tmp_path):
+    messages = [{"role": "system", "content": "ROLE"}, {"role": "developer", "content": "RULES"}]
+    prompt = {
+        "type": "collection",
+        "code": "ops_role",
+        "content": [{"role": "system", "content": "RAW ROLE TEMPLATE"}],
+        "prompt_content": None,
+        "collection_content": messages,
+        "collection_id": 7,
+        "collection_variables": [],
+    }
+    bundle = await _fetch_bundle(tmp_path, _agent_info(prompt=prompt))
+    assert bundle.prompt == "ROLE\n\nRULES"
+
+
+async def test_agent_info_inline_prompt_falls_back_to_content(tmp_path):
+    prompt = {**_agent_info()["prompt"], "collection_content": [], "content": "INLINE"}
+    bundle = await _fetch_bundle(tmp_path, _agent_info(prompt=prompt))
+    assert bundle.prompt == "INLINE"
+
+
+async def test_agent_info_rejects_user_messages_in_prompt(tmp_path):
+    prompt = {**_agent_info()["prompt"], "collection_content": [{"role": "user", "content": "hi"}]}
+    with pytest.raises(PlatformError, match="system/developer instructions only"):
+        await _fetch_bundle(tmp_path, _agent_info(prompt=prompt))
+
+
+async def test_agent_info_mcp_selected_tools_and_not_ready_entries(tmp_path):
+    ready = {
+        **_agent_info()["mcps"][0],
+        "is_selected_all": False,
+        "selected_tools": [
+            {"tool_name": "read", "approval_strategy_id": "", "approval_enabled": False, "executor_identity": "user"},
+            {"tool_name": "", "approval_enabled": False},
+        ],
+    }
+    pending = {
+        **_agent_info()["mcps"][0],
+        "id": 2,
+        "code": "draft_mcp",
+        "mcp_code": "draft_mcp",
+        "status": "pending",
+        "url": None,
+        "transport": None,
+    }
+    bundle = await _fetch_bundle(tmp_path, _agent_info(mcps=[ready, pending]))
+    assert list(bundle.mcp_servers) == ["ops_mcp"]
+    server = bundle.mcp_servers["ops_mcp"]
+    assert server["selected_tools"] == ["read"]
+    assert server["url"] == "https://aidev.example/mcp/ops"
+    assert server["headers"] == {}
+
+
+async def test_agent_info_selected_all_keeps_full_tool_list(tmp_path):
+    item = {**_agent_info()["mcps"][0], "selected_tools": [{"tool_name": "read"}]}
+    bundle = await _fetch_bundle(tmp_path, _agent_info(mcps=[item]))
+    assert "selected_tools" not in bundle.mcp_servers["ops_mcp"]
+
+
+async def test_agent_info_credential_proxy_requires_allowed_origin(tmp_path):
+    item = {**_agent_info()["mcps"][0], "url": "https://proxy.example/mcp/", "credential_type": "blueapps"}
+    with pytest.raises(PlatformError, match="MCP credential destination is not explicitly allowed"):
+        await _fetch_bundle(tmp_path, _agent_info(mcps=[item]))
+
+
+@pytest.mark.parametrize("overrides", [{"code": "other_agent"}, {"app_code": "other_app"}, {"app_code": None}])
+async def test_agent_info_rejects_identity_mismatch(tmp_path, overrides):
+    with pytest.raises(PlatformError, match="agent identity mismatch"):
+        await _fetch_bundle(tmp_path, _agent_info(**overrides))
+
+
+async def test_agent_info_relays_stage_spans_with_resource_parent(tmp_path, monkeypatch):
+    relay = otel.RelaySpanProcessor()
+    provider = TracerProvider()
+    provider.add_span_processor(relay)
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(platform, "tracer", tracer)
+    propagator = TraceContextTextMapPropagator()
+    startup = propagator.extract({"traceparent": "00-" + "3" * 32 + "-" + "4" * 16 + "-01"})
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["traceparent"])
+        return httpx.Response(200, json={"result": True, "code": "success", "data": _agent_info()})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        with (
+            tracer.start_as_current_span("adapter.prepare", context=startup),
+            tracer.start_as_current_span("adapter.config.sync"),
+        ):
+            await client.fetch_agent_info()
+    finally:
+        await client.close()
+
+    spans = {span["name"]: span for span in relay.drain(16)}
+    assert set(spans) == {"adapter.prepare", "adapter.config.sync", "agent.info"}
+    assert {span["trace_id"] for span in spans.values()} == {"3" * 32}
+    assert spans["adapter.prepare"]["parent_span_id"] == "4" * 16
+    assert spans["adapter.config.sync"]["parent_span_id"] == spans["adapter.prepare"]["span_id"]
+    assert spans["agent.info"]["parent_span_id"] == spans["adapter.config.sync"]["span_id"]
+    assert spans["agent.info"]["kind"] == "CLIENT"
+    assert spans["agent.info"]["attributes"]["http.response.status_code"] == 200
+    _, trace_id, parent_id, _ = seen[0].split("-")
+    assert trace_id == "3" * 32 and parent_id == spans["agent.info"]["span_id"]

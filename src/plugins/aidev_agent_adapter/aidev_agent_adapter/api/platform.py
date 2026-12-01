@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import logging
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -12,6 +14,7 @@ from ..exceptions import PlatformError
 from ..protocols.models import Bundle, Settings
 from ..telemetry.startup import startup_span
 
+logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
 
@@ -52,12 +55,14 @@ class PlatformClient:
         await self.client.aclose()
         await self.download_client.aclose()
 
-    async def get_openapi(self, path: str, params: dict) -> dict:
+    async def get_openapi(self, path: str, params: dict, *, span: trace.Span | None = None) -> dict:
         url = self.settings.endpoint.rstrip("/") + "/openapi/aidev/" + path.lstrip("/")
         headers: dict[str, str] = {}
         _PROPAGATOR.inject(headers)
         try:
             response = await self.client.get(url, params=params, headers=headers)
+            if span is not None:
+                span.set_attributes({"http.request.method": "GET", "http.response.status_code": response.status_code})
             response.raise_for_status()
             payload = response.json()
             if not isinstance(payload, dict):
@@ -68,6 +73,8 @@ class PlatformClient:
             if not isinstance(data, dict):
                 raise PlatformError("AIDev API returned invalid data")
             return data
+        except httpx.HTTPStatusError as exc:
+            raise PlatformError(f"AIDev request failed: HTTP {exc.response.status_code}") from None
         except (httpx.HTTPError, ValueError):
             raise PlatformError("AIDev request failed") from None
 
@@ -102,37 +109,73 @@ class PlatformClient:
             return "\n\n".join(item["content"] for item in content)
         raise PlatformError("prompt must contain system/developer instructions only")
 
-    async def fetch_agent_info(self) -> Bundle:
-        settings = self.settings
-        with startup_span(tracer, "agent.info", kind=trace.SpanKind.CLIENT):
-            data = await self.get_openapi(
-                f"agents/v1/agents/{quote(settings.agent_app_code, safe='')}/",
-                {"version": settings.version},
-            )
-        if data.get("allowed_access") is not True:
-            raise PlatformError("agent access is not authorized")
-        if data.get("agent_code") not in {settings.agent_code, settings.agent_app_code}:
-            raise PlatformError("agent identity mismatch")
-        prompt = self._parse_prompt(data.get("prompt"), allow_empty=True) if settings.include_prompt else None
-        raw_mcps = data.get("related_mcps")
+    @classmethod
+    def _parse_agent_info_prompt(cls, prompt: Any) -> str:
+        """collection_content 是平台渲染后的完整消息；缺失时回退到 inline 的首条内容。"""
+        if not isinstance(prompt, dict):
+            raise PlatformError("prompt must be a mapping")
+        messages = prompt.get("collection_content")
+        if messages:
+            return cls._parse_prompt({"content": messages})
+        content = prompt.get("content")
+        if isinstance(content, str):
+            return content
+        raise PlatformError("prompt must contain system/developer instructions only")
+
+    @staticmethod
+    def _parse_agent_info_mcps(raw_mcps: Any) -> dict[str, dict]:
+        """按 mcp_code 收集可连接的 MCP；未就绪或没有地址的条目跳过。"""
         if raw_mcps is None:
-            raw_mcps = []
+            return {}
         if not isinstance(raw_mcps, list):
             raise PlatformError("invalid MCP configuration")
+        seen: set[str] = set()
         servers: dict[str, dict] = {}
         for item in raw_mcps:
             if not isinstance(item, dict) or not isinstance(item.get("mcp_code"), str) or not item["mcp_code"]:
                 raise PlatformError("invalid MCP configuration")
             code = item["mcp_code"]
-            if code in servers:
+            if code in seen:
                 raise PlatformError("duplicate MCP configuration")
-            servers[code] = {key: value for key, value in item.items() if key != "mcp_code"}
+            seen.add(code)
+            if item.get("status") != "ready" or not item.get("url"):
+                logger.warning("Skipping MCP that is not ready: mcp_code=%s", code)
+                continue
+            server = {key: item[key] for key in ("url", "transport", "credential_type") if item.get(key) is not None}
+            tools = item.get("selected_tools") or []
+            if not isinstance(tools, list):
+                raise PlatformError("invalid MCP configuration")
+            names = [
+                tool["tool_name"]
+                for tool in tools
+                if isinstance(tool, dict) and isinstance(tool.get("tool_name"), str) and tool["tool_name"]
+            ]
+            # 与平台运行时一致：只有未全选且确有工具时才收窄工具列表。
+            if item.get("is_selected_all") is False and names:
+                server["selected_tools"] = names
+            servers[code] = server
+        return servers
+
+    async def fetch_agent_info(self) -> Bundle:
+        settings = self.settings
+        with startup_span(tracer, "agent.info", kind=trace.SpanKind.CLIENT) as span:
+            data = await self.get_openapi(
+                f"agents/v1/agents/{quote(settings.agent_app_code, safe='')}/",
+                {"version": settings.version},
+                span=span,
+            )
+        if data.get("allowed_access") is not True:
+            raise PlatformError("agent access is not authorized")
+        if data.get("code") not in {settings.agent_code, settings.agent_app_code} or (
+            data.get("app_code") != settings.agent_app_code
+        ):
+            raise PlatformError("agent identity mismatch")
+        prompt = self._parse_agent_info_prompt(data.get("prompt")) if settings.include_prompt else None
+        servers = self._parse_agent_info_mcps(data.get("mcps"))
         names = list(servers) if settings.mcp_names is None else settings.mcp_names
         if not set(names) <= servers.keys():
             raise PlatformError("selected MCP is not bound to this agent")
-        related = data.get("related_skills") or []
-        if isinstance(related, dict):
-            related = related.get("skills", [])
+        related = data.get("skills") or []
         if not isinstance(related, list):
             raise PlatformError("invalid Skill configuration")
         bound_by_id: dict[int, dict] = {}

@@ -10,10 +10,44 @@ from contextvars import ContextVar
 
 import httpx
 
+from .otel import drain_relay_spans, relay_enabled
 from ..protocols.models import gateway_headers
 
 logger = logging.getLogger(__name__)
 _active = ContextVar("startup_progress", default=None)
+# 单次回调携带的 Span 数量，配合 Channel 侧 64 KiB 的请求体上限。
+SPAN_BATCH_SIZE = 16
+_MCP_FAILURES = {
+    "invalid MCP configuration",
+    "duplicate MCP configuration",
+    "selected MCP is not bound to this agent",
+    "invalid MCP headers",
+    "unresolved or privileged MCP credentials are not allowed",
+}
+_SKILL_FAILURES = {
+    "invalid Skill configuration",
+    "Skill code must be explicit",
+    "Skill version must be explicit",
+    "selected Skill is not bound to this agent",
+    "Skill version pins must refer to selected bound Skills",
+    "invalid or duplicate Skill code",
+}
+_MESSAGE_REASONS = {
+    "AIDev API rejected the request": "api_rejected",
+    "AIDev API returned invalid envelope": "invalid_envelope",
+    "AIDev request failed": "api_unavailable",
+    "Channel rejected Runner registration (1008)": "registration_rejected",
+    "runner registration rejected": "registration_rejected",
+    "agent identity mismatch": "identity_mismatch",
+    "agent access is not authorized": "access_denied",
+    "MCP credential destination is not explicitly allowed": "mcp_auth_origin",
+    "OpenClaw platform model selection requires a bound model": "model_missing",
+    "invalid platform model code": "model_missing",
+    "prompt must contain system/developer instructions only": "invalid_prompt",
+    "prompt must be a mapping": "invalid_prompt",
+    **dict.fromkeys(_MCP_FAILURES, "invalid_mcp"),
+    **dict.fromkeys(_SKILL_FAILURES, "invalid_skill"),
+}
 
 
 def _reason(exc):
@@ -24,15 +58,15 @@ def _reason(exc):
     if message.startswith("OpenClaw Gateway readiness timed out; last probe: "):
         http = re.search(r"HTTP (\d{3})$", message)
         return "probe_http_" + http[1] if http else "probe_unreachable"
-    reasons = {
-        "AIDev API rejected the request": "api_rejected",
-        "AIDev API returned invalid envelope": "invalid_envelope",
-        "AIDev request failed": "api_unavailable",
-        "Channel rejected Runner registration (1008)": "registration_rejected",
-        "runner registration rejected": "registration_rejected",
-    }
+    status = re.fullmatch(r"AIDev request failed: HTTP (\d{3})", message)
+    if status:
+        return "api_http_" + status[1]
+    if message.startswith("agent volume missing Skill "):
+        return "skill_missing"
+    if message.startswith("invalid Skill version for "):
+        return "invalid_skill"
     category = type(exc).__name__
-    return reasons.get(
+    return _MESSAGE_REASONS.get(
         message,
         category
         if category
@@ -61,6 +95,7 @@ class StartupReporter:
         self.stage = ""
         self.started = 0.0
         self.done = False
+        self.failed = False
 
     async def send(self, event):
         attempts = 2 if event["outcome"] == "failed" else 1
@@ -76,6 +111,31 @@ class StartupReporter:
                 continue
         logger.warning("Startup progress delivery failed: stage=%s outcome=%s", event["stage"], event["outcome"])
 
+    async def send_spans(self, spans):
+        # Channel 按 span_id 去重，超时后重发不会重复导出。
+        for _ in range(2):
+            try:
+                async with asyncio.timeout(2):
+                    response = await self.client.post(
+                        self.url, json={"spans": spans}, headers={"X-Startup-Ticket": self.ticket}
+                    )
+                if response.is_success or response.status_code < 500:
+                    if not response.is_success:
+                        logger.warning("Startup spans rejected: HTTP %s", response.status_code)
+                    return
+            except (TimeoutError, httpx.HTTPError):
+                continue
+        logger.warning("Startup spans delivery failed: count=%d", len(spans))
+
+    def schedule(self, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def flush_spans(self):
+        while spans := drain_relay_spans(SPAN_BATCH_SIZE):
+            self.schedule(self.send_spans(spans))
+
     def emit(self, outcome, detail=""):
         event = {
             "stage": self.stage,
@@ -83,9 +143,12 @@ class StartupReporter:
             "detail": detail,
             "elapsed_ms": round((time.monotonic() - self.started) * 1000),
         }
-        task = asyncio.create_task(self.send(event))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        if relay_enabled():
+            # 告知 Channel 阶段 Span 由 Adapter 转交，不再按进度事件补记。
+            event["relay"] = True
+        self.schedule(self.send(event))
+        # 阶段 Span 先于进度事件结束，随本次事件一起交给 Channel。
+        self.flush_spans()
 
     def advance(self, stage):
         if self.done:
@@ -110,6 +173,7 @@ class StartupReporter:
                 self.stage = "adapter.init"
             self.emit("failed", _reason(exc))
             self.done = True
+            self.failed = True
 
 
 @contextmanager
@@ -154,5 +218,8 @@ async def reporting():
                 yield
         finally:
             _active.reset(token)
+            if reporter.failed:
+                # 启动失败时外层 adapter.prepare 在失败事件之后才结束，关闭客户端前补发。
+                reporter.flush_spans()
             if reporter.tasks:
                 await asyncio.gather(*reporter.tasks, return_exceptions=True)

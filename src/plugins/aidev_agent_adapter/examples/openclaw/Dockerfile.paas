@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m venv /app/.venv \
-    && /app/.venv/bin/pip install --no-cache-dir --index-url https://mirrors.tencent.com/repository/pypi/tencent_pypi/simple aidev-agent-adapter==0.2.16 \
+    && /app/.venv/bin/pip install --no-cache-dir --index-url https://mirrors.tencent.com/repository/pypi/tencent_pypi/simple aidev-agent-adapter==0.2.17 \
     && /app/.venv/bin/python -m aidev_agent_adapter.runtimes.openclaw.trace_bridge /app/runtime/node_modules/openclaw \
     && /app/.venv/bin/aidev-openclaw-adapter --help
 RUN useradd --uid 1000 --create-home adapter \
