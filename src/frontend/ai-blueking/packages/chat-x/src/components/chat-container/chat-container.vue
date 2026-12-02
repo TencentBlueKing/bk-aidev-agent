@@ -346,6 +346,7 @@
   import { useInputMentionProvider } from '../../composables/use-input-mention';
   import { useToastContainerInject, useToastContainerProvider } from '../../composables/use-toast';
   import { OverflowTips as vOverflowTips } from '../../directives';
+  import { type GenerativeUI, provideGenerativeUI } from '../../generative-ui/runtime';
   import { FullScreenIcon, UnFullScreenIcon } from '../../icons';
   import { CloseIcon, NodeTabIcon } from '../../icons';
   import { AIBluekingBannerIcon, ArtifactTabIcon } from '../../icons';
@@ -398,6 +399,8 @@
     commonTippyOptions?: AITippyProps;
     /** 当前聊天实例的常驻功能。未指定的键使用组件默认值。 */
     features?: ChatFeatures;
+    /** 当前会话可渲染的组件和可执行的动作。 */
+    generativeUi?: GenerativeUI;
     // 用于获取侧边栏组件的渲染
     getSideRenderComponent?: (createElement: typeof h, props?: Record<string, unknown>) => undefined | VNode;
     // 用于获取侧边栏 tab 的渲染
@@ -655,6 +658,7 @@
     renderMode: computed(() => renderMode.value),
     selectedUserMessages,
   });
+  provideGenerativeUI(() => props.generativeUi, () => renderMode.value === RenderMode.Share || isShareMode.value);
 
   const messageContainerRef = useTemplateRef<InstanceType<typeof MessageContainer>>('messageContainerRef');
   const messageScrollElement = shallowRef<HTMLElement | null>(null);

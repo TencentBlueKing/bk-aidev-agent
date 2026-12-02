@@ -11,6 +11,7 @@
         }"
       >
         <ContentRender
+          assistant-content
           :content="content || ''"
           :status="status"
           :type="MessageContentType.Text"

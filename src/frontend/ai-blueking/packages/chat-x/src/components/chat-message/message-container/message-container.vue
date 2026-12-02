@@ -157,6 +157,7 @@
   import { type MessageGroup, useClipboard, useContainerScrollProvider } from '../../../composables';
   import { findMessageGroupElement } from '../../../composables/use-message-minimap';
   import { ArrowDownIcon, CloseCircleIcon } from '../../../icons';
+  import { getGenerativeMessageText } from '../../../generative-ui/message';
   import { t } from '../../../lang/lang';
   import { type Token } from '../../../markdown-it';
   import { type MessageToolsConfig, type MessageToolsResolver, MessageToolsStatus } from '../../../types/tool';
@@ -462,7 +463,7 @@
     if (tool.id === 'copy') {
       const markdownContent = messages
         .filter(message => message.role !== MessageRole.Reasoning)
-        .map(message => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '')))
+        .map(message => getGenerativeMessageText(message) ?? (typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '')))
         .join('\n');
       copy(markdownContent);
     }
