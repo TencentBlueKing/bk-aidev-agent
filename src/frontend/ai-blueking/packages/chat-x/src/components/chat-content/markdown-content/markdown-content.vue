@@ -72,6 +72,7 @@
   import { MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
   import { useContainerScrollConsumer } from '../../../composables';
   import { getGenerativeMessageText, isGenerativeFence, readGenerativeFence } from '../../../generative-ui/message';
+  import { GENERATIVE_UI_FENCE } from '../../../generative-ui/protocol';
   import { GenerativeUIRenderer } from '../../../generative-ui/runtime';
   import { t } from '../../../lang/lang';
   import MarkdownIt from '../../../markdown-it/index';
@@ -292,7 +293,7 @@
       }
       const tokens = md.parse(completedContent, {});
 
-      const sourceLines = props.assistantContent && content.includes('chat-x-ui') ? content.split(/\r\n?|\n/) : undefined;
+      const sourceLines = props.assistantContent && content.includes(GENERATIVE_UI_FENCE) ? content.split(/\r\n?|\n/) : undefined;
       groupedTokens.value = groupTokens(tokens).map((group, index) => {
         const firstToken = group.at(0);
         if (firstToken) {

@@ -27,6 +27,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import MarkdownIt from '../markdown-it/index';
 import { bkuiCatalog } from './bkui/catalog';
 import {
   type ChatXUICardV1,
@@ -73,7 +74,7 @@ function card(): ChatXUICardV1 {
 
 describe('生成式 UI 目录', () => {
   it('内置目录同一版本导出的 Agent 契约保持稳定', () => {
-    const { catalog: manifest, schema } = exportAgentContract(bkuiCatalog, { transport: 'ag-ui' });
+    const { catalog: manifest, schema } = exportAgentContract(bkuiCatalog);
     // 指纹覆盖所有属性类型、枚举、事件、插槽及协议字段。发生变更时按新版本审核快照。
     const fingerprint = createHash('sha256')
       .update(JSON.stringify({ catalog: manifest, schema }))
@@ -96,18 +97,21 @@ describe('生成式 UI 目录', () => {
     });
   });
 
-  it('用同一份目录生成两个传输协议的说明、可序列化的精确 schema 和合法示例', () => {
+  it('从目录导出 JSON Schema 和带顶层 generative_ui 围栏的 Markdown 回复示例', () => {
     const sample = card();
     expect(validateUICard(catalog, sample)).toEqual({ success: true, data: sample });
-    const markdown = exportAgentContract(catalog, { transport: 'markdown', exampleCard: sample });
-    const activity = exportAgentContract(catalog, { transport: 'ag-ui' });
-    expect(markdown.schema).toEqual(activity.schema);
-    expect(markdown.prompt).toContain('chat-x-ui');
-    expect(markdown.prompt).toContain(JSON.stringify(sample));
-    expect(activity.prompt).toContain('ACTIVITY_SNAPSHOT');
-    const autoExample = activity.prompt.split('完整卡片示例：').at(-1)!;
-    expect(validateUICard(catalog, JSON.parse(autoExample)).success).toBe(true);
-    const contract = JSON.parse(JSON.stringify(markdown));
+    const exported = exportAgentContract(catalog, { exampleCard: sample });
+    const md = new MarkdownIt();
+    for (const [contract, expected] of [[exported, sample], [exportAgentContract(catalog), undefined]] as const) {
+      const fences = md.parse(contract.prompt, {}).filter(token => token.type === 'fence');
+      expect(fences).toHaveLength(1);
+      const [fence] = fences;
+      expect(fence).toMatchObject({ info: 'generative_ui', level: 0 });
+      const example = JSON.parse(fence!.content);
+      expect(validateUICard(catalog, example).success).toBe(true);
+      if (expected) expect(example).toEqual(expected);
+    }
+    const contract = JSON.parse(JSON.stringify(exported));
     expect(contract.catalog.components['monitor.Panel'].props.properties.count.type).toBe('number');
     const branches = contract.schema.properties.spec.properties.elements.additionalProperties.oneOf;
     const panel = branches.find(
@@ -128,7 +132,7 @@ describe('生成式 UI 目录', () => {
         c.spec.elements.panel!.props = { count: '2' };
       },
       (c: ChatXUICardV1) => {
-        c.spec.elements.panel?.props.innerHTML = '<b>ok</b>';
+        c.spec.elements.panel!.props.innerHTML = '<b>ok</b>';
       },
       (c: ChatXUICardV1) => {
         c.spec.elements.panel!.slots = { header: ['open'] };
@@ -137,22 +141,22 @@ describe('生成式 UI 目录', () => {
         c.spec.elements.panel!.children = ['open'];
       },
       (c: ChatXUICardV1) => {
-        c.spec.elements.open?.on?.press?.params.id = 2;
+        c.spec.elements.open!.on!.press!.params.id = 2;
       },
       (c: ChatXUICardV1) => {
-        c.spec.elements.open?.on?.press!.action = 'unknown';
+        c.spec.elements.open!.on!.press!.action = 'unknown';
       },
       (c: ChatXUICardV1) => {
-        c.spec.elements.open?.on!.click = c.spec.elements.open?.on?.press!;
+        c.spec.elements.open!.on!.click = c.spec.elements.open!.on!.press!;
       },
       (c: ChatXUICardV1) => {
-        c.spec.elements.panel?.slots!.footer = ['panel'];
+        c.spec.elements.panel!.slots!.footer = ['panel'];
       },
       (c: ChatXUICardV1) => {
-        c.spec.elements.panel?.slots!.footer = ['open', 'open'];
+        c.spec.elements.panel!.slots!.footer = ['open', 'open'];
       },
       (c: ChatXUICardV1) => {
-        c.spec.elements.panel?.slots!.footer = ['missing'];
+        c.spec.elements.panel!.slots!.footer = ['missing'];
       },
       (c: ChatXUICardV1) => {
         c.spec.root = 'open';
@@ -208,8 +212,8 @@ describe('生成式 UI 目录', () => {
         Label: { description: '标签', props: z.object({ name: z.string() }) },
       },
     });
-    expect(() => exportAgentContract(custom, { transport: 'markdown' })).toThrow(/exampleCard/);
-    expect(() => exportAgentContract(custom, { transport: 'markdown', exampleCard: card() })).toThrow(/无效/);
+    expect(() => exportAgentContract(custom)).toThrow(/exampleCard/);
+    expect(() => exportAgentContract(custom, { exampleCard: card() })).toThrow(/无效/);
   });
 
   it('组件属性和动作参数在目录注册时拒绝标准 JSON Schema 无法表示的解析行为', () => {

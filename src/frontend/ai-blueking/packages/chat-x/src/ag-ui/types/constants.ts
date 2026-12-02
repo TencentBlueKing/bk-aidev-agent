@@ -46,7 +46,6 @@ export enum MessageContentType {
   Binary = 'binary',
   FlowAgent = 'flow_agent',
   Function = 'function',
-  GenerativeUI = 'generative_ui',
   KeyValue = 'key_value',
   KnowledgeRag = 'knowledge_rag',
   Other = 'other',

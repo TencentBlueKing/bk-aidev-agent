@@ -25,6 +25,8 @@
  */
 import { z } from 'zod';
 
+import { GENERATIVE_UI_FENCE } from './protocol';
+
 export interface ChatXUICardV1 {
   catalog: { id: string; version: string };
   fallbackText: string;
@@ -153,7 +155,7 @@ export function defineUICatalog(input: {
 
 export function exportAgentContract(
   catalog: UICatalog,
-  options: { exampleCard?: ChatXUICardV1; transport: 'ag-ui' | 'markdown' },
+  options: { exampleCard?: ChatXUICardV1 } = {},
 ) {
   const toSchema = (schema: z.ZodType) => z.toJSONSchema(schema, { io: 'input' });
   const components = Object.fromEntries(
@@ -183,17 +185,21 @@ export function exportAgentContract(
   if (!example) throw new Error('请为组件提供 example 或在导出契约时传入 exampleCard');
   const result = validateUICard(catalog, example);
   if (!result.success) throw new Error(`无效的 Agent 卡片示例：${result.error}`);
-  const instruction =
-    options.transport === 'markdown'
-      ? '将完整卡片 JSON 放入独立的 Markdown 三反引号代码块，语言标记为 chat-x-ui。普通回答使用正文。'
-      : '通过 AG-UI ACTIVITY_SNAPSHOT 发送完整卡片，activityType 为 generative_ui，content 为卡片对象。';
   const prompt = [
-    instruction,
+    `回复使用 Markdown 正文。每张卡片使用一个独立的顶层 ${GENERATIVE_UI_FENCE} 代码块，块内只放一个完整的 JSON 对象。`,
     `输出完整对象 {protocolVersion:1,catalog:${JSON.stringify({ id: catalog.id, version: catalog.version })},fallbackText:字符串,spec:{root:根元素ID,elements:{元素ID:{type,props,children,slots?,on?}}}}。绑定格式为 on:{事件:{action:动作名,params:参数对象}}。`,
     'fallbackText 应概括这张卡片的真实内容。业务数据必须来自用户或工具结果。数据不足时改用文字说明，示例只说明格式。只使用 JSON 字面量，禁止 $ 表达式和原型键。',
     `root、children 和具名 slots 中的引用必须在 elements 中存在并组成单根树，每个元素只出现一次。最多 ${maxNodes} 个元素，最多 ${maxTreeDepth} 层。叶节点 children 为空数组。`,
     `可用组件与动作目录：${JSON.stringify({ components, actions })}`,
-    `完整卡片示例：${JSON.stringify(example)}`,
+    '下面是一条完整的 Assistant 回复示例。',
+    '',
+    example.fallbackText,
+    '',
+    '```' + GENERATIVE_UI_FENCE,
+    JSON.stringify(example, null, 2),
+    '```',
+    '',
+    '需要进一步分析时，可以继续询问这些结果的依据。',
   ].join('\n');
   const schema = toSchema(buildCardSchema(catalog));
   // 业务 schema 可包含 record 或未知 JSON，保留键限制应覆盖其内部字段。
