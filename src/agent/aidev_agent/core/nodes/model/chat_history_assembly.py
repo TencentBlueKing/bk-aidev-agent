@@ -239,8 +239,13 @@ def _build_llm_history_view(chat_history: list[ChatPrompt], *, generating_keywor
     思考 HTML 与知识库召回 HTML 的剥离由 ``_chat_history_to_langchain_messages`` 的
     ASSISTANT|AI 分支承担（覆盖 assistant/ai/pause 三角色）。
     """
+    # 仅含 tool_calls 的 assistant 记录 content 为空，不能按空 content 剔除，
+    # 否则 LLM 视图中 user 之后直接接 tool，丢失 AI(tool_calls) 消息
     view = [
-        each.model_copy(deep=True) for each in chat_history if each.role != PromptRole.SYSTEM.value and each.content
+        each.model_copy(deep=True)
+        for each in chat_history
+        if each.role != PromptRole.SYSTEM.value
+        and (each.content or (each.builtin_property or {}).get("tool_calls"))
     ]
     view = _clean_last_generating_assistant(view, generating_keyword=generating_keyword)
     return _filter_unmatched_tool_calls(view)
