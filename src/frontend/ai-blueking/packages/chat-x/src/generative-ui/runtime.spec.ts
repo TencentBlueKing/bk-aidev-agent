@@ -1,9 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils';
-import { defineComponent, h, onMounted } from 'vue';
+import { defineComponent, h, nextTick, onMounted, ref, shallowRef } from 'vue';
 import { Table } from 'bkui-vue';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { MessageRole, MessageStatus, type Message } from '../ag-ui/types';
+import { RenderMode } from '../common';
+import ChatContainer from '../components/chat-container/chat-container.vue';
 import { bkuiCatalog } from './bkui/catalog';
 import { bkuiRegistry } from './bkui/vue';
 import { defineUICatalog, type ChatXUICardV1 } from './catalog';
@@ -98,19 +101,63 @@ describe('GenerativeUIRenderer', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
   });
 
-  it('每个宿主使用独立的动作处理器，共享模式阻止动作', async () => {
-    const handlers = [vi.fn(), vi.fn(), vi.fn()];
-    const wrappers = handlers.map((open, index) => mount(defineComponent({
+  it('经宿主继承目录，容器可覆盖目录，分享和多选只读逐层生效', async () => {
+    const parentOpen = vi.fn();
+    const localOpen = vi.fn();
+    const parentRuntime = makeRuntime(parentOpen);
+    const localRuntime = makeRuntime(localOpen);
+    const parentReadonly = ref(false);
+    const localMode = ref(RenderMode.Chat);
+    const container = shallowRef<InstanceType<typeof ChatContainer>>();
+    const messages: Message[] = [{
+      role: MessageRole.Assistant, content: '告警', id: 'a', messageId: 'a', status: MessageStatus.Complete,
+    }];
+    const containerProps = { messages, modelValue: '' };
+    const slots = { default: () => h(GenerativeUIRenderer, { card }) };
+    const Host = defineComponent({
+      setup: () => () => h('section', [
+        h(ChatContainer, { ...containerProps, ref: container }, slots),
+        h(ChatContainer, { ...containerProps, generativeUi: localRuntime, renderMode: localMode.value }, slots),
+      ]),
+    });
+    const wrapper = mount(defineComponent({
       setup() {
-        const runtime = makeRuntime(open);
-        provideGenerativeUI(() => runtime, () => index === 2);
-        return () => h(GenerativeUIRenderer, { card });
+        provideGenerativeUI(() => parentRuntime, () => parentReadonly.value);
+        return () => h(Host);
       },
-    })));
-    for (const wrapper of wrappers) await wrapper.get('a').trigger('click');
+    }), {
+      global: { stubs: { ResizeLayout: { template: '<slot name="main" />' }, ChatInput: true } },
+    });
+    const [inherited, local] = wrapper.findAllComponents(ChatContainer);
+    const inheritedCard = inherited.getComponent(GenerativeUIRenderer);
+    const localCard = local.getComponent(GenerativeUIRenderer);
+    await inheritedCard.get('a').trigger('click');
+    await localCard.get('a').trigger('click');
     await flushPromises();
-    expect(handlers.map(handler => handler.mock.calls.length)).toEqual([1, 1, 0]);
-    expect(wrappers[2].get('button').attributes('disabled')).toBeDefined();
+    expect(parentOpen).toHaveBeenCalledExactlyOnceWith({ id: 'A-1024' });
+    expect(localOpen).toHaveBeenCalledExactlyOnceWith({ id: 'A-1024' });
+
+    localMode.value = RenderMode.Share;
+    await nextTick();
+    expect(localCard.get('button').attributes('disabled')).toBeDefined();
+    expect(inheritedCard.get('button').attributes('disabled')).toBeUndefined();
+
+    parentReadonly.value = true;
+    localMode.value = RenderMode.Chat;
+    await nextTick();
+    await localCard.get('a').trigger('click');
+    expect(localOpen).toHaveBeenCalledTimes(1);
+    expect(localCard.get('button').attributes('disabled')).toBeDefined();
+
+    parentReadonly.value = false;
+    container.value!.enterShareMode();
+    await nextTick();
+    expect(localCard.get('button').attributes('disabled')).toBeUndefined();
+    expect(inheritedCard.get('button').attributes('disabled')).toBeDefined();
+    container.value!.exitShareMode();
+    await nextTick();
+    expect(inheritedCard.get('button').attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
   });
 
   it('缺少注册或版本不一致时显示摘要', async () => {

@@ -23,35 +23,34 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { MessageContentType, MessageRole } from '../ag-ui/types/constants';
+import { MessageRole } from '../ag-ui/types/constants';
 import { t } from '../lang/lang';
 import MarkdownIt, { type Token } from '../markdown-it/index';
 import { markdownItContainer } from '../plugins/markdown-container';
 import { getCardFallbackText } from './catalog';
+import { GENERATIVE_UI_FENCE } from './protocol';
 
 const markdown = new MarkdownIt().use(markdownItContainer, /^hljs-(left|center|right)$/);
 
 type GenerativeFence = { card: unknown; closed: true } | { closed: false };
 
-type MessageTextSource = { activityType?: string; content?: unknown; role?: string };
+type FenceToken = Token & { map: [number, number] };
+type MessageTextSource = { content?: unknown; role?: string };
 
 /** 供复制与引用复用。返回 undefined 时交给对应消息原有的文本逻辑。 */
 export function getGenerativeMessageText(message: MessageTextSource): string | undefined {
-  if (message.role === MessageRole.Activity && message.activityType === MessageContentType.GenerativeUI) {
-    return getCardFallbackText(message.content) || t('卡片暂时无法显示');
-  }
   const { content } = message;
-  if (message.role !== MessageRole.Assistant || typeof content !== 'string' || !content.includes('chat-x-ui')) {
+  if (message.role !== MessageRole.Assistant || typeof content !== 'string') {
     return undefined;
   }
-  const tokens = markdown.parse(content, {}).filter(isGenerativeFence);
+  const tokens = getGenerativeFences(content);
   if (!tokens.length) return undefined;
 
   const lines = content.split(/\r\n?|\n/);
   const result: string[] = [];
   let cursor = 0;
   for (const token of tokens) {
-    const [start, end] = token.map!;
+    const [start, end] = token.map;
     const fence = readGenerativeFence(token, lines);
     if (cursor < start) result.push(lines.slice(cursor, start).join('\n'));
     result.push(fence.closed ? getCardFallbackText(fence.card) || t('卡片暂时无法显示') : t('卡片内容不完整'));
@@ -61,13 +60,18 @@ export function getGenerativeMessageText(message: MessageTextSource): string | u
   return result.join('\n');
 }
 
-export function isGenerativeFence(token: Token) {
-  return token.type === 'fence' && token.level === 0 && token.info.trim() === 'chat-x-ui' && !!token.map;
+export function getGenerativeFences(content: unknown) {
+  if (typeof content !== 'string' || !content.includes(GENERATIVE_UI_FENCE)) return [];
+  return markdown.parse(content, {}).filter(isGenerativeFence);
+}
+
+export function isGenerativeFence(token: Token): token is FenceToken {
+  return token.type === 'fence' && token.level === 0 && token.info.trim() === GENERATIVE_UI_FENCE && !!token.map;
 }
 
 /** markdown-it 会在文末自动结束围栏；只有原始消息中的结束行才能提交卡片。 */
-export function readGenerativeFence(token: Token, sourceLines: string[], previous?: GenerativeFence): GenerativeFence {
-  const closingLine = sourceLines[token.map?.[1] - 1] ?? '';
+export function readGenerativeFence(token: FenceToken, sourceLines: string[], previous?: GenerativeFence): GenerativeFence {
+  const closingLine = sourceLines[token.map[1] - 1] ?? '';
   const marker = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(closingLine)?.[1];
   if (!marker?.startsWith(token.markup)) return { closed: false };
   if (previous?.closed) return previous;
