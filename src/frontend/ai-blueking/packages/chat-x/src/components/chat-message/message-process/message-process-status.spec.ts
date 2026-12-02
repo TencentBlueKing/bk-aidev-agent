@@ -117,16 +117,11 @@ describe('message-process-status', () => {
     expect(resolveProcessCollapseIndex([reasoning, emptyInterrupt, tool, assistant], false)).toBe(3);
   });
 
-  it('折叠工具过程后保留卡片前的说明、卡片和其后的总结', () => {
-    const card: ActivityMessage = {
-      ...flow,
-      activityType: MessageContentType.GenerativeUI,
-      content: { protocolVersion: 1, catalog: { id: 'test', version: '1' }, fallbackText: '12 条告警', spec: { root: 'r', elements: {} } },
-    };
-    expect(resolveProcessCollapseIndex([card], false)).toBe(0);
-    expect(resolveProcessCollapseIndex([reasoning, assistant, card, assistant], false)).toBe(1);
-    const markdownCard = { ...assistant, content: '```chat-x-ui\n{}\n```' };
+  it('折叠工具过程后保留卡片所在的助手正文和后续总结', () => {
+    const markdownCard = { ...assistant, content: '说明\n\n```generative_ui\n{}\n```' };
+    expect(resolveProcessCollapseIndex([markdownCard], false)).toBe(0);
     expect(resolveProcessCollapseIndex([reasoning, markdownCard, assistant], false)).toBe(1);
+    expect(resolveProcessCollapseIndex([reasoning, assistant, markdownCard, assistant], false)).toBe(1);
   });
 
   it('空组、没有 assistant 或最后一条 assistant 位于首位时不应折叠', () => {

@@ -81,7 +81,12 @@ const runtimeKey: InjectionKey<{
 }> = Symbol('chat-x-generative-ui');
 
 export function provideGenerativeUI(runtime: () => GenerativeUI | undefined, readonly = () => false) {
-  provide(runtimeKey, { runtime, readonly });
+  const parent = inject(runtimeKey, undefined);
+  provide(runtimeKey, {
+    runtime: () => runtime() ?? parent?.runtime(),
+    // 容器可以覆盖目录，仍需遵守上层分享视图的只读状态。
+    readonly: () => readonly() || !!parent?.readonly(),
+  });
 }
 
 const interactionKey: InjectionKey<() => boolean> = Symbol('chat-x-card-interaction');
