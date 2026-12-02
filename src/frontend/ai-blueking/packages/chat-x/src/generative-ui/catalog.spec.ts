@@ -27,6 +27,8 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import monitorSchema from '../../playground/generative-ui/card.schema.json';
+import { monitorDefinition } from '../../playground/generative-ui/monitor-definition.mts';
 import MarkdownIt from '../markdown-it/index';
 import { bkuiCatalog } from './bkui/catalog';
 import {
@@ -73,6 +75,11 @@ function card(): ChatXUICardV1 {
 }
 
 describe('生成式 UI 目录', () => {
+  it('发布的监控示例 Schema 与当前目录导出结果一致', () => {
+    const monitorCatalog = defineUICatalog({ ...monitorDefinition, extends: [bkuiCatalog] });
+    expect(exportAgentContract(monitorCatalog).schema).toEqual(monitorSchema);
+  });
+
   it('内置目录同一版本导出的 Agent 契约保持稳定', () => {
     const { catalog: manifest, schema } = exportAgentContract(bkuiCatalog);
     // 指纹覆盖所有属性类型、枚举、事件、插槽及协议字段。发生变更时按新版本审核快照。
