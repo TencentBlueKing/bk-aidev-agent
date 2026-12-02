@@ -199,6 +199,8 @@ yarn add @blueking/chat-x
 
 Agent 在 Assistant 正文中输出 `generative_ui` Markdown 代码块，chat-x 按业务目录渲染蓝鲸组件和自定义 Vue 组件。可通过 ChatContainer 的 `generative-ui` 属性或业务父组件的 `provideGenerativeUI` 提供目录，并将同一份契约导出给 Agent。[生成式 UI 接入指南](./docs/generative-ui.md)
 
+前后台对接使用 [V1 协议](./docs/generative-ui/protocol-v1.md)、[业务目录 Schema](./docs/generative-ui/catalog.v1.schema.json) 和[通用卡片 Schema](./docs/generative-ui/card.v1.schema.json)。发送前用当前业务目录导出的卡片 Schema 校验。[监控目录完整 Schema 示例](./playground/generative-ui/card.schema.json)
+
 ## AG-UI 协议
 
 `@blueking/chat-x` 的消息类型系统基于 [AG-UI（Agent@blueking/chat-x@0.0.10-User Interaction Protocol）](https://docs.ag-ui.com/) 协议规范构建。AG-UI 是一个开放的、轻量级的、基于事件的协议，标准化了 AI Agent 后端与用户前端之间的实时双向通信。
