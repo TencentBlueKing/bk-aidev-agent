@@ -32,6 +32,8 @@ export * from './components';
 export * from './composables';
 export * from './directives';
 export * from './edix';
+export { getGenerativeMessageText } from './generative-ui/message';
+export { type GenerativeUI, GenerativeUIRenderer } from './generative-ui/runtime';
 export * from './icons';
 export * from './lang/lang';
 export * from './plugins';
