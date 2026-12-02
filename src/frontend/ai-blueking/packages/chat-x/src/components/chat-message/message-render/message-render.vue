@@ -63,7 +63,7 @@
             renderSlot(slots, 'default', slotProps, () => [
               h(
                 ContentRender as unknown as Component,
-                { content: props.message.content || '', status: props.message.status },
+                { assistantContent: true, content: props.message.content || '', status: props.message.status },
                 slots.codeHeader
                   ? {
                       codeHeader: (slotProps: { language: string; token: Token[] }) => slots.codeHeader?.(slotProps),

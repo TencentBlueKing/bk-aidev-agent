@@ -68,9 +68,15 @@ export default defineConfig(({ mode }) => {
       outDir: resolve('./dist'),
       sourcemap: mode === 'development' ? 'inline' : 'hidden',
       lib: {
-        entry: resolve('./src/index.ts'),
+        entry: {
+          index: resolve('./src/index.ts'),
+          'generative-ui/catalog': resolve('./src/generative-ui/catalog.ts'),
+          'generative-ui/vue': resolve('./src/generative-ui/runtime.ts'),
+          'generative-ui/bkui/catalog': resolve('./src/generative-ui/bkui/catalog.ts'),
+          'generative-ui/bkui/vue': resolve('./src/generative-ui/bkui/vue.ts'),
+        },
         name: 'BkUIChatX',
-        fileName: () => 'index.js',
+        fileName: (_format, name) => name === 'index' ? 'index.js' : name + '.mjs',
         formats: ['es'],
         cssFileName: 'index',
       },

@@ -12,20 +12,23 @@
     >
       Image
     </button>
+    <button :class="{ active: page === 'generative-ui' }" @click="page = 'generative-ui'">Generative UI</button>
   </div>
   <!-- <ChatBot v-if="page === 'chat'" /> -->
   <chatBotNew v-if="page === 'chat'" />
   <ImageDemo v-else-if="page === 'image'" />
+  <GenerativeUIDemo v-else-if="page === 'generative-ui'" />
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import { defineAsyncComponent, ref } from 'vue';
 
   import chatBotNew from './chat-bot-new.vue';
   // import ChatBot from './chat-bot.vue';
   import ImageDemo from './image-play/index.vue';
 
-  const page = ref<'chat' | 'image'>('chat');
+  const GenerativeUIDemo = defineAsyncComponent(() => import('./generative-ui/index.vue'));
+  const page = ref<'chat' | 'image' | 'generative-ui'>(location.hash === '#generative-ui' ? 'generative-ui' : 'chat');
 </script>
 
 <style>

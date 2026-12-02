@@ -33,12 +33,30 @@
     ".": "./dist/index.js",
     "./dist/index.js": "./dist/index.js",
     "./dist/index.d.ts": "./dist/index.d.ts",
-    "./dist/*": "./dist/*"
+    "./dist/*": "./dist/*",
+    "./generative-ui/catalog": {
+      "types": "./dist/generative-ui/catalog.d.ts",
+      "import": "./dist/generative-ui/catalog.mjs"
+    },
+    "./generative-ui/vue": {
+      "types": "./dist/generative-ui/runtime.d.ts",
+      "import": "./dist/generative-ui/vue.mjs"
+    },
+    "./generative-ui/bkui/catalog": {
+      "types": "./dist/generative-ui/bkui/catalog.d.ts",
+      "import": "./dist/generative-ui/bkui/catalog.mjs"
+    },
+    "./generative-ui/bkui/vue": {
+      "types": "./dist/generative-ui/bkui/vue.d.ts",
+      "import": "./dist/generative-ui/bkui/vue.mjs"
+    }
   },
   "types": "dist/index.d.ts",
   "files": [
     "dist",
     "README.md",
+    "docs/generative-ui.md",
+    "playground/generative-ui",
     "skills"
   ],
   "keywords": [],
@@ -50,6 +68,8 @@
     "directory": "src/frontend/ai-blueking/packages/chat-x"
   },
   "dependencies": {
+    "@json-render/core": "0.23.2",
+    "@json-render/vue": "0.23.2",
     "@modelcontextprotocol/sdk": "^1.27.1",
     "bkui-vue": "2.0.2-beta.81",
     "dompurify": "^3.3.1",
