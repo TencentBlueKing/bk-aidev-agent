@@ -884,6 +884,8 @@ class FilesystemBackend(RuntimeBackend):
                 output=output,
                 exit_code=proc.returncode,
                 truncated=truncated,
+                stdout=proc.stdout,
+                stderr=proc.stderr,
             )
         except subprocess.TimeoutExpired:
             return ExecuteResult(
@@ -961,6 +963,8 @@ class FilesystemBackend(RuntimeBackend):
                 output=output,
                 exit_code=proc.returncode,
                 truncated=truncated,
+                stdout=stdout_str,
+                stderr=stderr_str,
             )
         except OSError as e:
             return ExecuteResult(

@@ -264,7 +264,8 @@ class TestSweep(unittest.TestCase):
         mgr._sweep_once()
         self.assertIsNotNone(mgr.get_runtime(orphan_key))
         # 直接以 max_age=0 语义验证 delete_expired 计数被 store 正确执行
-        removed = store.delete_expired(max_age=0)
+        with mock.patch("aidev_agent.core.tools.runtime_tools.defer_manager.time.time", return_value=time.time() + 1):
+            removed = store.delete_expired(max_age=0)
         self.assertEqual(removed, 1)
 
     def test_sweep_without_owned_instance_only_deletes_record(self):

@@ -718,7 +718,9 @@ class E2BSandboxBackend(RuntimeBackend):
             output = output[:max_output_size]
             truncated = True
 
-        return ExecuteResult(output=output, exit_code=res.exit_code, truncated=truncated)
+        return ExecuteResult(
+            output=output, exit_code=res.exit_code, truncated=truncated, stdout=res.stdout, stderr=res.stderr
+        )
 
     async def aexecute(
         self,

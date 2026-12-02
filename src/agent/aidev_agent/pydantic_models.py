@@ -6,7 +6,7 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, StrictInt, model_validator
 
-from aidev_agent.config import settings
+from aidev_agent.config import env, settings
 from aidev_agent.enums import FineGrainedScoreType, IndependentQueryMode
 
 
@@ -1045,6 +1045,34 @@ class SecuritySettings(BaseModel):
     )
 
 
+class PtcSettings(BaseModel):
+    """PTC 目标 Runtime、执行超时和资源预算。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = Field(default_factory=lambda: env.bool("BKAI_TOOL_PTC_ENABLED", False))
+    runtime_name: str = Field(
+        default_factory=lambda: env.str("BKAI_TOOL_PTC_RUNTIME_NAME", "paas_sandbox_file-kit"), min_length=1
+    )
+    execution_seconds: int = Field(default=300, ge=1, le=3600)
+    tool_seconds: int = Field(default=60, ge=1, le=300)
+    wait_seconds: float = Field(default=20, gt=0, le=20)
+    http_timeout: int = Field(default=30, ge=10, le=120)
+    max_tool_calls: int = Field(default=100, ge=1, le=1000)
+    max_executions: int = Field(default=16, ge=1, le=100)
+    max_cached_bytes: int = Field(default=16 * 1024 * 1024, ge=1, le=64 * 1024 * 1024)
+    max_code_bytes: int = Field(default=128 * 1024, ge=1, le=128 * 1024)
+    max_result_bytes: int = Field(default=512 * 1024, ge=1, le=512 * 1024)
+    max_log_bytes: int = Field(default=1024 * 1024, ge=0, le=1024 * 1024)
+    reconnect_attempts: int = Field(default=3, ge=0, le=10)
+
+    @model_validator(mode="after")
+    def validate_deadlines(self):
+        if self.http_timeout <= self.wait_seconds + 5:
+            raise ValueError("PTC HTTP timeout must exceed the bridge wait plus five seconds")
+        return self
+
+
 class AgentExecutorKwargs(BaseModel):
     """Agent 执行器构建参数（标准协议）。
 
@@ -1073,6 +1101,9 @@ class AgentExecutorKwargs(BaseModel):
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="allow", arbitrary_types_allowed=True)
+
+    ptc_settings: PtcSettings = Field(default_factory=PtcSettings)
+    ptc_session_manager: Optional[Any] = Field(default=None, exclude=True)
 
     personal_memory_runtime: Optional[Any] = Field(default=None, description="宿主认证上下文绑定的个人记忆运行时")
 
@@ -1163,6 +1194,10 @@ class AgentExecutorKwargs(BaseModel):
 
 class AgentConfig(BaseModel):
     """智能体配置"""
+
+    ptc_settings: PtcSettings = Field(
+        default_factory=PtcSettings, description="PTC 工具执行配置，默认启用状态由环境变量决定"
+    )
 
     agent_code: str = Field(..., description="智能体代码")
     agent_name: str = Field(..., description="智能体名称")

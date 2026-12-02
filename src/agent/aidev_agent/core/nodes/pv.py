@@ -68,7 +68,7 @@ def _read_image_target_runtime(args: dict) -> str:
     return target_runtime
 
 
-def _tool_call_needs_pv(tool_call: dict) -> bool:
+def _tool_call_needs_pv(tool_call: dict, *, enable_pv_by_ptc: bool = False) -> bool:
     """判定单个 tool_call 是否需要先准备 PV。
 
     两类命中：(1) 带 target_runtime 的 paas_sandbox 系列工具；
@@ -79,7 +79,11 @@ def _tool_call_needs_pv(tool_call: dict) -> bool:
     """
     if not isinstance(tool_call, dict):
         return False
+    if enable_pv_by_ptc and tool_call.get("name") == "execute_python":
+        return True
     args = tool_call.get("args", {})
+    if enable_pv_by_ptc and isinstance(args, dict) and args.get("target_runtime") == "ptc":
+        return True
     if isinstance(args, dict) and str(args.get("target_runtime") or "").startswith(_PAAS_RUNTIME_PREFIX):
         return True
     if tool_call.get("name") != _READ_IMAGE_TOOL_NAME:
@@ -155,6 +159,7 @@ def make_pv_node(
     *,
     enable_pv_by_paas_runtime: bool = True,
     enable_pv_by_subagent: bool = True,
+    enable_pv_by_ptc: bool = False,
 ) -> Callable[[dict, RunnableConfig], dict]:
     """构建 PV 节点。
 
@@ -168,6 +173,7 @@ def make_pv_node(
         enable_pv_by_paas_runtime: 是否在检测到 paas_sandbox tool_call 时创建 PV
             （含 read_image —— 其运行时名由 image_uri 解析），默认 True
         enable_pv_by_subagent: 是否在检测到 Agent/sendMessages tool_call 时复用或创建 PV，默认 True
+        enable_pv_by_ptc: PTC 绑定 PaaS 后端时，将 execute_python 和 ptc 目标纳入 PV 触发条件
 
     Returns:
         可用于 LangGraph node 的 callable，接受 (state, config) 参数
@@ -202,7 +208,9 @@ def make_pv_node(
 
         should_create_pv = False
 
-        if enable_pv_by_paas_runtime and any(_tool_call_needs_pv(tc) for tc in last_message.tool_calls):
+        if enable_pv_by_paas_runtime and any(
+            _tool_call_needs_pv(tc, enable_pv_by_ptc=enable_pv_by_ptc) for tc in last_message.tool_calls
+        ):
             should_create_pv = True
 
         if (

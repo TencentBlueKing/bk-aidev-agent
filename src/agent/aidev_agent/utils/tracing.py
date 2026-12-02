@@ -34,6 +34,15 @@ class _NoOpSpan:
     def set_attribute(name: str, value: Any) -> None:
         return None
 
+    @staticmethod
+    def add_event(name: str, attributes: dict[str, Any] | None = None) -> None:
+        return None
+
+
+def get_current_span() -> Any:
+    """Return the active span, including a safe fallback without the OTel extra."""
+    return trace.get_current_span() if trace is not None else _NoOpSpan()
+
 
 def set_agent_tracer(tracer: Tracer | None) -> None:
     """Register the tracer owned by ``BkAidevAgentInstrumentor``.

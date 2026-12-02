@@ -63,7 +63,7 @@ from aidev_agent.core.hook.runner import HookRunner
 from aidev_agent.core.nodes.knowledge import make_knowledge_node
 from aidev_agent.core.nodes.model import ModelNodeSettings
 from aidev_agent.core.nodes.model import build_model_node as std_make_model_node
-from aidev_agent.core.nodes.pv import add_pv_info, make_pv_node
+from aidev_agent.core.nodes.pv import _PAAS_RUNTIME_PREFIX, add_pv_info, make_pv_node
 from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
 from aidev_agent.core.tools.a2a_tools import AgentBackendResolver, get_agent_tools
 from aidev_agent.core.tools.a2a_tools import BkAiBackend as BkAiA2ABackend
@@ -75,6 +75,7 @@ from aidev_agent.core.tools.handoff_history import (
 )
 from aidev_agent.core.tools.knowledge import make_knowledge_retrieval_tool
 from aidev_agent.core.tools.memory import PersonalMemoryRuntime
+from aidev_agent.core.tools.ptc.tool import ExecutePythonTool, PtcToolExecutor
 from aidev_agent.core.tools.read_image import make_read_image_tool
 from aidev_agent.core.tools.runtime_tools import get_client_tools_with_runtime
 from aidev_agent.core.tools.runtime_tools.bubblewrap_backend import BubblewrapFilesystemBackend
@@ -249,6 +250,8 @@ class ReActAgentBuilder:
         ] = {}  # runtime_name -> param extractor (skill, config) -> dict
         # 工具设置
         self._extra_tools: list[BaseTool] = []
+        self._ptc_settings = None
+        self._ptc_session_manager = None
         self._enable_runtime_tool: bool = False
         self._runtime_backend_resolver = None
         self._enable_security_runtime: bool = True  # 默认启用安全校验
@@ -656,6 +659,8 @@ class ReActAgentBuilder:
 
     def set_bkai_options(self, options: AgentExecutorKwargs) -> "ReActAgentBuilder":
         """将 BkAi 平台通用配置（AgentExecutorKwargs）映射到 builder 内部状态。"""
+        self._ptc_settings = options.ptc_settings
+        self._ptc_session_manager = options.ptc_session_manager
         if options.personal_memory_runtime is not None:
             self.enable_personal_memory(options.personal_memory_runtime)
         if options.resource_manager is not None:
@@ -782,7 +787,7 @@ class ReActAgentBuilder:
         llm_code_agent_type = self._model_context_options.llm_code_agent_type if self._model_context_options else None
         if llm_code_agent_type:
             return bool("deepseek" in llm_code_agent_type)
-        return bool(is_model_without_function_calling(self._llm) and self._extra_tools)
+        return bool(self._extra_tools and is_model_without_function_calling(self._llm))
 
     def _prepare_agent_options(self):
         # knowledge_settings
@@ -1051,6 +1056,9 @@ class ReActAgentBuilder:
         if self._personal_memory is not None:
             builtin_tools.extend(self._personal_memory.make_tools())
 
+        if self._ptc_settings is not None and self._ptc_settings.enabled:
+            builtin_tools.append(ExecutePythonTool(executor=None))
+
         if settings.BKAI_TOOL_NAME_DEDUPE_ENABLED:
             # 延迟加载开启时元工具名同样是内置保留名，在唯一一次去重里一并占位
             lazy_enabled = not ignore_errors and settings.BKAI_TOOL_LAZY_LOADING_ENABLED
@@ -1175,6 +1183,25 @@ class ReActAgentBuilder:
             construct_params=params,
         )
 
+    def _prepare_ptc(self) -> None:
+        """Bind PTC to a canonical Runtime after skills have registered their targets."""
+        ptc = self._ptc_settings
+        resolver = self._runtime_backend_resolver
+        if ptc is None or not ptc.enabled:
+            return
+        if self._ptc_session_manager is None or self._compute_use_structured_response():
+            logger.warning("PTC disabled: requires a session manager and a tool-calling model")
+            self._ptc_settings = None
+            return
+        if resolver is None:
+            # The session manager owns its own resolver; nothing to bind here.
+            return
+        if not ptc.runtime_name or not resolver.has_runtime(ptc.runtime_name):
+            logger.warning("PTC disabled: runtime %r is not registered", ptc.runtime_name)
+            self._ptc_settings = None
+            return
+        resolver.register_alias("ptc", ptc.runtime_name)
+
     def _prepare_a2a(self) -> None:
         """准备 A2A 多智能体系统。
 
@@ -1197,11 +1224,19 @@ class ReActAgentBuilder:
         """
         paas_client = None
         paas_app_code = ""
+        resolver = self._runtime_backend_resolver
+        ptc_uses_paas = bool(
+            self._ptc_settings
+            and self._ptc_settings.enabled
+            and resolver is not None
+            and resolver.has_runtime("ptc")
+            # Judge by runtime name, like _tool_call_needs_pv: resolving here would
+            # eagerly load lazy skills (e.g. file-kit) during graph assembly.
+            and resolver.canonical_runtime("ptc").startswith(_PAAS_RUNTIME_PREFIX)
+        )
         if (
-            self._enable_runtime_tool
-            and self._runtime_backend_resolver is not None
-            and self._runtime_backend_resolver.have_runtime_cls("paas_sandbox")
-        ):
+            self._enable_runtime_tool and resolver is not None and resolver.have_runtime_cls("paas_sandbox")
+        ) or ptc_uses_paas:
             executor_info = self._executor_info or {}
             paas_app_code = executor_info.get("app_code", "")
             if paas_app_code and self._resource_manager is not None:
@@ -1211,6 +1246,7 @@ class ReActAgentBuilder:
             app_code=paas_app_code,
             resource_manager=self._resource_manager,
             enable_pv_by_subagent=bool(self._enable_a2a_tool),
+            enable_pv_by_ptc=ptc_uses_paas,
         )
 
     def _prepare_agent_interrupt_node(self, *, tools: List[BaseTool]):
@@ -1238,6 +1274,7 @@ class ReActAgentBuilder:
         langchain_middleware: Sequence[AgentMiddleware],
         node_options: ToolNodeSettings,
         hook_runner: HookRunner | None = None,
+        programmatic: bool = False,
     ):
         middleware_w_wrap_tool_call = [
             m.wrap_tool_call
@@ -1268,6 +1305,18 @@ class ReActAgentBuilder:
             node_options.use_tool_redaction = security_settings.enable_tool_redaction
             node_options.use_tool_untrusted_sanitize = security_settings.enable_tool_untrusted_sanitize
             node_options.use_result_limit = security_settings.enable_tool_result_limit
+            if programmatic:
+                # Python consumes full data, rather than model display text.
+                # PTC enforces its own byte/call budgets; redaction stays shared.
+                node_options = node_options.model_copy(
+                    update={
+                        "use_tool_call_proxy": False,
+                        "enable_tool_loop_guard": False,
+                        "use_json_repair_on_error": False,
+                        "use_tool_untrusted_sanitize": False,
+                        "use_result_limit": False,
+                    }
+                )
             return build_tool_node(
                 tools=tools,
                 name=name,
@@ -1521,6 +1570,7 @@ class ReActAgentBuilder:
         # Skills / runtime tools setup (must run before preparing tools)
         if self._enable_skills:
             self._prepare_skills()
+        self._prepare_ptc()
 
         # A2A 后端注册（必须在工具注入之前执行）
         if self._enable_a2a_tool:
@@ -1533,6 +1583,27 @@ class ReActAgentBuilder:
             ignore_errors=use_structured_response,
             langchain_middleware=self._langchain_middleware,
         )
+
+        if self._ptc_settings is not None and self._ptc_settings.enabled:
+            ptc_tools = [tool for tool in builtin_tools if isinstance(tool, ExecutePythonTool)]
+            if ptc_tools:
+                if self._ptc_session_manager is None or use_structured_response:
+                    raise ValueError("PTC requires a session manager and a tool-calling model")
+                executor = PtcToolExecutor(
+                    self._ptc_session_manager,
+                    self._ptc_settings,
+                    tool_node_factory=partial(
+                        self._prepare_agent_tool_node,
+                        langchain_middleware=self._langchain_middleware,
+                        node_options=(self._tool_node_options or ToolNodeSettings()).model_copy(deep=True),
+                        hook_runner=hook_runner,
+                        programmatic=True,
+                    ),
+                )
+                executor.bind([tool for tool in tools if all(tool is not builtin for builtin in builtin_tools)])
+                for tool in ptc_tools:
+                    tool.executor = executor
+                    tool.description += " Permitted data tools: " + ", ".join(sorted(executor.tools))
 
         # 两步RAG模式：根据 enable_knowledge_node 决定是否创建独立的 knowledge_node
         knowledge_node = self._prepare_agent_knowledge_node(

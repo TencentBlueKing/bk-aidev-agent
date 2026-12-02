@@ -28,6 +28,8 @@ PaasSandboxBackend: 基于蓝鲸 PaaS 平台 Agent Sandbox HTTP API 的远程沙
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import inspect
 import logging
 import os
 import re
@@ -39,11 +41,11 @@ from time import sleep
 from typing import Any, Optional
 
 from langchain_core.runnables import RunnableConfig
-from requests.exceptions import HTTPError
+from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError, Timeout
 
-from aidev_agent.config import settings
+from aidev_agent.config import env, settings
 from aidev_agent.packages.security.file_safety import deny_reason
-from aidev_agent.utils.tracing import CLIENT_SPAN_KIND, recording_span, trace_headers
+from aidev_agent.utils.tracing import CLIENT_SPAN_KIND, get_current_span, recording_span, trace_headers
 
 from .types import (
     EditResult,
@@ -75,6 +77,24 @@ class PaasSandboxError(Exception):
     在 ``default_tool_call_handler``（node.py）中被特殊处理，
     直接将 ``str(error)`` 返回给 LLM，而不走通用异常日志路径。
     """
+
+    def __init__(self, message, *, code="SANDBOX_ERROR", retryable=False):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+    @classmethod
+    def from_error(cls, error, message):
+        if isinstance(error, ConnectTimeout):
+            # The HTTP layer already exhausted its connection retry budget.
+            return cls(message, code="CONNECT_TIMEOUT", retryable=False)
+        if isinstance(error, (Timeout, ConnectionError)):
+            return cls(message, code="TRANSPORT_ERROR", retryable=True)
+        if isinstance(error, HTTPError) and getattr(error.response, "status_code", None) == 404:
+            return cls(message, code="SANDBOX_NOT_FOUND")
+        if isinstance(error, FileExistsError):
+            return cls(message, code="FILE_EXISTS")
+        return cls(message)
 
 
 def _extract_response_message(response) -> str | None:
@@ -115,46 +135,45 @@ def _paas_error_enhance(func):
             message = _extract_response_message(exc.response)
             if message:
                 logger.warning("[Harness] HTTPError with message: %s", message)
-                raise PaasSandboxError(f"[Harness] 出现了{message}的问题") from exc
+                raise PaasSandboxError.from_error(exc, f"[Harness] 出现了{message}的问题") from exc
             logger.warning("[Harness] HTTPError: %s", exc)
-            raise PaasSandboxError(f"[Harness] 出现了{exc}的问题") from exc
+            raise PaasSandboxError.from_error(exc, f"[Harness] 出现了{exc}的问题") from exc
         except PaasSandboxError:
             raise
         except Exception as exc:
             logger.warning("[Harness] Exception: %s", exc)
-            raise PaasSandboxError(f"[Harness] 出现了{exc}的问题") from exc
+            raise PaasSandboxError.from_error(exc, f"[Harness] 出现了{exc}的问题") from exc
 
     return wrapper
 
 
 def _paas_retry_on_not_ready(func):
-    """装饰器：对 NOT_READY 错误自动重试，最多 ``SBX_PAAS_NOT_READY_MAX_RETRIES`` 次。
-
-    重试耗尽后 raise 最后捕获的异常，让异常向上传播到公开方法层的
-    ``@_paas_error_enhance`` 处理。
-    """
+    """NOT_READY 与连接建立超时共用既有的重试次数及等待间隔。"""
 
     @wraps(func)
     def wrapper(*args, **kwargs):
-        last_exc: HTTPError | None = None
         for attempt in range(settings.SBX_PAAS_NOT_READY_MAX_RETRIES + 1):
             try:
                 return func(*args, **kwargs)
-            except HTTPError as exc:
-                message = _extract_response_message(exc.response)
-                if not (message and _NOT_READY_MSG in message):
+            except (HTTPError, ConnectTimeout) as exc:
+                if isinstance(exc, HTTPError):
+                    message = _extract_response_message(exc.response)
+                    if not (message and _NOT_READY_MSG in message):
+                        raise
+                reason = "connect_timeout" if isinstance(exc, ConnectTimeout) else "not_ready"
+                span = get_current_span()
+                if attempt == settings.SBX_PAAS_NOT_READY_MAX_RETRIES:
+                    span.set_attribute("sandbox.retry.exhausted", True)
                     raise
-                last_exc = exc
+                span.add_event("sandbox.retry", {"retry.reason": reason, "retry.count": attempt + 1})
                 logger.warning(
-                    "沙箱服务未就绪 (%s)，重试 %d/%d",
-                    message,
+                    "PaaS sandbox %s: retry %d/%d for %s",
+                    func.__name__,
                     attempt + 1,
                     settings.SBX_PAAS_NOT_READY_MAX_RETRIES,
+                    reason,
                 )
-                if attempt < settings.SBX_PAAS_NOT_READY_MAX_RETRIES:
-                    sleep(settings.SBX_PAAS_NOT_READY_SLEEP_SECONDS)
-        # 重试耗尽，raise 最后的异常
-        raise last_exc  # type: ignore[misc]
+                sleep(settings.SBX_PAAS_NOT_READY_SLEEP_SECONDS)
 
     return wrapper
 
@@ -163,17 +182,39 @@ def _trace_sandbox_operation(operation: str):
     """Trace one logical sandbox API operation, including all retries."""
 
     def decorator(func):
+        signature = inspect.signature(func)
+
         @wraps(func)
         def wrapper(*args, **kwargs):
             with recording_span(
                 f"sandbox.{operation}",
                 kind=CLIENT_SPAN_KIND,
                 attributes={
-                    "sandbox.operation.name": operation,
                     "sandbox.backend": "paas",
                 },
-            ):
-                return func(*args, **kwargs)
+            ) as span:
+                if operation == "execute" and span.is_recording():
+                    with contextlib.suppress(Exception):
+                        parameters = signature.bind(*args, **kwargs).arguments
+                        span.set_attribute("sandbox.id", str(parameters["sandbox_id"]))
+                        # Commands may carry business payloads; record them only in OTel debug mode.
+                        if env.bool("BKAI_AGENT_OTEL_DEBUG", False):
+                            command = parameters["cmd"]
+                            if isinstance(command, list):
+                                command = shlex.join(command)
+                            limit = max(1, settings.BKAI_AGENT_MAX_INPUT_ATTRIBUTE_LENGTH)
+                            span.set_attribute("process.command_line", command[-limit:])
+                result = func(*args, **kwargs)
+                if operation == "execute" and span.is_recording():
+                    with contextlib.suppress(Exception):
+                        # Outputs may carry business data; record them only in OTel debug mode.
+                        if env.bool("BKAI_AGENT_OTEL_DEBUG", False):
+                            limit = max(1, settings.BKAI_AGENT_MAX_OUTPUT_ATTRIBUTE_LENGTH)
+                            span.set_attribute("process.stdout", result.stdout[-limit:])
+                            span.set_attribute("process.stderr", result.stderr[-limit:])
+                        if result.exit_code is not None:
+                            span.set_attribute("process.exit.code", int(result.exit_code))
+                return result
 
         return wrapper
 
@@ -252,6 +293,7 @@ class PaasSandboxBackend(RuntimeBackend):
         workspace: str | None = None,
         ttl_seconds: int | None = None,
         extra_sensitive_values: list[str] | None = None,
+        request_timeout: int | None = None,
     ) -> None:
         """初始化 PaaS Sandbox 后端。
 
@@ -272,6 +314,7 @@ class PaasSandboxBackend(RuntimeBackend):
 
         # 认证属性
         self._app_code = app_code
+        self._request_timeout = request_timeout
         self._bk_username = bk_username
         self._extra_sensitive_values = extra_sensitive_values or []
         self.client = client
@@ -360,6 +403,7 @@ class PaasSandboxBackend(RuntimeBackend):
         response = self.client.create_sandbox.request(
             json=payload,
             path_params={"app_code": self._app_code},
+            **({"timeout": self._request_timeout} if self._request_timeout is not None else {}),
             **_trace_request_kwargs(),
         )
         response.raise_for_status()
@@ -409,6 +453,7 @@ class PaasSandboxBackend(RuntimeBackend):
         response = self.client.exec_command.request(
             json={"cmd": cmd},
             path_params={"sandbox_id": sandbox_id},
+            **({"timeout": timeout} if timeout is not None else {}),
             **_trace_request_kwargs(),
         )
         response.raise_for_status()
@@ -441,6 +486,7 @@ class PaasSandboxBackend(RuntimeBackend):
         response = self.client.upload_file.request(
             files={"file": (filename, content), "path": (None, path)},
             path_params={"sandbox_id": sandbox_id},
+            **({"timeout": self._request_timeout} if self._request_timeout is not None else {}),
             **_trace_request_kwargs(),
         )
         response.raise_for_status()
@@ -741,19 +787,22 @@ class PaasSandboxBackend(RuntimeBackend):
         file_path = self._resolve_path(file_path, state=state)
         qfile = shlex.quote(file_path)
 
-        # 文件已存在则失败
-        exists = self._run(f"test -e {qfile}", state=state)
-        if exists.exit_code in (0, None):
+        # 文件检查与父目录准备共用一次命令提交；17 表示目标已存在。
+        dirname = os.path.dirname(file_path) or "."
+        prepared = self._run(
+            ["bash", "-c", f"if test -e {qfile}; then exit 17; fi; mkdir -p {shlex.quote(dirname)}"], state=state
+        )
+        if prepared.exit_code == 17:
             raise FileExistsError(
                 f"Cannot write to {file_path} because it already exists. "
                 "Read and then make an edit, or write to a new path."
             )
-
-        # 创建父目录
+        if prepared.exit_code != 0:
+            raise OSError(
+                f"Cannot prepare parent directory for {file_path}: "
+                f"exit_code={prepared.exit_code}, stderr={prepared.stderr}"
+            )
         sandbox_id = self._ensure_sandbox(state=state)
-        dirname = os.path.dirname(file_path)
-        if dirname:
-            self._run(f"mkdir -p {shlex.quote(dirname)}", state=state)
 
         # 通过文件上传 API 写入
         file_bytes = content.encode("utf-8")
@@ -943,7 +992,9 @@ class PaasSandboxBackend(RuntimeBackend):
             output = output[:max_output_size]
             truncated = True
 
-        return ExecuteResult(output=output, exit_code=res.exit_code, truncated=truncated)
+        return ExecuteResult(
+            output=output, exit_code=res.exit_code, truncated=truncated, stdout=res.stdout, stderr=res.stderr
+        )
 
     async def aexecute(
         self,
@@ -956,4 +1007,4 @@ class PaasSandboxBackend(RuntimeBackend):
     ) -> ExecuteResult:
         """异步执行 shell 命令。"""
 
-        return await asyncio.to_thread(self.execute, command, timeout, max_output_size, state=state)
+        return await asyncio.to_thread(self.execute, command, timeout, max_output_size, state=state, config=config)
