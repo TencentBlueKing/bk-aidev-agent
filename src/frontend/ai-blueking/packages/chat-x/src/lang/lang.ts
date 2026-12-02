@@ -152,6 +152,10 @@ export const lang = {
   '当前会话有 {count} 个待审批单，如需继续，请先取消审批':
     'There are {count} pending approval tickets in the current conversation. To continue, cancel approval first.',
   暂不支持的中断消息: 'Unsupported interrupt message',
+  卡片暂时无法显示: 'This card is unavailable',
+  '卡片操作失败，请重试': 'Card action failed. Please try again.',
+  卡片内容不完整: 'This card is incomplete',
+  正在生成卡片: 'Generating card',
   检索中: 'Searching',
   检索完成: 'Search Completed',
   上传文件: 'Upload File',

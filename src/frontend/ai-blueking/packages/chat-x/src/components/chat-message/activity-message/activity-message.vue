@@ -1,7 +1,11 @@
 <template>
+  <GenerativeUIRenderer
+    v-if="activityType === MessageContentType.GenerativeUI"
+    :card="content"
+  />
   <component
     :is="activityComponent"
-    v-if="activityComponent"
+    v-else-if="activityComponent"
     v-model:collapsed="collapsed"
     :content="content"
     :message-uid="uid"
@@ -13,6 +17,7 @@
   import { type Component, computed } from 'vue';
 
   import { MessageContentType } from '../../../ag-ui/types/constants';
+  import { GenerativeUIRenderer } from '../../../generative-ui/runtime';
   import FlowAgentContent from '../../chat-content/flow-agent-content/flow-agent-content.vue';
   import KnowledgeRagContent from '../../chat-content/knowledge-rag-content/knowledge-rag-content.vue';
   import ReferenceDocContent from '../../chat-content/reference-doc-content/reference-doc-content.vue';
