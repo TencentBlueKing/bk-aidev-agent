@@ -103,3 +103,165 @@ uv run playground/generative-ui/agent.py history
 ```
 
 用 `--card model-output.json` 验证实际模型输出，用 `--contract-dir` 指定该助手的契约目录。`markdown` 输出 Assistant 文字，`history` 输出带有相同正文的历史记录。校验失败时脚本以非零状态退出。
+
+## 业务组件的插槽和事件
+
+下面是一套完整的告警面板示例。面板标题右侧显示状态标签，正文显示指标提示，点击“查看详情”会把告警 ID 交给宿主。示例使用独立的业务目录 `monitor-panel@1.0.0`，所有文件放在同一目录即可按步骤接入。
+
+### 1. 用 Vue 定义插槽和事件
+
+`AlarmPanel.vue` 决定每个插槽显示在哪里、哪个用户操作触发事件。
+
+```vue
+<script setup lang="ts">
+defineProps<{ title: string }>()
+const emit = defineEmits<{ open: [] }>()
+</script>
+
+<template>
+  <article>
+    <header>
+      <h3>{{ title }}</h3>
+      <slot name="status" />
+    </header>
+    <section><slot /></section>
+    <button type="button" @click="emit('open')">查看详情</button>
+  </article>
+</template>
+```
+
+### 2. 用 Catalog 声明 Agent 可以使用的能力
+
+`monitor-catalog.mts` 在浏览器与 Node 构建脚本之间共用。把每个插槽的用途写进描述，Agent 才知道状态和正文分别填在哪里。动作参数单独声明，导出时会随组件约束一起进入卡片 Schema。
+
+```ts
+import { bkuiCatalog } from '@blueking/chat-x/generative-ui/bkui/catalog'
+import { defineUICatalog } from '@blueking/chat-x/generative-ui/catalog'
+import { z } from 'zod'
+
+export const catalog = defineUICatalog({
+  id: 'monitor-panel',
+  version: '1.0.0',
+  extends: [bkuiCatalog],
+  components: {
+    'monitor.AlarmPanel': {
+      description: '展示已查询到的告警。default 放指标说明，status 放状态标签，open 表示用户点击查看详情。',
+      props: z.strictObject({ title: z.string().min(1) }),
+      slots: ['default', 'status'],
+      events: ['open'],
+      example: { title: '支付网关延迟告警' },
+    },
+  },
+  actions: {
+    'monitor.openAlarm': {
+      description: '查看指定告警的详情。alarmId 取自本次查询结果。',
+      params: z.strictObject({ alarmId: z.string().min(1) }),
+    },
+  },
+})
+```
+
+### 3. Agent 在 Assistant 正文中输出完整卡片
+
+下面代码块里的 JSON 也用作后续步骤的 `card.json`。状态标签和指标提示各自定义一次，由面板按节点 ID 引用。
+
+````markdown
+支付网关的 P99 延迟已经超过阈值。
+
+```generative_ui
+{
+  "protocolVersion": 1,
+  "catalog": { "id": "monitor-panel", "version": "1.0.0" },
+  "fallbackText": "支付网关 P99 延迟 870 ms，超过 500 ms 阈值。告警 ALM-2048。",
+  "spec": {
+    "root": "panel",
+    "elements": {
+      "panel": {
+        "type": "monitor.AlarmPanel",
+        "props": { "title": "支付网关延迟告警" },
+        "children": ["metric"],
+        "slots": { "status": ["severity"] },
+        "on": {
+          "open": { "action": "monitor.openAlarm", "params": { "alarmId": "ALM-2048" } }
+        }
+      },
+      "metric": {
+        "type": "bk.Alert",
+        "props": { "title": "P99 延迟 870 ms，阈值 500 ms。", "theme": "warning" },
+        "children": []
+      },
+      "severity": {
+        "type": "bk.Tag",
+        "props": { "label": "告警中", "theme": "warning" },
+        "children": []
+      }
+    }
+  }
+}
+```
+````
+
+### 4. 宿主注册组件并执行动作
+
+下面的 `AlarmPreview.vue` 可以直接预览同一份 `card.json`。点击后会显示宿主实际收到的告警 ID。接入已有聊天页面时，将相同的 `runtime` 传给 `ChatContainer` 的 `generative-ui` 属性即可。
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { bkuiRegistry } from '@blueking/chat-x/generative-ui/bkui/vue'
+import { createGenerativeUI, GenerativeUIRenderer } from '@blueking/chat-x/generative-ui/vue'
+import AlarmPanel from './AlarmPanel.vue'
+import card from './card.json'
+import { catalog } from './monitor-catalog.mts'
+
+const selectedAlarmId = ref('')
+const runtime = createGenerativeUI({
+  catalog,
+  presets: [bkuiRegistry],
+  components: { 'monitor.AlarmPanel': AlarmPanel },
+  actions: {
+    'monitor.openAlarm': ({ alarmId }) => { selectedAlarmId.value = alarmId },
+  },
+})
+</script>
+
+<template>
+  <GenerativeUIRenderer :card="card" :generative-ui="runtime" />
+  <p v-if="selectedAlarmId">当前查看的告警：{{ selectedAlarmId }}</p>
+</template>
+```
+
+### 5. 导出后台使用的契约
+
+在包含上述文件的业务目录中，将下面的脚本保存为 `export-contract.mjs`，使用 Node 22.18+ 执行 `node export-contract.mjs`。显式传入整张样例卡，生成的提示词就会演示默认插槽、具名插槽和点击绑定。
+
+```js
+import { readFile, writeFile } from 'node:fs/promises'
+import { exportAgentContract, validateUICard } from '@blueking/chat-x/generative-ui/catalog'
+import { catalog } from './monitor-catalog.mts'
+
+const file = name => new URL(name, import.meta.url)
+const card = JSON.parse(await readFile(file('card.json'), 'utf8'))
+const result = validateUICard(catalog, card)
+if (!result.success) throw new Error(result.error)
+
+const contract = exportAgentContract(catalog, { exampleCard: result.data })
+await Promise.all([
+  writeFile(file('catalog.json'), JSON.stringify(contract.catalog, null, 2)),
+  writeFile(file('card.schema.json'), JSON.stringify(contract.schema, null, 2)),
+  writeFile(file('prompt.md'), contract.prompt),
+])
+```
+
+### V1 插槽与事件协议
+
+| 能力 | Catalog 声明 | 卡片中的约定 |
+| --- | --- | --- |
+| 默认插槽 | `slots` 含 `'default'` | `children: ["metric"]`，数组顺序即展示顺序。每个节点都要写 `children`，没有子节点时填 `[]`。 |
+| 具名插槽 | 如 `slots: ['default', 'status']` | `slots: { "status": ["severity"] }`。键取自组件声明，值为节点 ID 数组。默认插槽统一写在 `children`。 |
+| 组件事件 | 如 `events: ['open']` | 在发出该事件的节点写 `on.open`。绑定可省略，每个事件最多绑定一个动作。 |
+| 宿主动作 | 在 `actions` 声明动作名与参数 Schema，在运行时注册同名处理器 | 绑定格式为 `{ "action": "monitor.openAlarm", "params": { "alarmId": "ALM-2048" } }`。无参数动作也要填写 `"params": {}`。 |
+
+默认和具名插槽引用的节点都必须存在于 `spec.elements`，每个节点在整棵树中只挂载一次。V1 的插槽内容是预先声明的节点树；若已有组件使用 `#cell="{ row }"` 这样的作用域插槽，可由业务 Vue 组件或适配器读取 `row` 并完成渲染。
+
+事件名描述用户做了什么，动作名决定宿主执行什么。示例中的按钮在点击时同步调用 `emit('open')`，宿主收到卡片中写好的 `{ alarmId: 'ALM-2048' }`。V1 的动作参数只接受 JSON 字面量；Vue 事件 payload、`$event` 和模板表达式都不会成为动态参数。宿主动作可以异步执行，卡片分享视图为只读，历史回放只渲染已经保存的内容。
