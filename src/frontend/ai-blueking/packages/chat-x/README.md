@@ -197,7 +197,7 @@ yarn add @blueking/chat-x
 
 ## Generative UI
 
-通过 `generative-ui` 向 ChatContainer 或 ChatBot 提供当前业务的组件目录，可在回复中渲染蓝鲸组件和自定义 Vue 组件，并将相同目录导出给 Agent。接入步骤、协议示例和验证命令见[生成式 UI 接入指南](./docs/generative-ui.md)。
+Agent 在 Assistant 正文中输出 `generative_ui` Markdown 代码块，chat-x 按业务目录渲染蓝鲸组件和自定义 Vue 组件。可通过 ChatContainer 的 `generative-ui` 属性或业务父组件的 `provideGenerativeUI` 提供目录，并将同一份契约导出给 Agent。[生成式 UI 接入指南](./docs/generative-ui.md)
 
 ## AG-UI 协议
 
