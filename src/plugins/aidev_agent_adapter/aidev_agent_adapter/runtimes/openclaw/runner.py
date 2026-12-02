@@ -257,7 +257,9 @@ async def supervise(settings, preview, binary, prompt):
         settings.generation = change["generation"]
         settings.access_token = SecretStr(change["access_token"])
         settings.engine_env = {
-            key: value for key, value in settings.engine_env.items() if not key.startswith("AIDEV_MCP_")
+            key: value
+            for key, value in settings.engine_env.items()
+            if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
         }
         settings.engine_env["OPENCLAW_MODEL_KEY"] = change["access_token"]
         settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(

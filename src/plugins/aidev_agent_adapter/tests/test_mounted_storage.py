@@ -119,6 +119,23 @@ async def test_openclaw_configuration_is_separate_from_project_and_user_state(
     await platform.close()
 
 
+async def test_mounted_blueapps_mcp_reads_token_from_engine_environment(settings, api_data, platform, sandbox_layout):
+    server = api_data["agent"]["mcp_server_config"]["mcpServers"]["docs"]
+    server.update(url=settings.endpoint + "/mcp/", credential_type="blueapps")
+    platform.preview_config = api_data["agent"]
+    await ConfigSynchronizer(settings, platform).sync()
+    token = settings.access_token.get_secret_value()
+    assert settings.engine_env["AIDEV_ACCESS_TOKEN"] == token
+    for filename in ("mcp.json", "openclaw.json"):
+        text = (sandbox_layout / "agent" / filename).read_text()
+        assert token not in text
+        config = json.loads(text)
+        servers = config["mcpServers"] if filename == "mcp.json" else config["mcp"]["servers"]
+        auth = {key.lower(): value for key, value in servers["docs"]["headers"].items()}["x-bkapi-authorization"]
+        assert json.loads(auth) == {"access_token": "${AIDEV_ACCESS_TOKEN}"}
+    await platform.close()
+
+
 @pytest.mark.parametrize("roster", ["entries", "list"])
 async def test_native_agent_entry_cannot_override_mounted_directories(
     settings, platform, api_data, sandbox_layout, roster

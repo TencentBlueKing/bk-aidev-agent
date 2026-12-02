@@ -76,6 +76,10 @@ class OpenClawSpec(RuntimeSpec):
             for index, name in enumerate(sorted(mcp_servers)):
                 server = mcp_servers[name]
                 for position, (key, value) in enumerate(sorted(server["headers"].items())):
+                    if key.lower() == "x-bkapi-authorization":
+                        settings.engine_env["AIDEV_ACCESS_TOKEN"] = settings.access_token.get_secret_value()
+                        server["headers"][key] = json.dumps({"access_token": "${AIDEV_ACCESS_TOKEN}"})
+                        continue
                     variable = f"AIDEV_MCP_{index}_HEADER_{position}"
                     settings.engine_env[variable] = value
                     server["headers"][key] = "${" + variable + "}"
