@@ -26,6 +26,7 @@
  * IN THE SOFTWARE.
  */
 import type { MessageContentType } from './constants';
+import type { ChatXUICardV1 } from '../../generative-ui/catalog';
 
 export interface BinaryInputContent {
   data?: string;
@@ -44,6 +45,7 @@ export type ContentMap = AIBluekingContentMap & {
   [MessageContentType.Binary]: BinaryInputContent;
   [MessageContentType.FlowAgent]: BkFlowMessageContent;
   [MessageContentType.Function]: string;
+  [MessageContentType.GenerativeUI]: ChatXUICardV1;
   [MessageContentType.KeyValue]: {
     key: string;
     value: string;

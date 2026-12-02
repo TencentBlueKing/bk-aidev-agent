@@ -195,6 +195,10 @@ yarn add @blueking/chat-x
 </script>
 ```
 
+## Generative UI
+
+通过 `generative-ui` 向 ChatContainer 或 ChatBot 提供当前业务的组件目录，可在回复中渲染蓝鲸组件和自定义 Vue 组件，并将相同目录导出给 Agent。接入步骤、协议示例和验证命令见[生成式 UI 接入指南](./docs/generative-ui.md)。
+
 ## AG-UI 协议
 
 `@blueking/chat-x` 的消息类型系统基于 [AG-UI（Agent@blueking/chat-x@0.0.10-User Interaction Protocol）](https://docs.ag-ui.com/) 协议规范构建。AG-UI 是一个开放的、轻量级的、基于事件的协议，标准化了 AI Agent 后端与用户前端之间的实时双向通信。
