@@ -34,6 +34,8 @@
     "./dist/index.js": "./dist/index.js",
     "./dist/index.d.ts": "./dist/index.d.ts",
     "./dist/*": "./dist/*",
+    "./generative-ui/card.v1.schema.json": "./docs/generative-ui/card.v1.schema.json",
+    "./generative-ui/catalog.v1.schema.json": "./docs/generative-ui/catalog.v1.schema.json",
     "./generative-ui/catalog": {
       "types": "./dist/generative-ui/catalog.d.ts",
       "import": "./dist/generative-ui/catalog.mjs"
@@ -57,6 +59,7 @@
     "README.md",
     "scripts/check-features-migration.mjs",
     "docs/generative-ui.md",
+    "docs/generative-ui",
     "playground/generative-ui",
     "skills"
   ],
