@@ -121,6 +121,21 @@ describe('ActivityMessage', () => {
   });
 
   describe('调度器测试', () => {
+    it('历史生成卡片在未注册组件时应显示纯文本摘要', () => {
+      wrapper = mount(ActivityMessage, {
+        props: {
+          activityType: 'generative_ui',
+          content: {
+            protocolVersion: 1,
+            catalog: { id: 'example', version: '1' },
+            fallbackText: '服务已恢复',
+            spec: { root: 'label', elements: {} },
+          },
+        },
+      });
+      expect(wrapper.text()).toBe('服务已恢复');
+    });
+
     it('未知的 activityType 不应该渲染任何内容', () => {
       wrapper = mount(ActivityMessage, {
         props: {
