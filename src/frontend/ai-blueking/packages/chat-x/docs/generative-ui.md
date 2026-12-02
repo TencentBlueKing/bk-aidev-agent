@@ -2,6 +2,8 @@
 
 Agent 在 Assistant 正文中输出顶层 `generative_ui` Markdown 代码块。chat-x 校验其中的 JSON，并通过 json-render 的 Vue 3 渲染器挂载宿主注册的组件。后台可以沿用发送和持久化普通文本消息的流程。
 
+实现其他语言的发送端或校验器时，请使用 [Generative UI V1 协议](./generative-ui/protocol-v1.md)。其中定义卡片和业务目录的字段、插槽与动作绑定、跨节点校验、流式处理和降级行为。
+
 ## 运行告警示例
 
 在 chat-x 包目录运行 `pnpm dev`，打开 Playground 并选择 **Generative UI**，或打开 `#generative-ui` 锚点。
