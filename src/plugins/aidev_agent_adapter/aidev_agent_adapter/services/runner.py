@@ -17,7 +17,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from .adapter import Adapter
 from ..protocols.models import ReloadConfiguration
 from ..telemetry import progress
-from ..telemetry.otel import drain_relay_spans, relay_enabled
+from ..telemetry.otel import drain_relay_spans, relay_enabled, restore_relay_spans
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,11 @@ async def send_frame(socket, kind: str, **fields: Any) -> None:
 async def send_relay_spans(socket, epoch: int) -> None:
     """注册后的阶段 Span（Runner 重连、配置轮转、会话执行）经 Runner 连接交给 Channel 导出。"""
     while spans := drain_relay_spans(RUNNER_SPAN_BATCH_SIZE):
-        await send_frame(socket, "runner.spans", epoch=epoch, spans=spans)
+        try:
+            await send_frame(socket, "runner.spans", epoch=epoch, spans=spans)
+        except BaseException:
+            restore_relay_spans(spans)
+            raise
 
 
 def origin(url: str) -> tuple[str, int]:

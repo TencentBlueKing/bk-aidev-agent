@@ -244,3 +244,27 @@ async def test_runner_initial_deadline_includes_retry_backoff(adapter, tmp_path,
     async with asyncio.timeout(1):
         with pytest.raises(TimeoutError):
             await serve_runner(adapter, "wss://channel.example/", tmp_path / "ticket", "3")
+
+
+async def test_failed_span_batch_retried_before_new_spans(monkeypatch):
+    relay = otel.RelaySpanProcessor(maxlen=4)
+    monkeypatch.setattr(otel, "_relay", relay)
+    provider = TracerProvider()
+    provider.add_span_processor(relay)
+    tracer = provider.get_tracer(__name__)
+    first = tracer.start_span("agent.run")
+    first.end()
+    delivered = []
+
+    async def disconnect(_raw):
+        tracer.start_span("turn.queue").end()
+        raise ConnectionError()
+
+    async def receive(raw):
+        delivered.extend(json.loads(raw)["spans"])
+
+    with pytest.raises(ConnectionError):
+        await runner_module.send_relay_spans(SimpleNamespace(send=disconnect), 1)
+    await runner_module.send_relay_spans(SimpleNamespace(send=receive), 2)
+    assert [s["name"] for s in delivered] == ["agent.run", "turn.queue"]
+    assert delivered[0]["span_id"] == format(first.get_span_context().span_id, "016x")

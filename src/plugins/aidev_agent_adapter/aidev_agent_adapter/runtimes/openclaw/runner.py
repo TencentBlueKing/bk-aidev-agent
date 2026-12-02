@@ -28,6 +28,7 @@ from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
 from ...services.runner import serve_runner
 from ...telemetry import progress
+from ...telemetry.engine_relay import engine_trace_receiver
 from ...telemetry.otel import configure_otel, configure_relay_otel
 from ...telemetry.startup import startup_span
 
@@ -223,7 +224,10 @@ async def run(config: Path, prompt: str | None) -> None:
             settings.engine_env[name] = os.environ[name]
     settings.command = [binary, "acp"]
     try:
-        await supervise(settings, preview, binary, prompt)
+        async with AsyncExitStack() as stack:
+            if not endpoint and prompt is None:
+                await stack.enter_async_context(engine_trace_receiver(settings))
+            await supervise(settings, preview, binary, prompt)
     finally:
         for provider in otel_providers or ():
             provider.shutdown()

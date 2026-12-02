@@ -20,7 +20,7 @@ from ..enums import EngineType
 from ..protocols.models import Settings
 
 logger = logging.getLogger(__name__)
-OTEL_PLUGIN_DIR = Path("/app/otel/node_modules/@openclaw/diagnostics-otel")
+OTEL_PLUGIN_DIR = Path("/app/runtime/node_modules/openclaw/dist/extensions/diagnostics-otel")
 # 没有 OTLP 出口时，只把这些阶段 Span 交给 Channel 导出，名称与 Channel 白名单保持一致。
 RELAY_SPAN_NAMES = frozenset(
     {
@@ -34,14 +34,33 @@ RELAY_SPAN_NAMES = frozenset(
         "agent.run",
     }
 )
-RELAY_ATTRIBUTE_KEYS = frozenset({"http.request.method", "http.response.status_code"})
+RELAY_ATTRIBUTE_KEYS = frozenset(
+    {
+        "aidev.agent.code",
+        "aidev.api.error_code",
+        "aidev.config.generation",
+        "aidev.config.mode",
+        "aidev.engine",
+        "aidev.engine.code",
+        "aidev.engine.version",
+        "aidev.reason",
+        "aidev.run.id",
+        "aidev.run.outcome",
+        "aidev.sandbox.agent_volume.read_only",
+        "aidev.sandbox.id",
+        "aidev.session.code",
+        "aidev.username",
+        "http.request.method",
+        "http.response.status_code",
+    }
+)
 RELAY_BUFFER_SIZE = 256
 RELAY_STRING_LIMIT = 256
 _relay: "RelaySpanProcessor | None" = None
 
 
 def _relay_attribute(key: str, value) -> bool:
-    return (key.startswith("aidev.") or key in RELAY_ATTRIBUTE_KEYS) and type(value) in (str, int, float, bool)
+    return key in RELAY_ATTRIBUTE_KEYS and type(value) in (str, int, float, bool)
 
 
 class RelaySpanProcessor(SpanProcessor):
@@ -50,6 +69,18 @@ class RelaySpanProcessor(SpanProcessor):
     def __init__(self, maxlen: int = RELAY_BUFFER_SIZE):
         self._spans: deque[dict] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
+        self._run_traces: deque[str] = deque(maxlen=maxlen)
+
+    def on_start(self, span, parent_context=None) -> None:
+        if span.name == "agent.run" and span.context.trace_flags.sampled:
+            with self._lock:
+                self._run_traces.append(format_trace_id(span.context.trace_id))
+
+    def append_engine(self, record: dict) -> None:
+        # Gateway 的后台 RPC 也产生 Span，只转交近期由此 Adapter 发起的会话 Trace。
+        with self._lock:
+            if record["trace_id"] in self._run_traces:
+                self._spans.append(record)
 
     def on_end(self, span: ReadableSpan) -> None:
         context = span.get_span_context()
@@ -72,8 +103,16 @@ class RelaySpanProcessor(SpanProcessor):
             "status_message": (span.status.description or "")[:64],
             "attributes": attributes,
         }
+        self.append(record)
+
+    def append(self, record: dict) -> None:
         with self._lock:
             self._spans.append(record)
+
+    def restore(self, records: list[dict]) -> None:
+        # 重连优先重发未送出的旧批次，满载时仍保持缓冲区有界。
+        with self._lock:
+            self._spans.extendleft(reversed(records))
 
     def drain(self, limit: int) -> list[dict]:
         with self._lock:
@@ -108,6 +147,11 @@ def drain_relay_spans(limit: int) -> list[dict]:
     return _relay.drain(limit) if _relay is not None else []
 
 
+def restore_relay_spans(records: list[dict]) -> None:
+    if _relay is not None:
+        _relay.restore(records)
+
+
 def configure_adapter_otel() -> tuple[TracerProvider, MeterProvider]:
     """初始化 Adapter 进程自身的 OTel TracerProvider 与 MeterProvider。"""
     resource = Resource.create({"service.name": "aidev-agent-adapter"})
@@ -124,33 +168,40 @@ def configure_adapter_otel() -> tuple[TracerProvider, MeterProvider]:
 
 def configure_otel(settings: Settings, endpoint: str) -> tuple[TracerProvider, MeterProvider]:
     provider, meter_provider = configure_adapter_otel()
+    configure_engine_otel(settings, endpoint, metrics_enabled=True)
+    return provider, meter_provider
+
+
+def configure_engine_otel(settings: Settings, endpoint: str, *, metrics_enabled: bool, headers=None) -> None:
     if getattr(settings, "engine", EngineType.OPENCLAW) != EngineType.OPENCLAW:
-        return provider, meter_provider
+        return
     if not OTEL_PLUGIN_DIR.is_dir():
         logger.warning(
             "OpenClaw diagnostics-otel plugin directory not found (%s); skipping engine OTLP plugin",
             OTEL_PLUGIN_DIR,
         )
-        return provider, meter_provider
+        return
     plugins = settings.native_config.setdefault("plugins", {})
     allowed = plugins.setdefault("allow", ["openai"])
     if "diagnostics-otel" not in allowed:
         allowed.append("diagnostics-otel")
     plugins.setdefault("entries", {})["diagnostics-otel"] = {"enabled": True}
-    load_paths = plugins.setdefault("load", {}).setdefault("paths", [])
-    plugin_str = str(OTEL_PLUGIN_DIR)
-    if plugin_str not in load_paths:
-        load_paths.append(plugin_str)
     settings.native_config["diagnostics"] = {
         "enabled": True,
         "otel": {
             "enabled": True,
             "traces": True,
-            "metrics": True,
+            "metrics": metrics_enabled,
+            "protocol": "http/protobuf",
+            **({"headers": headers} if headers else {}),
             "logs": False,
             "captureContent": False,
             "serviceName": "openclaw-gateway",
         },
     }
     settings.engine_env["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint
-    return provider, meter_provider
+
+
+def append_engine_record(record: dict) -> None:
+    if _relay is not None:
+        _relay.append_engine(record)

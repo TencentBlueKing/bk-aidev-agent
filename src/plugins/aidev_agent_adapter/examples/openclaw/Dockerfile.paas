@@ -13,11 +13,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && npm install --prefix /app/otel --no-audit --no-fund @openclaw/diagnostics-otel@2026.11.6 \
     && find /app/runtime/node_modules /app/otel/node_modules -type f \( -name '*.js.map' -o -name '*.mjs.map' -o -name '*.cjs.map' -o -name '*.d.ts.map' \) -delete \
     && hardlink --ignore-time --include '\.d\.ts$' /app/runtime/node_modules /app/otel/node_modules \
+    && mv /app/otel/node_modules/@openclaw/diagnostics-otel /app/runtime/node_modules/openclaw/dist/extensions/diagnostics-otel \
     && npm cache clean --force && rm -f node-v24.22.3-linux-x64.tar.gz node-sums \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m venv /app/.venv \
-    && /app/.venv/bin/pip install --no-cache-dir --index-url https://mirrors.tencent.com/repository/pypi/tencent_pypi/simple aidev-agent-adapter==0.2.19 \
+    && /app/.venv/bin/pip install --no-cache-dir --index-url https://mirrors.tencent.com/repository/pypi/tencent_pypi/simple aidev-agent-adapter==0.2.20 \
     && /app/.venv/bin/python -m aidev_agent_adapter.runtimes.openclaw.trace_bridge /app/runtime/node_modules/openclaw \
     && /app/.venv/bin/aidev-openclaw-adapter --help
 RUN useradd --uid 1000 --create-home adapter \
