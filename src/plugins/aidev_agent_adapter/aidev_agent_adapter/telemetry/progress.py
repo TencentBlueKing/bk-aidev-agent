@@ -50,7 +50,7 @@ _MESSAGE_REASONS = {
 }
 
 
-def _reason(exc):
+def failure_reason(exc):
     message = str(exc)
     exited = re.fullmatch(r"OpenClaw Gateway exited (?:unexpectedly )?with status (-?\d{1,3})", message)
     if exited:
@@ -171,7 +171,7 @@ class StartupReporter:
         if not self.done:
             if not self.stage:
                 self.stage = "adapter.init"
-            self.emit("failed", _reason(exc))
+            self.emit("failed", failure_reason(exc))
             self.done = True
             self.failed = True
 

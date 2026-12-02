@@ -4,6 +4,9 @@ from contextlib import contextmanager
 
 from opentelemetry import trace
 
+from .progress import failure_reason
+from ..exceptions import PlatformAPIError
+
 
 def runtime_attributes():
     try:
@@ -24,5 +27,9 @@ def startup_span(tracer, name, *, include_runtime_identity=True, **kwargs):
         try:
             yield span
         except Exception as exc:
-            span.set_status(trace.StatusCode.ERROR, type(exc).__name__)
+            reason = failure_reason(exc)
+            span.set_attribute("aidev.reason", reason)
+            if isinstance(exc, PlatformAPIError) and exc.api_code:
+                span.set_attribute("aidev.api.error_code", exc.api_code)
+            span.set_status(trace.StatusCode.ERROR, reason)
             raise

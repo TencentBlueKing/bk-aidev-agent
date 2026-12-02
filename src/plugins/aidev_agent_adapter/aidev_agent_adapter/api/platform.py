@@ -10,7 +10,7 @@ import httpx
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-from ..exceptions import PlatformError
+from ..exceptions import PlatformAPIError, PlatformError
 from ..protocols.models import Bundle, Settings
 from ..telemetry.startup import startup_span
 
@@ -68,13 +68,17 @@ class PlatformClient:
             if not isinstance(payload, dict):
                 raise PlatformError("AIDev API returned invalid envelope")
             if payload.get("result") is False or payload.get("code", 0) not in (0, "0", "success"):
-                raise PlatformError("AIDev API rejected the request")
+                raise PlatformAPIError("AIDev API rejected the request", payload)
             data = payload.get("data")
             if not isinstance(data, dict):
                 raise PlatformError("AIDev API returned invalid data")
             return data
         except httpx.HTTPStatusError as exc:
-            raise PlatformError(f"AIDev request failed: HTTP {exc.response.status_code}") from None
+            try:
+                payload = exc.response.json()
+            except ValueError:
+                payload = None
+            raise PlatformAPIError(f"AIDev request failed: HTTP {exc.response.status_code}", payload) from None
         except (httpx.HTTPError, ValueError):
             raise PlatformError("AIDev request failed") from None
 
@@ -114,6 +118,8 @@ class PlatformClient:
         """collection_content 是平台渲染后的完整消息；缺失时回退到 inline 的首条内容。"""
         if not isinstance(prompt, dict):
             raise PlatformError("prompt must be a mapping")
+        if prompt.get("type") == "inline" and prompt.get("content") == "":
+            return ""
         messages = prompt.get("collection_content")
         if messages:
             return cls._parse_prompt({"content": messages})

@@ -4,6 +4,7 @@ import httpx
 import pytest
 from aidev_agent_adapter.exceptions import PlatformError
 from aidev_agent_adapter.telemetry import otel, progress
+from aidev_agent_adapter.telemetry.startup import startup_span
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
@@ -76,7 +77,7 @@ async def test_registration_finishes_bootstrap_before_reconnect_errors(monkeypat
     ],
 )
 def test_failure_reason_uses_short_codes(message, reason):
-    detail = progress._reason(PlatformError(message))
+    detail = progress.failure_reason(PlatformError(message))
     assert detail == reason and len(detail) <= 48
 
 
@@ -101,9 +102,9 @@ async def test_relayed_stage_spans_follow_progress_events(monkeypatch):
     parent = TraceContextTextMapPropagator().extract({"traceparent": "00-" + "5" * 32 + "-" + "6" * 16 + "-01"})
     with pytest.raises(PlatformError):
         async with progress.reporting():
-            with tracer.start_as_current_span("adapter.prepare", context=parent):
-                with progress.phase("adapter.config.sync"), tracer.start_as_current_span("adapter.config.sync"):
-                    with tracer.start_as_current_span("agent.info"):
+            with startup_span(tracer, "adapter.prepare", context=parent):
+                with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync"):
+                    with startup_span(tracer, "agent.info"):
                         raise PlatformError("AIDev request failed: HTTP 404")
     failed = next(e for e in events if e["outcome"] == "failed")
     assert failed == {**failed, "stage": "adapter.config.sync", "detail": "api_http_404", "relay": True}
@@ -112,4 +113,5 @@ async def test_relayed_stage_spans_follow_progress_events(monkeypatch):
     assert set(spans) == {"adapter.prepare", "adapter.config.sync", "agent.info"}
     assert spans["adapter.prepare"]["parent_span_id"] == "6" * 16
     assert spans["agent.info"]["parent_span_id"] == spans["adapter.config.sync"]["span_id"]
+    assert all(s["attributes"]["aidev.reason"] == s["status_message"] == "api_http_404" for s in spans.values())
     assert not relay.drain(16)

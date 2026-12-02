@@ -403,14 +403,14 @@ class ConfigSynchronizer:
                 if not (stage / "SOUL.md").exists():
                     self._copy_published_resource(shared / "AGENTS.md", stage / "SOUL.md")
             else:
-                if bundle.prompt is not None:
+                if bundle.prompt and bundle.prompt.strip():
                     write_private(stage / "SOUL.md", bundle.prompt)
                 (stage / "skills").mkdir(mode=0o700, exist_ok=True)
                 (stage / "plugins").mkdir(mode=0o700, exist_ok=True)
             skills_dir = stage / "skills"
         else:
             (stage / "workspace").mkdir(mode=0o700)
-            if bundle.prompt is not None:
+            if bundle.prompt and bundle.prompt.strip():
                 write_private(self.spec.prompt_path(stage), bundle.prompt)
             skills_dir = self.spec.skills_dir(stage)
         for skill, skill_dir, _digest in volume_skills or []:

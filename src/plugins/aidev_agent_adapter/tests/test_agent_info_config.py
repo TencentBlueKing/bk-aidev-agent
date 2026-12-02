@@ -138,7 +138,7 @@ async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, mon
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["tracestate"] == "bk=dev"
         with tracer.start_as_current_span("Resource GET", context=propagator.extract(request.headers)):
-            return httpx.Response(503)
+            return httpx.Response(503, json={"error": {"code": "INTERNAL", "message": "private detail"}})
 
     client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
     try:
@@ -156,6 +156,9 @@ async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, mon
     assert info.kind == trace.SpanKind.CLIENT
     assert info.status.status_code == trace.StatusCode.ERROR
     assert info.attributes["http.response.status_code"] == 503
+    assert info.status.description == info.attributes["aidev.reason"] == "api_http_503"
+    assert info.attributes["aidev.api.error_code"] == "INTERNAL"
+    assert "private detail" not in str(info.attributes)
     assert resource.context.trace_id == info.context.trace_id == sync.get_span_context().trace_id
     assert info.parent.span_id == sync.get_span_context().span_id
     assert resource.parent.is_remote and resource.parent.span_id == info.context.span_id
@@ -317,6 +320,30 @@ def test_ephemeral_debug_prefers_writable_local_storage_dirs(tmp_path, monkeypat
     snapshot = config_sync.Snapshot(tmp_path / "snap", "a" * 64, EngineType.OPENCLAW)
     adapter = Adapter(settings, snapshot)
     assert adapter.session_directory("sess_1") == preferred_session / "sess_1"
+
+
+async def test_empty_prompt_removes_managed_soul_on_reload(tmp_path, monkeypatch):
+    agent_dir = _setup_agent_dir(tmp_path)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+    settings = _build_settings(tmp_path)
+    prompt = _agent_info()["prompt"]
+
+    def handler(request):
+        return httpx.Response(200, json={"data": _agent_info(prompt=prompt, skills=[])})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        sync = ConfigSynchronizer(settings, client)
+        for value in ("", "configured", "  \n"):
+            prompt.update(type="inline", content=value, collection_content=[])
+            await sync.sync()
+            if value.strip():
+                assert (agent_dir / "SOUL.md").read_text() == value
+            else:
+                assert not (agent_dir / "SOUL.md").exists()
+        assert json.loads((agent_dir / "openclaw.json").read_text())["agents"]["defaults"]["skipBootstrap"]
+    finally:
+        await client.close()
 
 
 async def test_agent_info_collection_prompt_uses_rendered_messages(tmp_path):
