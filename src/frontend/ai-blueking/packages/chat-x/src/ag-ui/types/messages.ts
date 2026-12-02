@@ -33,13 +33,11 @@ import type { InterruptMessage } from './interrupt';
 export interface ActivityMessage extends BaseMessage<
   MessageRole.Activity,
   | ContentMap[MessageContentType.FlowAgent]
-  | ContentMap[MessageContentType.GenerativeUI]
   | ContentMap[MessageContentType.KnowledgeRag]
   | ContentMap[MessageContentType.ReferenceDocument]
 > {
   activityType:
     | MessageContentType.FlowAgent
-    | MessageContentType.GenerativeUI
     | MessageContentType.KnowledgeRag
     | MessageContentType.ReferenceDocument
     | string;
@@ -135,10 +133,10 @@ export type HiddenSystemMessage = BaseMessage<MessageRole.HiddenSystem, string>;
 export type HiddenUserMessage = BaseMessage<MessageRole.HiddenUser, string>;
 
 export interface InfoMessage extends BaseMessage<MessageRole.Info, string> {
-  property?: {
+  property?: BaseMessage<MessageRole.Info, string>['property'] & {
     /** 分支会话的分叉点提示；存在时渲染为「从其他会话中继续」分隔线 */
     fork_info?: MessageForkInfo;
-  } & BaseMessage<MessageRole.Info, string>['property'];
+  };
 }
 
 export type LoadingMessage = BaseMessage<MessageRole.Loading, string>;
