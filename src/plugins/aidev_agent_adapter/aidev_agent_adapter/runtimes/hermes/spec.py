@@ -67,6 +67,11 @@ class HermesSpec(RuntimeSpec):
     ) -> None:
         config = json.loads(json.dumps(settings.native_config))
         config["mcp_servers"] = mcp_servers
+        if settings.hermes_platform_model:
+            if not bundle.model_code:
+                raise ValueError("Hermes requires a bound platform model")
+            config["model"]["default"] = bundle.model_code
+            config["providers"]["bkaidev"]["default_model"] = bundle.model_code
         plugins = config.setdefault("plugins", {})
         if isinstance(plugins, dict):
             enabled = plugins.setdefault("enabled", [])

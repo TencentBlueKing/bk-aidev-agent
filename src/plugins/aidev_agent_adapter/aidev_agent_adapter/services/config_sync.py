@@ -95,6 +95,7 @@ class Snapshot:
     revision: str
     engine: str
     engine_config: Path | None = None
+    model_code: str | None = None
 
     @property
     def workspace(self) -> Path:
@@ -303,7 +304,9 @@ class ConfigSynchronizer:
             )
             if self.direct_layout:
                 self._install_agent_files(stage)
-                return Snapshot(final, revision, self.settings.engine, final / self.spec.mounted_config_name)
+                return Snapshot(
+                    final, revision, self.settings.engine, final / self.spec.mounted_config_name, bundle.model_code
+                )
             if final.exists():
                 if final.is_symlink():
                     raise ValueError("invalid snapshot path")
@@ -317,7 +320,7 @@ class ConfigSynchronizer:
             with directory_fd(self.root) as descriptor:
                 os.fsync(descriptor)
             engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
-            return Snapshot(final, revision, self.settings.engine, engine_config)
+            return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code)
         finally:
             if stage.exists():
                 shutil.rmtree(stage)

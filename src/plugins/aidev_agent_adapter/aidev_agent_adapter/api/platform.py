@@ -225,11 +225,17 @@ class PlatformClient:
                 }
             )
         model_code = None
-        if settings.openclaw_model_provider:
+        if settings.openclaw_model_provider or settings.hermes_platform_model:
             model_data = data.get("model") or {}
             model_code = model_data.get("llm_code") if isinstance(model_data, dict) else None
-            if settings.engine != "openclaw" or not isinstance(model_code, str) or not model_code.strip():
-                raise PlatformError("OpenClaw platform model selection requires a bound model")
+            expected_engine = "hermes" if settings.hermes_platform_model else "openclaw"
+            if (
+                settings.engine != expected_engine
+                or (settings.hermes_platform_model and settings.openclaw_model_provider)
+                or not isinstance(model_code, str)
+                or not model_code.strip()
+            ):
+                raise PlatformError("platform model selection requires a bound model")
             if not model_code.isascii() or not model_code.isprintable() or model_code != model_code.strip():
                 raise PlatformError("invalid platform model code")
         self.trace_target = parse_platform_trace_target(data.get("otel_info"))
@@ -284,8 +290,14 @@ class PlatformClient:
         model_code = None
         if settings.openclaw_model_provider:
             model_code = (data.get("prompt_setting") or {}).get("llm_code")
-            if settings.engine != "openclaw" or not isinstance(model_code, str) or not model_code.strip():
-                raise PlatformError("OpenClaw platform model selection requires a bound model")
+            expected_engine = "hermes" if settings.hermes_platform_model else "openclaw"
+            if (
+                settings.engine != expected_engine
+                or (settings.hermes_platform_model and settings.openclaw_model_provider)
+                or not isinstance(model_code, str)
+                or not model_code.strip()
+            ):
+                raise PlatformError("platform model selection requires a bound model")
             if not model_code.isascii() or not model_code.isprintable() or model_code != model_code.strip():
                 raise PlatformError("invalid platform model code")
         return Bundle(

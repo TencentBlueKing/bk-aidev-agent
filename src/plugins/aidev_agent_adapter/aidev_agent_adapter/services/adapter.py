@@ -19,6 +19,7 @@ from ..enums import EngineType
 from ..packages.storage import PROJECT_WORKSPACE, private_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
+from ..runtimes.hermes.home import prepare_runtime_home
 from ..runtimes.hermes.otel_plugin import SOCKET_ENV
 from ..telemetry.hermes_model import HermesModelReceiver, HermesModelSpans, hermes_model_receiver
 from ..telemetry.hermes_tools import HermesToolSpans
@@ -46,6 +47,7 @@ class ActiveTurn:
     mapping_failed: asyncio.Event
     tools: HermesToolSpans | None
     model: HermesModelSpans | None
+    parent: context.Context
 
 
 class Adapter:
@@ -120,6 +122,7 @@ class Adapter:
         receiver = None
         async with AsyncExitStack() as startup:
             if self.settings.engine == EngineType.HERMES:
+                environment["HERMES_HOME"] = str(prepare_runtime_home(self.settings.root, self.snapshot.path))
                 try:
                     receiver = startup.enter_context(hermes_model_receiver(self._observe_hermes_model))
                 except (OSError, NotImplementedError) as exc:
@@ -149,6 +152,13 @@ class Adapter:
                 active.model.observe(attempt, start_ns, end_ns, failed)
             except Exception as exc:
                 logger.warning("Hermes model telemetry failed: error=%s", type(exc).__name__)
+
+    def hermes_trace_parent(self, session: str) -> context.Context | None:
+        turn = self._active.get(session)
+        return turn.parent if turn is not None else None
+
+    async def ready(self) -> None:
+        await self._ensure_connected()
 
     async def _ensure_connected(self):
         async with self._connect_lock:
@@ -254,7 +264,7 @@ class Adapter:
         parent = context.get_current()
         tools = HermesToolSpans(parent) if hermes else None
         model = HermesModelSpans(parent) if hermes else None
-        entry = ActiveTurn(mapper, mapping_failed, tools, model)
+        entry = ActiveTurn(mapper, mapping_failed, tools, model, parent)
         connection = None
         session_id = None
         started = time.monotonic()

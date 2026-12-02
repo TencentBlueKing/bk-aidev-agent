@@ -42,6 +42,7 @@ _MESSAGE_REASONS = {
     "agent access is not authorized": "access_denied",
     "MCP credential destination is not explicitly allowed": "mcp_auth_origin",
     "OpenClaw platform model selection requires a bound model": "model_missing",
+    "platform model selection requires a bound model": "model_missing",
     "invalid platform model code": "model_missing",
     "prompt must contain system/developer instructions only": "invalid_prompt",
     "prompt must be a mapping": "invalid_prompt",
