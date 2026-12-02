@@ -15,7 +15,7 @@ from ...protocols.models import load_settings
 from ...services.adapter import Adapter
 from ...services.config_sync import ConfigSynchronizer
 from ...services.runner import serve_runner
-from ...telemetry.otel import configure_adapter_otel
+from ...telemetry.otel import configure_adapter_otel, configure_relay_otel, platform_engine_export
 
 
 async def run(config: Path, prompt: str | None) -> None:
@@ -29,10 +29,13 @@ async def run(config: Path, prompt: str | None) -> None:
     otel_providers = None
     if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
         otel_providers = configure_adapter_otel()
+    elif prompt is None:
+        otel_providers = configure_relay_otel()
 
     client = PlatformClient(settings)
-    if prompt is None and "AIDEV_PREVIEW_CONFIG" in os.environ:
-        client.preview_config = json.loads(os.environ.pop("AIDEV_PREVIEW_CONFIG"))
+    preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
+    if preview is not None and settings.config_source != "agent_info":
+        client.preview_config = json.loads(preview)
     try:
         snapshot = await ConfigSynchronizer(settings, client).sync()
     finally:
@@ -49,10 +52,9 @@ async def run(config: Path, prompt: str | None) -> None:
     settings.command = settings.command or [binary, "acp"]
 
     async with AsyncExitStack() as stack:
-        if otel_providers is not None:
-            tracer_provider, meter_provider = otel_providers
-            stack.callback(tracer_provider.shutdown)
-            stack.callback(meter_provider.shutdown)
+        for provider in otel_providers or ():
+            stack.callback(provider.shutdown)
+        await stack.enter_async_context(platform_engine_export(client.trace_target))
         adapter = await stack.enter_async_context(Adapter(settings, snapshot))
         if prompt is None:
             await serve_runner(

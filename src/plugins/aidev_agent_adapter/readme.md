@@ -89,7 +89,7 @@ Skill 首版同步包文件，不安装包内依赖、不执行安装脚本，�
 
 ## 配置生效与引擎前提
 
-OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.20` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"` 与 `LABEL io.blueking.aidev.config-source="agent-info"`。Adapter 直接调用平台 `agent.info`（调试显式传 `version=draft`，正式会话传发布版本）获取 Prompt、模型、MCP 与 Skill 绑定，并按精确版本从只读 `/app/.storage/agent/skills/<skill_code>/<version>/` 读取 Skill 文件渲染到 `/app/agent/`。蓝鲸网关 MCP 的鉴权头在运行时从 `${AIDEV_ACCESS_TOKEN}` 取值。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`，Adapter 重新拉取配置并重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的代次后恢复接流。
+OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.21` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"` 与 `LABEL io.blueking.aidev.config-source="agent-info"`。Adapter 直接调用平台 `agent.info`（调试显式传 `version=draft`，正式会话传发布版本）获取 Prompt、模型、MCP 与 Skill 绑定，并按精确版本从只读 `/app/.storage/agent/skills/<skill_code>/<version>/` 读取 Skill 文件渲染到 `/app/agent/`。蓝鲸网关 MCP 的鉴权头在运行时从 `${AIDEV_ACCESS_TOKEN}` 取值。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`，Adapter 重新拉取配置并重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的代次后恢复接流。
 
 `/app/agent` 是固定目录，Adapter 在配置锁内根据 `agent.info` 直接更新目录中的受管文件。返回的 `code` 和 `app_code` 须与启动配置一致。`prompt` 优先取平台渲染后的 `collection_content`（只接受 system / developer 消息），缺失时取 inline 的 `content`，写入 `SOUL.md`；`model.llm_code` 设置默认模型；`mcps` 只渲染 `status=ready` 且有地址的条目，未全选时把 `selected_tools[].tool_name` 转为工具白名单；`skills` 按绑定版本从 agent 卷复制到 `skills/`。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
 
@@ -100,6 +100,8 @@ OpenClaw 的 `openclaw acp` 是连接现有 Gateway 的桥接进程，并不启�
 ## 链路追踪
 
 Adapter 在进入每个阶段时创建该阶段的 Span，后续调用继承它：启动链路为 `adapter.prepare → adapter.config.sync → agent.info`，`agent.info` 把自身的 traceparent 注入平台请求；`runner.connect` 的 traceparent 随注册帧交给 Channel。配置了 `OTEL_EXPORTER_OTLP_ENDPOINT` 时直接导出；Runner 模式没有 OTLP 出口时，Adapter 在内存中缓存白名单内的阶段 Span，启动阶段随进度回调、注册后随 Runner 心跳交给 Channel，由 Channel 按原始 trace_id / span_id / parent_span_id 导出。转交只保留 `aidev.*` 与 HTTP 方法、状态码属性；Channel 未声明 `span_relay` 时不发送 `runner.spans` 帧。
+
+OpenClaw 原生模型和工具 Span、Hermes 模型和工具事件均沿用 Channel 传入当前会话的 W3C Trace。没有显式设置进程级 OTLP 时，Adapter 仅在进程内解码已授权 Agent Info 的 `otel_info`（Base64 JSON，不是加密），沿用原生 SDK 的 `x-bk-token` 鉴权与默认 gRPC 协议。`BKAI_AGENT_OTEL_EXPORTER_TYPE=http` 可选择 HTTP/protobuf。凭据不进入引擎配置、子进程环境、快照或日志。模型/工具 Span 只保留白名单内的元数据；直报不可达时走 Channel 转交，沿用原始 ID，不阻塞业务请求。
 
 ## ACP → AG-UI 与重连
 

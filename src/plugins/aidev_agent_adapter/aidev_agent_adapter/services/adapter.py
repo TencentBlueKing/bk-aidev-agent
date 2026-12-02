@@ -5,18 +5,23 @@ import logging
 import re
 import time
 from contextlib import AsyncExitStack, suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
-from opentelemetry import metrics, trace
+from opentelemetry import context, metrics, trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from .config_sync import Snapshot
 from .journal import Journal
+from ..enums import EngineType
 from ..packages.storage import PROJECT_WORKSPACE, private_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
+from ..runtimes.hermes.otel_plugin import SOCKET_ENV
+from ..telemetry.hermes_model import HermesModelReceiver, HermesModelSpans, hermes_model_receiver
+from ..telemetry.hermes_tools import HermesToolSpans
 from ..telemetry.startup import runtime_attributes
 
 logger = logging.getLogger(__name__)
@@ -35,6 +40,14 @@ _ACP_RUN_DURATION = _METER.create_histogram(
 )
 
 
+@dataclass
+class ActiveTurn:
+    mapper: EventMapper
+    mapping_failed: asyncio.Event
+    tools: HermesToolSpans | None
+    model: HermesModelSpans | None
+
+
 class Adapter:
     def __init__(self, settings: Settings, snapshot: Snapshot):
         self.settings = settings
@@ -44,8 +57,9 @@ class Adapter:
         self._stack = AsyncExitStack()
         self._connection = None
         self._process = None
+        self._hermes_receiver: HermesModelReceiver | None = None
         self._sessions: dict[str, str] = {}
-        self._active: dict[str, tuple[EventMapper, asyncio.Event]] = {}
+        self._active: dict[str, ActiveTurn] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._thread_locks: dict[str, asyncio.Lock] = {}
         self._connect_lock = asyncio.Lock()
@@ -82,6 +96,7 @@ class Adapter:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
             self._connection = None
             self._process = None
+            self._hermes_receiver = None
             # 底层 ACP 进程退出后，内存中旧会话句柄全部失效，允许新会话重新建连。
             self._unrecoverable.update(self._sessions.keys())
             self._sessions.clear()
@@ -102,7 +117,16 @@ class Adapter:
             "OPENCLAW_HIDE_BANNER": "1",
             "OPENCLAW_SUPPRESS_NOTES": "1",
         }
+        receiver = None
         async with AsyncExitStack() as startup:
+            if self.settings.engine == EngineType.HERMES:
+                try:
+                    receiver = startup.enter_context(hermes_model_receiver(self._observe_hermes_model))
+                except (OSError, NotImplementedError) as exc:
+                    logger.warning("Hermes model telemetry unavailable: error=%s", type(exc).__name__)
+                else:
+                    environment[SOCKET_ENV] = str(receiver.pathname)
+                    environment["PYTHONDONTWRITEBYTECODE"] = "1"
             connection, process = await startup.enter_async_context(
                 spawn_agent_process(
                     self,
@@ -116,6 +140,15 @@ class Adapter:
             self._stack.push_async_callback(startup.pop_all().aclose)
         self._connection = connection
         self._process = process
+        self._hermes_receiver = receiver
+
+    def _observe_hermes_model(self, session: str, attempt: str, start_ns: int, end_ns: int, failed: bool) -> None:
+        active = self._active.get(session)
+        if active is not None and active.model is not None:
+            try:
+                active.model.observe(attempt, start_ns, end_ns, failed)
+            except Exception as exc:
+                logger.warning("Hermes model telemetry failed: error=%s", type(exc).__name__)
 
     async def _ensure_connected(self):
         async with self._connect_lock:
@@ -129,12 +162,17 @@ class Adapter:
     async def session_update(self, session_id, update, **kwargs) -> None:
         active = self._active.get(session_id)
         if active:
-            mapper, mapping_failed = active
             try:
-                mapper.update(update)
+                active.mapper.update(update)
             except Exception as exc:
                 logger.warning("ACP event mapping failed: session_id=%s error=%s", session_id, type(exc).__name__)
-                mapping_failed.set()
+                active.mapping_failed.set()
+                return
+            if active.tools is not None and not active.mapper.done:
+                try:
+                    active.tools.observe(update)
+                except Exception as exc:
+                    logger.warning("Hermes tool telemetry failed: error=%s", type(exc).__name__)
 
     async def ext_method(self, method, params):
         raise RequestError.method_not_found(method)
@@ -212,7 +250,11 @@ class Adapter:
     async def _run_locked(self, run_id: str, thread_id: str, text: str) -> None:
         mapper = EventMapper(self.journal, run_id, thread_id)
         mapping_failed = asyncio.Event()
-        entry = (mapper, mapping_failed)
+        hermes = self.settings.engine == EngineType.HERMES
+        parent = context.get_current()
+        tools = HermesToolSpans(parent) if hermes else None
+        model = HermesModelSpans(parent) if hermes else None
+        entry = ActiveTurn(mapper, mapping_failed, tools, model)
         connection = None
         session_id = None
         started = time.monotonic()
@@ -268,6 +310,12 @@ class Adapter:
             logger.warning("ACP run failed: run_id=%s code=%s error=%s", run_id, code, type(exc).__name__)
             self.journal.abort(run_id, code, "ACP execution interrupted; outcome unknown")
         finally:
+            if self._hermes_receiver is not None:
+                # The ACP reply may arrive before the separate datagram reader runs.
+                self._hermes_receiver.drain()
+            if tools is not None:
+                with suppress(Exception):
+                    tools.close()
             span.set_attribute("aidev.run.outcome", outcome)
             attrs = {"engine": self.settings.engine, "outcome": outcome}
             _ACP_RUNS.add(1, attrs)

@@ -40,7 +40,7 @@ def test_runtime_specs_define_distinct_layouts(tmp_path):
     assert openclaw_spec.skills_dir(tmp_path) == tmp_path / "workspace" / "skills"
     assert openclaw_spec.snapshot_environment(tmp_path) == {"OPENCLAW_CONFIG_PATH": str(tmp_path / "openclaw.json")}
 
-    assert hermes_spec.managed_files() == ["config.yaml", "SOUL.md", "skills"]
+    assert hermes_spec.managed_files() == ["config.yaml", "SOUL.md", "skills", "plugins"]
     assert hermes_spec.prompt_path(tmp_path) == tmp_path / "SOUL.md"
     assert hermes_spec.skills_dir(tmp_path) == tmp_path / "skills"
     assert hermes_spec.snapshot_environment(tmp_path) == {"HERMES_HOME": str(tmp_path)}

@@ -12,6 +12,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 from ..exceptions import PlatformAPIError, PlatformError
 from ..protocols.models import Bundle, Settings
+from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_target
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ def origin(url: str) -> str:
 class PlatformClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.preview_config: dict | None = None
+        self.trace_target: PlatformTraceTarget | None = None
         self.settings = settings
         origin(settings.endpoint)
         if urlsplit(settings.endpoint).query:
@@ -164,6 +166,7 @@ class PlatformClient:
 
     async def fetch_agent_info(self) -> Bundle:
         settings = self.settings
+        self.trace_target = None
         with startup_span(tracer, "agent.info", kind=trace.SpanKind.CLIENT) as span:
             data = await self.get_openapi(
                 f"agents/v1/agents/{quote(settings.agent_app_code, safe='')}/",
@@ -229,6 +232,7 @@ class PlatformClient:
                 raise PlatformError("OpenClaw platform model selection requires a bound model")
             if not model_code.isascii() or not model_code.isprintable() or model_code != model_code.strip():
                 raise PlatformError("invalid platform model code")
+        self.trace_target = parse_platform_trace_target(data.get("otel_info"))
         return Bundle(
             model_code=model_code,
             agent_code=settings.agent_code,

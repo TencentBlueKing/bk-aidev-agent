@@ -29,7 +29,7 @@ from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
 from ...services.runner import serve_runner
 from ...telemetry import progress
 from ...telemetry.engine_relay import engine_trace_receiver
-from ...telemetry.otel import configure_otel, configure_relay_otel
+from ...telemetry.otel import configure_otel, configure_relay_otel, platform_engine_export
 from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -291,6 +291,7 @@ async def prepare_generation(stack, settings, preview, binary):
             snapshot = await ConfigSynchronizer(settings, client).sync()
         finally:
             await client.close()
+    await stack.enter_async_context(platform_engine_export(getattr(client, "trace_target", None)))
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):

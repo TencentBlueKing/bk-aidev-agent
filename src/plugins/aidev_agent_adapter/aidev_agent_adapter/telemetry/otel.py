@@ -1,8 +1,10 @@
 """Adapter 及各引擎的 OpenTelemetry Trace / Metrics 初始化。"""
 
+import asyncio
 import logging
 import threading
 from collections import deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from opentelemetry import metrics, trace
@@ -14,8 +16,10 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON, ParentBased
-from opentelemetry.trace import format_span_id, format_trace_id
+from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags, format_span_id, format_trace_id
 
+from .platform_otlp import FallbackSpanExporter, PlatformTraceTarget, create_platform_exporter
 from ..enums import EngineType
 from ..protocols.models import Settings
 
@@ -54,13 +58,60 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "http.response.status_code",
     }
 )
+FRAMEWORK_SPANS = frozenset({"hermes.model.call", "hermes.tool.execution"})
+FRAMEWORK_ATTRIBUTES = frozenset({"aidev.engine", "gen_ai.tool.type"})
+_FRAMEWORK_SCOPE = InstrumentationScope("aidev_agent_adapter.engine")
+_ENGINE_RESOURCES = {
+    "openclaw": Resource.create({"service.name": "openclaw-gateway"}),
+    "hermes": Resource.create({"service.name": "hermes-agent"}),
+}
 RELAY_BUFFER_SIZE = 256
 RELAY_STRING_LIMIT = 256
 _relay: "RelaySpanProcessor | None" = None
 
 
-def _relay_attribute(key: str, value) -> bool:
-    return key in RELAY_ATTRIBUTE_KEYS and type(value) in (str, int, float, bool)
+def _span_record(span: ReadableSpan, *, allowed: frozenset[str], include_status: bool = False) -> dict:
+    return {
+        "name": span.name,
+        "kind": span.kind.name,
+        "trace_id": format_trace_id(span.context.trace_id),
+        "span_id": format_span_id(span.context.span_id),
+        "parent_span_id": format_span_id(span.parent.span_id) if span.parent else "",
+        "start_ns": span.start_time,
+        "end_ns": span.end_time,
+        "status": span.status.status_code.name,
+        "status_message": (span.status.description or "")[:64] if include_status else "",
+        "attributes": {
+            key: value[:RELAY_STRING_LIMIT] if isinstance(value, str) else value
+            for key, value in (span.attributes or {}).items()
+            if key in allowed and type(value) in (str, int, float, bool)
+        },
+    }
+
+
+def _engine_span(record: dict) -> ReadableSpan:
+    trace_id, span_id = int(record["trace_id"], 16), int(record["span_id"], 16)
+    parent_id = int(record["parent_span_id"], 16) if record.get("parent_span_id") else 0
+    sampled = TraceFlags(TraceFlags.SAMPLED)
+    parent = SpanContext(trace_id, parent_id, is_remote=True, trace_flags=sampled) if parent_id else None
+    resource = _ENGINE_RESOURCES["hermes" if record["name"] in FRAMEWORK_SPANS else "openclaw"]
+    return ReadableSpan(
+        name=record["name"],
+        context=SpanContext(trace_id, span_id, is_remote=False, trace_flags=sampled),
+        parent=parent,
+        resource=resource,
+        attributes=record["attributes"],
+        kind=SpanKind[record["kind"]],
+        status=Status(StatusCode[record["status"]]),
+        start_time=record["start_ns"],
+        end_time=record["end_ns"],
+        instrumentation_scope=_FRAMEWORK_SCOPE,
+    )
+
+
+def _fallback_engine_spans(relay, spans) -> None:
+    for span in spans:
+        relay.append(_span_record(span, allowed=frozenset(span.attributes or {})))
 
 
 class RelaySpanProcessor(SpanProcessor):
@@ -70,40 +121,35 @@ class RelaySpanProcessor(SpanProcessor):
         self._spans: deque[dict] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._run_traces: deque[str] = deque(maxlen=maxlen)
+        self._platform: BatchSpanProcessor | None = None
 
     def on_start(self, span, parent_context=None) -> None:
         if span.name == "agent.run" and span.context.trace_flags.sampled:
             with self._lock:
                 self._run_traces.append(format_trace_id(span.context.trace_id))
 
-    def append_engine(self, record: dict) -> None:
-        # Gateway 的后台 RPC 也产生 Span，只转交近期由此 Adapter 发起的会话 Trace。
+    def set_platform(self, processor: BatchSpanProcessor | None) -> None:
         with self._lock:
-            if record["trace_id"] in self._run_traces:
+            self._platform = processor
+
+    def append_engine(self, record: dict) -> None:
+        # Only report spans belonging to a sampled run launched by this Adapter.
+        with self._lock:
+            if record["trace_id"] not in self._run_traces:
+                return
+            if self._platform is None:
                 self._spans.append(record)
+            else:
+                self._platform.on_end(_engine_span(record))
 
     def on_end(self, span: ReadableSpan) -> None:
         context = span.get_span_context()
-        if span.name not in RELAY_SPAN_NAMES or context is None or not context.trace_flags.sampled:
+        if context is None or not context.trace_flags.sampled:
             return
-        attributes = {
-            key: value[:RELAY_STRING_LIMIT] if isinstance(value, str) else value
-            for key, value in (span.attributes or {}).items()
-            if _relay_attribute(key, value)
-        }
-        record = {
-            "name": span.name,
-            "kind": span.kind.name,
-            "trace_id": format_trace_id(context.trace_id),
-            "span_id": format_span_id(context.span_id),
-            "parent_span_id": format_span_id(span.parent.span_id) if span.parent else "",
-            "start_ns": span.start_time,
-            "end_ns": span.end_time,
-            "status": span.status.status_code.name,
-            "status_message": (span.status.description or "")[:64],
-            "attributes": attributes,
-        }
-        self.append(record)
+        if span.name in FRAMEWORK_SPANS:
+            self.append_engine(_span_record(span, allowed=FRAMEWORK_ATTRIBUTES))
+        elif span.name in RELAY_SPAN_NAMES:
+            self.append(_span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True))
 
     def append(self, record: dict) -> None:
         with self._lock:
@@ -137,6 +183,33 @@ def configure_relay_otel() -> tuple[TracerProvider]:
     trace.set_tracer_provider(provider)
     _relay = processor
     return (provider,)
+
+
+@asynccontextmanager
+async def platform_engine_export(target: PlatformTraceTarget | None):
+    """Install an exporter for this generation, without replacing the global tracer provider."""
+    relay = _relay
+    if relay is None or not isinstance(target, PlatformTraceTarget):
+        yield
+        return
+    try:
+        primary = create_platform_exporter(target)
+    except Exception:
+        logger.warning("Agent Info OTLP initialization failed; using Channel span relay")
+        yield
+        return
+    processor = BatchSpanProcessor(
+        FallbackSpanExporter(primary, lambda spans: _fallback_engine_spans(relay, spans)),
+        max_queue_size=256,
+        max_export_batch_size=64,
+        schedule_delay_millis=1000,
+    )
+    relay.set_platform(processor)
+    try:
+        yield
+    finally:
+        relay.set_platform(None)
+        await asyncio.to_thread(processor.shutdown)
 
 
 def relay_enabled() -> bool:

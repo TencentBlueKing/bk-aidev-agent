@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -122,6 +123,32 @@ async def _fetch_bundle(tmp_path: Path, data: dict):
     client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
     try:
         return await client.fetch_agent_info()
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize("version", ["draft", "v1.0.0"])
+async def test_agent_info_trace_credentials_stay_out_of_bundle(tmp_path, version, monkeypatch):
+    monkeypatch.delenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", raising=False)
+    raw = base64.b64encode(
+        json.dumps({"otel_url": "https://collector.invalid:443", "otel_token": "private-trace-token"}).encode()
+    ).decode()
+    data = _agent_info(otel_info=raw)
+
+    def handler(request):
+        assert request.url.params.get("version") == version
+        return httpx.Response(200, json={"result": True, "data": data})
+
+    client = PlatformClient(_build_settings(tmp_path, version=version), transport=httpx.MockTransport(handler))
+    try:
+        bundle = await client.fetch()
+        assert "otel_info" not in bundle.model_dump()
+        assert client.trace_target.protocol == "grpc"
+        assert "private-trace-token" not in repr(client.trace_target)
+        data["allowed_access"] = False
+        with pytest.raises(PlatformError, match="not authorized"):
+            await client.fetch()
+        assert client.trace_target is None
     finally:
         await client.close()
 

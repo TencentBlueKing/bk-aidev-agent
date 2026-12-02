@@ -31,7 +31,17 @@ def engine_records(payload):
     for resource in batch.resource_spans:
         for scope in resource.scope_spans:
             for span in scope.spans:
-                if span.name not in ENGINE_SPANS or len(span.trace_id) != 16 or len(span.span_id) != 8:
+                if (
+                    span.name not in ENGINE_SPANS
+                    or len(span.trace_id) != 16
+                    or not any(span.trace_id)
+                    or len(span.span_id) != 8
+                    or not any(span.span_id)
+                    or len(span.parent_span_id) not in (0, 8)
+                    or not 0 < span.start_time_unix_nano <= span.end_time_unix_nano
+                    or span.status.code
+                    not in (Status.STATUS_CODE_UNSET, Status.STATUS_CODE_ERROR, Status.STATUS_CODE_OK)
+                ):
                     continue
                 attributes = {}
                 for field in span.attributes:

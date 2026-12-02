@@ -250,3 +250,49 @@ async def test_interleaved_runs_propagate_own_parent_to_acp(adapter, controlled_
                 carrier = seen["first" if run == "a" else "second"].split("-")
                 assert int(carrier[1], 16) == parents[run].trace_id
                 assert int(carrier[2], 16) == span.context.span_id
+
+
+@pytest.mark.parametrize("text", ["hello", "hermes-tool-failure", "hermes-tool-interrupted"])
+async def test_hermes_tool_span_reuses_turn_context_and_excludes_payload(adapter, monkeypatch, text):
+    adapter.settings.engine = "hermes"
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(trace, "get_tracer", lambda name: tracer)
+    with tracer.start_as_current_span("session.turn.relay") as parent:
+        events = await collect(adapter, text=text)
+    assert events[-1]["event"]["type"] == "RUN_FINISHED"
+    spans = exporter.get_finished_spans()
+    (run_span,) = [span for span in spans if span.name == "agent.run"]
+    (tool_span,) = [span for span in spans if span.name == "hermes.tool.execution"]
+    assert tool_span.context.trace_id == run_span.context.trace_id == parent.get_span_context().trace_id
+    assert tool_span.parent.span_id == run_span.context.span_id
+    assert dict(tool_span.attributes) == {"aidev.engine": "hermes", "gen_ai.tool.type": "execute"}
+    assert not tool_span.events
+    assert tool_span.status.status_code == (trace.StatusCode.UNSET if text == "hello" else trace.StatusCode.ERROR)
+
+
+async def test_hermes_provider_attempts_from_local_hook_keep_trace_and_exclude_payload(adapter, monkeypatch):
+    adapter.settings.engine = "hermes"
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(trace, "get_tracer", lambda name: tracer)
+    with tracer.start_as_current_span("session.turn.relay") as parent:
+        events = await collect(adapter, text="hermes-model")
+    assert events[-1]["event"]["type"] == "RUN_FINISHED"
+    spans = exporter.get_finished_spans()
+    (run_span,) = [span for span in spans if span.name == "agent.run"]
+    attempts = [span for span in spans if span.name == "hermes.model.call"]
+    assert len(attempts) == 2
+    for attempt in attempts:
+        assert attempt.context.trace_id == run_span.context.trace_id == parent.get_span_context().trace_id
+        assert attempt.parent.span_id == run_span.context.span_id
+        assert dict(attempt.attributes) == {"aidev.engine": "hermes"}
+        assert not attempt.events
+        assert attempt.status.description is None
+        assert attempt.kind == trace.SpanKind.CLIENT
+        assert 900_000 <= attempt.end_time - attempt.start_time <= 1_100_000
+    assert {attempt.status.status_code for attempt in attempts} == {trace.StatusCode.UNSET, trace.StatusCode.ERROR}

@@ -18,10 +18,12 @@ from typing import Any
 import yaml
 
 from ..api.platform import PlatformClient
+from ..enums import EngineType
 from ..exceptions import PlatformError
 from ..packages.storage import directory_fd, private_directory, write_private
 from ..protocols.models import Bundle, Settings
 from ..runtimes.base import NAME
+from ..runtimes.hermes.spec import observer_revision
 from ..runtimes.specs import get_runtime_spec
 
 AGENT_VOLUME = Path("/app/.storage/agent")
@@ -264,6 +266,8 @@ class ConfigSynchronizer:
                 (s["id"], s["version"], s.get("skill_code"), hashlib.sha256(b).hexdigest()) for s, b in packages
             ],
         }
+        if self.settings.engine == EngineType.HERMES:
+            identity["hermes_observer"] = observer_revision()
         if volume_skills:
             identity["volume_skills"] = [
                 (s.get("id"), s["version"], s["skill_code"], digest) for s, _path, digest in volume_skills
