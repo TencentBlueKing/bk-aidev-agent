@@ -343,3 +343,26 @@ class TestCurrentTurnImageRecognizableGuard:
         messages = self._convert([ChatPrompt(id="now", role=PromptRole.USER.value, content="纯文本")])
 
         assert messages[0].content == "纯文本"
+
+
+class TestEmptyContentToolCallAssistant:
+    """仅含 tool_calls、content 为空的 assistant 不能在 LLM 视图中被剔除。"""
+
+    def test_keeps_ai_message_with_tool_calls(self):
+        tool_call = {"id": "call_1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+        history = [
+            ChatPrompt(id="u", role=PromptRole.USER.value, content="查一下"),
+            ChatPrompt(id="a", role=PromptRole.ASSISTANT.value, content="", builtin_property={"tool_calls": [tool_call]}),
+            ChatPrompt(id="t", role=PromptRole.TOOL.value, content="结果", builtin_property={"tool_call_id": "call_1"}),
+        ]
+        messages = convert_chat_history_to_messages(
+            history,
+            model_context_options=None,
+            model_name="test-model",
+            agent_info=None,
+            generating_keyword=None,
+            files=[],
+            support_vision=True,
+        )
+        assert [m.type for m in messages] == ["human", "ai", "tool"]
+        assert messages[1].tool_calls[0]["id"] == "call_1"
