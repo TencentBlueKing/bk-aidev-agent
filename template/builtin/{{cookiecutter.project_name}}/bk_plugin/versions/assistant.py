@@ -86,7 +86,7 @@ class CommonInputsFormMixin:
             "caller_order_type": {"type": "string", "title": "调用AI工单类型"},
             "mode": {
                 "type": "string",
-                "title": "工具加载模式（default 全量；dontInterrupt 跳过所有会中断的工具；dontAsk 仅跳过 ask 类工具）",
+                "title": "工具加载模式（插件默认 dontInterrupt；default 全量；dontAsk 仅跳过 ask 类工具）",
                 "enum": ["default", "dontInterrupt", "dontAsk"],
             },
         },

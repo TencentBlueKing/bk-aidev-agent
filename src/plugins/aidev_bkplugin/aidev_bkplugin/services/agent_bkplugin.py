@@ -22,6 +22,7 @@ from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
 from aidev_agent.config import settings as agent_settings
+from aidev_agent.core.graphs.react.tool_loading_mode import apply_channel_mode_default
 from aidev_agent.enums import AgentBuildType, AgentType, ChannelType, PromptRole, SessionsStatus
 from aidev_agent.packages.resource_manager.agent import AgentResourceManager
 from aidev_agent.packages.resource_manager.registry import ResourceManagerProtocol
@@ -162,6 +163,7 @@ class BkpluginAgentRunner(ABC):
         parsed_ek: ExecuteKwargs | None = None,
     ):
         self._worker_execution = False
+        execute_kwargs = apply_channel_mode_default(dict(execute_kwargs), ChannelType.BKPLUGIN.value)
         self.execute_kwargs = execute_kwargs
         self.input_text = input_text
         self.username = username
@@ -537,6 +539,7 @@ def build_bkplugin_runner(
     :param agent_type: 显式指定时跳过主站查询（Celery worker 重建 runner 走这条路径）；
                        不传时按主站 Agent 配置决定。
     """
+    execute_kwargs = apply_channel_mode_default(dict(execute_kwargs), ChannelType.BKPLUGIN.value)
     parsed_ek = build_execute_kwargs(execute_kwargs, username)
     if agent_type is None:
         agent_config = AgentConfigFetcher.get_info(username=username or "", version=parsed_ek.version)

@@ -66,7 +66,12 @@ class ChatCompletionViewSet(PluginViewSet):
         try:
             serializer = ChatCompletionRequestSerializer(
                 data=request.data,
-                context={"username": username, "agent_code": agent_code, "resource_manager": rm},
+                context={
+                    "username": username,
+                    "agent_code": agent_code,
+                    "resource_manager": rm,
+                    "channel_type": self.channel_type,
+                },
             )
             serializer.is_valid(raise_exception=True)
             data = serializer.validated_data
