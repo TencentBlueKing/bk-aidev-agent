@@ -437,8 +437,11 @@
     setTimeout(() => {
       if (renameInputRef.value) {
         try {
-          const bkInputInstance = renameInputRef.value;
-          if (bkInputInstance && typeof bkInputInstance.focus === 'function') {
+          // bkui-vue Input 运行时有 focus，类型声明未暴露
+          const bkInputInstance = renameInputRef.value as InstanceType<typeof BkInput> & {
+            focus?: () => void;
+          };
+          if (typeof bkInputInstance.focus === 'function') {
             bkInputInstance.focus();
           }
           const inputElement = (bkInputInstance.$el as HTMLElement)?.querySelector('input');
