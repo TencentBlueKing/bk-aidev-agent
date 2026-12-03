@@ -10,7 +10,7 @@
 import type { Ref } from 'vue';
 
 import { buildObservabilityTraceUrl, canOpenAgentObservation, resolveAssistantTraceId } from '@blueking/chat-helper';
-import { MessageRole, useClipboard } from '@blueking/chat-x';
+import { getMessageGroupText, useClipboard } from '@blueking/chat-x';
 
 import {
   applyRequestOptionsContext,
@@ -147,11 +147,7 @@ export function useToolActions(params: UseToolActionsParams): UseToolActionsRetu
    */
   const handleAgentAction = async (tool: IToolBtn, messages: Message[]) => {
     if (tool.id === 'cite') {
-      const content = messages
-        .filter(message => message.role !== MessageRole.Reasoning)
-        .map(message => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '')))
-        .join('\n');
-      cite.value = content;
+      cite.value = getMessageGroupText(messages);
       focusInput();
       return;
     }

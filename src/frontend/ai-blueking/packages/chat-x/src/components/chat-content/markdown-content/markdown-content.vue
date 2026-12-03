@@ -13,8 +13,8 @@
           :key="index"
         >
           <template v-if="fence">
-            <GenerativeUIRenderer v-if="fence.closed" :card="fence.card" @vue:mounted="handleTokenMounted" />
-            <span v-else>{{ t(status === MessageStatus.Streaming || status === MessageStatus.Pending ? '正在生成卡片' : '卡片内容不完整') }}</span>
+            <GenerativeUIRenderer v-if="fence.closed" :spec="fence.spec" @vue:mounted="handleTokenMounted" />
+            <span v-else>{{ t(status === MessageStatus.Streaming || status === MessageStatus.Pending ? '正在生成界面' : '界面内容不完整') }}</span>
           </template>
           <template v-else-if="hasMermaidToken(groupedToken)">
             <MermaidContent
@@ -73,7 +73,7 @@
   import { useContainerScrollConsumer } from '../../../composables';
   import { getGenerativeMessageText, isGenerativeFence, readGenerativeFence } from '../../../generative-ui/message';
   import { GENERATIVE_UI_FENCE } from '../../../generative-ui/protocol';
-  import { GenerativeUIRenderer } from '../../../generative-ui/runtime';
+  import { GenerativeUIRenderer } from '../../../generative-ui/context';
   import { t } from '../../../lang/lang';
   import MarkdownIt from '../../../markdown-it/index';
   import { markdownItBkInlineStyle, markdownItLatex, markdownItMermaid } from '../../../plugins';
@@ -302,7 +302,7 @@
           }
           firstToken.attrs.push(['class', 'ai-blueking-markdown-fade-in']);
           if (sourceLines && isGenerativeFence(firstToken)) {
-            // 后续正文仍在流入时保持已挂载卡片的输入状态。
+            // 后续正文仍在流入时保持已挂载界面的输入状态。
             const previous = groupedTokens.value[index];
             const cached = previous?.tokens[0]?.content === firstToken.content ? previous.fence : undefined;
             return { tokens: group, fence: readGenerativeFence(firstToken, sourceLines, cached) };

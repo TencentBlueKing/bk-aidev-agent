@@ -45,6 +45,17 @@ describe('Vue2 BKUI prefix isolation', () => {
     });
   });
 
+  it('内嵌构建将协议和组件目录作为 JSON 模块加载', async () => {
+    const { resolveConfig } = await import('vite');
+    const { createBuildConfig, VueVersion } = await import('../../scripts/vite.utils');
+    for (const target of [VueVersion.Vue2, VueVersion.Standalone]) {
+      const config = await resolveConfig(createBuildConfig(target, ['es'], false), 'build');
+      expect(config.assetsInclude('generative-ui/components.schema.json')).toBe(false);
+      expect(config.assetsInclude('generative-ui/catalog.json')).toBe(false);
+      expect(config.assetsInclude('docs/generative-ui/spec.schema.json')).toBe(false);
+    }
+  });
+
   it('compiles chat-x from source for Vue2 IIFE builds', async () => {
     const { createBuildConfig, VueVersion } = await import('../../scripts/vite.utils');
 

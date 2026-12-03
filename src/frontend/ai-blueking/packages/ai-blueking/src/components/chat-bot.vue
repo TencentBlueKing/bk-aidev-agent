@@ -16,6 +16,7 @@
       :common-tippy-options="effectiveTippyOptions"
       :execution-tab-visible="props.executionTabVisible"
       :features="chatFeatures"
+      :generative-ui="props.generativeUi"
       :get-side-render-component="props.getSideRenderComponent"
       :get-side-tab-render-component="props.getSideTabRenderComponent"
       :message-status="messageStatus"
