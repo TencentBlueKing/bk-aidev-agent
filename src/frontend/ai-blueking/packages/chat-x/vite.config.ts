@@ -36,11 +36,11 @@ const packageJson = JSON.parse(fs.readFileSync(resolve('./package.json'), 'utf-8
 const externals = Object.keys(packageJson.dependencies || {});
 const BKUI_PREFIX = 'bk';
 /**
- * 依赖默认 external，但 highlight.js 的样式需打入包内，
- * 以便走 `vitePluginHighlightGithubDarkScope` 做选择器收敛并合并进 dist/index.css。
+ * 合并组件和代码高亮的样式，使宿主只需加载 chat-x 的 dist/index.css。
  */
 const isExternal = (id: string) => {
   const normalized = id.split('?')[0];
+  if (normalized === 'bkui-vue/dist/style.css') return false;
   if (normalized.includes('highlight.js/styles/') && normalized.endsWith('.css')) {
     return false;
   }
@@ -69,11 +69,9 @@ export default defineConfig(({ mode }) => {
       sourcemap: mode === 'development' ? 'inline' : 'hidden',
       lib: {
         entry: {
-          index: resolve('./src/index.ts'),
-          'generative-ui/catalog': resolve('./src/generative-ui/catalog.ts'),
+          index: resolve('./src/build-entry.ts'),
+          'generative-ui/catalog': resolve('./src/generative-ui/agent.ts'),
           'generative-ui/vue': resolve('./src/generative-ui/runtime.ts'),
-          'generative-ui/bkui/catalog': resolve('./src/generative-ui/bkui/catalog.ts'),
-          'generative-ui/bkui/vue': resolve('./src/generative-ui/bkui/vue.ts'),
         },
         name: 'BkUIChatX',
         fileName: (_format, name) => name === 'index' ? 'index.js' : name + '.mjs',
@@ -83,6 +81,8 @@ export default defineConfig(({ mode }) => {
       minify: mode === 'production',
       rolldownOptions: {
         external: isExternal,
+        // 使用组件库的预编译 JS，消费 chat-x 的项目无需自行编译原生组件的 Less。
+        output: { paths: { 'bkui-vue': 'bkui-vue/dist/index.esm.js' } },
       },
     },
     server: {

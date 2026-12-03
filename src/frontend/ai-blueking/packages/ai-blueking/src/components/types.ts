@@ -22,7 +22,7 @@ import type {
   OnCustomTabChange,
 } from '../types';
 import type { IAgentInfo, ILlmItem, ISession } from '@blueking/chat-helper';
-import type { RenderMode, TagSchema } from '@blueking/chat-x';
+import type { GenerativeUI, RenderMode, TagSchema } from '@blueking/chat-x';
 import type { AiSizeMode, IModelOption, IToolBtn, Message, MessageSlotProps } from '@blueking/chat-x';
 import type { TippyOptions } from 'vue-tippy';
 
@@ -165,6 +165,8 @@ export interface ChatBotProps {
    * 工具栏及消息内部的折叠行为不受影响；分享模式同样遵循此配置
    */
   enableMessageCollapse?: boolean;
+  /** 本实例的生成式 UI 组件目录与渲染实现。 */
+  generativeUi?: GenerativeUI;
   /**
    * 接口/业务错误时是否自动弹出 Message 提示（默认 true）
    * 设为 false 可自行通过 @error 事件处理；AIBlueking 内嵌时会关闭以免双弹

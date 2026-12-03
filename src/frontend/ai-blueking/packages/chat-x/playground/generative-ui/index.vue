@@ -32,6 +32,7 @@
       </button>
     </section>
     <ChatContainer
+      :key="playback"
       v-model="input"
       :aside-collapsed="true"
       :messages="messages"
@@ -47,27 +48,23 @@
   import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue';
 
   import { ChatContainer, MessageRole, MessageStatus, RenderMode, type AssistantMessage, type Message, type TagSchema, type UserMessage } from '../../src';
-  import { bkuiCatalog } from '../../src/generative-ui/bkui/catalog';
-  import { bkuiRegistry } from '../../src/generative-ui/bkui/vue';
-  import { defineUICatalog } from '../../src/generative-ui/catalog';
+  import { baseCatalog, defineUICatalog } from '../../src/generative-ui/agent';
   import { GENERATIVE_UI_FENCE } from '../../src/generative-ui/protocol';
   import { createGenerativeUI, provideGenerativeUI } from '../../src/generative-ui/runtime';
-  import card from './alarm-card.json';
-  import AlarmSummary from './alarm-summary.vue';
+  import spec from './alarm-spec.json';
   import { monitorDefinition } from './monitor-definition.mts';
 
   const share = ref(false);
   const input = ref<string | TagSchema>('');
   const detail = ref('');
   const messages = ref<Message[]>([]);
+  const playback = ref(0);
   const messageStatus = computed(() => messages.value.at(-1)?.status ?? MessageStatus.Complete);
   const streaming = computed(() => messageStatus.value === MessageStatus.Streaming);
   let timer: number | undefined;
-  const catalog = defineUICatalog({ ...monitorDefinition, extends: [bkuiCatalog] });
+  const catalog = defineUICatalog({ ...monitorDefinition, extends: [baseCatalog] });
   const runtime = createGenerativeUI({
     catalog,
-    presets: [bkuiRegistry],
-    components: { 'monitor.AlarmSummary': AlarmSummary },
     actions: {
       'monitor.openAlarm': ({ alarmId }) => {
         detail.value = alarmId;
@@ -114,9 +111,9 @@
     messages.value = [];
     input.value = '';
     addUser('查看支付网关的告警');
-    const message = addAssistant(card.fallbackText + '\n\n', MessageStatus.Streaming);
+    const message = addAssistant('支付网关 P99 延迟为 870 ms，已超过 500 ms 阈值。告警 ALM-2048。\n\n', MessageStatus.Streaming);
     // 模拟后台分段追加同一条 Assistant 文本，包括 JSON 到齐但结束围栏尚未到达的时刻。
-    const chunks = ['```' + GENERATIVE_UI_FENCE + '\n', JSON.stringify(card), '\n```\n', '\n可以查看详情或继续分析该告警。'];
+    const chunks = ['```' + GENERATIVE_UI_FENCE + '\n', JSON.stringify(spec), '\n```\n', '\n可以查看详情或继续分析该告警。'];
     timer = window.setInterval(() => {
       message.content += chunks.shift();
       if (!chunks.length) {
@@ -130,6 +127,7 @@
     detail.value = '';
     // 历史记录仅需保存消息原文。经过序列化回放后，围栏仍由 chat-x 解析。
     messages.value = JSON.parse(JSON.stringify(messages.value));
+    playback.value++;
   }
 
   onMounted(streamExample);

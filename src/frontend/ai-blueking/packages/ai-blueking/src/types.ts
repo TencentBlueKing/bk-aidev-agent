@@ -47,6 +47,7 @@ import type {
 } from '@blueking/chat-helper';
 import type {
   AiSizeMode,
+  GenerativeUI,
   CustomBkFlowTab,
   CustomTab,
   IModelOption,
@@ -292,6 +293,8 @@ export interface AIBluekingProps {
    * 工具栏及消息内部的折叠行为不受影响；分享模式同样遵循此配置
    */
   enableMessageCollapse?: boolean;
+  /** 本实例的生成式 UI 组件目录与渲染实现。 */
+  generativeUi?: GenerativeUI;
   /** 自定义 CSS 类名 */
   extCls?: string;
   /** 自定义侧栏内容区渲染 */

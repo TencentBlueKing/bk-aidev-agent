@@ -1,0 +1,7761 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat-x 基础组件",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Affix"
+        },
+        "props": {
+          "$ref": "#/$defs/Affix"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Alert"
+        },
+        "props": {
+          "$ref": "#/$defs/Alert"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.AnimateNumber"
+        },
+        "props": {
+          "$ref": "#/$defs/AnimateNumber"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Backtop"
+        },
+        "props": {
+          "$ref": "#/$defs/Backtop"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Badge"
+        },
+        "props": {
+          "$ref": "#/$defs/Badge"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Breadcrumb"
+        },
+        "props": {
+          "$ref": "#/$defs/Breadcrumb"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Breadcrumb.Item"
+        },
+        "props": {
+          "$ref": "#/$defs/Breadcrumb.Item"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Button"
+        },
+        "props": {
+          "$ref": "#/$defs/Button"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Button.ButtonGroup"
+        },
+        "props": {
+          "$ref": "#/$defs/Button.ButtonGroup"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Card"
+        },
+        "props": {
+          "$ref": "#/$defs/Card"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Cascader"
+        },
+        "props": {
+          "$ref": "#/$defs/Cascader"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Cascader.CascaderPanel"
+        },
+        "props": {
+          "$ref": "#/$defs/Cascader.CascaderPanel"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Checkbox"
+        },
+        "props": {
+          "$ref": "#/$defs/Checkbox"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Checkbox.Group"
+        },
+        "props": {
+          "$ref": "#/$defs/Checkbox.Group"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.CodeDiff"
+        },
+        "props": {
+          "$ref": "#/$defs/CodeDiff"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Collapse"
+        },
+        "props": {
+          "$ref": "#/$defs/Collapse"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Collapse.CollapsePanel"
+        },
+        "props": {
+          "$ref": "#/$defs/Collapse.CollapsePanel"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.ColorPicker"
+        },
+        "props": {
+          "$ref": "#/$defs/ColorPicker"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.ConfigProvider"
+        },
+        "props": {
+          "$ref": "#/$defs/ConfigProvider"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Container"
+        },
+        "props": {
+          "$ref": "#/$defs/Container"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Container.Row"
+        },
+        "props": {
+          "$ref": "#/$defs/Container.Row"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Container.Col"
+        },
+        "props": {
+          "$ref": "#/$defs/Container.Col"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.DatePicker"
+        },
+        "props": {
+          "$ref": "#/$defs/DatePicker"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Dialog"
+        },
+        "props": {
+          "$ref": "#/$defs/Dialog"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Divider"
+        },
+        "props": {
+          "$ref": "#/$defs/Divider"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Dropdown"
+        },
+        "props": {
+          "$ref": "#/$defs/Dropdown"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Dropdown.DropdownMenu"
+        },
+        "props": {
+          "$ref": "#/$defs/Dropdown.DropdownMenu"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Dropdown.DropdownItem"
+        },
+        "props": {
+          "$ref": "#/$defs/Dropdown.DropdownItem"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Exception"
+        },
+        "props": {
+          "$ref": "#/$defs/Exception"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.FixedNavbar"
+        },
+        "props": {
+          "$ref": "#/$defs/FixedNavbar"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Form"
+        },
+        "props": {
+          "$ref": "#/$defs/Form"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Form.FormItem"
+        },
+        "props": {
+          "$ref": "#/$defs/Form.FormItem"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Form.ComposeFormItem"
+        },
+        "props": {
+          "$ref": "#/$defs/Form.ComposeFormItem"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Image"
+        },
+        "props": {
+          "$ref": "#/$defs/Image"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.ImagePreview"
+        },
+        "props": {
+          "$ref": "#/$defs/ImagePreview"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.ImagePreviewGroup"
+        },
+        "props": {
+          "$ref": "#/$defs/ImagePreviewGroup"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Input"
+        },
+        "props": {
+          "$ref": "#/$defs/Input"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Link"
+        },
+        "props": {
+          "$ref": "#/$defs/Link"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Loading"
+        },
+        "props": {
+          "$ref": "#/$defs/Loading"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Menu"
+        },
+        "props": {
+          "$ref": "#/$defs/Menu"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Menu.Item"
+        },
+        "props": {
+          "$ref": "#/$defs/Menu.Item"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Menu.Submenu"
+        },
+        "props": {
+          "$ref": "#/$defs/Menu.Submenu"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Menu.Group"
+        },
+        "props": {
+          "$ref": "#/$defs/Menu.Group"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Modal"
+        },
+        "props": {
+          "$ref": "#/$defs/Modal"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Navigation"
+        },
+        "props": {
+          "$ref": "#/$defs/Navigation"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.OverflowTitle"
+        },
+        "props": {
+          "$ref": "#/$defs/OverflowTitle"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Pagination"
+        },
+        "props": {
+          "$ref": "#/$defs/Pagination"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.PopConfirm"
+        },
+        "props": {
+          "$ref": "#/$defs/PopConfirm"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Popover"
+        },
+        "props": {
+          "$ref": "#/$defs/Popover"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Popover2"
+        },
+        "props": {
+          "$ref": "#/$defs/Popover2"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Process"
+        },
+        "props": {
+          "$ref": "#/$defs/Process"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Progress"
+        },
+        "props": {
+          "$ref": "#/$defs/Progress"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Radio"
+        },
+        "props": {
+          "$ref": "#/$defs/Radio"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Radio.Group"
+        },
+        "props": {
+          "$ref": "#/$defs/Radio.Group"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Radio.Button"
+        },
+        "props": {
+          "$ref": "#/$defs/Radio.Button"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Rate"
+        },
+        "props": {
+          "$ref": "#/$defs/Rate"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.ResizeLayout"
+        },
+        "props": {
+          "$ref": "#/$defs/ResizeLayout"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.SearchSelect"
+        },
+        "props": {
+          "$ref": "#/$defs/SearchSelect"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Select"
+        },
+        "props": {
+          "$ref": "#/$defs/Select"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Select.Option"
+        },
+        "props": {
+          "$ref": "#/$defs/Select.Option"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Select.Group"
+        },
+        "props": {
+          "$ref": "#/$defs/Select.Group"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Sideslider"
+        },
+        "props": {
+          "$ref": "#/$defs/Sideslider"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Slider"
+        },
+        "props": {
+          "$ref": "#/$defs/Slider"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Steps"
+        },
+        "props": {
+          "$ref": "#/$defs/Steps"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Swiper"
+        },
+        "props": {
+          "$ref": "#/$defs/Swiper"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Switcher"
+        },
+        "props": {
+          "$ref": "#/$defs/Switcher"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Tab"
+        },
+        "props": {
+          "$ref": "#/$defs/Tab"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Tab.TabPanel"
+        },
+        "props": {
+          "$ref": "#/$defs/Tab.TabPanel"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Table"
+        },
+        "props": {
+          "$ref": "#/$defs/Table"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Table.Column"
+        },
+        "props": {
+          "$ref": "#/$defs/Table.Column"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Tag"
+        },
+        "props": {
+          "$ref": "#/$defs/Tag"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.TagInput"
+        },
+        "props": {
+          "$ref": "#/$defs/TagInput"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.TimePicker"
+        },
+        "props": {
+          "$ref": "#/$defs/TimePicker"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Timeline"
+        },
+        "props": {
+          "$ref": "#/$defs/Timeline"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Transfer"
+        },
+        "props": {
+          "$ref": "#/$defs/Transfer"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Tree"
+        },
+        "props": {
+          "$ref": "#/$defs/Tree"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.Upload"
+        },
+        "props": {
+          "$ref": "#/$defs/Upload"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "bk.VirtualRender"
+        },
+        "props": {
+          "$ref": "#/$defs/VirtualRender"
+        }
+      },
+      "required": [
+        "type",
+        "props"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "Affix": {
+      "type": "object",
+      "properties": {
+        "offsetTop": {
+          "type": "number",
+          "default": 0
+        },
+        "offsetBottom": {
+          "type": "number"
+        },
+        "zIndex": {
+          "type": "number",
+          "default": 1000
+        }
+      },
+      "additionalProperties": false
+    },
+    "Alert": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "enum": [
+            "",
+            "danger",
+            "info",
+            "success",
+            "warning"
+          ],
+          "default": "info"
+        },
+        "title": {
+          "type": "string"
+        },
+        "closable": {
+          "type": "boolean",
+          "default": false
+        },
+        "closeText": {
+          "type": "string"
+        },
+        "showIcon": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "AnimateNumber": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "number",
+          "default": 0
+        },
+        "digits": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "Backtop": {
+      "type": "object",
+      "properties": {
+        "visibilityHeight": {
+          "type": "number",
+          "default": 200
+        },
+        "right": {
+          "type": "number",
+          "default": 40
+        },
+        "bottom": {
+          "type": "number",
+          "default": 40
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "Badge": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "type": "string",
+          "default": "primary",
+          "description": "badge theme"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 1,
+          "description": "Number to show in badge"
+        },
+        "position": {
+          "type": "string",
+          "default": "top-right"
+        },
+        "radius": {
+          "type": "string"
+        },
+        "valLength": {
+          "type": "number",
+          "default": 3
+        },
+        "overflowCount": {
+          "type": "number",
+          "default": 99,
+          "description": "Show capped numeric value"
+        },
+        "dot": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether to show red dots with no content"
+        },
+        "visible": {
+          "type": "boolean",
+          "default": false
+        },
+        "extCls": {
+          "type": "string",
+          "description": "外部设置的 class name"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Breadcrumb": {
+      "type": "object",
+      "properties": {
+        "extCls": {
+          "type": "string"
+        },
+        "separator": {
+          "type": "string",
+          "default": "/"
+        },
+        "separatorClass": {
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "backRouter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          ],
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "Breadcrumb.Item": {
+      "type": "object",
+      "properties": {
+        "extCls": {
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Button": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "enum": [
+            "danger",
+            "success",
+            "warning",
+            "primary"
+          ]
+        },
+        "hoverTheme": {
+          "enum": [
+            "danger",
+            "success",
+            "warning",
+            "primary"
+          ]
+        },
+        "size": {
+          "enum": [
+            "",
+            "small",
+            "large"
+          ],
+          "default": ""
+        },
+        "title": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "iconRight": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "loading": {
+          "type": "boolean"
+        },
+        "loadingMode": {
+          "enum": [
+            "default",
+            "spin"
+          ],
+          "default": "default"
+        },
+        "outline": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "boolean"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "nativeType": {
+          "enum": [
+            "button",
+            "reset",
+            "submit"
+          ],
+          "default": "button"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Button.ButtonGroup": {
+      "type": "object",
+      "properties": {
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Card": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "showHeader": {
+          "type": "boolean",
+          "default": true
+        },
+        "showFooter": {
+          "type": "boolean",
+          "default": false
+        },
+        "collapseStatus": {
+          "type": "boolean",
+          "default": true
+        },
+        "border": {
+          "type": "boolean",
+          "default": true
+        },
+        "position": {
+          "type": "string",
+          "default": "left"
+        },
+        "isEdit": {
+          "type": "boolean",
+          "default": false
+        },
+        "isCollapse": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Cascader": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        },
+        "list": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "placeholder": {
+          "type": "string",
+          "default": ""
+        },
+        "behavior": {
+          "type": "string",
+          "default": "normal"
+        },
+        "filterable": {
+          "type": "boolean",
+          "default": false
+        },
+        "multiple": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "clearable": {
+          "type": "boolean",
+          "default": true
+        },
+        "trigger": {
+          "type": "string",
+          "default": "click"
+        },
+        "checkAnyLevel": {
+          "type": "boolean",
+          "default": false
+        },
+        "isRemote": {
+          "type": "boolean",
+          "default": false
+        },
+        "showCompleteName": {
+          "type": "boolean",
+          "default": true
+        },
+        "idKey": {
+          "type": "string",
+          "default": "id"
+        },
+        "nameKey": {
+          "type": "string",
+          "default": "name"
+        },
+        "childrenKey": {
+          "type": "string",
+          "default": "children"
+        },
+        "separator": {
+          "type": "string",
+          "default": "/"
+        },
+        "limitOneLine": {
+          "type": "boolean",
+          "default": false
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        },
+        "scrollHeight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 216
+        },
+        "scrollWidth": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto"
+        },
+        "changeEmitsNodes": {
+          "type": "boolean",
+          "default": false
+        },
+        "collapseTags": {
+          "type": "boolean",
+          "default": true
+        },
+        "floatMode": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Cascader.CascaderPanel": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 216
+        },
+        "separator": {
+          "type": "string",
+          "default": ""
+        },
+        "suggestions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "checked": {
+                "type": "boolean"
+              },
+              "children": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "null"
+                    }
+                  }
+                ]
+              },
+              "config": {
+                "type": "object",
+                "properties": {
+                  "checkAnyLevel": {
+                    "type": "boolean"
+                  },
+                  "childrenKey": {
+                    "type": "string"
+                  },
+                  "clearable": {
+                    "type": "boolean"
+                  },
+                  "disabled": {
+                    "type": "boolean"
+                  },
+                  "idKey": {
+                    "type": "string"
+                  },
+                  "isRemote": {
+                    "type": "boolean"
+                  },
+                  "multiple": {
+                    "type": "boolean"
+                  },
+                  "nameKey": {
+                    "type": "string"
+                  },
+                  "showCompleteName": {
+                    "type": "boolean"
+                  },
+                  "trigger": {
+                    "type": "string"
+                  },
+                  "separator": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "checkAnyLevel",
+                  "childrenKey",
+                  "clearable",
+                  "disabled",
+                  "idKey",
+                  "isRemote",
+                  "multiple",
+                  "nameKey",
+                  "showCompleteName",
+                  "trigger",
+                  "separator"
+                ],
+                "additionalProperties": false
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "leaf": {
+                    "type": "boolean"
+                  },
+                  "disabled": {
+                    "type": "boolean"
+                  },
+                  "children": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "leaf": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "level": {
+                "type": "number"
+              },
+              "loading": {
+                "type": "boolean"
+              },
+              "loaded": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "parent": {
+                "type": "object"
+              },
+              "isDisabled": {
+                "type": "boolean"
+              },
+              "isIndeterminate": {
+                "type": "boolean"
+              },
+              "isLeaf": {
+                "type": "boolean"
+              },
+              "pathNames": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "path": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "checked",
+              "config",
+              "data",
+              "leaf",
+              "id",
+              "level",
+              "loading",
+              "loaded",
+              "name",
+              "isDisabled",
+              "isIndeterminate",
+              "isLeaf",
+              "pathNames",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "isFiltering": {
+          "type": "boolean",
+          "default": false
+        },
+        "searchKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": ""
+        },
+        "modelValue": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Checkbox": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "trueLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": true
+        },
+        "falseLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "checked": {
+          "type": "boolean",
+          "default": false
+        },
+        "indeterminate": {
+          "type": "boolean"
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ],
+          "default": "default"
+        },
+        "immediateEmitChange": {
+          "type": "boolean",
+          "default": true
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "outline": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Checkbox.Group": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "type": "array",
+          "items": {}
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "CodeDiff": {
+      "type": "object",
+      "properties": {
+        "oldContent": {
+          "type": "string",
+          "default": ""
+        },
+        "newContent": {
+          "type": "string",
+          "default": ""
+        },
+        "diffFormat": {
+          "enum": [
+            "side-by-side",
+            "line-by-line"
+          ]
+        },
+        "diffContext": {
+          "type": "number"
+        },
+        "theme": {
+          "enum": [
+            "dark",
+            "light"
+          ],
+          "default": "light"
+        },
+        "language": {
+          "enum": [
+            "css",
+            "java",
+            "javascript",
+            "json",
+            "scss",
+            "less",
+            "stylus",
+            "shell",
+            "bash",
+            "cpp",
+            "go",
+            "xml",
+            "python",
+            "typescript",
+            "sql",
+            "ruby",
+            "vim",
+            "php",
+            "perl",
+            "powershell",
+            "makefile"
+          ],
+          "default": "javascript",
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Collapse": {
+      "type": "object",
+      "properties": {
+        "list": {
+          "type": "array",
+          "items": {},
+          "default": [],
+          "description": "渲染列表\n对象数组或者字符串数组，字符串数组默认会增加 name 字段，值为传入的字符串值"
+        },
+        "idFiled": {
+          "type": "string",
+          "default": "$index",
+          "description": "ID字段"
+        },
+        "titleField": {
+          "type": "string",
+          "default": "name",
+          "description": "Title 字段"
+        },
+        "contentField": {
+          "type": "string",
+          "default": "content",
+          "description": "Content 字段，默认渲染内容，不配置时自动读取 content 字段\n自定义配置slot时可以忽略"
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          ],
+          "description": "当前激活Index"
+        },
+        "accordion": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否使用手风琴效果"
+        },
+        "hasHeaderBorder": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否使用带线条样式"
+        },
+        "hasHeaderHover": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否使用Hover效果"
+        },
+        "headerIcon": {
+          "type": "string",
+          "default": "",
+          "description": "自定义图标"
+        },
+        "useCardTheme": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否使用卡片样式"
+        },
+        "headerIconAlign": {
+          "type": "string",
+          "default": "left",
+          "description": "图标位置"
+        },
+        "useBlockTheme": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否使用色块样式"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Collapse.CollapsePanel": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": ""
+        },
+        "title": {},
+        "content": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "isFormList": {
+          "type": "boolean",
+          "default": false
+        },
+        "renderDirective": {
+          "enum": [
+            "if",
+            "show"
+          ]
+        },
+        "modelValue": {
+          "type": "boolean",
+          "default": false
+        },
+        "alone": {
+          "type": "boolean",
+          "default": false
+        },
+        "icon": {
+          "type": "string",
+          "default": "angle-right"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ColorPicker": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "type": "string",
+          "default": ""
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "transfer": {
+          "type": "boolean",
+          "default": false
+        },
+        "size": {
+          "enum": [
+            "",
+            "small",
+            "large"
+          ],
+          "default": ""
+        },
+        "showValue": {
+          "type": "boolean",
+          "default": true
+        },
+        "recommend": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {}
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": true
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        },
+        "recommendEmpty": {
+          "type": "boolean",
+          "default": true
+        },
+        "showOnInit": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConfigProvider": {
+      "type": "object",
+      "properties": {
+        "popoverRenderReferenceWrapper": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Container": {
+      "type": "object",
+      "properties": {
+        "col": {
+          "type": "number",
+          "default": 24
+        },
+        "gutter": {
+          "type": "number",
+          "default": 20
+        },
+        "margin": {
+          "type": "number",
+          "default": 20
+        },
+        "flex": {
+          "type": "boolean",
+          "default": false
+        },
+        "extCls": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Container.Row": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "Container.Col": {
+      "type": "object",
+      "properties": {
+        "span": {
+          "type": "number",
+          "default": 1
+        },
+        "offset": {
+          "type": "number",
+          "default": 0
+        },
+        "pull": {
+          "type": "number",
+          "default": 0
+        },
+        "push": {
+          "type": "number",
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "DatePicker": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "date",
+            "daterange",
+            "datetime",
+            "datetimerange",
+            "month",
+            "monthrange",
+            "year",
+            "yearrange",
+            "time",
+            "timerange"
+          ],
+          "default": "date"
+        },
+        "extPopoverCls": {
+          "type": "string",
+          "default": ""
+        },
+        "format": {
+          "type": "string"
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "editable": {
+          "type": "boolean",
+          "default": true
+        },
+        "clearable": {
+          "type": "boolean",
+          "default": true
+        },
+        "open": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "multiple": {
+          "type": "boolean",
+          "default": false
+        },
+        "splitPanels": {
+          "type": "boolean",
+          "default": true
+        },
+        "placeholder": {
+          "type": "string",
+          "default": ""
+        },
+        "placement": {
+          "enum": [
+            "right",
+            "bottom",
+            "left",
+            "bottom-end",
+            "bottom-start",
+            "left-end",
+            "left-start",
+            "right-end",
+            "right-start",
+            "top",
+            "top-end",
+            "top-start"
+          ],
+          "default": "bottom-start"
+        },
+        "appendToBody": {
+          "type": "boolean",
+          "default": false
+        },
+        "shortcuts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "shortcutClose": {
+          "type": "boolean",
+          "default": false
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2
+            }
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2
+            }
+          ]
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {},
+          "default": {}
+        },
+        "fontSize": {
+          "enum": [
+            "medium",
+            "large",
+            "normal"
+          ],
+          "default": "normal"
+        },
+        "upToNow": {
+          "type": "boolean",
+          "default": false
+        },
+        "useShortcutText": {
+          "type": "boolean",
+          "default": false
+        },
+        "shortcutSelectedIndex": {
+          "type": "number",
+          "default": -1
+        },
+        "headerSlotCls": {
+          "type": "string",
+          "default": ""
+        },
+        "footerSlotCls": {
+          "type": "string",
+          "default": ""
+        },
+        "allowCrossDay": {
+          "type": "boolean",
+          "default": false
+        },
+        "behavior": {
+          "enum": [
+            "normal",
+            "simplicity"
+          ],
+          "default": "normal"
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Dialog": {
+      "type": "object",
+      "properties": {
+        "draggable": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirmText": {
+          "type": "string"
+        },
+        "cancelText": {
+          "type": "string"
+        },
+        "prevText": {
+          "type": "string"
+        },
+        "nextText": {
+          "type": "string"
+        },
+        "current": {
+          "type": "number",
+          "default": 1
+        },
+        "totalStep": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "headerAlign": {
+          "enum": [
+            "right",
+            "left",
+            "center"
+          ],
+          "default": "left"
+        },
+        "footerAlign": {
+          "enum": [
+            "right",
+            "left",
+            "center"
+          ],
+          "default": "right"
+        },
+        "confirmButtonTheme": {
+          "enum": [
+            "danger",
+            "success",
+            "warning",
+            "primary"
+          ],
+          "default": "primary"
+        },
+        "dialogType": {
+          "enum": [
+            "show",
+            "process",
+            "confirm",
+            "operation"
+          ]
+        },
+        "isLoading": {
+          "type": "boolean",
+          "default": false
+        },
+        "showContentClass": {
+          "type": "boolean",
+          "default": true
+        },
+        "transfer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": true
+        },
+        "isShow": {
+          "type": "boolean",
+          "default": false
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "fullscreen": {
+          "type": "boolean",
+          "default": false
+        },
+        "showMask": {
+          "type": "boolean",
+          "default": true
+        },
+        "closeIcon": {
+          "type": "boolean",
+          "default": true
+        },
+        "escClose": {
+          "type": "boolean",
+          "default": true
+        },
+        "quickClose": {
+          "type": "boolean",
+          "default": true
+        },
+        "zIndex": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "animateType": {
+          "type": "string",
+          "default": "slide"
+        },
+        "renderDirective": {
+          "enum": [
+            "if",
+            "show"
+          ]
+        },
+        "left": {
+          "type": "string"
+        },
+        "top": {
+          "type": "string"
+        },
+        "extCls": {
+          "type": "string"
+        },
+        "backgroundColor": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "Divider": {
+      "type": "object",
+      "properties": {
+        "direction": {
+          "enum": [
+            "horizontal",
+            "vertical"
+          ]
+        },
+        "align": {
+          "enum": [
+            "right",
+            "left",
+            "center"
+          ],
+          "default": "center"
+        },
+        "color": {
+          "type": "string",
+          "default": "#dde4eb"
+        },
+        "width": {
+          "type": "number",
+          "default": 1
+        },
+        "type": {
+          "enum": [
+            "dashed",
+            "solid"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Dropdown": {
+      "type": "object",
+      "properties": {
+        "isShow": {
+          "type": "boolean",
+          "default": false,
+          "description": "trigger = manual时候控制显隐藏"
+        },
+        "placement": {
+          "enum": [
+            "right",
+            "bottom",
+            "left",
+            "auto",
+            "auto-end",
+            "auto-start",
+            "bottom-end",
+            "bottom-start",
+            "left-end",
+            "left-start",
+            "right-end",
+            "right-start",
+            "top",
+            "top-end",
+            "top-start"
+          ],
+          "description": "弹层出现位置"
+        },
+        "trigger": {
+          "enum": [
+            "hover",
+            "click",
+            "manual"
+          ],
+          "description": "触发方式"
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否禁用"
+        },
+        "extCls": {
+          "type": "string",
+          "description": "外部设置的 class name"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Dropdown.DropdownMenu": {
+      "type": "object",
+      "properties": {
+        "extCls": {
+          "type": "string",
+          "description": "外部设置的 class name"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Dropdown.DropdownItem": {
+      "type": "object",
+      "properties": {
+        "extCls": {
+          "type": "string",
+          "description": "外部设置的 class name"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Exception": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "building",
+            "403",
+            "404",
+            "500",
+            "empty",
+            "login",
+            "search-empty"
+          ],
+          "default": "404"
+        },
+        "scene": {
+          "enum": [
+            "page",
+            "part"
+          ],
+          "default": "page"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FixedNavbar": {
+      "type": "object",
+      "properties": {
+        "navItems": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        },
+        "position": {
+          "type": "string",
+          "default": "middle"
+        },
+        "modelValue": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Form": {
+      "type": "object",
+      "properties": {
+        "formType": {
+          "type": "string",
+          "default": "default"
+        },
+        "labelWidth": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 150
+        },
+        "labelPosition": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "Form.FormItem": {
+      "type": "object",
+      "properties": {
+        "itemType": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "labelWidth": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "labelPosition": {
+          "type": "string"
+        },
+        "property": {
+          "type": "string",
+          "default": ""
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "email": {
+          "type": "boolean",
+          "default": false
+        },
+        "max": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "maxlength": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string"
+        },
+        "errorDisplayType": {
+          "type": "string",
+          "default": "normal"
+        },
+        "errorTipAppendToParent": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Form.ComposeFormItem": {
+      "type": "object",
+      "properties": {
+        "headBackgroundColor": {
+          "type": "string",
+          "default": "#FAFBFD"
+        },
+        "tailBackgroundColor": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Image": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string",
+          "description": "图片地址",
+          "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+        },
+        "alt": {
+          "type": "string",
+          "default": "",
+          "description": "替代文字"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "容器宽度"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "容器高度"
+        },
+        "fit": {
+          "enum": [
+            "fill",
+            "contain",
+            "cover",
+            "none",
+            "scale-down"
+          ],
+          "default": "cover",
+          "description": "图片填充方式（同 CSS object-fit）"
+        },
+        "lazy": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否懒加载（基于 IntersectionObserver）"
+        },
+        "preview": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否启用点击大图预览"
+        },
+        "showInfo": {
+          "type": "boolean",
+          "default": false,
+          "description": "大图模式下是否显示图片信息（宽度/分辨率）"
+        },
+        "extCls": {
+          "type": "string",
+          "default": "",
+          "description": "自定义类名"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImagePreview": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否可见"
+        },
+        "current": {
+          "type": "number",
+          "default": 0,
+          "description": "当前预览索引"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+                  },
+                  "thumbnailUrl": {
+                    "type": "string",
+                    "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+                  },
+                  "downloadUrl": {
+                    "type": "string",
+                    "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "width": {
+                    "type": "number"
+                  },
+                  "resolution": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "url"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "default": [],
+          "description": "待预览的图片列表，元素支持 string、File、ImageItem"
+        },
+        "maskClosable": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否点击遮罩关闭"
+        },
+        "showInfo": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否显示图片信息（宽度/分辨率）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImagePreviewGroup": {
+      "type": "object",
+      "properties": {
+        "maskClosable": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否点击遮罩关闭"
+        },
+        "showInfo": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否显示图片信息（宽度/分辨率）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Input": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "default": "text"
+        },
+        "clearable": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "readonly": {
+          "type": "boolean"
+        },
+        "placeholder": {
+          "type": "string",
+          "default": ""
+        },
+        "suffix": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "step": {
+          "type": "number",
+          "default": 1
+        },
+        "max": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "maxlength": {
+          "type": "number"
+        },
+        "maxcharacter": {
+          "type": "number"
+        },
+        "behavior": {
+          "enum": [
+            "normal",
+            "simplicity"
+          ]
+        },
+        "showWordLimit": {
+          "type": "boolean"
+        },
+        "showControl": {
+          "type": "boolean",
+          "default": true
+        },
+        "showClearOnlyHover": {
+          "type": "boolean",
+          "default": true
+        },
+        "precision": {
+          "type": "integer",
+          "minimum": 0,
+          "exclusiveMaximum": 20,
+          "default": 0
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        },
+        "rows": {
+          "type": "number"
+        },
+        "selectReadonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        },
+        "overMaxLengthLimit": {
+          "type": "boolean",
+          "default": false
+        },
+        "showOverflowTooltips": {
+          "type": "boolean",
+          "default": true
+        },
+        "resize": {
+          "type": "boolean",
+          "default": true
+        },
+        "autosize": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "minRows": {
+                  "type": "number"
+                },
+                "maxRows": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        },
+        "stopPropagation": {
+          "type": "boolean",
+          "default": true
+        },
+        "allowEmptyValue": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Link": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "enum": [
+            "default",
+            "danger",
+            "success",
+            "warning",
+            "primary"
+          ],
+          "default": "default"
+        },
+        "href": {
+          "type": "string",
+          "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "underline": {
+          "type": "boolean",
+          "default": false
+        },
+        "target": {
+          "type": "string",
+          "default": "_self"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Loading": {
+      "type": "object",
+      "properties": {
+        "loading": {
+          "type": "boolean",
+          "default": true
+        },
+        "inline": {
+          "type": "boolean",
+          "default": true
+        },
+        "theme": {
+          "enum": [
+            "default",
+            "danger",
+            "success",
+            "warning",
+            "primary",
+            "white"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "size": {
+          "enum": [
+            "",
+            "small",
+            "large",
+            "mini"
+          ],
+          "default": ""
+        },
+        "mode": {
+          "enum": [
+            "default",
+            "spin"
+          ],
+          "default": "default"
+        },
+        "opacity": {
+          "type": "number",
+          "default": 0.9
+        },
+        "color": {
+          "type": "string",
+          "default": "white"
+        },
+        "zIndex": {
+          "type": "number",
+          "default": 1
+        },
+        "isDirective": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Menu": {
+      "type": "object",
+      "properties": {
+        "activeKey": {
+          "type": "string"
+        },
+        "collapse": {
+          "type": "boolean"
+        },
+        "openedKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mode": {
+          "const": "vertical",
+          "default": "vertical"
+        },
+        "uniqueOpen": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Menu.Item": {
+      "type": "object",
+      "properties": {
+        "needIcon": {
+          "type": "boolean",
+          "default": true
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Menu.Submenu": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "default": "title"
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Menu.Group": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "foldName": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Modal": {
+      "type": "object",
+      "properties": {
+        "isShow": {
+          "type": "boolean",
+          "default": false
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "fullscreen": {
+          "type": "boolean",
+          "default": false
+        },
+        "showMask": {
+          "type": "boolean",
+          "default": true
+        },
+        "closeIcon": {
+          "type": "boolean",
+          "default": true
+        },
+        "escClose": {
+          "type": "boolean",
+          "default": true
+        },
+        "quickClose": {
+          "type": "boolean",
+          "default": true
+        },
+        "transfer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": true
+        },
+        "zIndex": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "animateType": {
+          "type": "string",
+          "default": "slide"
+        },
+        "renderDirective": {
+          "enum": [
+            "if",
+            "show"
+          ]
+        },
+        "left": {
+          "type": "string"
+        },
+        "top": {
+          "type": "string"
+        },
+        "extCls": {
+          "type": "string"
+        },
+        "backgroundColor": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "Navigation": {
+      "type": "object",
+      "properties": {
+        "navWidth": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 60
+        },
+        "hoverWidth": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 260
+        },
+        "showSideNavTitle": {
+          "type": "boolean",
+          "default": true
+        },
+        "sideTitle": {
+          "type": "string",
+          "default": ""
+        },
+        "headerTitle": {
+          "type": "string",
+          "default": ""
+        },
+        "hoverLeaveDelay": {
+          "type": "number",
+          "default": 0
+        },
+        "hoverEnterDelay": {
+          "type": "number",
+          "default": 100
+        },
+        "defaultOpen": {
+          "type": "boolean"
+        },
+        "headHeight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 52
+        },
+        "navigationType": {
+          "enum": [
+            "left-right",
+            "top-bottom"
+          ],
+          "default": "left-right"
+        },
+        "needMenu": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "OverflowTitle": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "default": "title"
+        },
+        "placement": {
+          "enum": [
+            "right",
+            "bottom",
+            "left",
+            "auto",
+            "auto-end",
+            "auto-start",
+            "bottom-end",
+            "bottom-start",
+            "left-end",
+            "left-start",
+            "right-end",
+            "right-start",
+            "top",
+            "top-end",
+            "top-start"
+          ],
+          "default": "top-start"
+        },
+        "resizeable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Pagination": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "type": "number",
+          "default": 1
+        },
+        "count": {
+          "type": "number"
+        },
+        "limit": {
+          "type": "number",
+          "default": 10
+        },
+        "limitList": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "default": [
+            10,
+            20,
+            50,
+            100
+          ]
+        },
+        "showLimit": {
+          "type": "boolean",
+          "default": true
+        },
+        "type": {
+          "type": "string",
+          "default": "default"
+        },
+        "location": {
+          "type": "string",
+          "default": "right"
+        },
+        "align": {
+          "type": "string",
+          "default": "left"
+        },
+        "small": {
+          "type": "boolean",
+          "default": false
+        },
+        "showTotalCount": {
+          "type": "boolean",
+          "default": true
+        },
+        "prevText": {
+          "type": "string"
+        },
+        "nextText": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "layout": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "total",
+            "list",
+            "limit"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "count"
+      ]
+    },
+    "PopConfirm": {
+      "type": "object",
+      "properties": {
+        "trigger": {
+          "enum": [
+            "hover",
+            "click"
+          ],
+          "description": "触发方式\n支持 click hover"
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "content": {
+          "type": "string",
+          "default": ""
+        },
+        "confirmText": {
+          "type": "string",
+          "default": ""
+        },
+        "cancelText": {
+          "type": "string",
+          "default": ""
+        },
+        "placement": {
+          "enum": [
+            "right",
+            "bottom",
+            "left",
+            "auto",
+            "auto-end",
+            "auto-start",
+            "bottom-end",
+            "bottom-start",
+            "left-end",
+            "left-start",
+            "right-end",
+            "right-start",
+            "top",
+            "top-end",
+            "top-start"
+          ],
+          "default": "top-start"
+        },
+        "theme": {
+          "type": "string",
+          "default": "light"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto",
+          "description": "自定义icon：根据确认框中提示文字的语境来选择 icon的样式，当确认操作存在风险时，可选择带警示的icon来引起用户的注意。"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Popover": {
+      "type": "object",
+      "properties": {
+        "isShow": {
+          "type": "boolean",
+          "default": false
+        },
+        "always": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "clickContentAutoHide": {
+          "type": "boolean",
+          "default": false
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto"
+        },
+        "maxWidth": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto"
+        },
+        "maxHeight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto"
+        },
+        "content": {
+          "default": ""
+        },
+        "renderDirective": {
+          "enum": [
+            "if",
+            "show"
+          ],
+          "default": "if"
+        },
+        "placement": {
+          "enum": [
+            "right",
+            "bottom",
+            "left",
+            "auto",
+            "auto-end",
+            "auto-start",
+            "bottom-end",
+            "bottom-start",
+            "left-end",
+            "left-start",
+            "right-end",
+            "right-start",
+            "top",
+            "top-end",
+            "top-start"
+          ],
+          "default": "top-start",
+          "description": "组件显示位置"
+        },
+        "theme": {
+          "type": "string",
+          "default": "dark"
+        },
+        "trigger": {
+          "enum": [
+            "hover",
+            "click",
+            "manual"
+          ],
+          "description": "触发方式\n支持 click hover manual\nmanual： 通过isShow控制显示、隐藏"
+        },
+        "renderType": {
+          "enum": [
+            "auto",
+            "shown"
+          ],
+          "description": "content 渲染方式"
+        },
+        "arrow": {
+          "type": "boolean",
+          "default": true
+        },
+        "padding": {
+          "type": "number",
+          "default": 5
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "mainAxis": {
+                  "type": "number"
+                },
+                "crossAxis": {
+                  "type": "number"
+                },
+                "alignmentAxis": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ],
+          "default": 6
+        },
+        "zIndex": {
+          "type": "number"
+        },
+        "disableTeleport": {
+          "type": "boolean",
+          "default": false
+        },
+        "autoPlacement": {
+          "type": "boolean",
+          "default": false,
+          "description": "chooses the placement that has the most space available automatically"
+        },
+        "autoVisibility": {
+          "type": "boolean",
+          "default": true,
+          "description": "当有滚动条，滚动出可是范围时自动隐藏pop"
+        },
+        "disableOutsideClick": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否禁用clickoutside"
+        },
+        "disableTransform": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否禁用样式的transform更新位移"
+        },
+        "popoverDelay": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          ],
+          "default": 100,
+          "description": "popover显示和隐藏的延时时间"
+        },
+        "extCls": {
+          "type": "string",
+          "default": "",
+          "description": "配置自定义样式类名，传入的类会被加在组件最外层的 DOM"
+        },
+        "referenceCls": {
+          "type": "string",
+          "default": "",
+          "description": "配置自定义样式类名，传入的类会被加在 Reference 外部的 div 上"
+        },
+        "renderReferenceWrapper": {
+          "type": "boolean",
+          "description": "是否渲染默认插槽最外层 reference span；仅 true 时主动追加 span"
+        },
+        "hideIgnoreReference": {
+          "type": "boolean",
+          "default": false,
+          "description": "点击 Reference 占位区是否忽略收起 popover"
+        },
+        "componentEventDelay": {
+          "type": "number",
+          "default": 0,
+          "description": "自定义Content组件渲染，point-event延迟渲染时间\n避免子组件point-event渲染时触发popover鼠标事件\n如果设置为0，则不启用此设置"
+        },
+        "forceClickoutside": {
+          "type": "boolean",
+          "default": false,
+          "description": "或略其他判定条件，强制监听clickoutside & 执行hide"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Popover2": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "Process": {
+      "type": "object",
+      "properties": {
+        "list": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "controllable": {
+          "type": "boolean",
+          "default": false
+        },
+        "showSteps": {
+          "type": "boolean",
+          "default": false
+        },
+        "curProcess": {
+          "type": "number",
+          "default": 0
+        },
+        "displayKey": {
+          "type": "string",
+          "default": "content"
+        },
+        "extCls": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Progress": {
+      "type": "object",
+      "properties": {
+        "extCls": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "circle",
+            "line",
+            "dashboard"
+          ]
+        },
+        "percent": {
+          "type": "number",
+          "default": 0
+        },
+        "theme": {
+          "enum": [
+            "danger",
+            "success",
+            "warning",
+            "primary"
+          ],
+          "default": "primary"
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "default": 126
+        },
+        "strokeWidth": {
+          "type": "number"
+        },
+        "strokeLinecap": {
+          "enum": [
+            "butt",
+            "round",
+            "square"
+          ]
+        },
+        "textInside": {
+          "type": "boolean",
+          "default": false
+        },
+        "showText": {
+          "type": "boolean",
+          "default": true
+        },
+        "color": {
+          "type": "string"
+        },
+        "bgColor": {
+          "type": "string"
+        },
+        "fixed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Radio": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": ""
+        },
+        "checked": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ]
+    },
+    "Radio.Group": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        },
+        "type": {
+          "type": "string",
+          "default": "tab"
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Radio.Button": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": ""
+        },
+        "checked": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ]
+    },
+    "Rate": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "type": "number",
+          "default": 0
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        },
+        "editable": {
+          "type": "boolean",
+          "default": true
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResizeLayout": {
+      "type": "object",
+      "properties": {
+        "placement": {
+          "enum": [
+            "right",
+            "bottom",
+            "left",
+            "top"
+          ],
+          "default": "left"
+        },
+        "min": {
+          "type": "number",
+          "default": 3
+        },
+        "max": {
+          "type": "number"
+        },
+        "triggerWidth": {
+          "type": "number",
+          "default": 5
+        },
+        "triggerOffset": {
+          "type": "number",
+          "default": 3
+        },
+        "initialDivide": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "20%"
+        },
+        "immediate": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "collapsible": {
+          "type": "boolean"
+        },
+        "isCollapsed": {
+          "type": "boolean",
+          "default": false
+        },
+        "autoMinimize": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        },
+        "border": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "SearchSelect": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "children": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "disabled": {
+                      "type": "boolean"
+                    },
+                    "realId": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "isSelected": {
+                          "type": "boolean"
+                        },
+                        "logical": {
+                          "enum": [
+                            "&",
+                            "|"
+                          ]
+                        },
+                        "realId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "isSelected": {
+                      "type": "boolean"
+                    },
+                    "logical": {
+                      "enum": [
+                        "&",
+                        "|"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "placeholder": {
+                "type": "string"
+              },
+              "multiple": {
+                "type": "boolean"
+              },
+              "async": {
+                "type": "boolean"
+              },
+              "noValidate": {
+                "type": "boolean"
+              },
+              "onlyRecommendChildren": {
+                "type": "boolean"
+              },
+              "logical": {
+                "enum": [
+                  "&",
+                  "|"
+                ]
+              },
+              "showLogicalPanel": {
+                "type": "boolean"
+              },
+              "isCustomMenu": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "modelValue": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": [
+                  "default",
+                  "text",
+                  "condition"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "isSelected": {
+                          "type": "boolean"
+                        },
+                        "logical": {
+                          "enum": [
+                            "&",
+                            "|"
+                          ]
+                        },
+                        "realId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "isSelected": {
+                      "type": "boolean"
+                    },
+                    "realId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "name": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "isSelected": {
+                "type": "boolean"
+              },
+              "logical": {
+                "enum": [
+                  "&",
+                  "|"
+                ]
+              },
+              "realId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "maxHeight": {
+          "type": "number"
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "realId": {
+                "type": "string"
+              },
+              "value": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "isSelected": {
+                    "type": "boolean"
+                  },
+                  "logical": {
+                    "enum": [
+                      "&",
+                      "|"
+                    ]
+                  },
+                  "realId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "isSelected": {
+                "type": "boolean"
+              },
+              "logical": {
+                "enum": [
+                  "&",
+                  "|"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "clearable": {
+          "type": "boolean",
+          "default": true
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "uniqueSelect": {
+          "type": "boolean",
+          "default": false
+        },
+        "valueBehavior": {
+          "enum": [
+            "all",
+            "need-key"
+          ],
+          "default": "all"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Select": {
+      "type": "object",
+      "properties": {
+        "modelValue": {},
+        "multiple": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ],
+          "default": "default"
+        },
+        "clearable": {
+          "type": "boolean",
+          "default": true
+        },
+        "loading": {
+          "type": "boolean",
+          "default": false
+        },
+        "filterable": {
+          "type": "boolean",
+          "default": false
+        },
+        "scrollHeight": {
+          "type": "number",
+          "default": 204
+        },
+        "minHeight": {
+          "type": "number"
+        },
+        "showAll": {
+          "type": "boolean",
+          "default": false
+        },
+        "allOptionText": {
+          "type": "string",
+          "default": ""
+        },
+        "allOptionId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "showAllDisabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "showSelectAll": {
+          "type": "boolean",
+          "default": false
+        },
+        "popoverMinWidth": {
+          "type": "number",
+          "default": 0
+        },
+        "showOnInit": {
+          "type": "boolean",
+          "default": false
+        },
+        "multipleMode": {
+          "type": "string",
+          "default": "default"
+        },
+        "tagTheme": {
+          "enum": [
+            "",
+            "danger",
+            "info",
+            "success",
+            "warning"
+          ]
+        },
+        "behavior": {
+          "enum": [
+            "normal",
+            "simplicity"
+          ]
+        },
+        "collapseTags": {
+          "type": "boolean",
+          "default": false
+        },
+        "autoHeight": {
+          "type": "boolean",
+          "default": true
+        },
+        "noDataText": {
+          "type": "string"
+        },
+        "noMatchText": {
+          "type": "string"
+        },
+        "loadingText": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "searchPlaceholder": {
+          "type": "string"
+        },
+        "selectAllText": {
+          "type": "string"
+        },
+        "showSelectAllDisabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "scrollLoading": {
+          "type": "boolean",
+          "default": false
+        },
+        "allowCreate": {
+          "type": "boolean",
+          "default": false
+        },
+        "customContent": {
+          "type": "boolean",
+          "default": false
+        },
+        "list": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "idKey": {
+          "type": "string",
+          "default": "value"
+        },
+        "displayKey": {
+          "type": "string",
+          "default": "label"
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        },
+        "showSelectedIcon": {
+          "type": "boolean",
+          "default": true
+        },
+        "inputSearch": {
+          "type": "boolean",
+          "default": false
+        },
+        "enableVirtualRender": {
+          "type": "boolean",
+          "default": false
+        },
+        "allowEmptyValues": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "autoFocus": {
+          "type": "boolean",
+          "default": false
+        },
+        "disableFocusBehavior": {
+          "type": "boolean",
+          "default": false
+        },
+        "keepSearchValue": {
+          "type": "boolean",
+          "default": false
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "searchWithPinyin": {
+          "type": "boolean",
+          "default": true
+        },
+        "highlightKeyword": {
+          "type": "boolean",
+          "default": false
+        },
+        "trigger": {
+          "enum": [
+            "default",
+            "manual"
+          ],
+          "default": "default"
+        },
+        "disableScrollToSelectedOption": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Select.Option": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "disabled": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "disabled": {
+                  "type": "boolean"
+                },
+                "tips": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "disabled",
+                "tips"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        },
+        "order": {
+          "type": "number",
+          "default": 0
+        },
+        "skipRegister": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Select.Group": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "default": ""
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "collapsible": {
+          "type": "boolean",
+          "default": false
+        },
+        "collapse": {
+          "type": "boolean",
+          "default": false
+        },
+        "visible": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Sideslider": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "direction": {
+          "type": "string",
+          "default": "right"
+        },
+        "showFooter": {
+          "type": "boolean",
+          "default": true
+        },
+        "resizable": {
+          "type": "boolean",
+          "default": false
+        },
+        "minWidth": {
+          "type": "number",
+          "default": 400
+        },
+        "maxWidth": {
+          "type": "number"
+        },
+        "triggerWidth": {
+          "type": "number",
+          "default": 5
+        },
+        "immediate": {
+          "type": "boolean",
+          "default": false
+        },
+        "isShow": {
+          "type": "boolean",
+          "default": false
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "fullscreen": {
+          "type": "boolean",
+          "default": false
+        },
+        "showMask": {
+          "type": "boolean",
+          "default": true
+        },
+        "closeIcon": {
+          "type": "boolean",
+          "default": true
+        },
+        "escClose": {
+          "type": "boolean",
+          "default": true
+        },
+        "quickClose": {
+          "type": "boolean",
+          "default": true
+        },
+        "transfer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": true
+        },
+        "zIndex": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "animateType": {
+          "type": "string",
+          "default": "slide"
+        },
+        "renderDirective": {
+          "enum": [
+            "if",
+            "show"
+          ]
+        },
+        "left": {
+          "type": "string"
+        },
+        "top": {
+          "type": "string"
+        },
+        "extCls": {
+          "type": "string"
+        },
+        "backgroundColor": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "Slider": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          ]
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        },
+        "vertical": {
+          "type": "boolean",
+          "default": false
+        },
+        "height": {
+          "type": "string",
+          "default": "200px"
+        },
+        "disable": {
+          "type": "boolean",
+          "default": false
+        },
+        "showTip": {
+          "type": "boolean",
+          "default": false
+        },
+        "maxValue": {
+          "type": "number",
+          "default": 100
+        },
+        "minValue": {
+          "type": "number",
+          "default": 0
+        },
+        "step": {
+          "type": "number",
+          "default": 1
+        },
+        "range": {
+          "type": "boolean",
+          "default": false
+        },
+        "showInterval": {
+          "type": "boolean",
+          "default": false
+        },
+        "showIntervalLabel": {
+          "type": "boolean",
+          "default": false
+        },
+        "showButtonLabel": {
+          "type": "boolean",
+          "default": false
+        },
+        "showBetweenLabel": {
+          "type": "boolean",
+          "default": false
+        },
+        "showInput": {
+          "type": "boolean",
+          "default": false
+        },
+        "customContent": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "labelClick": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Steps": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "enum": [
+            "danger",
+            "success",
+            "warning",
+            "primary"
+          ],
+          "default": "primary"
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        },
+        "curStep": {
+          "type": "number",
+          "default": 1
+        },
+        "controllable": {
+          "type": "boolean",
+          "default": false
+        },
+        "direction": {
+          "enum": [
+            "horizontal",
+            "vertical"
+          ]
+        },
+        "status": {
+          "enum": [
+            "",
+            "loading",
+            "error"
+          ],
+          "default": ""
+        },
+        "lineType": {
+          "enum": [
+            "dashed",
+            "solid"
+          ]
+        },
+        "extCls": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {},
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "Swiper": {
+      "type": "object",
+      "properties": {
+        "isLoop": {
+          "type": "boolean",
+          "default": true
+        },
+        "loopTime": {
+          "type": "number",
+          "default": 8000
+        },
+        "pics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "pattern": "^(?!.*[()'\"])(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+              },
+              "link": {
+                "type": "string",
+                "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+              },
+              "color": {
+                "type": "string"
+              },
+              "class": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "list": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "pattern": "^(?!.*[()'\"])(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+              },
+              "link": {
+                "type": "string",
+                "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
+              },
+              "color": {
+                "type": "string"
+              },
+              "class": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "height": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Switcher": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "enum": [
+            "success",
+            "primary"
+          ]
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "showText": {
+          "type": "boolean"
+        },
+        "isOutline": {
+          "type": "boolean"
+        },
+        "onText": {
+          "type": "string",
+          "default": "ON"
+        },
+        "offText": {
+          "type": "string",
+          "default": "OFF"
+        },
+        "isSquare": {
+          "type": "boolean"
+        },
+        "extCls": {
+          "type": "string"
+        },
+        "trueValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": true
+        },
+        "falseValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Tab": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": ""
+        },
+        "type": {
+          "enum": [
+            "card",
+            "border-card",
+            "card-grid",
+            "card-tab",
+            "unborder-card"
+          ],
+          "default": "border-card"
+        },
+        "tabPosition": {
+          "enum": [
+            "right",
+            "left",
+            "top"
+          ],
+          "default": "top"
+        },
+        "closable": {
+          "type": "boolean"
+        },
+        "addable": {
+          "type": "boolean"
+        },
+        "sortable": {
+          "type": "boolean"
+        },
+        "sortType": {
+          "enum": [
+            "replace",
+            "insert"
+          ],
+          "default": "replace"
+        },
+        "labelHeight": {
+          "type": "number",
+          "default": 50
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        },
+        "validateActive": {
+          "type": "boolean",
+          "default": true
+        },
+        "activeBarSize": {
+          "type": "number",
+          "default": 2
+        },
+        "activeBarColor": {
+          "type": "string",
+          "default": "#3a84ff"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Tab.TabPanel": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": ""
+        },
+        "label": {},
+        "tips": {
+          "type": "string"
+        },
+        "closable": {
+          "type": "boolean"
+        },
+        "visible": {
+          "type": "boolean",
+          "default": true
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "sortable": {
+          "type": "boolean"
+        },
+        "renderDirective": {
+          "enum": [
+            "if",
+            "show"
+          ]
+        },
+        "panel": {},
+        "num": {
+          "type": "number"
+        },
+        "numDisplayType": {
+          "type": "string",
+          "default": "default"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Table": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {},
+          "default": [],
+          "description": "渲染列表"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "field": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "width": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "minWidth": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "columnKey": {
+                "type": "string"
+              },
+              "showOverflowTooltip": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "content": {
+                        "type": "string"
+                      },
+                      "disabled": {
+                        "type": "boolean"
+                      },
+                      "allowHtml": {
+                        "type": "boolean"
+                      },
+                      "watchCellResize": {
+                        "type": "boolean"
+                      },
+                      "mode": {
+                        "enum": [
+                          "auto",
+                          "static"
+                        ]
+                      },
+                      "popoverOption": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "object"
+                        }
+                      },
+                      "resizerWay": {
+                        "enum": [
+                          "debounce",
+                          "throttle"
+                        ]
+                      },
+                      "showHead": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "content"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "type": {
+                "type": "string"
+              },
+              "fixed": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "resizable": {
+                "type": "boolean"
+              },
+              "sort": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sortScope": {
+                        "enum": [
+                          "all",
+                          "current"
+                        ]
+                      },
+                      "value": {
+                        "enum": [
+                          "asc",
+                          "custom",
+                          "desc",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "filter": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "list": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "label": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            },
+                            "tipKey": {
+                              "type": "string"
+                            },
+                            "showOverflowTooltip": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "match": {
+                        "enum": [
+                          "full",
+                          "fuzzy"
+                        ]
+                      },
+                      "checked": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "filterScope": {
+                        "enum": [
+                          "all",
+                          "current"
+                        ]
+                      },
+                      "btnSave": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      },
+                      "btnReset": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      },
+                      "height": {
+                        "type": "number"
+                      },
+                      "maxHeight": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "list"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "colspan": {
+                "type": "number"
+              },
+              "rowspan": {
+                "type": "number"
+              },
+              "textAlign": {
+                "type": "string"
+              },
+              "className": {
+                "type": "string"
+              },
+              "align": {
+                "type": "string"
+              },
+              "prop": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "index": {
+                "type": "number"
+              },
+              "explain": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "content": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      },
+                      "head": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "content",
+                      "head"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "children": {
+                "type": "object"
+              },
+              "acrossPage": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "default": [],
+          "description": "Table 列渲染"
+        },
+        "activeColumn": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          ],
+          "description": "当前选中列\n当设置选中多列时（columnPick = multi），配置为数组[index1, index2, index3]，只能选中单列时，可以为数值或者数组[index]"
+        },
+        "columnPick": {
+          "enum": [
+            "disabled",
+            "multi",
+            "single"
+          ],
+          "default": "disabled",
+          "description": "表格列选中方式\n支持：单列（single），多列（multi），禁用（disabled）\n默认：disabled"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "设置表格高度\n默认：auto 根据行数自动填充高度\n100%，依赖初始化时父级容器高度"
+        },
+        "stripe": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否为斑马纹 Table"
+        },
+        "minHeight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "设置表格最小高度\n默认：LINE_HEIGHT * 2"
+        },
+        "maxHeight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "设置表格最d大高度\n默认：auto，依赖外层高度"
+        },
+        "rowHeight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "const": "auto"
+            }
+          ],
+          "description": "行高，可以为固定数值类型\n可以是函数，返回当前行的高度，返回值为数值类型"
+        },
+        "headHeight": {
+          "type": "number",
+          "default": 42,
+          "description": "Thead行高，可以为固定数值类型"
+        },
+        "showHead": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否显示Head"
+        },
+        "sortValFormat": {
+          "type": "array",
+          "items": {},
+          "default": [
+            ""
+          ],
+          "description": "排序时对需要排序的字符串数值进行格式化\n这里需要配置为正则或者回调函数，(str) => string | number | boolean\n如果配置为正则，程序会提取匹配到的第一个结果尝试转换为数值\n如果为多个，程序会顺序执行所有正则表达式，直到转换成功"
+        },
+        "thead": {
+          "type": "object",
+          "properties": {
+            "height": {
+              "type": "number"
+            },
+            "isShow": {
+              "type": "boolean"
+            },
+            "color": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "default": {
+            "color": "def1",
+            "height": 42,
+            "isShow": true
+          },
+          "description": "table header config"
+        },
+        "virtualEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否启用虚拟渲染 & 滚动\n当数据量很大时，启用虚拟渲染可以解决压面卡顿问题"
+        },
+        "border": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "col",
+                  "horizontal",
+                  "none",
+                  "outer",
+                  "row"
+                ]
+              }
+            }
+          ],
+          "default": [
+            "row"
+          ],
+          "description": "表格边框显示设置，可以是一个组合\n生效规则: 除非单独设置 none,否则会追加每个设置"
+        },
+        "pagination": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false,
+          "description": "分页配置\n默认值为false，不启用分页\n设置为 true，启用分页功能，默认值参考分页组件 Pagination"
+        },
+        "paginationHeight": {
+          "type": "number",
+          "default": 60,
+          "description": "分页组件高度\n在设置了分页配置之后才会生效\n用于配置分页组件的高度，在不同项目中，分页组件高度会影响表格高度计算\n这里设置为可配置项，避免自计算导致的性能问题以及不确定性样式问题"
+        },
+        "remotePagination": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否启用远程分页"
+        },
+        "acrossAll": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否支持跨页全选"
+        },
+        "emptyText": {
+          "type": "string",
+          "description": "空数据展示"
+        },
+        "emptyCellText": {
+          "default": "",
+          "description": "单元格数据为空展示"
+        },
+        "isEmptyCell": {
+          "description": "判定单元格是否为空\n支持数组：判定条件为 arr.some(item => item === cellText)\n支持函数回调：返回结果为 true | false， ({ cellText, row, column }) => boolean"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "field": {
+                        "type": "string"
+                      },
+                      "disabled": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "checked": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "limit": {
+                  "type": "number"
+                },
+                "size": {
+                  "type": "string"
+                },
+                "sizeList": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "showLineHeight": {
+                  "type": "boolean"
+                },
+                "extCls": {
+                  "type": "string"
+                },
+                "trigger": {
+                  "const": "manual"
+                }
+              },
+              "required": [
+                "trigger"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "bk-table-setting-content"
+        },
+        "rowClass": {
+          "default": {},
+          "description": "行的 class 的回调方法，也可以使用一个固定的 Object 为所有行设置一样的 Style"
+        },
+        "cellClass": {
+          "default": {},
+          "description": "单元格的 className 的回调方法，也可以使用字符串为所有单元格设置一个固定的 className"
+        },
+        "scrollLoading": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "表格底部loading加载效果，可以配合表格scroll-bottom事件使用\n详细配置可参考bk-loading组件"
+        },
+        "reserveExpand": {
+          "type": "boolean",
+          "default": false,
+          "description": "仅对 type=selection 的列有效，类型为 Boolean，为 true 则会在数据更新之后保留之前选中的展开收起操作（需指定 row-key）"
+        },
+        "selectionKey": {
+          "type": "string",
+          "default": "",
+          "description": "仅对设置了selection的情况下生效\n用于初始化或者更新row已选中状态\n内部使用逻辑为：row[selectionKey]，可以为多级选择，但是多级选择只支持 row.child.child"
+        },
+        "checked": {
+          "type": "array",
+          "items": {},
+          "default": [],
+          "description": "默认选中行\n仅对设置了selection的情况下生效\n值可以为 [key1, key2, key3, ...] 或者 [row1, row2, row3, ...]\n如果设置为key，则 selectionKey 必须设置，内部匹配逻辑为：row[selectionKey] === key"
+        },
+        "rowKey": {
+          "default": "row_index",
+          "description": "行数据的 Key，用来优化 Table 的渲染\n此key用于渲染table row的key，便于大数据渲染时的性能优化\n在使用 reserve-selection, reserve-expand 功能的情况下，该属性是必填的。\n类型为 String 时，支持多层访问：user.info.id，同时支持 user.info[0].id"
+        },
+        "showOverflowTooltip": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "string"
+                },
+                "disabled": {
+                  "type": "boolean"
+                },
+                "allowHtml": {
+                  "type": "boolean"
+                },
+                "watchCellResize": {
+                  "type": "boolean"
+                },
+                "mode": {
+                  "enum": [
+                    "auto",
+                    "static"
+                  ]
+                },
+                "popoverOption": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object"
+                  }
+                },
+                "resizerWay": {
+                  "enum": [
+                    "debounce",
+                    "throttle"
+                  ]
+                },
+                "showHead": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "content"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "当内容过长被隐藏时显示 tooltip, 此处为全局配置, 如果只配置此处，整个table都启用\ncolumn内部可以单个配置覆盖此配置"
+        },
+        "asyncData": {
+          "type": "boolean",
+          "default": false,
+          "description": "为避免不必要的数据修改导致的不可控组件更新\n默认组件不会对传入组件的data进行任何修改\n设置此属性为true则会对源数据进行同步（如：启用selection，勾选时想要自动同步到源数据）\n目前只会对指定了selectionKey的情况下才会对指定的字段数据进行更新，同时需要指定 rowKey，保证匹配到的row是正确的目标对象"
+        },
+        "rowHover": {
+          "enum": [
+            "auto",
+            "highlight"
+          ],
+          "default": "highlight",
+          "description": "鼠标划过行样式行为"
+        },
+        "defaultSort": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "asc",
+              "custom",
+              "desc",
+              "null"
+            ]
+          },
+          "default": {},
+          "description": "默认的排序列的 prop 和顺序。它的 prop 属性指定默认的排序的列，order指定默认排序的顺序"
+        },
+        "isRowSelectEnable": {
+          "default": true,
+          "description": "配合 column selection 使用\n用于配置渲染行数据的勾选框是否可用\n可以直接为 true|false，全部启用或者禁用\n如果是函数，则返回 true|false\n({ row, index, isCheckAll }) => boolean"
+        },
+        "resizerWay": {
+          "enum": [
+            "debounce",
+            "throttle"
+          ],
+          "description": "当外层容器尺寸改变时，当前组件用什么方式进行重新计算\n默认为 throttle，按照指定频率重新计算\n可选值：debounce，在指定时间范围内只执行一次重新计算"
+        },
+        "observerResize": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否监表格尺寸变化而响应式重新计算渲染"
+        },
+        "intersectionObserver": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否使用IntersectionObserver监听表格Cell进如有可视区域再渲染"
+        },
+        "align": {
+          "enum": [
+            "",
+            "right",
+            "left",
+            "center"
+          ]
+        },
+        "headerAlign": {
+          "enum": [
+            "",
+            "right",
+            "left",
+            "center"
+          ]
+        },
+        "colSortBehavior": {
+          "enum": [
+            "independent",
+            "interdependent"
+          ],
+          "description": "列排序行为\nindependent：列与列之间的排序是独立的，互斥的\ninterdependent：列排序是相互影响、依赖的"
+        },
+        "isFlex": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否采用flex布局表格"
+        },
+        "rowDraggable": {
+          "default": false,
+          "description": "是否支持行拖拽排序"
+        },
+        "shiftMultiChecked": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否支持shift键多行选择"
+        },
+        "scrollbar": {
+          "type": "boolean",
+          "default": true,
+          "description": "启用Scrollbar"
+        },
+        "fixedBottom": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "enum": [
+                    "absolute",
+                    "relative"
+                  ]
+                },
+                "height": {
+                  "type": "number"
+                },
+                "minHeight": {
+                  "type": "number"
+                },
+                "loading": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "position",
+                "height"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "固定在底部的配置项"
+        },
+        "appendLastRow": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "default",
+                "summary"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "description": "表格尾部追加的行配置"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Table.Column": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "minWidth": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "columnKey": {
+          "type": "string",
+          "default": ""
+        },
+        "showOverflowTooltip": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "string"
+                },
+                "disabled": {
+                  "type": "boolean"
+                },
+                "allowHtml": {
+                  "type": "boolean"
+                },
+                "watchCellResize": {
+                  "type": "boolean"
+                },
+                "mode": {
+                  "enum": [
+                    "auto",
+                    "static"
+                  ]
+                },
+                "popoverOption": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object"
+                  }
+                },
+                "resizerWay": {
+                  "enum": [
+                    "debounce",
+                    "throttle"
+                  ]
+                },
+                "showHead": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "content"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "type": {
+          "enum": [
+            "expand",
+            "index",
+            "__COL_TYPE_NONE",
+            "selection"
+          ]
+        },
+        "resizable": {
+          "type": "boolean",
+          "default": true
+        },
+        "fixed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "right",
+                "left"
+              ]
+            }
+          ],
+          "default": false
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "sortScope": {
+                  "enum": [
+                    "all",
+                    "current"
+                  ]
+                },
+                "value": {
+                  "enum": [
+                    "asc",
+                    "custom",
+                    "desc",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "list": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      },
+                      "tipKey": {
+                        "type": "string"
+                      },
+                      "showOverflowTooltip": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "match": {
+                  "enum": [
+                    "full",
+                    "fuzzy"
+                  ]
+                },
+                "checked": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "filterScope": {
+                  "enum": [
+                    "all",
+                    "current"
+                  ]
+                },
+                "btnSave": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "btnReset": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "height": {
+                  "type": "number"
+                },
+                "maxHeight": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "list"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "colspan": {
+          "type": "number",
+          "default": 1
+        },
+        "rowspan": {
+          "type": "number",
+          "default": 1
+        },
+        "align": {
+          "enum": [
+            "",
+            "right",
+            "left",
+            "center"
+          ]
+        },
+        "className": {
+          "type": "string"
+        },
+        "prop": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "index": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Tag": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "enum": [
+            "",
+            "danger",
+            "info",
+            "success",
+            "warning"
+          ],
+          "default": ""
+        },
+        "closable": {
+          "type": "boolean",
+          "default": false
+        },
+        "type": {
+          "enum": [
+            "",
+            "stroke",
+            "filled"
+          ],
+          "default": ""
+        },
+        "checkable": {
+          "type": "boolean",
+          "default": false
+        },
+        "checked": {
+          "type": "boolean",
+          "default": false
+        },
+        "radius": {
+          "type": "string",
+          "default": "2px"
+        },
+        "size": {
+          "enum": [
+            "default",
+            "small",
+            "large",
+            "huge"
+          ]
+        },
+        "stopPropagation": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "TagInput": {
+      "type": "object",
+      "properties": {
+        "modelValue": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "placeholder": {
+          "type": "string",
+          "default": ""
+        },
+        "list": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "default": []
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "tooltipKey": {
+          "type": "string",
+          "default": ""
+        },
+        "saveKey": {
+          "type": "string",
+          "default": "id"
+        },
+        "displayKey": {
+          "type": "string",
+          "default": "name"
+        },
+        "hasDeleteIcon": {
+          "type": "boolean",
+          "default": false
+        },
+        "clearable": {
+          "type": "boolean",
+          "default": true
+        },
+        "trigger": {
+          "enum": [
+            "focus",
+            "search"
+          ],
+          "default": "search"
+        },
+        "searchKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "default": "name"
+        },
+        "useGroup": {
+          "type": "boolean",
+          "default": false
+        },
+        "allowCreate": {
+          "type": "boolean",
+          "default": false
+        },
+        "clearTextSpace": {
+          "type": "boolean",
+          "default": true
+        },
+        "maxData": {
+          "type": "number",
+          "default": -1
+        },
+        "maxResult": {
+          "type": "number",
+          "default": 10
+        },
+        "contentMaxHeight": {
+          "type": "number",
+          "default": 300
+        },
+        "contentWidth": {
+          "type": "number",
+          "default": 190
+        },
+        "separator": {
+          "type": "string",
+          "default": ""
+        },
+        "allowNextFocus": {
+          "type": "boolean",
+          "default": true
+        },
+        "allowAutoMatch": {
+          "type": "boolean",
+          "default": false
+        },
+        "showClearOnlyHover": {
+          "type": "boolean",
+          "default": false
+        },
+        "isAsyncList": {
+          "type": "boolean",
+          "default": false
+        },
+        "leftSpace": {
+          "type": "number",
+          "default": 0
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        },
+        "collapseTags": {
+          "type": "boolean",
+          "default": false
+        },
+        "tagOverflowTips": {
+          "type": "object",
+          "properties": {
+            "arrow": {
+              "type": "boolean"
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "placement": {
+              "enum": [
+                "right",
+                "bottom",
+                "left",
+                "auto",
+                "auto-end",
+                "auto-start",
+                "bottom-end",
+                "bottom-start",
+                "left-end",
+                "left-start",
+                "right-end",
+                "right-start",
+                "top",
+                "top-end",
+                "top-start"
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "showOnInit": {
+              "type": "boolean"
+            },
+            "theme": {
+              "type": "string"
+            },
+            "trigger": {
+              "type": "string"
+            },
+            "distance": {
+              "type": "number"
+            },
+            "extCls": {
+              "type": "string"
+            },
+            "delay": {
+              "type": "number"
+            },
+            "sameWidth": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "default": {}
+        },
+        "copyable": {
+          "type": "boolean",
+          "default": true
+        },
+        "copySeparator": {
+          "type": "string",
+          "default": "\n"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TimePicker": {
+      "type": "object",
+      "properties": {
+        "disabledHours": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "disabledMinutes": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "disabledSeconds": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "width": {
+          "type": "number",
+          "default": 261
+        },
+        "enterMode": {
+          "type": "boolean",
+          "default": true
+        },
+        "type": {
+          "enum": [
+            "date",
+            "daterange",
+            "datetime",
+            "datetimerange",
+            "month",
+            "monthrange",
+            "year",
+            "yearrange",
+            "time",
+            "timerange"
+          ],
+          "default": "time"
+        },
+        "allowCrossDay": {
+          "type": "boolean",
+          "default": false
+        },
+        "extPopoverCls": {
+          "type": "string",
+          "default": ""
+        },
+        "format": {
+          "type": "string"
+        },
+        "readonly": {
+          "type": "boolean",
+          "default": false
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "editable": {
+          "type": "boolean",
+          "default": true
+        },
+        "clearable": {
+          "type": "boolean",
+          "default": true
+        },
+        "open": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "multiple": {
+          "type": "boolean",
+          "default": false
+        },
+        "splitPanels": {
+          "type": "boolean",
+          "default": true
+        },
+        "placeholder": {
+          "type": "string",
+          "default": ""
+        },
+        "placement": {
+          "enum": [
+            "right",
+            "bottom",
+            "left",
+            "bottom-end",
+            "bottom-start",
+            "left-end",
+            "left-start",
+            "right-end",
+            "right-start",
+            "top",
+            "top-end",
+            "top-start"
+          ],
+          "default": "bottom-start"
+        },
+        "appendToBody": {
+          "type": "boolean",
+          "default": false
+        },
+        "shortcuts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "default": []
+        },
+        "shortcutClose": {
+          "type": "boolean",
+          "default": false
+        },
+        "modelValue": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2
+            }
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2
+            }
+          ]
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {},
+          "default": {}
+        },
+        "fontSize": {
+          "enum": [
+            "medium",
+            "large",
+            "normal"
+          ],
+          "default": "normal"
+        },
+        "upToNow": {
+          "type": "boolean",
+          "default": false
+        },
+        "useShortcutText": {
+          "type": "boolean",
+          "default": false
+        },
+        "shortcutSelectedIndex": {
+          "type": "number",
+          "default": -1
+        },
+        "headerSlotCls": {
+          "type": "string",
+          "default": ""
+        },
+        "footerSlotCls": {
+          "type": "string",
+          "default": ""
+        },
+        "behavior": {
+          "enum": [
+            "normal",
+            "simplicity"
+          ],
+          "default": "normal"
+        },
+        "withValidate": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Timeline": {
+      "type": "object",
+      "properties": {
+        "list": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {}
+                  }
+                ]
+              },
+              "content": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {}
+                  }
+                ]
+              },
+              "type": {
+                "type": "string"
+              },
+              "size": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              },
+              "filled": {
+                "type": "boolean"
+              },
+              "border": {
+                "type": "boolean"
+              },
+              "nodeType": {
+                "enum": [
+                  "template",
+                  "vnode"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "titleAble": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Transfer": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        },
+        "searchPlaceholder": {
+          "type": "string",
+          "default": ""
+        },
+        "settingKey": {
+          "type": "string",
+          "default": "id"
+        },
+        "displayKey": {
+          "type": "string",
+          "default": "value"
+        },
+        "sortKey": {
+          "type": "string",
+          "default": "value"
+        },
+        "searchable": {
+          "type": "boolean",
+          "default": false
+        },
+        "sortable": {
+          "type": "boolean",
+          "default": false
+        },
+        "sourceList": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "targetList": {
+          "type": "array",
+          "items": {},
+          "default": []
+        },
+        "emptyContent": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "multiple": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Tree": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {},
+          "default": [],
+          "description": "渲染列表"
+        },
+        "label": {
+          "description": "指定节点标签为节点对象的某个属性值"
+        },
+        "nodeKey": {
+          "type": "string",
+          "description": "每个树节点用来作为唯一标识的属性，此标识应该是唯一的\n如果设置系统会默认自动生成唯一id"
+        },
+        "children": {
+          "type": "string",
+          "default": "children",
+          "description": "子节点 Key, 用于读取子节点\n默认 children"
+        },
+        "indent": {
+          "type": "number",
+          "default": 16,
+          "description": "相邻级节点间的水平缩进，单位为像素"
+        },
+        "lineHeight": {
+          "type": "number",
+          "default": 32,
+          "description": "设置行高"
+        },
+        "height": {
+          "type": "number",
+          "description": "设置树形组件高度\n在设置 virtualRender=true时，请指定高度，避免组件自动计算高度导致多次渲染"
+        },
+        "levelLine": {
+          "default": false,
+          "description": "设置层级连线"
+        },
+        "virtualRender": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否开启虚拟滚动\n默认虚拟滚动是开启的，数据量大的情况下有利于性能优化，可以通过设置 virtualRender = false 关闭虚拟滚动"
+        },
+        "watchDataDeep": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否深度监听 data 内部变更（原地 push/改 children 等）\n默认 false：仅监听 data 引用变化，大数据量下性能更好\n若业务依赖「不换引用、原地改树」自动刷新，可设为 true（小数据场景）"
+        },
+        "prefixIcon": {
+          "default": true,
+          "description": "当前节点标识图标\n默认 true"
+        },
+        "async": {
+          "type": "object",
+          "properties": {
+            "cache": {
+              "type": "boolean"
+            },
+            "deepAutoOpen": {
+              "type": "string"
+            },
+            "trigger": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "description": "异步加载节点数据配置"
+        },
+        "offsetLeft": {
+          "type": "number",
+          "default": 5,
+          "description": "每个节点偏移左侧距离"
+        },
+        "search": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "match": {
+                  "enum": [
+                    "full",
+                    "fuzzy"
+                  ]
+                },
+                "resultType": {
+                  "enum": [
+                    "list",
+                    "tree"
+                  ]
+                },
+                "showChildNodes": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "搜索配置\n可以为一个配置项 SearchOption\n或者直接为一个字符串，如果直接为字符串则模糊匹配此值"
+        },
+        "emptyText": {
+          "type": "string",
+          "default": "没有数据"
+        },
+        "draggable": {
+          "type": "boolean",
+          "default": false
+        },
+        "dragThreshold": {
+          "type": "number",
+          "default": 0.25,
+          "description": "拖拽阈值：节点顶部/底部区域占比用于判定前后插入，中间区域作为目标子节点"
+        },
+        "dragSort": {
+          "type": "boolean",
+          "default": false,
+          "description": "节点拖拽时可调整前后顺序；拖拽到节点中部仍会添加为目标子节点"
+        },
+        "dragSortMode": {
+          "type": "string",
+          "default": "any",
+          "description": "拖拽排序模式\n- any: 允许拖拽到任意位置\n- next: 只允许拖拽到同级节点的前后位置\n默认 any"
+        },
+        "dragTargetOpenState": {
+          "type": "string",
+          "default": "inherit",
+          "description": "拖拽添加为子节点后，目标节点的展开状态\n- expand: 展开目标节点\n- collapse: 收起目标节点\n- inherit: 保持目标节点当前展开收起状态"
+        },
+        "selectable": {
+          "default": true,
+          "description": "节点是否可以选中"
+        },
+        "disabledFolderSelectable": {
+          "type": "boolean",
+          "default": false
+        },
+        "showCheckbox": {
+          "default": false,
+          "description": "是否支持多选"
+        },
+        "disableCheck": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否禁用节点复选框"
+        },
+        "checked": {
+          "type": "array",
+          "items": {},
+          "default": [],
+          "description": "默认选中的节点id，selectable为false时无效"
+        },
+        "showNodeTypeIcon": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否显示节点类型Icon"
+        },
+        "selected": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          ],
+          "description": "默认选中的节点id，selectable为false时无效"
+        },
+        "autoCheckChildren": {
+          "default": true,
+          "description": "是否自动检查当前节点是否有子节点\n节点前面的展开收起Icon会根据判定值做改变\n如果需要自已控制，请设置为false"
+        },
+        "autoOpenParentNode": {
+          "type": "boolean",
+          "default": true,
+          "description": "如果设置了某一个叶子节点状态为展开，是否自动展开所有父级节点\n默认为true，如果设置为false，则每层状态需要自己控制"
+        },
+        "expandAll": {
+          "type": "boolean",
+          "default": false,
+          "description": "默认是否展开所有节点"
+        },
+        "nodeContentAction": {
+          "default": [
+            "selected",
+            "expand",
+            "click"
+          ],
+          "description": "节点内容点击行为\n此处配置每个节点除了展开\\收起箭头之外的内容块时的行为\n默认为 ['selected', 'expand', 'click']，点击内容块为选中当前节点\n可选值：\n- 'selected': 选中节点\n- 'expand': 展开节点\n- 'collapse': 收起节点\n- 'click': 触发 nodeClick 事件\n- 'checked': 切换复选框选中状态（需要 showCheckbox 为 true）"
+        },
+        "keepSlotData": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否作用域插槽抛出参数是否保持源数据的引用\n如果设置为true，则作用域插槽参数格式为: { data: node, attributes: {} }\n如果设置为false，则作用域插槽参数格式为: { ...node, ...attributes }\nattributes 为节点内置属性，包含节点是否展开，是否选中，是否有子节点等等"
+        },
+        "checkStrictly": {
+          "type": "boolean",
+          "default": true,
+          "description": "在显示复选框的情况下，是否严格的遵循父子互相关联的做法"
+        },
+        "cascade": {
+          "type": "boolean",
+          "description": "是否开启父子勾选级联；未传时沿用 checkStrictly 历史语义"
+        },
+        "intersectionObserver": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false,
+          "description": "是否开启监听Tree节点进入Tree容器可视区域"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Upload": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "binary",
+            "formdata"
+          ],
+          "default": "formdata"
+        },
+        "theme": {
+          "enum": [
+            "button",
+            "picture",
+            "draggable"
+          ],
+          "default": "draggable"
+        },
+        "name": {
+          "type": "string",
+          "default": "upload_file"
+        },
+        "multiple": {
+          "type": "boolean",
+          "default": true
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "autoUpload": {
+          "type": "boolean",
+          "default": true
+        },
+        "accept": {
+          "type": "string"
+        },
+        "delayTime": {
+          "type": "number",
+          "default": 0
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "maxFileSize": {
+                  "type": "number"
+                },
+                "maxImgSize": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "maxFileSize",
+                "maxImgSize"
+              ],
+              "additionalProperties": false
+            }
+          ],
+          "default": {
+            "maxFileSize": 5,
+            "maxImgSize": 1
+          }
+        },
+        "tip": {
+          "type": "string",
+          "default": ""
+        },
+        "limit": {
+          "type": "number"
+        },
+        "extCls": {
+          "type": "string",
+          "default": ""
+        },
+        "chunkSize": {
+          "type": "number",
+          "default": 10
+        },
+        "isShowPreview": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "VirtualRender": {
+      "type": "object",
+      "properties": {
+        "list": {
+          "type": "array",
+          "items": {},
+          "default": [],
+          "description": "传入原始数据源"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否启用此功能\n如果设置为false，则此组件只会渲染两层指定的 容器，默认渲染两层 div\n设置为true才会启用所有的虚拟渲染 & 滚动相关计算\n此属性设置为了兼容需要按需开启\\关闭虚拟渲染场景，避免外层设计两套样式架构\nNote: 目前此属性不支持动态修改"
+        },
+        "scrollEvent": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否启用内置的Scroll Listener\n当启用虚拟滚动时（enabled = true），滚动监听为内置生效\n只有当（enabled = false)时此配置项才生效"
+        },
+        "lineHeight": {
+          "default": 30,
+          "description": "每行数据高度\n默认为数值类型，默认高度 30px\n如果每行高度不一致，可为回调函数：(index: number, row: any[]): number => {}\n函数参数为当前行index & 当前行数据 row，row为数组，当不分组时，为当前行item\n如果有分组展示， index 为当前分组 index， row为数组，当前行分组所有 item 数据"
+        },
+        "minHeight": {
+          "type": "number",
+          "default": 30,
+          "description": "整体最小高度"
+        },
+        "maxHeight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "整体最大高度"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "100%",
+          "description": "整体高度\n可设置具体值，如果设置为 100%，则组件会自动计算外层DOM元素offsetHeight，用于计算可渲染行数"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "100%",
+          "description": "渲染区域宽度\n如果设置 100% 则自适应外层元素宽度"
+        },
+        "className": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": {}
+              }
+            }
+          ],
+          "default": "",
+          "description": "最外层元素ClassName"
+        },
+        "contentClassName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": {}
+              }
+            }
+          ],
+          "default": "",
+          "description": "内层层元素ClassName"
+        },
+        "scrollXName": {
+          "type": "string",
+          "description": "用于自定义X轴滚动条样式"
+        },
+        "scrollYName": {
+          "type": "string",
+          "description": "用于自定义Y轴滚动条样式"
+        },
+        "groupItemCount": {
+          "type": "number",
+          "default": 1,
+          "description": "分组展示，一行数据可能有多条数据"
+        },
+        "preloadItemCount": {
+          "type": "number",
+          "default": 1,
+          "description": "预加载行数，避免空白渲染"
+        },
+        "scrollOffsetTop": {
+          "type": "number",
+          "default": 0,
+          "description": "top 滚动填充"
+        },
+        "scrollPosition": {
+          "type": "string",
+          "default": "content",
+          "description": "内置滚动位置\n可选：container （最外层容器），content（内容层容器）\nNote: container 慎选，需要自己处理样式 & 位置"
+        },
+        "abosuteHeight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": "auto",
+          "description": "绝对高度 | 实际高估\n可选值： auto(根据行高和行数计算, LineHeight * List.length) number(外层给定高度，若为0，则不显示)"
+        },
+        "throttleDelay": {
+          "type": "number",
+          "default": 60,
+          "description": "滚动刷新计算间隔时间\n默认60 ms"
+        },
+        "rowKey": {
+          "type": "string"
+        },
+        "keepAlive": {
+          "type": "boolean",
+          "default": false,
+          "description": "数据改变时是否保持之前的状态\n保持滚动条位置、当前渲染区间"
+        },
+        "autoReset": {
+          "type": "boolean",
+          "default": true,
+          "description": "数据监听改变时，是否自动重置位置到[0, 0]"
+        },
+        "autoIndex": {
+          "type": "boolean",
+          "default": true,
+          "description": "传入数据如果没有设置rowKey，是否自动生成$index作为唯一ID\n$index的值默认为index"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

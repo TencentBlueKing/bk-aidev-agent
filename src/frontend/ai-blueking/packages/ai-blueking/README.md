@@ -217,6 +217,8 @@ const handleError = (error: Error) => {
 
 ## Props
 
+ChatBot 和 AIBlueking 默认渲染助手正文顶层 `generative_ui` 代码块中的基础组件。接入业务组件或动作时，通过 `:generative-ui="runtime"` 传入实例。从挂载组件的同一入口导入 `createGenerativeUI`（Vue 2 使用 `/vue2`，standalone 使用 `/standalone`）。[目录与动作示例](../chat-x/docs/generative-ui.md)
+
 ### AIBlueking Props
 
 | 属性 | 类型 | 默认值 | 说明 |

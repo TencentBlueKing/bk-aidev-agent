@@ -91,8 +91,8 @@ export type {
 // 重导出 AG-UI SDK（高级用法）
 export { AGUIProtocol, useChatHelper } from '@blueking/chat-helper';
 
-// MessageContentType 从 chat-x 导出
-export { MessageContentType, RenderMode } from '@blueking/chat-x';
+// 与当前入口的 ChatContainer 共享渲染上下文。
+export { createGenerativeUI, MessageContentType, RenderMode } from '@blueking/chat-x';
 
 // ==================== 工具函数 ====================
 export { parseCustomBlocks, type ContentBlock, type CustomBlock, type TextBlock } from './utils';

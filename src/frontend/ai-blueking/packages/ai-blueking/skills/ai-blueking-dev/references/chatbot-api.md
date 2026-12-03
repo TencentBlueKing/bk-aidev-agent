@@ -19,6 +19,7 @@
 | useAgentName    | `boolean`            | `false` | 使用 agentName 作为欢迎标题                     |
 | placeholder     | `string`             | -       | 输入框占位符；未传时按 Skill / Prompt / 资源列表动态生成 |
 | renderMode      | `RenderMode`         | `chat`  | 渲染模式：`chat`(默认) / `share`(分享只读) / `test`（详见「渲染模式 renderMode」） |
+| generativeUi | `GenerativeUI` | — | 默认渲染助手正文顶层 `generative_ui` 代码块中的基础组件。自定义组件或动作时，向 ChatBot 或 AIBlueking 传入业务实例，Agent 使用相同的目录生成界面。目录不随聊天请求发送。从当前组件入口导入 `createGenerativeUI`（Vue 2 使用 `/vue2`，standalone 使用 `/standalone`）。 |
 | enableSelection | `boolean`            | `false` | 是否启用多选模式（分享用；新代码推荐用 `renderMode="share"`） |
 | shareLoading    | `boolean`            | `false` | 分享加载状态                                   |
 | enableModelSelect | `boolean`          | `true`  | 是否启用模型选择（≥ v2.2.2）；拉取 `GET llms/`，列表非空才展示 |

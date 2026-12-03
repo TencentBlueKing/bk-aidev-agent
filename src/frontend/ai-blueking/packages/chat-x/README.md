@@ -30,12 +30,11 @@ npm install @blueking/chat-x
 yarn add @blueking/chat-x
 ```
 
-### 前置依赖
+在 Vue 3.5 应用入口加载 chat-x 样式，ChatContainer 和内置基础组件共用这一份 CSS。
 
-| 依赖       | 最低版本 | 说明                  |
-| ---------- | -------- | --------------------- |
-| `vue`      | 3.5+     | Vue 3 Composition API |
-| `bkui-vue` | 2.x      | 蓝鲸 UI 基础组件库    |
+```ts
+import '@blueking/chat-x/dist/index.css';
+```
 
 ## 快速开始
 
@@ -197,9 +196,9 @@ yarn add @blueking/chat-x
 
 ## Generative UI
 
-Agent 在 Assistant 正文中输出 `generative_ui` Markdown 代码块，chat-x 按业务目录渲染蓝鲸组件和自定义 Vue 组件。可通过 ChatContainer 的 `generative-ui` 属性或业务父组件的 `provideGenerativeUI` 提供目录，并将同一份契约导出给 Agent。[生成式 UI 接入指南](./docs/generative-ui.md)
+Agent 在 Assistant 正文的 `generative_ui` 围栏中给出 json-render 的 Vue spec（`root`、`elements` 和可选的 `state`）。ChatContainer 默认按基础组件目录校验属性、绑定状态并原位渲染。需要执行应用操作时，宿主可以注册业务动作。复制与引用使用围栏外的业务说明。[接入 Generative UI](./docs/generative-ui.md)
 
-前后台对接使用 [V1 协议](./docs/generative-ui/protocol-v1.md)、[业务目录 Schema](./docs/generative-ui/catalog.v1.schema.json) 和[通用卡片 Schema](./docs/generative-ui/card.v1.schema.json)。发送前用当前业务目录导出的卡片 Schema 校验。[监控目录完整 Schema 示例](./playground/generative-ui/card.schema.json)
+安装 `@blueking/chat-x` 后即可从 `@blueking/chat-x/generative-ui/` 读取两份 JSON。`catalog.json` 列出可用基础组件、插槽和事件，`components.schema.json` 汇总所有组件的属性 Schema。两份文件也可以直接随 Python Agent 部署。[组件目录](./generative-ui/catalog.json) · [全量组件 Schema](./generative-ui/components.schema.json) · [消息格式与校验规则](./docs/generative-ui/spec.md)
 
 ## AG-UI 协议
 
@@ -479,7 +478,6 @@ CSS 变量 + `useGlobalConfig` 统一调整全局展示配置。
 | 依赖         | 版本     | 说明                  |
 | ------------ | -------- | --------------------- |
 | vue          | ^3.5.24  | Vue 3 核心库          |
-| bkui-vue     | 2.x      | 蓝鲸 UI 组件库        |
 | highlight.js | ^11.11.1 | 代码高亮（180+ 语言） |
 | katex        | ^0.16.27 | LaTeX 公式渲染        |
 | mermaid      | ^11.12.2 | 图表渲染              |

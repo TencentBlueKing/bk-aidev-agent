@@ -83,6 +83,7 @@
             :enable-model-select="props.enableModelSelect"
             :error-toast="false"
             :execution-tab-visible="props.executionTabVisible"
+            :generative-ui="props.generativeUi"
             :get-side-render-component="props.getSideRenderComponent"
             :get-side-tab-render-component="props.getSideTabRenderComponent"
             :hello-text="props.helloText"

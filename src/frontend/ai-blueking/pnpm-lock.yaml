@@ -154,12 +154,18 @@ importers:
 
   packages/chat-x:
     dependencies:
+      '@json-render/core':
+        specifier: 0.23.2
+        version: 0.23.2(zod@4.3.6)
+      '@json-render/vue':
+        specifier: 0.23.2
+        version: 0.23.2(vue@3.5.32(typescript@5.9.3))(zod@4.3.6)
       '@modelcontextprotocol/sdk':
         specifier: ^1.27.1
         version: 1.29.0(zod@4.3.6)
       bkui-vue:
-        specifier: 2.0.2-beta.81
-        version: 2.0.2-beta.81(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3))
+        specifier: latest
+        version: 3.0.10(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3))
       dompurify:
         specifier: ^3.3.1
         version: 3.3.3
@@ -477,6 +483,11 @@ packages:
 
   '@blueking/cli-utils@2.0.1':
     resolution: {integrity: sha512-4jE9QJ+hfUHZ+mzLmghnhTtWiBWS+y6JuYh5HT/jOGmEU5pXKTdaGMdH0Pq5SoAERVgx9uJw9HOf4kgQW/UYIA==}
+
+  '@blueking/login-userinfo@0.0.21':
+    resolution: {integrity: sha512-71HixcC4HK2RxMA7FJX/huXY9QHjbItvAfIi9rYDhFv/qMgxTV4J6kZkaqTd6y0beWDWFjvPdYcrYK6kowy/Ng==}
+    peerDependencies:
+      vue: ^3
 
   '@braintree/sanitize-url@7.1.2':
     resolution: {integrity: sha512-jigsZK+sMF/cuiB7sERuo9V7N9jx+dhmHHnQyDSVdpZwVutaBu7WvNYqMDLSgFgfB30n452TP3vjDAvFC973mA==}
@@ -854,6 +865,17 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@json-render/core@0.23.2':
+    resolution: {integrity: sha512-2BRXjS2uWLLmlPnlw9kvtCYJFSmnYqBhUyqf6dx7MheKhedGoz80rf4s0XTdGDVue2MLwnFqpcamcEnHi1HLeQ==}
+    peerDependencies:
+      zod: ^4.0.0
+
+  '@json-render/vue@0.23.2':
+    resolution: {integrity: sha512-c0GmI+4KEaGOQIF4GwDkYTfRkB/fHJVw/N5CmznlhaGXwe41HzYmxFeWXt0qm56h/gWPf4GcRZsbADMoG7XcOA==}
+    peerDependencies:
+      vue: ^3.5.0
+      zod: ^4.0.0
 
   '@jsonjoy.com/base64@1.1.2':
     resolution: {integrity: sha512-q6XAnWQDIMA3+FTiOYajoYqySkO+JSat0ytXGSuRdq9uXE7o92gzuQwQM14xaCRlBLGq3v5miDGC4vkVTn54xA==}
@@ -2390,6 +2412,13 @@ packages:
       highlight.js: ~11.5.0
       vue: ^3.2.0
 
+  bkui-vue@3.0.10:
+    resolution: {integrity: sha512-rtZoUR0lkohVMdIOru0d8Vuk2trKHGQsSqdmUqIwIrhg7kSax8AcnNfypz48a3z6e7ALqT/x4VlkxpO4nDLLTQ==}
+    engines: {node: '>=20.19.0'}
+    peerDependencies:
+      highlight.js: ~11.5.0
+      vue: ^3.2.0
+
   bl@4.1.0:
     resolution: {integrity: sha512-1W07cM9gS6DcLperZfFSj+bWLtaPGSOHWhPiGzXmvVJbRLdG82sH/Kn8EtW1VqWVA54AKf2h5k5BbnIbwF3h6w==}
 
@@ -3599,6 +3628,7 @@ packages:
   eslint@9.39.4:
     resolution: {integrity: sha512-XoMjdBOwe/esVgEvLmNsD3IRHkm7fbKIUGvrleloJXUZgDHig2IPWNniv+GwjyJXzuNqVjlr5+4yVUZjycJwfQ==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
+    deprecated: This version is no longer supported. Please see https://eslint.org/version-support for other options.
     hasBin: true
     peerDependencies:
       jiti: '*'
@@ -4126,6 +4156,7 @@ packages:
   image-size@0.5.5:
     resolution: {integrity: sha512-6TDAlDPZxUFCv+fuOkIoXT/V/f3Qbq8e37p+YOiYrUv3v9cc3/6x78VdfPgFVaB9dZYeLUfKgHRebpkm/oP2VQ==}
     engines: {node: '>=0.10.0'}
+    deprecated: Please migrate to image-size@2.x
     hasBin: true
 
   immutable@5.1.5:
@@ -4968,6 +4999,7 @@ packages:
 
   node-abort-controller@3.1.1:
     resolution: {integrity: sha512-AGK2yQKIjRuqnc6VkX2Xj5d+QW8xZ87pa1UK6yA6ouUyuxfHuMP6umE5QK7UmTeOAymo+Zx1Fxiuw9rVx8taHQ==}
+    deprecated: This package is no longer needed on supported Node.js versions. Node.js 16+ includes AbortController and AbortSignal as built-in globals. All Node.js versions requiring this polyfill are end-of-life. Use the built-in globals instead.
 
   node-addon-api@7.1.1:
     resolution: {integrity: sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ==}
@@ -6783,6 +6815,15 @@ packages:
     peerDependencies:
       vue: ^2.0.0 || ^3.0.0
 
+  vue-types@6.0.0:
+    resolution: {integrity: sha512-fBgCA4nrBrB8SCU/AN40tFq8HUxLGBvU2ds7a5+SEDse6dYc+TJyvy8mWiwwL8oWIC/aGS/8nTqmhwxApgU5eA==}
+    engines: {node: '>=14.0.0'}
+    peerDependencies:
+      vue: ^3.0.0
+    peerDependenciesMeta:
+      vue:
+        optional: true
+
   vue@2.7.16:
     resolution: {integrity: sha512-4gCtFXaAA3zYZdTp5s4Hl2sozuySsgz4jy1EnpBHNfpMa9dK1ZCG7viqBPCwXtmgc8nHqUsAu3G4gtmXkkY3Sw==}
     deprecated: Vue 2 has reached EOL and is no longer actively maintained. See https://v2.vuejs.org/eol/ for more details.
@@ -7320,6 +7361,12 @@ snapshots:
     dependencies:
       chalk: 4.1.2
 
+  '@blueking/login-userinfo@0.0.21(vue@3.5.32(typescript@5.9.3))':
+    dependencies:
+      js-cookie: 3.0.5
+      tippy.js: 6.3.7
+      vue: 3.5.32(typescript@5.9.3)
+
   '@braintree/sanitize-url@7.1.2': {}
 
   '@bufbuild/protobuf@2.11.0': {}
@@ -7634,6 +7681,16 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
+
+  '@json-render/core@0.23.2(zod@4.3.6)':
+    dependencies:
+      zod: 4.3.6
+
+  '@json-render/vue@0.23.2(vue@3.5.32(typescript@5.9.3))(zod@4.3.6)':
+    dependencies:
+      '@json-render/core': 0.23.2(zod@4.3.6)
+      vue: 3.5.32(typescript@5.9.3)
+      zod: 4.3.6
 
   '@jsonjoy.com/base64@1.1.2(tslib@2.8.1)':
     dependencies:
@@ -9324,6 +9381,20 @@ snapshots:
       tinycolor2: 1.6.0
       vue: 3.5.32(typescript@5.9.3)
       vue-types: 4.1.1(vue@3.5.32(typescript@5.9.3))
+
+  bkui-vue@3.0.10(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3)):
+    dependencies:
+      '@blueking/login-userinfo': 0.0.21(vue@3.5.32(typescript@5.9.3))
+      '@popperjs/core': 2.11.8
+      date-fns: 2.30.0
+      dompurify: 3.2.6
+      highlight.js: 11.11.1
+      js-calendar: 1.2.3
+      json-formatter-js: 2.3.4
+      lodash: 4.18.1
+      tinycolor2: 1.6.0
+      vue: 3.5.32(typescript@5.9.3)
+      vue-types: 6.0.0(vue@3.5.32(typescript@5.9.3))
 
   bl@4.1.0:
     dependencies:
@@ -14121,6 +14192,10 @@ snapshots:
   vue-types@4.1.1(vue@3.5.32(typescript@5.9.3)):
     dependencies:
       is-plain-object: 5.0.0
+      vue: 3.5.32(typescript@5.9.3)
+
+  vue-types@6.0.0(vue@3.5.32(typescript@5.9.3)):
+    optionalDependencies:
       vue: 3.5.32(typescript@5.9.3)
 
   vue@2.7.16:
