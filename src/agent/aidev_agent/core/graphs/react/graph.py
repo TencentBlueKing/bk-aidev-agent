@@ -75,7 +75,7 @@ from aidev_agent.core.tools.handoff_history import (
 )
 from aidev_agent.core.tools.knowledge import make_knowledge_retrieval_tool
 from aidev_agent.core.tools.memory import PersonalMemoryRuntime
-from aidev_agent.core.tools.ptc.tool import ExecutePythonTool, PtcToolExecutor
+from aidev_agent.core.tools.ptc.tool import ExecutePythonTool, PtcToolExecutor, render_ptc_description
 from aidev_agent.core.tools.read_image import make_read_image_tool
 from aidev_agent.core.tools.runtime_tools import get_client_tools_with_runtime
 from aidev_agent.core.tools.runtime_tools.bubblewrap_backend import BubblewrapFilesystemBackend
@@ -1603,7 +1603,7 @@ class ReActAgentBuilder:
                 executor.bind([tool for tool in tools if all(tool is not builtin for builtin in builtin_tools)])
                 for tool in ptc_tools:
                     tool.executor = executor
-                    tool.description += " Permitted data tools: " + ", ".join(sorted(executor.tools))
+                    tool.description = render_ptc_description(executor, lazy_loading=lazy_catalog is not None)
 
         # 两步RAG模式：根据 enable_knowledge_node 决定是否创建独立的 knowledge_node
         knowledge_node = self._prepare_agent_knowledge_node(

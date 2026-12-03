@@ -37,23 +37,54 @@ DISALLOWED_TOOLS = frozenset(
 )
 
 
+_BASE_DESCRIPTION = (
+    "在隔离沙箱的全新 Python 进程中执行代码，一步编排多次工具调用。\n"
+    "适用：循环/批量调用工具、在沙箱内过滤或聚合大量中间数据、后续调用参数依赖前序结果。"
+    "单次工具调用即可完成的任务请直接调用该工具，不要使用本工具。\n"
+    "用法：\n"
+    "  from agent_tools import call, ToolCallError\n"
+    '  value = call("<工具名>", {...})  # 参数按该工具的 schema 传入\n'
+    "  # 工具返回 JSON 文本时 value 为解析后的对象，否则为字符串\n"
+    "  # 调用失败抛出 ToolCallError，e.code 取值：TOOL_NOT_ALLOWED / INVALID_ARGUMENTS / "
+    "TOOL_FAILED / INVALID_TOOL_RESULT\n"
+    "  result = {...}  # 唯一回传给你的值，必须可 JSON 序列化（不含 NaN、datetime 等），请先裁剪聚合\n"
+    "规则：\n"
+    "- 同一时间只能运行一个 execute_python，并行调用会返回 EXECUTION_BUSY；需要多步时合并为一段脚本或顺序调用。\n"
+    "- 每次执行都是新进程，变量不会跨调用保留；需要传入数据请使用 inputs 参数。\n"
+    "- 不要传入由 Runtime 托管的参数（config、state、runtime、tool_call_id 及各类凭据）。\n"
+    "- 需要审批、用户交互、子智能体、文件写入的工具在沙箱内不可调用。"
+)
+
+
+def render_ptc_description(executor: "PtcToolExecutor", *, lazy_loading: bool = False) -> str:
+    """按绑定后的可调工具与预算渲染面向模型的中文描述，避免文案与实际配置脱节。"""
+    settings = executor.settings
+    names = "、".join(sorted(executor.tools)) or "（无）"
+    lines = [
+        _BASE_DESCRIPTION,
+        f"限制：单次执行最多 {settings.max_tool_calls} 次工具调用、总时长 {settings.execution_seconds} 秒、"
+        f"单次工具调用 {settings.tool_seconds} 秒、result 与单个工具返回值不超过 {settings.max_result_bytes // 1024} KB、"
+        f"本会话最多执行 {settings.max_executions} 次。",
+        f"沙箱内可调用的工具：{names}",
+    ]
+    if lazy_loading:
+        lines.append("部分工具未直接展示参数 schema，调用前请先通过 tool_describe 查询其参数。")
+    return "\n".join(lines)
+
+
 class ExecutePythonInput(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     code: str = Field(
-        description="Python code. Use agent_tools.call(name, arguments); assign the final JSON value to result."
+        description="Python 代码。通过 agent_tools.call(工具名, 参数字典) 调用工具，并把最终 JSON 结果赋值给变量 result。"
     )
-    inputs: dict = Field(default_factory=dict, description="JSON input data available as inputs inside Python.")
+    inputs: dict = Field(default_factory=dict, description="JSON 输入数据，在代码中以变量 inputs 访问。")
     runtime: Annotated[ToolRuntime, SkipJsonSchema(), InjectedToolArg] = None
 
 
 class ExecutePythonTool(BaseTool):
     name: str = PTC_TOOL_NAME
-    description: str = (
-        "Execute Python in an isolated sandbox and call permitted data tools through the current Runtime. "
-        "Only one execute_python call may run at a time: never issue several execute_python calls in parallel; "
-        "combine the work into one script, or call them sequentially."
-    )
+    description: str = _BASE_DESCRIPTION
     args_schema: type[BaseModel] = ExecutePythonInput
     executor: Any = Field(exclude=True)
 

@@ -15,7 +15,7 @@ from langgraph.graph.message import MessagesState
 from aidev_agent.core.graphs.react.graph import ReActAgentBuilder
 from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
 from aidev_agent.core.tools.ptc.session import PtcSessionManager
-from aidev_agent.core.tools.ptc.tool import ExecutePythonTool, PtcToolExecutor
+from aidev_agent.core.tools.ptc.tool import ExecutePythonTool, PtcToolExecutor, render_ptc_description
 from aidev_agent.core.tools.runtime_tools.provider import RuntimeBackendResolver
 from aidev_agent.pydantic_models import AgentExecutorKwargs, ExecuteKwargs, PtcSettings, SecuritySettings
 
@@ -121,6 +121,14 @@ class TestPtcTool:
         )
         _, event = await execute(app, code)
         assert event["result"] == [9, "button"] and calls == [9]
+
+    @pytest.mark.parametrize("lazy_loading", [False, True])
+    def test_render_ptc_description(self, tool_env, lazy_loading):
+        _, _, executor, _, _ = tool_env
+        description = render_ptc_description(executor, lazy_loading=lazy_loading)
+        assert "沙箱内可调用的工具：echo" in description
+        assert f"最多 {executor.settings.max_tool_calls} 次工具调用" in description
+        assert ("tool_describe" in description) is lazy_loading
 
     def test_runtime_is_not_in_model_schema(self, tool_env):
         _, _, executor, _, security = tool_env
