@@ -10,7 +10,7 @@ import { ref } from 'vue';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { EventType } from '../event';
+import { AGUIProtocol, EventType } from '../event';
 import { useMessage } from '../message';
 import { MessageRole, MessageStatus, UserOperation } from '../message/type';
 import { SessionStatus } from '../session/type';
@@ -93,6 +93,35 @@ const pushUserAndStreamingAssistant = (harness: ReturnType<typeof createHarness>
   };
   harness.mediator.message!.list.value.push(userMessage, assistantMessage);
 };
+
+it('AG-UI 文本分片与历史快照保留同一份 Markdown 原文', () => {
+  const messages = createHarness().mediator.message!;
+  const protocol = new AGUIProtocol();
+  protocol.injectMessageModule(messages);
+  const messageId = 'answer';
+  const chunks = [
+    '检查完成。\n\n``',
+    '`generative_ui\n{"root":"a","elements":{"a":{"type":"bk.Alert",',
+    '"props":{"title":"正常","showIcon":true},"children":[]}}}\n`',
+    '``\n\n无需处理。',
+  ];
+  const content = chunks.join('');
+  const role = MessageRole.Assistant;
+  const status = MessageStatus.Complete;
+
+  protocol.onMessage({ type: EventType.TextMessageStart, messageId, role });
+  for (const delta of chunks) {
+    protocol.onMessage({ type: EventType.TextMessageContent, messageId, delta });
+  }
+  protocol.onMessage({ type: EventType.TextMessageEnd, messageId });
+  expect(messages.list.value).toMatchObject([{ role, messageId, status, content }]);
+
+  protocol.onMessage({
+    type: EventType.MessagesSnapshot,
+    messages: [{ id: '42', message_id: messageId, role, status, content }],
+  });
+  expect(messages.list.value).toMatchObject([{ id: '42', role, messageId, status, content }]);
+});
 
 describe('useAgent stop seal', () => {
   it('封口后同步停止，且后续事件与关流都不再进入协议层', async () => {

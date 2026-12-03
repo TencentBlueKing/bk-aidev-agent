@@ -40,6 +40,8 @@ export type * from './types';
 
 // 导出 h 函数，用于自定义 icon 渲染
 export { h } from 'vue';
+// Vue2 子应用使用内嵌的 chat-x，动作必须由同一实例创建。
+export { createGenerativeUI } from '@blueking/chat-x/generative-ui/vue';
 
 // ==================== 编译时校验：exposeKeys 必须与对应 Expose 接口 key 一致 ====================
 // 如果 TS 报错，说明 exposeKeys 缺少或多余了字段，需与 types.ts / components/types.ts 同步
@@ -286,6 +288,7 @@ export default createVue2Wrapper(AIBlueking, {
       type: Function,
       default: undefined,
     },
+    generativeUi: { type: Object, default: undefined },
     getSideRenderComponent: {
       type: Function,
       default: undefined,
@@ -537,6 +540,7 @@ export const ChatBotV2 = createVue2Wrapper(ChatBot, {
       type: String,
       default: undefined,
     },
+    generativeUi: { type: Object, default: undefined },
     getSideRenderComponent: {
       type: Function,
       default: undefined,

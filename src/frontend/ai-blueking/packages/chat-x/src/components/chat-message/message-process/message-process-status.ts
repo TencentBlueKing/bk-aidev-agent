@@ -85,7 +85,7 @@ export const resolveProcessCollapseIndex = (messages: readonly Message[], genera
   for (let index = 0; index < collapseIndex; index++) {
     const message = messages[index];
     if (message.role === MessageRole.Assistant && getGenerativeFences(message.content).length > 0) {
-      // 同一轮中，紧邻卡片的助手说明也属于结果正文。
+      // 同一轮中，紧邻生成界面的助手说明也属于结果正文。
       const introduction = messages[index - 1];
       return introduction?.role === MessageRole.Assistant && introduction.content ? index - 1 : index;
     }

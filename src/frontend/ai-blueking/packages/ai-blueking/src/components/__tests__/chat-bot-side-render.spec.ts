@@ -4,7 +4,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { createMockChatHelper } from '../../__tests__/helpers';
 import ChatBot from '../chat-bot.vue';
-import type { CustomBkFlowTab } from '@blueking/chat-x';
+import type { CustomBkFlowTab, GenerativeUI } from '@blueking/chat-x';
 
 const chatContainerPropsRef = { current: {} as Record<string, unknown> };
 const chatHelperRef = ref(createMockChatHelper());
@@ -17,6 +17,7 @@ vi.mock('@blueking/chat-x', async importOriginal => {
     ChatContainer: defineComponent({
       name: 'ChatContainer',
       props: {
+        generativeUi: { type: Object, default: undefined },
         getSideRenderComponent: { type: Function, default: undefined },
         getSideTabRenderComponent: { type: Function, default: undefined },
         onCustomTabChange: { type: Function, default: undefined },
@@ -114,6 +115,16 @@ describe('ChatBot 侧栏渲染 props 透传', () => {
     vi.clearAllMocks();
     chatHelperRef.value = createMockChatHelper();
     chatHelperRef.value.message.getFlowAgentTaskNodeInfo = vi.fn().mockResolvedValue({ node: 'default' });
+  });
+
+  it('将当前聊天实例的 generativeUi 传给 ChatContainer', () => {
+    const generativeUi: GenerativeUI = {
+      catalog: { id: 'ops', version: '1', components: {}, actions: {} },
+      registry: {},
+      handlers: {},
+    };
+    mount(ChatBot, { props: { url: 'https://api.example.com/', generativeUi } });
+    expect(chatContainerPropsRef.current.generativeUi).toEqual(generativeUi);
   });
 
   it('应将 getSideRenderComponent 与 getSideTabRenderComponent 传给 ChatContainer', () => {

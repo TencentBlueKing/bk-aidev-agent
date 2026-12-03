@@ -92,7 +92,7 @@ export const useMessageGroup = (options: {
   renderMode?: MaybeRef<RenderMode>;
   selectedUserMessages: Ref<Message[] | undefined>;
 }) => {
-  const messageGroups = deepRef<MessageGroup[]>([]);
+  const messageGroups: Ref<MessageGroup[]> = deepRef<MessageGroup[]>([]);
   /**
    * 是否为分享模式
    */
