@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import socket
 import tempfile
 import time
@@ -14,6 +15,7 @@ from opentelemetry import context, trace
 _MAX_PACKET = 4096
 _DRAIN_BUDGET = 64
 _MAX_TRACED_ATTEMPTS = 256
+AFFINITY_SCOPE = re.compile(r"gwk_[0-9a-f]{24}")
 
 
 class HermesModelSpans:
@@ -22,11 +24,14 @@ class HermesModelSpans:
         self._started = time.time_ns()
         self._attempts: set[str] = set()
 
+    def is_current(self, start_ns: int) -> bool:
+        return self._started <= start_ns <= time.time_ns()
+
     def observe(self, attempt: str, start_ns: int, end_ns: int, failed: bool) -> None:
         if attempt in self._attempts or len(self._attempts) >= _MAX_TRACED_ATTEMPTS:
             return
         # Prevent late traffic from a prior run of the same ACP session from attaching to this run.
-        if not self._started <= start_ns <= end_ns <= time.time_ns():
+        if not self.is_current(start_ns) or not start_ns <= end_ns <= time.time_ns():
             return
         self._attempts.add(attempt)
         span = trace.get_tracer(__name__).start_span(
@@ -44,10 +49,17 @@ class HermesModelSpans:
 
 
 class HermesModelReceiver:
-    def __init__(self, sock: socket.socket, pathname: Path, notify: Callable[[str, str, int, int, bool], None]):
+    def __init__(
+        self,
+        sock: socket.socket,
+        pathname: Path,
+        notify: Callable[[str, str, int, int, bool], None],
+        associate: Callable[[str, str, int], None],
+    ):
         self._socket = sock
         self.pathname = pathname
         self._notify = notify
+        self._associate = associate
 
     def drain(self) -> None:
         for _ in range(_DRAIN_BUDGET):
@@ -61,7 +73,20 @@ class HermesModelReceiver:
                 report = json.loads(packet)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(report, list) or len(report) != 5:
+            if not isinstance(report, list):
+                continue
+            if len(report) == 4 and report[0] == "affinity":
+                _, session, affinity, start_ns = report
+                if (
+                    isinstance(session, str)
+                    and 0 < len(session) <= 256
+                    and isinstance(affinity, str)
+                    and AFFINITY_SCOPE.fullmatch(affinity)
+                    and type(start_ns) is int
+                ):
+                    self._associate(session, affinity, start_ns)
+                continue
+            if len(report) != 5:
                 continue
             session, attempt, start_ns, end_ns, failed = report
             if (
@@ -78,7 +103,10 @@ class HermesModelReceiver:
 
 
 @contextmanager
-def hermes_model_receiver(notify: Callable[[str, str, int, int, bool], None]) -> Iterator[HermesModelReceiver]:
+def hermes_model_receiver(
+    notify: Callable[[str, str, int, int, bool], None],
+    associate: Callable[[str, str, int], None],
+) -> Iterator[HermesModelReceiver]:
     loop = asyncio.get_running_loop()
     # A private random directory plus a short Unix-socket path even when the Agent root is deeply nested.
     with tempfile.TemporaryDirectory(prefix="aidev-hm-", dir="/tmp") as directory:
@@ -86,7 +114,7 @@ def hermes_model_receiver(notify: Callable[[str, str, int, int, bool], None]) ->
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
             sock.bind(str(pathname))
             sock.setblocking(False)
-            receiver = HermesModelReceiver(sock, pathname, notify)
+            receiver = HermesModelReceiver(sock, pathname, notify, associate)
             loop.add_reader(sock.fileno(), receiver.drain)
             try:
                 yield receiver

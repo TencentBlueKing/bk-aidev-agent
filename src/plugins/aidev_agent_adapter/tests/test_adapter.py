@@ -1,6 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from acp.schema import AgentMessageChunk, TextContentBlock
@@ -296,3 +297,40 @@ async def test_hermes_provider_attempts_from_local_hook_keep_trace_and_exclude_p
         assert attempt.kind == trace.SpanKind.CLIENT
         assert 900_000 <= attempt.end_time - attempt.start_time <= 1_100_000
     assert {attempt.status.status_code for attempt in attempts} == {trace.StatusCode.UNSET, trace.StatusCode.ERROR}
+
+
+@pytest.mark.parametrize("fresh_first", [False, True])
+async def test_dead_acp_never_resets_a_previous_thread(adapter, fresh_first):
+    first = await collect(adapter)
+    assert first[-1]["event"]["type"] == "RUN_FINISHED"
+    adapter._process.kill()
+    await adapter._process.wait()
+    if fresh_first:
+        assert (await collect(adapter, run_id="fresh", thread_id="new"))[-1]["event"]["type"] == "RUN_FINISHED"
+    replay = await collect(adapter, run_id="continuation")
+    assert replay[-1]["event"]["code"] == "SESSION_NOT_RECOVERABLE"
+    assert "t1" not in adapter._sessions
+    assert await collect(adapter) == first
+
+
+async def test_published_agent_loads_existing_acp_session_after_adapter_restart(adapter, monkeypatch):
+    settings, snapshot = adapter.settings, adapter.snapshot
+    await adapter.close()
+    settings.config_source = "agent_info"
+    settings.ephemeral_state = False
+    assert not settings.source_revision
+    async with Adapter(settings, snapshot) as initial:
+        assert (await collect(initial))[-1]["event"]["type"] == "RUN_FINISHED"
+        original = initial.journal.remote_session("t1")
+        assert original
+
+    async with Adapter(settings, snapshot) as restarted:
+        connection = SimpleNamespace(load_session=AsyncMock(), new_session=AsyncMock())
+        monkeypatch.setattr(restarted, "_ensure_connected", AsyncMock(return_value=connection))
+        monkeypatch.setattr(restarted, "_prompt", AsyncMock(return_value=SimpleNamespace(stop_reason="end_turn")))
+        events = await collect(restarted, run_id="after-restart")
+        assert events[-1]["event"]["type"] == "RUN_FINISHED"
+        connection.new_session.assert_not_awaited()
+        connection.load_session.assert_awaited_once()
+        assert connection.load_session.call_args.kwargs["session_id"] == original
+        assert connection.load_session.call_args.kwargs["_meta"]["requireExisting"] is True

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import threading
 from collections import deque
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,12 +15,12 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON, ParentBased
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags, format_span_id, format_trace_id
 
-from .platform_otlp import FallbackSpanExporter, PlatformTraceTarget, create_platform_exporter
+from .platform_otlp import EngineExportStatus, MirroringSpanExporter, PlatformTraceTarget, create_platform_exporter
 from ..enums import EngineType
 from ..protocols.models import Settings
 
@@ -109,9 +110,44 @@ def _engine_span(record: dict) -> ReadableSpan:
     )
 
 
-def _fallback_engine_spans(relay, spans) -> None:
-    for span in spans:
-        relay.append(_span_record(span, allowed=frozenset(span.attributes or {})))
+_ENGINE_EXPORT_STATUS = "aidev.otel.export.status"
+
+
+def _mark_engine_mirror(record: dict, status: EngineExportStatus) -> dict:
+    return {**record, "attributes": {**record["attributes"], _ENGINE_EXPORT_STATUS: status}}
+
+
+class _PlatformEngineProcessor(BatchSpanProcessor):
+    """Bound direct export without allowing its SDK batch queue to discard the Channel copy."""
+
+    def __init__(
+        self,
+        primary: SpanExporter,
+        mirror: Callable[[Sequence[ReadableSpan], EngineExportStatus], None],
+        *,
+        capacity: int = RELAY_BUFFER_SIZE,
+    ):
+        pending = threading.BoundedSemaphore(capacity)
+
+        def publish(spans: Sequence[ReadableSpan], status: EngineExportStatus) -> None:
+            try:
+                mirror(spans, status)
+            finally:
+                pending.release(len(spans))
+
+        self._pending = pending
+        super().__init__(
+            MirroringSpanExporter(primary, publish),
+            max_queue_size=capacity,
+            max_export_batch_size=min(64, capacity),
+            schedule_delay_millis=1000,
+        )
+
+    def try_submit(self, span: ReadableSpan) -> bool:
+        if not self._pending.acquire(blocking=False):
+            return False
+        self.on_end(span)
+        return True
 
 
 class RelaySpanProcessor(SpanProcessor):
@@ -121,14 +157,14 @@ class RelaySpanProcessor(SpanProcessor):
         self._spans: deque[dict] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._run_traces: deque[str] = deque(maxlen=maxlen)
-        self._platform: BatchSpanProcessor | None = None
+        self._platform: _PlatformEngineProcessor | None = None
 
     def on_start(self, span, parent_context=None) -> None:
         if span.name == "agent.run" and span.context.trace_flags.sampled:
             with self._lock:
                 self._run_traces.append(format_trace_id(span.context.trace_id))
 
-    def set_platform(self, processor: BatchSpanProcessor | None) -> None:
+    def set_platform(self, processor: _PlatformEngineProcessor | None) -> None:
         with self._lock:
             self._platform = processor
 
@@ -139,8 +175,14 @@ class RelaySpanProcessor(SpanProcessor):
                 return
             if self._platform is None:
                 self._spans.append(record)
-            else:
-                self._platform.on_end(_engine_span(record))
+            elif not self._platform.try_submit(_engine_span(record)):
+                self._spans.append(_mark_engine_mirror(record, "fallback"))
+
+    def mirror_engine_spans(self, spans: Sequence[ReadableSpan], status: EngineExportStatus) -> None:
+        with self._lock:
+            for span in spans:
+                record = _span_record(span, allowed=frozenset(span.attributes or {}))
+                self._spans.append(_mark_engine_mirror(record, status))
 
     def on_end(self, span: ReadableSpan) -> None:
         context = span.get_span_context()
@@ -198,12 +240,7 @@ async def platform_engine_export(target: PlatformTraceTarget | None):
         logger.warning("Agent Info OTLP initialization failed; using Channel span relay")
         yield
         return
-    processor = BatchSpanProcessor(
-        FallbackSpanExporter(primary, lambda spans: _fallback_engine_spans(relay, spans)),
-        max_queue_size=256,
-        max_export_batch_size=64,
-        schedule_delay_millis=1000,
-    )
+    processor = _PlatformEngineProcessor(primary, relay.mirror_engine_spans)
     relay.set_platform(processor)
     try:
         yield

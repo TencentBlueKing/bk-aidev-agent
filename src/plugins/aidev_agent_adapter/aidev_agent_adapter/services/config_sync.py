@@ -313,12 +313,7 @@ class ConfigSynchronizer:
                 self._verify_managed_files(stage, final)
             else:
                 stage.rename(final)
-            temporary_link = self.root / ".next"
-            temporary_link.unlink(missing_ok=True)
-            temporary_link.symlink_to(final.name, target_is_directory=True)
-            os.replace(temporary_link, self.root / "current")
-            with directory_fd(self.root) as descriptor:
-                os.fsync(descriptor)
+            self._activate_revision(final)
             engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
             return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code)
         finally:
@@ -327,7 +322,7 @@ class ConfigSynchronizer:
 
     def _install_agent_files(self, stage: Path) -> None:
         """Replace just the managed entries under the sync lock. Keep the old files until commit."""
-        names = [*self.spec.mounted_resources, self.spec.mounted_config_name, "mcp.json", "manifest.json", "AGENTS.md"]
+        names = self._mounted_names()
         revisions = self.root / ".revisions"
         if revisions.exists() or revisions.is_symlink():
             # Only retire the layout installed by the previous adapter image.
@@ -367,6 +362,65 @@ class ConfigSynchronizer:
                 for name in reversed(moved):
                     (backup / name).rename(self.root / name)
                 raise
+
+    def capture_applied(self, snapshot: Snapshot, checkpoint: Path) -> Path | None:
+        """Copy only rendered assets of the applied direct layout before its engine starts."""
+        if not self.direct_layout:
+            return None
+        if snapshot.path != self.root:
+            raise ValueError("rollback snapshot belongs to another configuration")
+        for name in self._mounted_names():
+            source = snapshot.path / name
+            if source.exists() or source.is_symlink():
+                self._copy_published_resource(source, checkpoint / name)
+        return checkpoint
+
+    def restore_applied(self, snapshot: Snapshot, checkpoint: Path | None) -> Snapshot:
+        """Restore an already rendered generation; never re-resolve the draft or Skills."""
+        lock_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(self.root / ".sync.lock", lock_flags, 0o600)
+        with os.fdopen(lock_fd, "a", encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("configuration sync already in progress") from None
+            if self.direct_layout:
+                if checkpoint is None or snapshot.path != self.root:
+                    raise ValueError("applied rollback snapshot unavailable")
+                manifest = checkpoint / "manifest.json"
+                if (
+                    manifest.is_symlink()
+                    or not manifest.is_file()
+                    or json.loads(manifest.read_bytes())["revision"] != snapshot.revision
+                ):
+                    raise ValueError("applied rollback snapshot unavailable")
+                with tempfile.TemporaryDirectory(prefix=".rollback-", dir=self.root) as directory:
+                    stage = Path(directory)
+                    for name in self._mounted_names():
+                        source = checkpoint / name
+                        if source.exists() or source.is_symlink():
+                            self._copy_published_resource(source, stage / name)
+                    self._install_agent_files(stage)
+            else:
+                if (
+                    snapshot.path != self.root / snapshot.revision
+                    or snapshot.path.is_symlink()
+                    or not snapshot.path.is_dir()
+                ):
+                    raise ValueError("applied rollback snapshot unavailable")
+                self._activate_revision(snapshot.path)
+        return snapshot
+
+    def _mounted_names(self) -> list[str]:
+        return [*self.spec.mounted_resources, self.spec.mounted_config_name, "mcp.json", "manifest.json", "AGENTS.md"]
+
+    def _activate_revision(self, final: Path) -> None:
+        temporary_link = self.root / ".next"
+        temporary_link.unlink(missing_ok=True)
+        temporary_link.symlink_to(final.name, target_is_directory=True)
+        os.replace(temporary_link, self.root / "current")
+        with directory_fd(self.root) as descriptor:
+            os.fsync(descriptor)
 
     def _verify_managed_files(self, stage: Path, final: Path) -> None:
         managed = [*self.spec.managed_files(), "manifest.json"]

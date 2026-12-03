@@ -181,6 +181,15 @@ async def run(config: Path, prompt: str | None) -> None:
         }
     )
     settings.command = settings.command or [binary, "acp"]
+    if os.environ.get("AIDEV_HERMES_MANAGED_GATEWAY") == "1":
+        settings.hermes_gateway_command = [
+            binary,
+            "gateway",
+            "run",
+            "--quiet",
+            "--no-supervise",
+            "--external-supervisor",
+        ]
 
     async with AsyncExitStack() as stack:
         for provider in otel_providers or ():

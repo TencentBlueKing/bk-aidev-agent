@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -75,6 +76,7 @@ def _agent_info(*, prompt_text: str = "P", skill_version: str = "0.0.1", **overr
         "app_code": "demo_app",
         "name": "Demo",
         "allowed_access": True,
+        "config_generation": 100,
         "model": {"llm_code": "deepseek-r1", "support_upload": {"vision": False}},
         "prompt": {
             "type": "inline",
@@ -319,17 +321,14 @@ async def test_supervise_agent_info_reload_clears_preview_and_fetches_draft_agai
     second = "b" * 64
     seen_previews: list[dict | None] = []
 
-    async def fake_run_generation(profile, preview, binary, prompt, receipt, carrier):
+    async def fake_run_generation(profile, preview, binary, prompt, receipt, carrier, *, checkpoint, restore):
         seen_previews.append(preview)
-        if len(seen_previews) == 1:
-            return {
-                "revision": second,
-                "generation": 200,
-                "mcp": {},
-                "proof": "reload-proof",
-                "access_token": "fresh-token",
-            }
-        return None
+        change = (
+            {"revision": second, "generation": 200, "mcp": {}, "proof": "reload-proof", "access_token": "fresh-token"}
+            if len(seen_previews) == 1
+            else None
+        )
+        return change, SimpleNamespace(checkpoint=checkpoint)
 
     monkeypatch.setattr(runner, "run_generation", AsyncMock(side_effect=fake_run_generation))
     await runner.supervise(settings, None, "openclaw", None)

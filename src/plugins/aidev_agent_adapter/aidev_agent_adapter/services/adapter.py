@@ -19,9 +19,10 @@ from ..enums import EngineType
 from ..packages.storage import PROJECT_WORKSPACE, private_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
+from ..runtimes.hermes.gateway import managed_gateway, watch_gateway
 from ..runtimes.hermes.home import prepare_runtime_home
 from ..runtimes.hermes.otel_plugin import SOCKET_ENV
-from ..telemetry.hermes_model import HermesModelReceiver, HermesModelSpans, hermes_model_receiver
+from ..telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
 from ..telemetry.hermes_tools import HermesToolSpans
 from ..telemetry.startup import runtime_attributes
 
@@ -48,6 +49,7 @@ class ActiveTurn:
     tools: HermesToolSpans | None
     model: HermesModelSpans | None
     parent: context.Context
+    hermes_affinity: str | None = None
 
 
 class Adapter:
@@ -67,6 +69,9 @@ class Adapter:
         self._connect_lock = asyncio.Lock()
         self._closed = False
         self._unrecoverable: set[str] = set()
+        self._persist_sessions = bool(settings.source_revision) or (
+            settings.config_source == "agent_info" and not settings.ephemeral_state and settings.version != "draft"
+        )
 
     async def __aenter__(self) -> "Adapter":
         return self
@@ -99,8 +104,13 @@ class Adapter:
             self._connection = None
             self._process = None
             self._hermes_receiver = None
-            # 底层 ACP 进程退出后，内存中旧会话句柄全部失效，允许新会话重新建连。
-            self._unrecoverable.update(self._sessions.keys())
+            # An inactive session with a durable handle must reload that exact handle.
+            # A turn in flight at transport loss stays unrecoverable.
+            self._unrecoverable.update(
+                thread
+                for thread, session in self._sessions.items()
+                if session in self._active or not (self._persist_sessions and self.journal.remote_session(thread))
+            )
             self._sessions.clear()
             with suppress(Exception):
                 await self._stack.aclose()
@@ -119,17 +129,30 @@ class Adapter:
             "OPENCLAW_HIDE_BANNER": "1",
             "OPENCLAW_SUPPRESS_NOTES": "1",
         }
-        receiver = None
+        receiver = gateway = None
         async with AsyncExitStack() as startup:
             if self.settings.engine == EngineType.HERMES:
-                environment["HERMES_HOME"] = str(prepare_runtime_home(self.settings.root, self.snapshot.path))
+                home = prepare_runtime_home(self.settings.root, self.snapshot.path)
+                environment["HERMES_HOME"] = str(home)
                 try:
-                    receiver = startup.enter_context(hermes_model_receiver(self._observe_hermes_model))
+                    receiver = startup.enter_context(
+                        hermes_model_receiver(self._observe_hermes_model, self._associate_hermes_affinity)
+                    )
                 except (OSError, NotImplementedError) as exc:
                     logger.warning("Hermes model telemetry unavailable: error=%s", type(exc).__name__)
                 else:
                     environment[SOCKET_ENV] = str(receiver.pathname)
                     environment["PYTHONDONTWRITEBYTECODE"] = "1"
+                if self.settings.hermes_gateway_command:
+                    environment.pop("HERMES_TUI_GATEWAY_URL", None)
+                    gateway = await startup.enter_async_context(
+                        managed_gateway(
+                            self.settings.hermes_gateway_command,
+                            home=home,
+                            cwd=self.working_directory,
+                            environment=environment,
+                        )
+                    )
             connection, process = await startup.enter_async_context(
                 spawn_agent_process(
                     self,
@@ -140,6 +163,10 @@ class Adapter:
                 )
             )
             await connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities())
+            if gateway is not None:
+                if gateway.returncode is not None:
+                    raise RuntimeError("Hermes gateway exited before ACP registration")
+                await startup.enter_async_context(watch_gateway(gateway, process))
             self._stack.push_async_callback(startup.pop_all().aclose)
         self._connection = connection
         self._process = process
@@ -153,9 +180,25 @@ class Adapter:
             except Exception as exc:
                 logger.warning("Hermes model telemetry failed: error=%s", type(exc).__name__)
 
+    def _associate_hermes_affinity(self, session: str, affinity: str, started: int) -> None:
+        active = self._active.get(session)
+        if active is not None and active.model is not None and active.model.is_current(started):
+            active.hermes_affinity = affinity
+
     def hermes_trace_parent(self, session: str) -> context.Context | None:
         turn = self._active.get(session)
-        return turn.parent if turn is not None else None
+        if turn is not None:
+            return turn.parent
+        if not AFFINITY_SCOPE.fullmatch(session):
+            return None
+        # The provider's HTTP request can reach this event loop before its notification
+        # handler runs. The associated datagram is already queued before Hermes sends HTTP.
+        if self._hermes_receiver is not None:
+            self._hermes_receiver.drain()
+        candidates = [entry for entry in self._active.values() if entry.hermes_affinity == session]
+        if len(candidates) == 1:
+            return candidates[0].parent
+        return None
 
     async def ready(self) -> None:
         await self._ensure_connected()
@@ -272,20 +315,22 @@ class Adapter:
         span = trace.get_current_span()
         span.set_attribute("aidev.engine", self.settings.engine)
         try:
-            saved_session = self.journal.remote_session(thread_id) if self.settings.source_revision else None
-            if thread_id in self._unrecoverable or (
-                not saved_session and thread_id not in self._sessions and self.journal.has_thread(thread_id, run_id)
-            ):
-                outcome = "unrecoverable"
-                span.set_status(trace.StatusCode.ERROR)
-                self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "ACP session context cannot be recovered")
-                return
             async with asyncio.timeout(self.settings.prompt_timeout):
                 if self.settings.mounted_storage:
                     # ACP 进程由多会话共享，产物目录随本轮请求传递。
                     artifact_dir = self.session_directory(thread_id)
                     text = f"[Save this session's output artifacts in {artifact_dir}/]\n\n{text}"
                 connection = await self._ensure_connected()
+                # Reconnecting invalidates old in-memory handles; never create a replacement
+                # behind an existing AIDev session ID after a child restart.
+                saved_session = self.journal.remote_session(thread_id) if self._persist_sessions else None
+                if thread_id in self._unrecoverable or (
+                    not saved_session and thread_id not in self._sessions and self.journal.has_thread(thread_id, run_id)
+                ):
+                    outcome = "unrecoverable"
+                    span.set_status(trace.StatusCode.ERROR)
+                    self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "ACP session context cannot be recovered")
+                    return
                 if thread_id not in self._sessions:
                     if saved_session:
                         await connection.load_session(
@@ -298,7 +343,7 @@ class Adapter:
                     else:
                         session = await connection.new_session(cwd=str(self.working_directory), mcp_servers=[])
                         self._sessions[thread_id] = session.session_id
-                        if self.settings.source_revision:
+                        if self._persist_sessions:
                             self.journal.remember_session(thread_id, session.session_id)
                 session_id = self._sessions[thread_id]
                 self._active[session_id] = entry
@@ -330,7 +375,7 @@ class Adapter:
             attrs = {"engine": self.settings.engine, "outcome": outcome}
             _ACP_RUNS.add(1, attrs)
             _ACP_RUN_DURATION.record(time.monotonic() - started, attrs)
-            if thread_id in self._unrecoverable and self.settings.source_revision:
+            if thread_id in self._unrecoverable and self._persist_sessions:
                 self.journal.forget_session(thread_id)
             if session_id is not None:
                 if self._active.get(session_id) is entry:

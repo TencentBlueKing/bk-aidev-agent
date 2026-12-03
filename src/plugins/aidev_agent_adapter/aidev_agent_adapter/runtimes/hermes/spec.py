@@ -18,7 +18,7 @@ _PLUGIN_MANIFEST = {
     "name": PLUGIN_NAME,
     "version": "1.0.0",
     "description": "AIDev provider attempt observer",
-    "provides_hooks": ["post_api_request", "api_request_error"],
+    "provides_hooks": ["pre_api_request", "post_api_request", "api_request_error"],
 }
 
 

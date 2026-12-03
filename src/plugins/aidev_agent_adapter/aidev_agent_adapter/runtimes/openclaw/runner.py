@@ -11,7 +11,7 @@ import sys
 import tempfile
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
@@ -30,6 +30,7 @@ from ...services.runner import serve_runner
 from ...telemetry import progress
 from ...telemetry.engine_relay import engine_trace_receiver
 from ...telemetry.otel import configure_otel, configure_relay_otel, platform_engine_export
+from ...telemetry.platform_otlp import PlatformTraceTarget
 from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -233,47 +234,76 @@ async def run(config: Path, prompt: str | None) -> None:
             provider.shutdown()
 
 
+@dataclass(frozen=True)
+class AppliedGeneration:
+    snapshot: Snapshot
+    trace_target: PlatformTraceTarget | None
+    checkpoint: Path | None
+
+
 async def supervise(settings, preview, binary, prompt):
     receipt = {}
     previous = None
+    applied = None
     carrier = {
         field: os.environ[name]
         for field, name in (("traceparent", "AIDEV_STARTUP_TRACEPARENT"), ("tracestate", "AIDEV_STARTUP_TRACESTATE"))
         if name in os.environ
     }
-    while True:
-        try:
-            change = await run_generation(settings, preview, binary, prompt, receipt, carrier)
-        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
-            if previous is None or not receipt.get("reload_proof") or receipt.get("reload_failed"):
-                raise
-            logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
-            settings, preview = previous
-            previous = None
-            receipt["reload_failed"] = True
-            continue
-        if change is None:
-            return
-        carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
-        previous = settings, preview
-        settings = settings.model_copy(deep=True)
-        settings.source_revision = change["revision"]
-        settings.generation = change["generation"]
-        settings.access_token = SecretStr(change["access_token"])
-        settings.engine_env = {
-            key: value
-            for key, value in settings.engine_env.items()
-            if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
-        }
-        settings.engine_env["OPENCLAW_MODEL_KEY"] = change["access_token"]
-        settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
-            {"bk_app_code": settings.agent_app_code, "access_token": change["access_token"]}
-        )
-        preview = None if settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
-        receipt = {"reload_proof": change["proof"]}
+    with tempfile.TemporaryDirectory(prefix="aidev-applied-config-") as directory:
+        root = Path(directory)
+        while True:
+            checkpoint = root / "a"
+            if applied and applied.checkpoint == checkpoint:
+                checkpoint = root / "b"
+            if checkpoint.is_dir():
+                shutil.rmtree(checkpoint)
+            try:
+                change, applied = await run_generation(
+                    settings,
+                    preview,
+                    binary,
+                    prompt,
+                    receipt,
+                    carrier,
+                    checkpoint=checkpoint,
+                    restore=applied if receipt.get("reload_failed") else None,
+                )
+            except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                if (
+                    previous is None
+                    or applied is None
+                    or not receipt.get("reload_proof")
+                    or receipt.get("reload_failed")
+                ):
+                    raise
+                logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
+                settings, preview = previous
+                previous = None
+                receipt["reload_failed"] = True
+                continue
+            if change is None:
+                return
+            carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
+            previous = settings, preview
+            settings = settings.model_copy(deep=True)
+            settings.source_revision = change["revision"]
+            settings.generation = change["generation"]
+            settings.access_token = SecretStr(change["access_token"])
+            settings.engine_env = {
+                key: value
+                for key, value in settings.engine_env.items()
+                if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
+            }
+            settings.engine_env["OPENCLAW_MODEL_KEY"] = change["access_token"]
+            settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
+                {"bk_app_code": settings.agent_app_code, "access_token": change["access_token"]}
+            )
+            preview = None if settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
+            receipt = {"reload_proof": change["proof"]}
 
 
-async def prepare_generation(stack, settings, preview, binary):
+async def prepare_generation(stack, settings, preview, binary, *, checkpoint=None, restore=None):
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
     with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync") as span:
@@ -288,10 +318,22 @@ async def prepare_generation(stack, settings, preview, binary):
         client = PlatformClient(settings)
         client.preview_config = preview
         try:
-            snapshot = await ConfigSynchronizer(settings, client).sync()
+            synchronizer = ConfigSynchronizer(settings, client)
+            if restore is None:
+                snapshot = await synchronizer.sync()
+                applied = AppliedGeneration(
+                    snapshot,
+                    getattr(client, "trace_target", None),
+                    synchronizer.capture_applied(snapshot, checkpoint)
+                    if checkpoint is not None and settings.source_revision
+                    else None,
+                )
+            else:
+                snapshot = synchronizer.restore_applied(restore.snapshot, restore.checkpoint)
+                applied = restore
         finally:
             await client.close()
-    await stack.enter_async_context(platform_engine_export(getattr(client, "trace_target", None)))
+    await stack.enter_async_context(platform_engine_export(applied.trace_target))
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
@@ -303,10 +345,10 @@ async def prepare_generation(stack, settings, preview, binary):
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
     with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
         await wait_for_gateway(gateway)
-    return adapter, gateway, round((loop.time() - gateway_started) * 1000)
+    return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
 
 
-async def run_generation(settings, preview, binary, prompt, receipt, carrier):
+async def run_generation(settings, preview, binary, prompt, receipt, carrier, *, checkpoint=None, restore=None):
     registration_trace = {}
     mode = "rollback" if receipt.get("reload_failed") else "reload" if receipt else "startup"
     async with AsyncExitStack() as stack:
@@ -316,12 +358,14 @@ async def run_generation(settings, preview, binary, prompt, receipt, carrier):
             context=_PROPAGATOR.extract(carrier),
             attributes={"aidev.config.mode": mode, "aidev.config.generation": settings.generation},
         ):
-            adapter, gateway, gateway_ready_ms = await prepare_generation(stack, settings, preview, binary)
+            adapter, gateway, gateway_ready_ms, applied = await prepare_generation(
+                stack, settings, preview, binary, checkpoint=checkpoint, restore=restore
+            )
             _PROPAGATOR.inject(registration_trace)
         logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
         if prompt is None:
             with progress.phase("runner.connect"):
-                return await run_runner_with_gateway(
+                change = await run_runner_with_gateway(
                     gateway,
                     serve_runner(
                         adapter,
@@ -333,12 +377,14 @@ async def run_generation(settings, preview, binary, prompt, receipt, carrier):
                         startup_trace=registration_trace,
                     ),
                 )
+                return change, applied
         run_id = uuid.uuid4().hex
         await adapter.submit(run_id, uuid.uuid4().hex, prompt)
         async for item in adapter.events(run_id):
             print(json.dumps(item["event"], ensure_ascii=False), flush=True)
             if item["event"]["type"] == "RUN_ERROR":
                 raise RuntimeError("OpenClaw run failed")
+        return None, applied
 
 
 class OpenClawLauncher(RuntimeLauncher):

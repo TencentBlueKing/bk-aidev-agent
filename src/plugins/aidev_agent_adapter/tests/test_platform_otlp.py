@@ -3,13 +3,14 @@ import base64
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import Mock
 
 import grpc
 import pytest
 from aidev_agent_adapter.telemetry import otel
 from aidev_agent_adapter.telemetry.platform_otlp import (
-    FallbackSpanExporter,
+    MirroringSpanExporter,
     create_platform_exporter,
     parse_platform_trace_target,
 )
@@ -51,7 +52,7 @@ def test_absent_or_malformed_agent_info_is_ignored(raw):
 
 
 @pytest.mark.parametrize("status", [SpanExportResult.SUCCESS, SpanExportResult.FAILURE])
-async def test_platform_transport_preserves_ids_and_falls_back_once(monkeypatch, status):
+async def test_platform_transport_always_mirrors_identical_span_once(monkeypatch, status):
     provider = TracerProvider()
     relay = otel.RelaySpanProcessor()
     provider.add_span_processor(relay)
@@ -75,17 +76,53 @@ async def test_platform_transport_preserves_ids_and_falls_back_once(monkeypatch,
     assert exported.resource.attributes["service.name"] == "hermes-agent"
     assert exported.attributes == {"gen_ai.tool.type": "read"}
     assert exported.status.description is None
-    names = {item["name"] for item in relay.drain(10)}
-    assert ("hermes.tool.execution" in names) == (status == SpanExportResult.FAILURE)
+    (mirrored,) = [item for item in relay.drain(10) if item["name"] == "hermes.tool.execution"]
+    assert mirrored["span_id"] == f"{span_id:016x}"
+    assert mirrored["parent_span_id"] == f"{parent.context.span_id:016x}"
+    assert mirrored["trace_id"] == f"{parent.context.trace_id:032x}"
+    assert mirrored["attributes"] == {
+        "gen_ai.tool.type": "read",
+        "aidev.otel.export.status": "direct_transport_ok" if status == SpanExportResult.SUCCESS else "fallback",
+    }
+
+
+async def test_saturated_direct_queue_still_preserves_channel_mirror():
+    provider = TracerProvider()
+    relay = otel.RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    primary = Mock()
+    unblock = Event()
+    primary.export.side_effect = lambda _: SpanExportResult.SUCCESS if unblock.wait(3) else SpanExportResult.FAILURE
+    processor = otel._PlatformEngineProcessor(primary, relay.mirror_engine_spans, capacity=1)
+    relay.set_platform(processor)
+    tracer = provider.get_tracer(__name__)
+    with tracer.start_as_current_span("agent.run"):
+        with tracer.start_as_current_span("hermes.model.call") as primary_span:
+            primary_id = primary_span.context.span_id
+        with tracer.start_as_current_span("hermes.tool.execution") as overflow_span:
+            overflow_id = overflow_span.context.span_id
+    relay.set_platform(None)
+    unblock.set()
+    await asyncio.to_thread(processor.shutdown)
+    statuses = {
+        item["span_id"]: item["attributes"]["aidev.otel.export.status"]
+        for item in relay.drain(10)
+        if item["name"].startswith("hermes.")
+    }
+    assert statuses == {f"{primary_id:016x}": "direct_transport_ok", f"{overflow_id:016x}": "fallback"}
+    primary.export.assert_called_once()
 
 
 class _Collector(TraceServiceServicer):
-    def __init__(self):
+    def __init__(self, rejected=0):
         self.received = []
+        self.rejected = rejected
 
     def Export(self, request, context):
         self.received.append((dict(context.invocation_metadata()), request))
-        return ExportTraceServiceResponse()
+        response = ExportTraceServiceResponse()
+        response.partial_success.rejected_spans = self.rejected
+        return response
 
 
 def _span():
@@ -95,27 +132,33 @@ def _span():
     return span
 
 
-def test_real_grpc_export_uses_sdk_wire_contract(monkeypatch):
+@pytest.mark.parametrize("rejected", [0, 1])
+def test_real_grpc_export_mirrors_ids_without_retries_on_partial_success(monkeypatch, rejected):
     monkeypatch.delenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", raising=False)
-    collector = _Collector()
+    collector = _Collector(rejected)
+    span = _span()
+    mirrored = Mock()
     with ThreadPoolExecutor(max_workers=1) as executor:
         server = grpc.server(executor)
         add_TraceServiceServicer_to_server(collector, server)
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
-        exporter = create_platform_exporter(_target(f"http://127.0.0.1:{port}"))
+        exporter = MirroringSpanExporter(create_platform_exporter(_target(f"http://127.0.0.1:{port}")), mirrored)
         try:
-            assert exporter.export([_span()]) == SpanExportResult.SUCCESS
+            assert exporter.export([span]) == SpanExportResult.SUCCESS
         finally:
             exporter.shutdown()
             server.stop(0).wait()
     ((metadata, request),) = collector.received
     assert metadata["x-bk-token"] == "synthetic-token"
-    assert request.resource_spans[0].scope_spans[0].spans[0].name == "openclaw.model.call"
+    exported = request.resource_spans[0].scope_spans[0].spans[0]
+    assert exported.name == "openclaw.model.call"
+    assert exported.span_id == span.context.span_id.to_bytes(8, "big")
+    mirrored.assert_called_once_with([span], "fallback" if rejected else "direct_transport_ok")
 
 
-@pytest.mark.parametrize("redirect", [False, True])
-async def test_real_http_export_never_forwards_token_on_redirect(monkeypatch, redirect):
+@pytest.mark.parametrize("redirect,rejected", [(False, 0), (False, 1), (True, 0)])
+async def test_real_http_export_never_retries_partial_response_or_forwards_token(monkeypatch, redirect, rejected):
     monkeypatch.setenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", "http")
     received = []
 
@@ -123,25 +166,30 @@ async def test_real_http_export_never_forwards_token_on_redirect(monkeypatch, re
         received.append((request.path, request.headers.get("x-bk-token"), await request.read()))
         if redirect:
             raise web.HTTPTemporaryRedirect(location="/must-not-follow")
-        return web.Response(body=ExportTraceServiceResponse().SerializeToString())
+        response = ExportTraceServiceResponse()
+        response.partial_success.rejected_spans = rejected
+        return web.Response(body=response.SerializeToString())
 
+    mirrored, span = Mock(), _span()
     app = web.Application()
     app.router.add_post("/{path:.*}", handler)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
         await web.TCPSite(runner, "127.0.0.1", 0).start()
-        exporter = create_platform_exporter(_target(f"http://127.0.0.1:{runner.addresses[0][1]}"))
+        primary = create_platform_exporter(_target(f"http://127.0.0.1:{runner.addresses[0][1]}"))
+        exporter = MirroringSpanExporter(primary, mirrored)
         try:
-            expected = SpanExportResult.FAILURE if redirect else SpanExportResult.SUCCESS
-            assert await asyncio.to_thread(exporter.export, [_span()]) == expected
+            assert await asyncio.to_thread(exporter.export, [span]) == SpanExportResult.SUCCESS
         finally:
             exporter.shutdown()
     finally:
         await runner.cleanup()
     ((path, token, payload),) = received
     assert path == "/v1/traces" and token == "synthetic-token"
-    assert ExportTraceServiceRequest.FromString(payload).resource_spans[0].scope_spans[0].spans[0].name
+    exported = ExportTraceServiceRequest.FromString(payload).resource_spans[0].scope_spans[0].spans[0]
+    assert exported.span_id == span.context.span_id.to_bytes(8, "big")
+    mirrored.assert_called_once_with([span], "fallback" if redirect or rejected else "direct_transport_ok")
 
 
 def test_remote_error_details_never_reach_adapter_log(caplog):
@@ -153,10 +201,14 @@ def test_remote_error_details_never_reach_adapter_log(caplog):
         return SpanExportResult.FAILURE
 
     primary.export.side_effect = reject
-    fallback = Mock()
-    exporter = FallbackSpanExporter(primary, fallback)
-    assert exporter.export([_span()]) == SpanExportResult.SUCCESS
-    fallback.assert_called_once()
+    mirror = Mock()
+    exporter = MirroringSpanExporter(primary, mirror)
+    for _ in range(2):
+        spans = [_span()]
+        assert exporter.export(spans) == SpanExportResult.SUCCESS
+        mirror.assert_called_with(spans, "fallback")
+    assert mirror.call_count == 2
+    primary.export.assert_called_once()
     assert "might echo credentials" not in caplog.text
     assert "falling back to Channel span relay" in caplog.text
     wire_logger.error("unrelated other-exporter diagnostic")

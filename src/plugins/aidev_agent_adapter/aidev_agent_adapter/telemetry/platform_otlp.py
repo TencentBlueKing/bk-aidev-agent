@@ -9,11 +9,14 @@ import time
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Literal
 from urllib.parse import urlsplit
 
+import grpc
 import requests
-from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter as GRPCSpanExporter
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as HTTPSpanExporter
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceServiceStub
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
@@ -78,49 +81,83 @@ def parse_platform_trace_target(raw: object) -> PlatformTraceTarget | None:
     return PlatformTraceTarget(endpoint, token, protocol)
 
 
-class _NoRedirectSession(requests.Session):
-    """OTLP auth is intended for the configured collector, not redirects or a default proxy."""
+def _response_result(response: ExportTraceServiceResponse) -> SpanExportResult:
+    # A conforming collector can return HTTP 200 / gRPC OK and reject spans.
+    # OTLP explicitly forbids resending partial-success requests.
+    return SpanExportResult.FAILURE if response.partial_success.rejected_spans else SpanExportResult.SUCCESS
 
-    def send(self, request, **kwargs):
-        kwargs["allow_redirects"] = False
-        # The exporter must not log a response body which could reflect the token.
-        response = super().send(request, **kwargs)
-        if not 200 <= response.status_code < 300:
-            response.close()
-            raise requests.HTTPError("platform OTLP collector rejected export")
-        return response
+
+class _PlatformGrpcExporter(SpanExporter):
+    def __init__(self, target: PlatformTraceTarget):
+        parsed = urlsplit(target.endpoint if "://" in target.endpoint else "//" + target.endpoint)
+        tls = parsed.scheme != "http"
+        address = parsed.netloc if parsed.port else f"{parsed.netloc}:{443 if tls else 80}"
+        options = (("grpc.enable_http_proxy", 0), ("grpc.enable_retries", 0))
+        self.channel = (
+            grpc.secure_channel(address, grpc.ssl_channel_credentials(), options=options)
+            if tls
+            else grpc.insecure_channel(address, options=options)
+        )
+        self.client = TraceServiceStub(self.channel)
+        self.metadata = (("x-bk-token", target.token),)
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        try:
+            response = self.client.Export(encode_spans(spans), timeout=_EXPORT_TIMEOUT_SECONDS, metadata=self.metadata)
+        except grpc.RpcError:
+            return SpanExportResult.FAILURE
+        return _response_result(response)
+
+    def shutdown(self) -> None:
+        self.channel.close()
+
+
+class _PlatformHttpExporter(SpanExporter):
+    def __init__(self, target: PlatformTraceTarget):
+        endpoint = target.endpoint.rstrip("/")
+        self.endpoint = endpoint if endpoint.endswith("/v1/traces") else endpoint + "/v1/traces"
+        self.session = requests.Session()
+        self.session.trust_env = False
+        self.headers = {"x-bk-token": target.token, "Content-Type": "application/x-protobuf"}
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        with self.session.post(
+            self.endpoint,
+            data=encode_spans(spans).SerializeToString(),
+            headers=self.headers,
+            allow_redirects=False,
+            timeout=_EXPORT_TIMEOUT_SECONDS,
+        ) as response:
+            if not 200 <= response.status_code < 300:
+                return SpanExportResult.FAILURE
+            return _response_result(ExportTraceServiceResponse.FromString(response.content))
+
+    def shutdown(self) -> None:
+        self.session.close()
 
 
 def create_platform_exporter(target: PlatformTraceTarget) -> SpanExporter:
-    headers = {"x-bk-token": target.token}
     if target.protocol == "grpc":
-        return GRPCSpanExporter(
-            endpoint=target.endpoint,
-            insecure=urlsplit(target.endpoint).scheme == "http",
-            headers=headers,
-            timeout=_EXPORT_TIMEOUT_SECONDS,
-            channel_options=(("grpc.enable_http_proxy", 0),),
-        )
-    endpoint = target.endpoint.rstrip("/")
-    if not endpoint.endswith("/v1/traces"):
-        endpoint += "/v1/traces"
-    session = _NoRedirectSession()
-    session.trust_env = False
-    return HTTPSpanExporter(endpoint=endpoint, headers=headers, session=session, timeout=_EXPORT_TIMEOUT_SECONDS)
+        return _PlatformGrpcExporter(target)
+    return _PlatformHttpExporter(target)
 
 
-class FallbackSpanExporter(SpanExporter):
-    """Try direct reporting; immediately relay new batches while a failed collector cools down."""
+EngineExportStatus = Literal["direct_transport_ok", "fallback"]
 
-    def __init__(self, primary: SpanExporter, fallback: Callable[[Sequence[ReadableSpan]], None]):
+
+class MirroringSpanExporter(SpanExporter):
+    """Attempt Agent Info OTLP, always mirroring the exact same span IDs to Channel."""
+
+    def __init__(self, primary: SpanExporter, mirror: Callable[[Sequence[ReadableSpan], EngineExportStatus], None]):
         self.primary = primary
-        self.fallback = fallback
+        self.mirror = mirror
         self.retry_at = 0.0
         self.reported_success = False
         for name in _WIRE_LOGGERS:
             logging.getLogger(name).addFilter(_filter_wire_logs)
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        status: EngineExportStatus = "fallback"
         if time.monotonic() >= self.retry_at:
             log_context = _SUPPRESS_WIRE_LOGS.set(True)
             try:
@@ -131,13 +168,16 @@ class FallbackSpanExporter(SpanExporter):
                 _SUPPRESS_WIRE_LOGS.reset(log_context)
             if result == SpanExportResult.SUCCESS:
                 if not self.reported_success:
-                    logger.info("Engine spans sent via Agent Info OTLP")
+                    logger.info("Agent Info OTLP transport reported success")
                     self.reported_success = True
-                return result
-            self.retry_at = time.monotonic() + _RETRY_SECONDS
-            self.reported_success = False
-            logger.warning("Agent Info OTLP unavailable; falling back to Channel span relay")
-        self.fallback(spans)
+                status = "direct_transport_ok"
+            else:
+                self.retry_at = time.monotonic() + _RETRY_SECONDS
+                self.reported_success = False
+                logger.warning("Agent Info OTLP unavailable; falling back to Channel span relay")
+        # An OK collector response is not proof that these spans appear in the
+        # Platform Trace dataset. Preserve the Channel copy even on success.
+        self.mirror(spans, status)
         return SpanExportResult.SUCCESS
 
     def shutdown(self) -> None:

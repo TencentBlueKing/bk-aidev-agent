@@ -32,6 +32,7 @@ async def test_platform_to_native_profile(settings, platform, engine):
         plugin = snapshot.path / "plugins/aidev-observe"
         assert (plugin / "__init__.py").is_file()
         assert yaml.safe_load((plugin / "plugin.yaml").read_text())["provides_hooks"] == [
+            "pre_api_request",
             "post_api_request",
             "api_request_error",
         ]
