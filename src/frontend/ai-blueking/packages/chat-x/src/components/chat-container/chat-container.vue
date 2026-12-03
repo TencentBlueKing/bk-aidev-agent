@@ -332,7 +332,8 @@
   import { useInputMentionProvider } from '../../composables/use-input-mention';
   import { useToastContainerInject, useToastContainerProvider } from '../../composables/use-toast';
   import { OverflowTips as vOverflowTips } from '../../directives';
-  import { type GenerativeUI, provideGenerativeUI } from '../../generative-ui/runtime';
+  import { provideGenerativeUI } from '../../generative-ui/context';
+  import type { GenerativeUI } from '../../generative-ui/runtime';
   import { FullScreenIcon, UnFullScreenIcon } from '../../icons';
   import { CloseIcon, NodeTabIcon } from '../../icons';
   import { AIBluekingBannerIcon, ArtifactTabIcon } from '../../icons';

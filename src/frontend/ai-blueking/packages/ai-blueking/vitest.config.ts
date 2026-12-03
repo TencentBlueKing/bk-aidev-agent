@@ -24,11 +24,12 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, 'src'),
-      '@blueking/chat-helper': path.resolve(__dirname, '../chat-helper/src'),
-      '@blueking/chat-x': path.resolve(__dirname, '../chat-x/src'),
-      'bkui-vue': path.resolve(__dirname, './node_modules/bkui-vue/lib/index.js'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, 'src') },
+      { find: '@blueking/chat-helper', replacement: path.resolve(__dirname, '../chat-helper/src') },
+      { find: '@blueking/chat-x/generative-ui/catalog', replacement: path.resolve(__dirname, '../chat-x/src/generative-ui/agent.ts') },
+      { find: '@blueking/chat-x', replacement: path.resolve(__dirname, '../chat-x/src') },
+      { find: /^bkui-vue$/, replacement: path.resolve(__dirname, '../chat-x/node_modules/bkui-vue/lib/index.js') },
+    ],
   },
 });

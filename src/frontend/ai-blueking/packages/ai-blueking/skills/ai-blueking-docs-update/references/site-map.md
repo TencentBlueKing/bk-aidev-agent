@@ -39,7 +39,7 @@
 | `/guide/core-features/session-management` | `session-management.md` | 会话 CRUD；`session.model` 跟随会话，切换/新建可写回；分支会话 fork（`POST session/{code}/fork/`、`property.fork_info`、分隔线切回来源、失败进新会话；ChatBot 内置、不走 `agent-action`） |
 | `/guide/core-features/model-selection` | `model-selection.md` | 模型选择（≥ v2.2.2）：`enableModelSelect`、`models`、`ModelSelectionManager`、跟随 session、写回、`GET llms/`；思考深度 `property.reasoning` / `effectiveReasoningEffort` / 每轮 `reasoning_effort`；档位 `none` 回显「关闭思考」（≥ v3.1.1）；下拉默认 `bottom-end`（≥ v3.1.1）；上传入口常驻，不跟 `support_vision`；`description` hover 气泡 |
 | `/guide/core-features/sharing` | `sharing.md` | 分享；`confirm-share` 的 `source`、自定义 `triggerSelection` |
-| `/guide/core-features/custom-message-rendering` | `custom-message-rendering.md` | `custom-component` 块 |
+| `/guide/core-features/custom-message-rendering` | `custom-message-rendering.md` | `custom-component` 块。维护生成式 UI 示例时，对齐助手正文中的 `generative_ui`、`generativeUi` 宿主配置与 Agent 目录中的动作。Vue 3 可选样式及各入口的工厂用法见 [ChatBot Props](../../ai-blueking-dev/references/chatbot-api.md#props) |
 | `/guide/core-features/side-render-customization` | `side-render-customization.md` | 侧栏 Tab `getSideRenderComponent` 等（≥ v2.1.4-beta.7）；chat-x 3.0.0 起内建「执行情况」Tab 已下线，`executionTabVisible` 不再生效；常驻默认 Tab 为「文件产物」（`loadOnSelect: false` 不走业务渲染器）；侧栏固定右侧 + 嵌入模式须业务 Header。示例页按 3.2.0-beta.2 |
 | `/guide/core-features/ui-customization` | `ui-customization.md` | 主题、布局；`#welcome` 插槽、`#headerLeft` / `#headerActions`（≥ v2.2.4）、`messageTools`/`updateTools`（生成中可复制 ≥ v3.1.1）；动态 placeholder（≥ v2.2.4）；`size` / `timezone`（≥ v2.2.3）；`minWidth`（≥ v3.1.1）；Nimbus `nimbusSize` / `nimbusPosition` |
 | `/guide/core-features/skill-guide` | `skill-guide.md` | AIDev Skill 市场指引 |

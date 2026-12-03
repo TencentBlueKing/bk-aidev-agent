@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:chat-x:generative-ui:spec",
+  "title": "ChatXUISpec",
+  "description": "通用 Generative UI spec。宿主按已注册目录校验节点、初始状态引用和动作参数，并检查单根树和资源上限。",
+  "type": "object",
+  "required": [
+    "root",
+    "elements"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "root": {
+      "$ref": "#/$defs/elementId"
+    },
+    "elements": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 128,
+      "propertyNames": {
+        "$ref": "#/$defs/elementId"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/element"
+      }
+    },
+    "state": {
+      "type": "object",
+      "$ref": "#/$defs/literal"
+    }
+  },
+  "$defs": {
+    "elementId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "allOf": [
+        {
+          "$ref": "#/$defs/safeKey"
+        }
+      ]
+    },
+    "children": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/elementId"
+      },
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "safeKey": {
+      "not": {
+        "pattern": "^(?:\\$|(?:__proto__|prototype|constructor|toString|toLocaleString|hasOwnProperty|valueOf|isPrototypeOf|propertyIsEnumerable|__defineGetter__|__defineSetter__|__lookupGetter__|__lookupSetter__)$)",
+        "type": "string"
+      }
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S",
+      "allOf": [
+        {
+          "$ref": "#/$defs/safeKey"
+        }
+      ]
+    },
+    "literal": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/literal"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/safeDataKey"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/literal"
+          },
+          "properties": {
+            "onText": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "element": {
+      "type": "object",
+      "required": [
+        "type",
+        "props",
+        "children"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/name"
+        },
+        "props": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/safeDataKey"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/literal"
+              },
+              {
+                "$ref": "#/$defs/readState"
+              },
+              {
+                "$ref": "#/$defs/bindState"
+              }
+            ]
+          },
+          "properties": {
+            "onText": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/readState"
+                },
+                {
+                  "$ref": "#/$defs/bindState"
+                }
+              ]
+            }
+          }
+        },
+        "children": {
+          "$ref": "#/$defs/children"
+        },
+        "slots": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/name",
+            "not": {
+              "const": "default"
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/children"
+          }
+        },
+        "on": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/binding"
+          }
+        }
+      }
+    },
+    "binding": {
+      "type": "object",
+      "required": [
+        "action",
+        "params"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/name",
+          "not": {
+            "enum": [
+              "setState",
+              "pushState",
+              "removeState",
+              "validateForm",
+              "push",
+              "pop"
+            ]
+          }
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/safeDataKey"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/literal"
+              },
+              {
+                "$ref": "#/$defs/readState"
+              }
+            ]
+          },
+          "properties": {
+            "onText": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/readState"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "pointer": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 512,
+      "pattern": "^(?:/(?!\\$|(?:__proto__|prototype|constructor|toString|toLocaleString|hasOwnProperty|valueOf|isPrototypeOf|propertyIsEnumerable|__defineGetter__|__defineSetter__|__lookupGetter__|__lookupSetter__|-)(?:/|$))(?:[^~/]|~[01])+)+$"
+    },
+    "readState": {
+      "type": "object",
+      "properties": {
+        "$state": {
+          "$ref": "#/$defs/pointer"
+        }
+      },
+      "required": [
+        "$state"
+      ],
+      "additionalProperties": false
+    },
+    "bindState": {
+      "type": "object",
+      "properties": {
+        "$bindState": {
+          "$ref": "#/$defs/pointer"
+        }
+      },
+      "required": [
+        "$bindState"
+      ],
+      "additionalProperties": false
+    },
+    "safeDataKey": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/safeKey"
+        },
+        {
+          "not": {
+            "type": "string",
+            "pattern": "^(?!onText$)(?:__v_|[.\\^]|[oO][nN](?![lL][yY])|(?:[iI][nN][nN][eE][rR][hH][tT][mM][lL]|[oO][uU][tT][eE][rR][hH][tT][mM][lL]|[sS][rR][cC][dD][oO][cC])$)"
+          }
+        }
+      ]
+    }
+  }
+}

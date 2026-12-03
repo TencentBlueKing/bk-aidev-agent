@@ -6,6 +6,9 @@
  *
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
  */
+import { DOMWrapper } from '@vue/test-utils';
+import { GenerativeUIRenderer } from '@blueking/chat-x';
+import { baseCatalog, defineUICatalog } from '@blueking/chat-x/generative-ui/catalog';
 import { defineComponent, h, nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +17,9 @@ import {
   mountStandaloneComponent,
   resolveMountContainer,
 } from '../standalone-mount-core';
-import { emitNameToListenerProp } from '../vue2-wrapper';
+import { createGenerativeUI as createStandaloneUI } from '../standalone';
+import { createGenerativeUI as createVue2UI } from '../vue2';
+import { createVue2Wrapper, emitNameToListenerProp } from '../vue2-wrapper';
 
 interface StubExpose {
   getLabel: () => string;
@@ -109,5 +114,54 @@ describe('standalone-mount-core', () => {
       expect(container.querySelector('.stub-host')).toBeNull();
       expect(handle.getExpose()).toBeNull();
     });
+  });
+});
+
+describe('内嵌入口的生成式 UI', () => {
+  const button = baseCatalog.components['bk.Button']!;
+  const catalog = defineUICatalog({
+    id: 'test', version: '1', components: { 'bk.Button': button },
+    actions: { open: { description: '打开详情', params: button.props.pick({}) } },
+  });
+  const spec = {
+    root: 'open',
+    elements: { open: { type: 'bk.Button', props: { title: '打开' }, children: [], on: { click: { action: 'open', params: {} } } } },
+  };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['vue2', 'ai-bk', createVue2UI],
+    ['standalone', 'bk', createStandaloneUI],
+  ] as const)('%s 入口的按钮使用宿主前缀并触发动作', async (entry, prefix, factory) => {
+    vi.stubGlobal('BKUI_PREFIX', prefix);
+    const open = vi.fn();
+    const generativeUi = factory({ catalog, actions: { open } });
+    const el = document.createElement('div');
+    const props = { spec, generativeUi };
+    let unmount: () => void;
+    if (entry === 'vue2') {
+      const bridge = createVue2Wrapper(GenerativeUIRenderer, {
+        name: 'EmbeddedUI', props: { spec: Object, generativeUi: Object }, emitNames: [], exposeKeys: [],
+      }) as { created(): void; mounted(): void; beforeDestroy(): void };
+      const host = { ...props, $attrs: {}, $el: el, $emit: vi.fn(), $nextTick: vi.fn(), unWatchStack: [] };
+      bridge.created.call(host);
+      bridge.mounted.call(host);
+      unmount = () => bridge.beforeDestroy.call(host);
+    } else {
+      unmount = mountStandaloneComponent(el, GenerativeUIRenderer, { props }).unmount;
+    }
+    try {
+      const control = await vi.waitFor(() => {
+        const button = el.querySelector<HTMLButtonElement>(`button.${prefix}-button`);
+        expect(button).toBeTruthy();
+        return button!;
+      });
+      expect(open).not.toHaveBeenCalled();
+      await new DOMWrapper(control).trigger('click');
+      await vi.waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith({}));
+    } finally {
+      unmount();
+    }
   });
 });

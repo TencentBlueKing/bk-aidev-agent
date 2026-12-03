@@ -156,7 +156,7 @@
   import { type MessageGroup, useClipboard, useContainerScrollProvider } from '../../../composables';
   import { findMessageGroupElement } from '../../../composables/use-message-minimap';
   import { ArrowDownIcon, CloseCircleIcon } from '../../../icons';
-  import { getGenerativeMessageText } from '../../../generative-ui/message';
+  import { getMessageGroupText } from '../../../generative-ui/message';
   import { t } from '../../../lang/lang';
   import { type Token } from '../../../markdown-it';
   import { MessageToolsStatus } from '../../../types/tool';
@@ -451,11 +451,7 @@
 
   const handleAgentAction = (tool: IToolBtn, messages: Message[]) => {
     if (tool.id === 'copy') {
-      const markdownContent = messages
-        .filter(message => message.role !== MessageRole.Reasoning)
-        .map(message => getGenerativeMessageText(message) ?? (typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '')))
-        .join('\n');
-      copy(markdownContent);
+      copy(getMessageGroupText(messages));
     }
     // 传递 messages 给外部回调，支持 cite 等需要消息内容的操作
     // 需要 return 以便 like/unlike 等操作能获取返回的原因列表，以及让 MessageTools 追踪异步 loading

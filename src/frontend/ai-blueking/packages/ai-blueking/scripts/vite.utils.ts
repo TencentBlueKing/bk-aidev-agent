@@ -174,7 +174,6 @@ export const createCommonConfig = (prefix = 'bk', isIIFE = false): UserConfig =>
     '**/*.woff2',
     '**/*.ttf',
     '**/*.eot',
-    '**/*.json',
   ],
 });
 
@@ -203,6 +202,8 @@ export const createBuildConfig = (
             find: '@blueking/chat-x',
             replacement: resolve(__dirname, '../../chat-x/src'),
           },
+          // ConfigProvider 与 chat-x 基础组件要共享 BKUI 的注入键，才能继承同一个样式前缀。
+          { find: /^bkui-vue$/, replacement: resolve(__dirname, '../../chat-x/node_modules/bkui-vue/lib/index.js') },
         ]
       : [];
 
@@ -231,6 +232,7 @@ export const createBuildConfig = (
             'bkui-vue': 'BKUIVUE',
             '@blueking/chat-helper': 'ChatHelper',
             '@blueking/chat-x': 'BkUIChatX',
+            '@blueking/chat-x/generative-ui/vue': 'BkUIChatXGenerativeUI',
             '@blueking/bkui-library': 'BKUI',
             'tippy.js': 'tippy',
             'vue-tippy': 'VueTippy',

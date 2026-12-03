@@ -1,0 +1,1464 @@
+{
+  "id": "chat-x",
+  "version": "1",
+  "bkuiVersion": "3.0.10",
+  "components": {
+    "bk.Affix": {
+      "description": "Affix 图钉",
+      "props": "#/$defs/Affix",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "change"
+      ],
+      "exportPath": [
+        "Affix"
+      ],
+      "hostProps": [
+        "target"
+      ]
+    },
+    "bk.Alert": {
+      "description": "Alert 警告",
+      "props": "#/$defs/Alert",
+      "slots": [
+        "close",
+        "default",
+        "icon",
+        "title"
+      ],
+      "events": [
+        "close"
+      ],
+      "exportPath": [
+        "Alert"
+      ]
+    },
+    "bk.AnimateNumber": {
+      "description": "AnimateNumber 动画数字",
+      "props": "#/$defs/AnimateNumber",
+      "slots": [],
+      "events": [],
+      "exportPath": [
+        "AnimateNumber"
+      ]
+    },
+    "bk.Backtop": {
+      "description": "BackTop 返回顶部",
+      "props": "#/$defs/Backtop",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Backtop"
+      ],
+      "hostProps": [
+        "target"
+      ]
+    },
+    "bk.Badge": {
+      "description": "Badge 标记",
+      "props": "#/$defs/Badge",
+      "slots": [
+        "default",
+        "icon"
+      ],
+      "events": [
+        "hover",
+        "leave"
+      ],
+      "exportPath": [
+        "Badge"
+      ]
+    },
+    "bk.Breadcrumb": {
+      "description": "Breadcrumb 面包屑",
+      "props": "#/$defs/Breadcrumb",
+      "slots": [
+        "default",
+        "prefix"
+      ],
+      "events": [],
+      "exportPath": [
+        "Breadcrumb"
+      ]
+    },
+    "bk.Breadcrumb.Item": {
+      "description": "Breadcrumb 面包屑 / BreadcrumbItem",
+      "props": "#/$defs/Breadcrumb.Item",
+      "slots": [
+        "default",
+        "separator"
+      ],
+      "events": [
+        "click"
+      ],
+      "exportPath": [
+        "Breadcrumb",
+        "Item"
+      ],
+      "hostProps": [
+        "to"
+      ]
+    },
+    "bk.Button": {
+      "description": "Button 基础按钮",
+      "props": "#/$defs/Button",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "click",
+        "mouseover"
+      ],
+      "exportPath": [
+        "Button"
+      ]
+    },
+    "bk.Button.ButtonGroup": {
+      "description": "Button 基础按钮 / ButtonGroup",
+      "props": "#/$defs/Button.ButtonGroup",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Button",
+        "ButtonGroup"
+      ]
+    },
+    "bk.Card": {
+      "description": "Card 卡片",
+      "props": "#/$defs/Card",
+      "slots": [
+        "default",
+        "footer",
+        "header",
+        "icon"
+      ],
+      "events": [
+        "edit",
+        "update:collapseStatus"
+      ],
+      "exportPath": [
+        "Card"
+      ],
+      "hostProps": [
+        "disableHeaderStyle"
+      ]
+    },
+    "bk.Cascader": {
+      "description": "Cascader 级联选择",
+      "props": "#/$defs/Cascader",
+      "slots": [
+        "default",
+        "extension",
+        "panel",
+        "trigger"
+      ],
+      "events": [
+        "change",
+        "clear",
+        "focus",
+        "toggle",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Cascader"
+      ],
+      "hostProps": [
+        "customTagsFillback",
+        "customTextFillback",
+        "filterMethod",
+        "popoverOptions",
+        "remoteMethod"
+      ]
+    },
+    "bk.Cascader.CascaderPanel": {
+      "description": "Cascader 级联选择 / CascaderPanel",
+      "props": "#/$defs/Cascader.CascaderPanel",
+      "slots": [
+        "default",
+        "panel"
+      ],
+      "events": [
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Cascader",
+        "CascaderPanel"
+      ],
+      "hostProps": [
+        "store"
+      ]
+    },
+    "bk.Checkbox": {
+      "description": "Checkbox 多选框",
+      "props": "#/$defs/Checkbox",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "change",
+        "click",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Checkbox"
+      ],
+      "hostProps": [
+        "beforeChange"
+      ]
+    },
+    "bk.Checkbox.Group": {
+      "description": "Checkbox 多选框 / CheckboxGroup",
+      "props": "#/$defs/Checkbox.Group",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Checkbox",
+        "Group"
+      ]
+    },
+    "bk.CodeDiff": {
+      "description": "代码差异比较",
+      "props": "#/$defs/CodeDiff",
+      "slots": [],
+      "events": [],
+      "exportPath": [
+        "CodeDiff"
+      ],
+      "requiredHostProps": [
+        "hljs"
+      ],
+      "hostProps": [
+        "hljs"
+      ]
+    },
+    "bk.Collapse": {
+      "description": "Collapse 折叠面板",
+      "props": "#/$defs/Collapse",
+      "slots": [
+        "content",
+        "default",
+        "title"
+      ],
+      "events": [
+        "after-leave",
+        "before-enter",
+        "item-click",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Collapse"
+      ]
+    },
+    "bk.Collapse.CollapsePanel": {
+      "description": "Collapse 折叠面板 / CollapsePanel",
+      "props": "#/$defs/Collapse.CollapsePanel",
+      "slots": [
+        "content",
+        "default",
+        "header"
+      ],
+      "events": [
+        "after-leave",
+        "before-enter",
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Collapse",
+        "CollapsePanel"
+      ],
+      "hostProps": [
+        "itemClick"
+      ]
+    },
+    "bk.ColorPicker": {
+      "description": "ColorPicker 颜色选择器",
+      "props": "#/$defs/ColorPicker",
+      "slots": [
+        "trigger"
+      ],
+      "events": [
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "ColorPicker"
+      ]
+    },
+    "bk.ConfigProvider": {
+      "description": "全局配置",
+      "props": "#/$defs/ConfigProvider",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "ConfigProvider"
+      ],
+      "hostProps": [
+        "locale",
+        "prefix"
+      ]
+    },
+    "bk.Container": {
+      "description": "栅格布局",
+      "props": "#/$defs/Container",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Container"
+      ]
+    },
+    "bk.Container.Row": {
+      "description": "栅格布局 / Row",
+      "props": "#/$defs/Container.Row",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Container",
+        "Row"
+      ]
+    },
+    "bk.Container.Col": {
+      "description": "栅格布局 / Col",
+      "props": "#/$defs/Container.Col",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Container",
+        "Col"
+      ]
+    },
+    "bk.DatePicker": {
+      "description": "DatePicker 日期选择器",
+      "props": "#/$defs/DatePicker",
+      "slots": [
+        "confirm",
+        "footer",
+        "header",
+        "shortcuts",
+        "trigger"
+      ],
+      "events": [
+        "blur",
+        "change",
+        "clear",
+        "focus",
+        "input",
+        "open-change",
+        "pick-first",
+        "pick-success",
+        "selection-mode-change",
+        "shortcut-change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "DatePicker"
+      ],
+      "hostProps": [
+        "disabledDate",
+        "startDate",
+        "timePickerOptions"
+      ]
+    },
+    "bk.Dialog": {
+      "description": "Dialog 对话框",
+      "props": "#/$defs/Dialog",
+      "slots": [
+        "default",
+        "footer",
+        "header",
+        "tools"
+      ],
+      "events": [
+        "closed",
+        "confirm",
+        "hidden",
+        "next",
+        "prev",
+        "shown",
+        "update:isShow"
+      ],
+      "exportPath": [
+        "Dialog"
+      ],
+      "hostProps": [
+        "beforeClose"
+      ]
+    },
+    "bk.Divider": {
+      "description": "Divider 分割线",
+      "props": "#/$defs/Divider",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Divider"
+      ]
+    },
+    "bk.Dropdown": {
+      "description": "下拉菜单",
+      "props": "#/$defs/Dropdown",
+      "slots": [
+        "content",
+        "default"
+      ],
+      "events": [
+        "hide",
+        "show",
+        "showChange"
+      ],
+      "exportPath": [
+        "Dropdown"
+      ],
+      "hostProps": [
+        "popoverOptions"
+      ]
+    },
+    "bk.Dropdown.DropdownMenu": {
+      "description": "下拉菜单 / DropdownMenu",
+      "props": "#/$defs/Dropdown.DropdownMenu",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Dropdown",
+        "DropdownMenu"
+      ]
+    },
+    "bk.Dropdown.DropdownItem": {
+      "description": "下拉菜单 / DropdownItem",
+      "props": "#/$defs/Dropdown.DropdownItem",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "click"
+      ],
+      "exportPath": [
+        "Dropdown",
+        "DropdownItem"
+      ]
+    },
+    "bk.Exception": {
+      "description": "Exception 异常提示",
+      "props": "#/$defs/Exception",
+      "slots": [
+        "default",
+        "description",
+        "title",
+        "type"
+      ],
+      "events": [],
+      "exportPath": [
+        "Exception"
+      ]
+    },
+    "bk.FixedNavbar": {
+      "description": "FixedNavbar 悬浮导航",
+      "props": "#/$defs/FixedNavbar",
+      "slots": [],
+      "events": [
+        "click",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "FixedNavbar"
+      ]
+    },
+    "bk.Form": {
+      "description": "Form 表单",
+      "props": "#/$defs/Form",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "submit",
+        "validate"
+      ],
+      "exportPath": [
+        "Form"
+      ],
+      "hostProps": [
+        "rules"
+      ]
+    },
+    "bk.Form.FormItem": {
+      "description": "Form 表单 / FormItem",
+      "props": "#/$defs/Form.FormItem",
+      "slots": [
+        "default",
+        "error",
+        "label",
+        "labelAppend"
+      ],
+      "events": [
+        "validate"
+      ],
+      "exportPath": [
+        "Form",
+        "FormItem"
+      ],
+      "hostProps": [
+        "rules"
+      ]
+    },
+    "bk.Form.ComposeFormItem": {
+      "description": "Form 表单 / ComposeFormItem",
+      "props": "#/$defs/Form.ComposeFormItem",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Form",
+        "ComposeFormItem"
+      ]
+    },
+    "bk.Image": {
+      "description": "Image 图片",
+      "props": "#/$defs/Image",
+      "slots": [
+        "default",
+        "extra"
+      ],
+      "events": [
+        "error",
+        "load",
+        "preview"
+      ],
+      "exportPath": [
+        "Image"
+      ],
+      "hostProps": [
+        "onDownload",
+        "previewProps"
+      ]
+    },
+    "bk.ImagePreview": {
+      "description": "图片预览",
+      "props": "#/$defs/ImagePreview",
+      "slots": [
+        "extra"
+      ],
+      "events": [
+        "update:current",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "ImagePreview"
+      ],
+      "exportAliases": [
+        [
+          "Image",
+          "ImagePreview"
+        ]
+      ],
+      "hostProps": [
+        "onDownload"
+      ]
+    },
+    "bk.ImagePreviewGroup": {
+      "description": "图片预览组",
+      "props": "#/$defs/ImagePreviewGroup",
+      "slots": [
+        "default",
+        "extra"
+      ],
+      "events": [],
+      "exportPath": [
+        "ImagePreviewGroup"
+      ],
+      "exportAliases": [
+        [
+          "Image",
+          "ImagePreviewGroup"
+        ]
+      ],
+      "hostProps": [
+        "onDownload"
+      ]
+    },
+    "bk.Input": {
+      "description": "Input 输入框",
+      "props": "#/$defs/Input",
+      "slots": [
+        "prefix",
+        "suffix"
+      ],
+      "events": [
+        "blur",
+        "change",
+        "clear",
+        "enter",
+        "focus",
+        "input",
+        "keydown",
+        "keypress",
+        "keyup",
+        "paste",
+        "search",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Input"
+      ],
+      "hostProps": [
+        "tooltipsOptions"
+      ]
+    },
+    "bk.Link": {
+      "description": "Link 文字链接",
+      "props": "#/$defs/Link",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "click"
+      ],
+      "exportPath": [
+        "Link"
+      ]
+    },
+    "bk.Loading": {
+      "description": "Loading 加载",
+      "props": "#/$defs/Loading",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Loading"
+      ],
+      "hostProps": [
+        "indicator"
+      ]
+    },
+    "bk.Menu": {
+      "description": "Menu 菜单",
+      "props": "#/$defs/Menu",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "click",
+        "openChange",
+        "update:activeKey",
+        "update:openKeys"
+      ],
+      "exportPath": [
+        "Menu"
+      ]
+    },
+    "bk.Menu.Item": {
+      "description": "Menu 菜单 / MenuItem",
+      "props": "#/$defs/Menu.Item",
+      "slots": [
+        "default",
+        "icon"
+      ],
+      "events": [
+        "click"
+      ],
+      "exportPath": [
+        "Menu",
+        "Item"
+      ]
+    },
+    "bk.Menu.Submenu": {
+      "description": "Menu 菜单 / Submenu",
+      "props": "#/$defs/Menu.Submenu",
+      "slots": [
+        "default",
+        "icon",
+        "title"
+      ],
+      "events": [
+        "collapse"
+      ],
+      "exportPath": [
+        "Menu",
+        "Submenu"
+      ]
+    },
+    "bk.Menu.Group": {
+      "description": "Menu 菜单 / MenuGroup",
+      "props": "#/$defs/Menu.Group",
+      "slots": [
+        "default",
+        "name"
+      ],
+      "events": [],
+      "exportPath": [
+        "Menu",
+        "Group"
+      ]
+    },
+    "bk.Modal": {
+      "description": "模态框",
+      "props": "#/$defs/Modal",
+      "slots": [
+        "close",
+        "default",
+        "footer",
+        "header"
+      ],
+      "events": [
+        "close",
+        "hidden",
+        "quick-close",
+        "shown"
+      ],
+      "exportPath": [
+        "Modal"
+      ],
+      "hostProps": [
+        "beforeClose"
+      ]
+    },
+    "bk.Navigation": {
+      "description": "Navigation 导航",
+      "props": "#/$defs/Navigation",
+      "slots": [
+        "default",
+        "footer",
+        "header",
+        "header-set",
+        "menu",
+        "side-footer",
+        "side-header",
+        "side-icon"
+      ],
+      "events": [
+        "hover",
+        "leave",
+        "toggle",
+        "toggle-click"
+      ],
+      "exportPath": [
+        "Navigation"
+      ]
+    },
+    "bk.OverflowTitle": {
+      "description": "overflowTitle 文本溢出",
+      "props": "#/$defs/OverflowTitle",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "OverflowTitle"
+      ],
+      "hostProps": [
+        "boundary",
+        "popoverOptions"
+      ]
+    },
+    "bk.Pagination": {
+      "description": "Pagination 分页",
+      "props": "#/$defs/Pagination",
+      "slots": [
+        "limitAppend",
+        "listAppend",
+        "smallListAppend",
+        "totalAppend"
+      ],
+      "events": [
+        "change",
+        "limitChange",
+        "update:limit",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Pagination"
+      ]
+    },
+    "bk.PopConfirm": {
+      "description": "Popconfirm 弹出确认框",
+      "props": "#/$defs/PopConfirm",
+      "slots": [
+        "content",
+        "default",
+        "icon"
+      ],
+      "events": [
+        "after-hidden",
+        "after-show",
+        "cancel",
+        "confirm"
+      ],
+      "exportPath": [
+        "PopConfirm"
+      ],
+      "hostProps": [
+        "cancelConfig",
+        "confirmConfig",
+        "popoverOptions"
+      ]
+    },
+    "bk.Popover": {
+      "description": "Popover 弹出框提示",
+      "props": "#/$defs/Popover",
+      "slots": [
+        "arrow",
+        "content",
+        "default"
+      ],
+      "events": [
+        "afterHidden",
+        "afterShow",
+        "clickoutside",
+        "contentMouseenter",
+        "contentMouseleave",
+        "update:isShow"
+      ],
+      "exportPath": [
+        "Popover"
+      ],
+      "hostProps": [
+        "allowHtml",
+        "boundary",
+        "floatingReference",
+        "modifiers",
+        "reference",
+        "target"
+      ]
+    },
+    "bk.Popover2": {
+      "description": "Popover 的迁移提示组件",
+      "props": "#/$defs/Popover2",
+      "slots": [],
+      "events": [],
+      "exportPath": [
+        "Popover2"
+      ]
+    },
+    "bk.Process": {
+      "description": "Process 步骤",
+      "props": "#/$defs/Process",
+      "slots": [],
+      "events": [
+        "click",
+        "update:curProcess"
+      ],
+      "exportPath": [
+        "Process"
+      ]
+    },
+    "bk.Progress": {
+      "description": "Progress 进度条",
+      "props": "#/$defs/Progress",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Progress"
+      ],
+      "hostProps": [
+        "format",
+        "titleStyle"
+      ]
+    },
+    "bk.Radio": {
+      "description": "Radio 单选框",
+      "props": "#/$defs/Radio",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Radio"
+      ],
+      "hostProps": [
+        "beforeChange"
+      ]
+    },
+    "bk.Radio.Group": {
+      "description": "Radio 单选框 / RadioGroup",
+      "props": "#/$defs/Radio.Group",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Radio",
+        "Group"
+      ],
+      "hostProps": [
+        "beforeChange"
+      ]
+    },
+    "bk.Radio.Button": {
+      "description": "Radio 单选框 / RadioButton",
+      "props": "#/$defs/Radio.Button",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Radio",
+        "Button"
+      ],
+      "hostProps": [
+        "beforeChange"
+      ]
+    },
+    "bk.Rate": {
+      "description": "Rate 评分",
+      "props": "#/$defs/Rate",
+      "slots": [],
+      "events": [
+        "change",
+        "hover-change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Rate"
+      ]
+    },
+    "bk.ResizeLayout": {
+      "description": "可调整大小的布局",
+      "props": "#/$defs/ResizeLayout",
+      "slots": [
+        "aside",
+        "collapse-trigger",
+        "main"
+      ],
+      "events": [
+        "after-resize",
+        "before-resize",
+        "collapse-change",
+        "resizing"
+      ],
+      "exportPath": [
+        "ResizeLayout"
+      ]
+    },
+    "bk.SearchSelect": {
+      "description": "SearchSelect 查询选择器",
+      "props": "#/$defs/SearchSelect",
+      "slots": [
+        "append",
+        "menu",
+        "prepend",
+        "validate"
+      ],
+      "events": [
+        "copy",
+        "search",
+        "selectKey",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "SearchSelect"
+      ],
+      "hostProps": [
+        "getMenuList",
+        "validateValues"
+      ]
+    },
+    "bk.Select": {
+      "description": "Select 下拉选框",
+      "props": "#/$defs/Select",
+      "slots": [
+        "allOptionIcon",
+        "default",
+        "empty",
+        "extension",
+        "optionRender",
+        "prefix",
+        "suffix",
+        "tag",
+        "tagRender",
+        "trigger",
+        "virtualScrollRender"
+      ],
+      "events": [
+        "blur",
+        "change",
+        "clear",
+        "deselect",
+        "focus",
+        "scroll-end",
+        "search-change",
+        "select",
+        "tag-remove",
+        "toggle",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Select"
+      ],
+      "hostProps": [
+        "filterOption",
+        "inputTooltipsOptions",
+        "popoverOptions",
+        "remoteMethod",
+        "selectedStyle"
+      ]
+    },
+    "bk.Select.Option": {
+      "description": "Select 下拉选框 / Option",
+      "props": "#/$defs/Select.Option",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Select",
+        "Option"
+      ]
+    },
+    "bk.Select.Group": {
+      "description": "Select 下拉选框 / OptionGroup",
+      "props": "#/$defs/Select.Group",
+      "slots": [
+        "default",
+        "label"
+      ],
+      "events": [
+        "update:collapse"
+      ],
+      "exportPath": [
+        "Select",
+        "Group"
+      ],
+      "hostProps": [
+        "groupStyle"
+      ]
+    },
+    "bk.Sideslider": {
+      "description": "Sideslider 侧栏",
+      "props": "#/$defs/Sideslider",
+      "slots": [
+        "default",
+        "footer",
+        "header"
+      ],
+      "events": [
+        "after-resize",
+        "animation-end",
+        "before-resize",
+        "closed",
+        "hidden",
+        "resizing",
+        "shown",
+        "update:isShow"
+      ],
+      "exportPath": [
+        "Sideslider"
+      ],
+      "hostProps": [
+        "beforeClose"
+      ]
+    },
+    "bk.Slider": {
+      "description": "Slider 滑动选择器",
+      "props": "#/$defs/Slider",
+      "slots": [
+        "end",
+        "start"
+      ],
+      "events": [
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Slider"
+      ],
+      "hostProps": [
+        "formatterButtonLabel",
+        "formatterLabel",
+        "formatterTipLabel"
+      ]
+    },
+    "bk.Steps": {
+      "description": "Steps 步骤",
+      "props": "#/$defs/Steps",
+      "slots": [],
+      "events": [
+        "click",
+        "update:curStep"
+      ],
+      "exportPath": [
+        "Steps"
+      ],
+      "slotPatterns": [
+        "^[1-9][0-9]*$"
+      ],
+      "hostProps": [
+        "beforeChange"
+      ]
+    },
+    "bk.Swiper": {
+      "description": "Swiper 轮播图",
+      "props": "#/$defs/Swiper",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "index-change"
+      ],
+      "exportPath": [
+        "Swiper"
+      ]
+    },
+    "bk.Switcher": {
+      "description": "Switcher 开关",
+      "props": "#/$defs/Switcher",
+      "slots": [],
+      "events": [
+        "change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "Switcher"
+      ],
+      "hostProps": [
+        "beforeChange"
+      ]
+    },
+    "bk.Tab": {
+      "description": "Tab 选项卡",
+      "props": "#/$defs/Tab",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "add",
+        "add-panel",
+        "change",
+        "drag",
+        "on-drag-tab",
+        "remove",
+        "remove-panel",
+        "sort",
+        "sort-change",
+        "tab-change",
+        "update:active"
+      ],
+      "exportPath": [
+        "Tab"
+      ],
+      "hostProps": [
+        "beforeChange"
+      ]
+    },
+    "bk.Tab.TabPanel": {
+      "description": "Tab 选项卡 / TabPanel",
+      "props": "#/$defs/Tab.TabPanel",
+      "slots": [
+        "default",
+        "panel"
+      ],
+      "events": [],
+      "exportPath": [
+        "Tab",
+        "TabPanel"
+      ]
+    },
+    "bk.Table": {
+      "description": "Table 表格",
+      "props": "#/$defs/Table",
+      "slots": [
+        "appendLastRow",
+        "default",
+        "empty",
+        "expandCell",
+        "expandContent",
+        "expandRow",
+        "fixedBottom",
+        "prepend",
+        "setting",
+        "settings"
+      ],
+      "events": [
+        "cellClick",
+        "cellDblclick",
+        "colFilterSave",
+        "columnFilter",
+        "columnPick",
+        "columnSort",
+        "dragend",
+        "pageLimitChange",
+        "pageValueChange",
+        "rowClick",
+        "rowDblclick",
+        "rowExpand",
+        "rowMouseEnter",
+        "rowMouseLeave",
+        "scrollBottom",
+        "select",
+        "selectAll",
+        "selectionChange",
+        "settingChange"
+      ],
+      "exportPath": [
+        "Table"
+      ],
+      "hostProps": [
+        "cellStyle",
+        "isSelectedFn",
+        "prependStyle",
+        "rowStyle"
+      ]
+    },
+    "bk.Table.Column": {
+      "description": "Table 表格 / TableColumn",
+      "props": "#/$defs/Table.Column",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "exportPath": [
+        "Table",
+        "Column"
+      ],
+      "hostProps": [
+        "render"
+      ]
+    },
+    "bk.Tag": {
+      "description": "Tag 标签",
+      "props": "#/$defs/Tag",
+      "slots": [
+        "default",
+        "icon"
+      ],
+      "events": [
+        "change",
+        "close"
+      ],
+      "exportPath": [
+        "Tag"
+      ]
+    },
+    "bk.TagInput": {
+      "description": "TagInput 标签",
+      "props": "#/$defs/TagInput",
+      "slots": [
+        "suffix"
+      ],
+      "events": [
+        "blur",
+        "change",
+        "copy-success",
+        "focus",
+        "input",
+        "remove",
+        "removeAll",
+        "select",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "TagInput"
+      ],
+      "hostProps": [
+        "createTagValidator",
+        "filterCallback",
+        "pasteFn",
+        "popoverProps",
+        "tagTpl",
+        "tpl"
+      ]
+    },
+    "bk.TimePicker": {
+      "description": "TimePicker 时间选择器",
+      "props": "#/$defs/TimePicker",
+      "slots": [
+        "confirm",
+        "footer",
+        "header",
+        "shortcuts",
+        "trigger"
+      ],
+      "events": [
+        "blur",
+        "change",
+        "clear",
+        "focus",
+        "input",
+        "open-change",
+        "pick-success",
+        "shortcut-change",
+        "update:modelValue"
+      ],
+      "exportPath": [
+        "TimePicker"
+      ],
+      "hostProps": [
+        "disabledDate",
+        "hideDisabledOptions",
+        "startDate",
+        "timePickerOptions"
+      ]
+    },
+    "bk.Timeline": {
+      "description": "Timeline 时间轴",
+      "props": "#/$defs/Timeline",
+      "slots": [
+        "content"
+      ],
+      "events": [
+        "select"
+      ],
+      "exportPath": [
+        "Timeline"
+      ]
+    },
+    "bk.Transfer": {
+      "description": "Transfer 穿梭框",
+      "props": "#/$defs/Transfer",
+      "slots": [
+        "left-empty-content",
+        "left-header",
+        "right-empty-content",
+        "right-header",
+        "source-option",
+        "target-option"
+      ],
+      "events": [
+        "change",
+        "update:targetList"
+      ],
+      "exportPath": [
+        "Transfer"
+      ]
+    },
+    "bk.Tree": {
+      "description": "Tree 树",
+      "props": "#/$defs/Tree",
+      "slots": [
+        "default",
+        "empty",
+        "node",
+        "nodeAction",
+        "nodeAppend",
+        "nodeLoading",
+        "nodeType"
+      ],
+      "events": [
+        "nodeAsyncLoad",
+        "nodeAsyncLoadError",
+        "nodeChecked",
+        "nodeClick",
+        "nodeCollapse",
+        "nodeDataChange",
+        "nodeDragLeave",
+        "nodeDragOver",
+        "nodeDragSort",
+        "nodeDragStart",
+        "nodeDrop",
+        "nodeEnterView",
+        "nodeExpand",
+        "nodeSelected"
+      ],
+      "exportPath": [
+        "Tree"
+      ],
+      "hostProps": [
+        "disableDrag",
+        "disableDrop",
+        "onDataChange"
+      ]
+    },
+    "bk.Upload": {
+      "description": "Upload 文件上传",
+      "props": "#/$defs/Upload",
+      "slots": [
+        "file",
+        "tip"
+      ],
+      "events": [
+        "delete",
+        "done",
+        "error",
+        "exceed",
+        "preview",
+        "progress",
+        "success"
+      ],
+      "exportPath": [
+        "Upload"
+      ],
+      "hostProps": [
+        "beforeRemove",
+        "beforeUpload",
+        "customRequest",
+        "data",
+        "files",
+        "formDataAttributes",
+        "handleResCode",
+        "header",
+        "headers",
+        "mergeUrl",
+        "method",
+        "selectChange",
+        "sliceUpload",
+        "sliceUrl",
+        "url",
+        "validateName",
+        "withCredentials"
+      ]
+    },
+    "bk.VirtualRender": {
+      "description": "虚拟渲染",
+      "props": "#/$defs/VirtualRender",
+      "slots": [
+        "afterContent",
+        "afterSection",
+        "beforeContent",
+        "default"
+      ],
+      "events": [
+        "content-scroll"
+      ],
+      "exportPath": [
+        "VirtualRender"
+      ],
+      "hostProps": [
+        "contentStyle",
+        "onContentScroll",
+        "renderAs",
+        "wrapperStyle"
+      ]
+    }
+  },
+  "actions": {},
+  "nonComponents": {
+    "Message": "消息通知函数",
+    "Notify": "通知函数",
+    "InfoBox": "弹窗服务函数",
+    "scrollbar": "依赖 DOM 容器的滚动条类",
+    "$bkPopover": "依赖目标元素的气泡服务函数"
+  }
+}
