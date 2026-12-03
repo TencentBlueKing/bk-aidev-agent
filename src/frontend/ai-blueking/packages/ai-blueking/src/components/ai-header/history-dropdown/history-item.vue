@@ -23,6 +23,12 @@
           content="删除操作无法撤回，请谨慎操作!"
           :confirm-config="{
             theme: 'danger',
+            size: 'small',
+            nativeType: 'button',
+            loadingMode: 'default',
+            icon: '',
+            iconRight: '',
+            title: '',
           }"
           trigger="click"
           boundary="parent"

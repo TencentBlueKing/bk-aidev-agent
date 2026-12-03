@@ -124,7 +124,7 @@
     return 'body';
   };
   const getComponent = (component: ShortcutComponent) => {
-    const { options: componentOptions, ...otherProps } = component?.props ?? {};
+    const { options: componentOptions, ...otherProps }: Record<string, unknown> = component?.props ?? {};
     const { options: oldOptions, ...oldProps } = component ?? {};
     const options = (componentOptions ?? oldOptions) as { label: string; value: string }[];
     const componentProps = {

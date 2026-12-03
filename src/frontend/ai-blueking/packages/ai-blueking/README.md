@@ -217,6 +217,12 @@ const handleError = (error: Error) => {
 
 ## Props
 
+Vue 3 模块入口复用宿主的 BKUI 样式。宿主尚未加载同版本样式时，可在应用入口导入 `@blueking/chat-x/dist/bkui.css`。
+
+ChatBot 和 AIBlueking 默认渲染助手正文顶层 `generative_ui` 代码块中的基础组件。接入业务组件或动作时，通过 `:generative-ui="runtime"` 传入实例。从挂载组件的同一入口导入 `createGenerativeUI`（Vue 2 使用 `/vue2`，standalone 使用 `/standalone`）。[目录与动作示例](../chat-x/docs/generative-ui.md)
+
+在浏览器以全局变量加载 Vue 3 UMD 时，普通聊天沿用原有的 `window.BkUIChatX`。如需调用 `createGenerativeUI`，请在加载 UMD 前将 `@blueking/chat-x/generative-ui/vue` 的导出绑定到 `window.BkUIChatXGenerativeUI`。
+
 ### AIBlueking Props
 
 | 属性 | 类型 | 默认值 | 说明 |
