@@ -24,18 +24,27 @@
  * IN THE SOFTWARE.
  */
 import { MessageRole } from '../ag-ui/types/constants';
-import { t } from '../lang/lang';
 import MarkdownIt, { type Token } from '../markdown-it/index';
 import { markdownItContainer } from '../plugins/markdown-container';
-import { getCardFallbackText } from './catalog';
 import { GENERATIVE_UI_FENCE } from './protocol';
 
 const markdown = new MarkdownIt().use(markdownItContainer, /^hljs-(left|center|right)$/);
 
-type GenerativeFence = { card: unknown; closed: true } | { closed: false };
+type GenerativeFence = { spec: unknown; closed: true } | { closed: false };
 
 type FenceToken = Token & { map: [number, number] };
 type MessageTextSource = { content?: unknown; role?: string };
+
+/** 复制和引用同一消息组时使用相同的可读正文。 */
+export function getMessageGroupText(messages: readonly MessageTextSource[]): string {
+  return messages
+    .filter(message => message.role !== MessageRole.Reasoning)
+    .map(message => {
+      const { content } = message;
+      return getGenerativeMessageText(message) ?? (typeof content === 'string' ? content : JSON.stringify(content || ''));
+    })
+    .join('\n');
+}
 
 /** 供复制与引用复用。返回 undefined 时交给对应消息原有的文本逻辑。 */
 export function getGenerativeMessageText(message: MessageTextSource): string | undefined {
@@ -51,9 +60,7 @@ export function getGenerativeMessageText(message: MessageTextSource): string | u
   let cursor = 0;
   for (const token of tokens) {
     const [start, end] = token.map;
-    const fence = readGenerativeFence(token, lines);
     if (cursor < start) result.push(lines.slice(cursor, start).join('\n'));
-    result.push(fence.closed ? getCardFallbackText(fence.card) || t('卡片暂时无法显示') : t('卡片内容不完整'));
     cursor = end;
   }
   if (cursor < lines.length) result.push(lines.slice(cursor).join('\n'));
@@ -69,15 +76,15 @@ export function isGenerativeFence(token: Token): token is FenceToken {
   return token.type === 'fence' && token.level === 0 && token.info.trim() === GENERATIVE_UI_FENCE && !!token.map;
 }
 
-/** markdown-it 会在文末自动结束围栏；只有原始消息中的结束行才能提交卡片。 */
+/** markdown-it 会在文末自动结束围栏；只有原始消息中的结束行才能解析界面。 */
 export function readGenerativeFence(token: FenceToken, sourceLines: string[], previous?: GenerativeFence): GenerativeFence {
   const closingLine = sourceLines[token.map[1] - 1] ?? '';
   const marker = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(closingLine)?.[1];
   if (!marker?.startsWith(token.markup)) return { closed: false };
   if (previous?.closed) return previous;
   try {
-    return { closed: true, card: JSON.parse(token.content) as unknown };
+    return { closed: true, spec: JSON.parse(token.content) as unknown };
   } catch {
-    return { closed: true, card: undefined };
+    return { closed: true, spec: undefined };
   }
 }

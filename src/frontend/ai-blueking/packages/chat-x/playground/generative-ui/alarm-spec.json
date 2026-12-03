@@ -1,0 +1,27 @@
+{
+  "root": "incident",
+  "state": { "alarmId": "ALM-2048" },
+  "elements": {
+    "incident": { "type": "bk.Container", "props": {}, "children": ["summary", "query", "details", "analyze"] },
+    "summary": {
+      "type": "bk.Alert",
+      "props": { "theme": "warning", "title": "支付网关 P99 延迟 870 ms，超过 500 ms 阈值" },
+      "children": []
+    },
+    "query": {
+      "type": "bk.Input",
+      "props": { "placeholder": "告警 ID", "modelValue": { "$bindState": "/alarmId" } },
+      "children": []
+    },
+    "details": {
+      "type": "bk.Button", "props": { "theme": "primary" }, "children": ["detailsText"],
+      "on": { "click": { "action": "monitor.openAlarm", "params": { "alarmId": { "$state": "/alarmId" } } } }
+    },
+    "detailsText": { "type": "bk.OverflowTitle", "props": { "content": "查看详情" }, "children": [] },
+    "analyze": {
+      "type": "bk.Button", "props": {}, "children": ["analyzeText"],
+      "on": { "click": { "action": "monitor.analyzeAlarm", "params": { "alarmId": { "$state": "/alarmId" } } } }
+    },
+    "analyzeText": { "type": "bk.OverflowTitle", "props": { "content": "继续分析" }, "children": [] }
+  }
+}

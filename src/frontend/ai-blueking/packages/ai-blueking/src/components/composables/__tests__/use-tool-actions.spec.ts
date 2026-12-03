@@ -40,9 +40,8 @@ import {
 
 const copyMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 
-vi.mock('@blueking/chat-x', () => ({
-  MessageRole: { User: 'user', Reasoning: 'reasoning', Assistant: 'assistant' },
-  MessageStatus: { Complete: 'complete' },
+vi.mock('@blueking/chat-x', async importOriginal => ({
+  ...(await importOriginal<typeof import('@blueking/chat-x')>()),
   useToast: () => vi.fn(),
   useClipboard: () => ({ copy: copyMock }),
 }));
@@ -105,6 +104,15 @@ describe('useToolActions', () => {
 
       expect(params.cite.value).toBe('Hello');
       expect(params.focusInput).toHaveBeenCalled();
+    });
+
+    it('引用保留生成式 UI 围栏外的说明', async () => {
+      const params = createParams();
+      const { handleAgentAction } = useToolActions(params);
+      const spec = { root: 'tag', elements: { tag: { type: 'bk.Tag', props: { theme: 'info' }, children: [] } } };
+      const content = ['查询结果', '```generative_ui', JSON.stringify(spec), '```', '详情见上方'].join('\n');
+      await handleAgentAction({ id: 'cite' } as any, [createMockAIMessage({ content, role: 'assistant' })] as any);
+      expect(params.cite.value).toBe('查询结果\n详情见上方');
     });
 
     it('should filter out reasoning messages for cite', async () => {

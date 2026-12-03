@@ -16,11 +16,10 @@
 
 ## 样式引入
 
-组件库的样式会在引入组件时自动加载，无需单独引入：
+在应用入口一次性加载 chat-x 及其内置组件的样式。
 
 ```typescript
-// 引入组件时会自动引入样式
-import { ChatInput, MessageContainer } from '@blueking/chat-x';
+import '@blueking/chat-x/dist/index.css';
 ```
 
 ## 字号主题

@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "chat-x 业务组件目录",
+  "description": "exportAgentContract 导出的 catalog.json。组件和动作按名称索引，props 与 params 是 JSON Schema，example 是供 Agent 参考的实际属性值。",
+  "type": "object",
+  "required": [
+    "id",
+    "version",
+    "components",
+    "actions"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "components": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/component"
+      }
+    },
+    "actions": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name",
+        "not": {
+          "enum": [
+            "setState",
+            "pushState",
+            "removeState",
+            "validateForm",
+            "push",
+            "pop"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/action"
+      }
+    }
+  },
+  "$defs": {
+    "safeKey": {
+      "type": "string",
+      "not": {
+        "type": "string",
+        "pattern": "^(?:\\$|(?:__proto__|prototype|constructor|toString|toLocaleString|hasOwnProperty|valueOf|isPrototypeOf|propertyIsEnumerable|__defineGetter__|__defineSetter__|__lookupGetter__|__lookupSetter__)$)"
+      }
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S",
+      "$ref": "#/$defs/safeKey"
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/name"
+      }
+    },
+    "objectSchema": {
+      "$ref": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": [
+        "type",
+        "additionalProperties"
+      ],
+      "properties": {
+        "$schema": {
+          "const": "https://json-schema.org/draft/2020-12/schema"
+        },
+        "type": {
+          "const": "object"
+        },
+        "additionalProperties": {
+          "const": false
+        }
+      }
+    },
+    "component": {
+      "type": "object",
+      "required": [
+        "description",
+        "props",
+        "slots",
+        "events"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "props": {
+          "$ref": "#/$defs/objectSchema"
+        },
+        "slots": {
+          "$ref": "#/$defs/names"
+        },
+        "slotPatterns": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "events": {
+          "$ref": "#/$defs/names"
+        },
+        "example": {
+          "description": "组件 props 的 JSON 字面量示例。消费目录时还应单独使用同一条目的 props Schema 校验此值。",
+          "type": "object",
+          "$ref": "#/$defs/literal"
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "description",
+        "params"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/objectSchema"
+        }
+      }
+    },
+    "literal": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/literal"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/safeDataKey"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/literal"
+          },
+          "properties": {
+            "onText": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "safeDataKey": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/safeKey"
+        },
+        {
+          "not": {
+            "type": "string",
+            "pattern": "^(?!onText$)(?:__v_|[.\\^]|[oO][nN](?![lL][yY])|(?:[iI][nN][nN][eE][rR][hH][tT][mM][lL]|[oO][uU][tT][eE][rR][hH][tT][mM][lL]|[sS][rR][cC][dD][oO][cC])$)"
+          }
+        }
+      ]
+    }
+  }
+}

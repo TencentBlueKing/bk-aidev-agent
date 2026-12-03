@@ -29,29 +29,37 @@ import {
   type InjectionKey,
   type PropType,
   type VNode,
+  type Slots,
   computed,
   defineComponent,
   h,
+  getCurrentInstance,
   inject,
   markRaw,
   provide,
   ref,
+  shallowRef,
   toHandlerKey,
+  toRaw,
   watch,
 } from 'vue';
 
-import { defineCatalog } from '@json-render/core';
+import { createStateStore, defineCatalog } from '@json-render/core';
 import {
   type BaseComponentProps,
   type ComponentRegistry,
   defineRegistry,
   JSONUIProvider,
   Renderer,
+  useStateStore,
 } from '@json-render/vue';
 import { schema } from '@json-render/vue/schema';
 
 import { t } from '../lang/lang';
-import { type UICatalog, getCardFallbackText, validateUICard } from './catalog';
+import { runtimeKey } from './context';
+export { provideGenerativeUI } from './context';
+import { createBkuiRegistry } from './bkui/vue';
+import { type UICatalog, type ChatXUISpec, validateUIActionParams, validateUIProps, validateUISpec, validateUIState } from './catalog';
 
 import type { z } from 'zod';
 
@@ -63,6 +71,10 @@ export interface GenerativeUI {
 
 export interface UIAdapterContext extends BaseComponentProps {
   disabled: boolean;
+  /** 为用户启动的异步任务保留事件出口，宿主切换只读或卸载后自动失效。 */
+  captureUserEvent: () => ((event: string) => void) | undefined;
+  /** 把原生 update:<prop> 的值写回绑定状态，再触发声明的事件。 */
+  listeners: Record<string, (...args: unknown[]) => void>;
 }
 
 export interface UIRegistryPreset {
@@ -75,43 +87,59 @@ export function defineUIAdapter(renderUI: (context: UIAdapterContext) => null | 
   return { renderUI };
 }
 
-const runtimeKey: InjectionKey<{
-  readonly: () => boolean;
-  runtime: () => GenerativeUI | undefined;
-}> = Symbol('chat-x-generative-ui');
+const interactionKey: InjectionKey<{
+  active: () => boolean;
+  enabled: () => boolean;
+  write: (path: string, value: unknown, store: ReturnType<typeof useStateStore>) => void;
+}> = Symbol('chat-x-spec-interaction');
 
-export function provideGenerativeUI(runtime: () => GenerativeUI | undefined, readonly = () => false) {
-  const parent = inject(runtimeKey, undefined);
-  provide(runtimeKey, {
-    runtime: () => runtime() ?? parent?.runtime(),
-    // 容器可以覆盖目录，仍需遵守上层分享视图的只读状态。
-    readonly: () => readonly() || !!parent?.readonly(),
-  });
+let defaultRuntime: Promise<GenerativeUI> | undefined;
+
+function loadDefaultRuntime() {
+  return defaultRuntime ??= import('./bkui/base-catalog')
+    .then(({ getBaseCatalog }) => createGenerativeUI({ catalog: getBaseCatalog() }))
+    .catch(error => {
+      defaultRuntime = undefined;
+      throw error;
+    });
 }
-
-const interactionKey: InjectionKey<() => boolean> = Symbol('chat-x-card-interaction');
 
 export function createGenerativeUI<C extends UICatalog>(options: {
   actions?: { [K in keyof C['actions']]: (params: z.output<C['actions'][K]['params']>) => unknown };
   catalog: C;
   components?: Record<string, UIImplementation>;
+  /** 注入业务目录内基础组件使用的回调、服务和其他宿主属性。 */
+  hostProps?: Record<string, Record<string, unknown>>;
   presets?: UIRegistryPreset[];
 }): GenerativeUI {
   const { catalog, actions } = options;
   const implementations = new Map<string, UIImplementation>();
-  for (const group of [...(options.presets ?? []), { components: options.components ?? {} }]) {
-    for (const [name, component] of Object.entries(group.components)) {
+  function register(group: Record<string, UIImplementation>, preset: boolean) {
+    for (const [name, component] of Object.entries(group)) {
+      if (!Object.hasOwn(catalog.components, name)) {
+        if (preset) continue;
+        throw new Error(`组件未在目录声明 ${name}`);
+      }
       if (implementations.has(name)) throw new Error(`重复的组件实现 ${name}`);
-      if (!Object.hasOwn(catalog.components, name)) throw new Error(`组件未在目录声明 ${name}`);
       implementations.set(name, component);
     }
   }
+  for (const preset of options.presets ?? []) register(preset.components, true);
+  register(options.components ?? {}, false);
+
+  for (const name of Object.keys(options.hostProps ?? {})) {
+    if (!Object.hasOwn(catalog.components, name)) throw new Error(`组件未在目录声明 ${name}`);
+  }
+  const native = createBkuiRegistry({
+    names: Object.keys(catalog.components).filter(name => !implementations.has(name)),
+    hostProps: options.hostProps,
+  });
 
   for (const name of Object.keys(actions ?? {})) {
     if (!Object.hasOwn(catalog.actions, name)) throw new Error(`动作未在目录声明 ${name}`);
   }
   const handlers = Object.fromEntries(
-    Object.entries(catalog.actions).map(([name, definition]) => {
+    Object.keys(catalog.actions).map(name => {
       const handle = actions?.[name];
       if (!actions || !Object.hasOwn(actions, name) || typeof handle !== 'function')
         throw new Error(`缺少动作处理器 ${name}`);
@@ -119,8 +147,9 @@ export function createGenerativeUI<C extends UICatalog>(options: {
         name,
         async (params: Record<string, unknown> = {}) => {
           // 逐项遍历会擦除动作名与参数的类型关联，实际参数始终由同名动作的 schema 校验。
-          const validated = definition.params.parse(params) as z.output<C['actions'][string]['params']>;
-          await handle(validated);
+          const result = validateUIActionParams(catalog, name, params);
+          if (!result.success) throw new Error(result.error);
+          await handle(result.data as z.output<C['actions'][string]['params']>);
         },
       ];
     }),
@@ -130,35 +159,53 @@ export function createGenerativeUI<C extends UICatalog>(options: {
     components: Object.fromEntries(
       Object.entries(catalog.components).map(([name, definition]) => [
         name,
-        { ...definition, slots: [...(definition.slots ?? [])] },
+        // json-render 的静态名称列表无法表示模式插槽，其命名校验由 validateUISpec 负责。
+        { ...definition, slots: definition.slotPatterns?.length ? undefined : [...(definition.slots ?? [])] },
       ]),
     ),
     actions: catalog.actions,
   });
   const adapters = Object.fromEntries(
     Object.entries(catalog.components).map(([name, definition]) => {
-      const implementation = implementations.get(name);
+      // 只为当前目录已声明的组件补上内置实现，宿主可以替换其渲染方式。
+      const implementation = implementations.get(name) ?? native.components[name];
       if (!implementation) throw new Error(`缺少组件实现 ${name}`);
       return [
         name,
         (context: BaseComponentProps) => {
-          // 每张卡独立判断用户激活，初始化和历史回放中组件发出的事件无法触发业务动作。
-          const canEmit = inject(interactionKey)!;
+          const interaction = inject(interactionKey)!;
+          const state = useStateStore();
+          const resolved = validateUIProps(catalog, name, context.props);
+          if (!resolved.success) return h('span', { role: 'alert' }, t('界面暂时无法显示'));
           const emit = (event: string) => {
-            if (canEmit()) context.emit(event);
+            // Input 等组件先发 input/change，随后才发 update:modelValue。
+            if (interaction.active()) queueMicrotask(() => context.emit(event));
           };
+          const listeners = Object.fromEntries((definition.events ?? []).map(event => [
+            toHandlerKey(event), (value: unknown) => {
+              const path = event.startsWith('update:') && context.bindings?.[event.slice(7)];
+              if (path) interaction.write(path, value, state);
+              emit(event);
+            },
+          ]));
+          // 上游始终生成 default 函数。BKUI 以插槽是否存在决定是否显示默认文本。
+          const slots: Slots = Object.fromEntries(Object.entries(context.slots).filter(([key]) =>
+            key !== 'default' || !Array.isArray(context.children) || context.children.length > 0,
+          ));
           if ('renderUI' in implementation) {
+            const owner = getCurrentInstance();
             return implementation.renderUI({
-              ...context,
-              disabled: !!context.loading,
-              emit,
+              captureUserEvent: () => {
+                if (!interaction.active()) return undefined;
+                return (event: string) => {
+                  if (!owner?.isUnmounted && interaction.enabled()) context.emit(event);
+                };
+              },
+              ...context, props: resolved.data, slots, listeners, disabled: !!context.loading, emit,
               on: (event: string) => ({ ...context.on(event), emit: () => emit(event) }),
             });
           }
-          const listeners = Object.fromEntries(
-            (definition.events ?? []).map(event => [toHandlerKey(event), () => emit(event)]),
-          );
-          return h(implementation, { ...context.props, ...listeners }, context.slots);
+          return h(implementation, { ...resolved.data, ...listeners }, slots);
         },
       ];
     }),
@@ -170,85 +217,114 @@ export function createGenerativeUI<C extends UICatalog>(options: {
 export const GenerativeUIRenderer = defineComponent({
   name: 'GenerativeUIRenderer',
   props: {
-    card: { type: null as unknown as PropType<unknown>, required: true },
+    spec: { type: null as unknown as PropType<unknown>, required: true },
     generativeUi: Object as PropType<GenerativeUI>,
     readonly: Boolean,
   },
   setup(props) {
     const inherited = inject(runtimeKey, undefined);
-    const runtime = computed(() => props.generativeUi ?? inherited?.runtime());
-    const validated = computed(() => runtime.value && validateUICard(runtime.value.catalog, props.card));
+    const supplied = computed(() => props.generativeUi ?? inherited?.runtime());
+    const fallback = shallowRef<GenerativeUI>();
+    const loadFailed = ref(false);
+    watch(supplied, async instance => {
+      if (instance || fallback.value) return;
+      loadFailed.value = false;
+      try {
+        fallback.value = await loadDefaultRuntime();
+      } catch {
+        loadFailed.value = true;
+      }
+    }, { immediate: true });
+    const runtime = computed(() => supplied.value ?? fallback.value);
+    const validated = computed(() => runtime.value && validateUISpec(runtime.value.catalog, props.spec));
     const busy = ref(false);
     const failed = ref(false);
-    const disabled = computed(() => busy.value || props.readonly || !!inherited?.readonly());
-    // 原生点击的捕获和冒泡之间可能执行微任务，使用事件自身的分发阶段判断这次交互是否仍有效。
+    const readonly = computed(() => props.readonly || !!inherited?.readonly());
+    const disabled = computed(() => busy.value || readonly.value);
+    const generation = ref(0);
+    // 一个 spec 拥有一个状态容器，更换 spec 时同时隔离旧动作的异步回调。
+    watch([runtime, () => props.spec], () => {
+      generation.value++;
+      busy.value = false;
+      failed.value = false;
+    });
     let activation: Event | undefined;
     const activate = (event: Event) => {
       if (disabled.value) {
-        event.preventDefault();
+        // 分享页保留浏览器的文本选择、复制、查找与焦点导航，组件仍不能据此执行业务操作。
+        const reading = readonly.value && !busy.value && (
+          event.type.startsWith('pointer') ||
+          (event instanceof KeyboardEvent && (event.key === 'Tab' ||
+            ((event.ctrlKey || event.metaKey) && ['a', 'c', 'f'].includes(event.key.toLowerCase()))))
+        );
+        if (!reading) event.preventDefault();
         event.stopPropagation();
-        return;
+      } else {
+        if (event.type === 'submit') event.preventDefault();
+        activation = event;
       }
-      activation = event;
     };
-    provide(interactionKey, () => !!activation && activation.eventPhase !== Event.NONE && !disabled.value);
-
-    watch([runtime, () => props.card], () => {
-      failed.value = false;
+    provide(interactionKey, {
+      enabled: () => !disabled.value,
+      active: () => !!activation && activation.eventPhase !== Event.NONE && !disabled.value,
+      write(path, value, state) {
+        const result = validated.value;
+        if (disabled.value || !runtime.value || !result?.success) return;
+        // 写回前校验读取状态的组件。提交动作的参数约束在执行时检查，允许编辑中的中间值。
+        const draft = createStateStore(state.getSnapshot());
+        draft.set(path, toRaw(value));
+        const check = validateUIState(runtime.value.catalog, result.data, draft.getSnapshot());
+        if (check.success) state.set(path, draft.get(path));
+      },
     });
-    const handlers = computed(() => {
-      const instance = runtime.value;
-      if (!instance) return {};
-      return Object.fromEntries(
-        Object.entries(instance.handlers).map(([name, handle]) => [
-          name,
-          async (params: Record<string, unknown>) => {
-            if (disabled.value) return;
-            busy.value = true;
-            failed.value = false;
-            const card = props.card;
-            try {
-              await handle(params);
-            } catch {
-              if (props.card === card && runtime.value === instance) failed.value = true;
-            } finally {
-              busy.value = false;
-            }
-          },
-        ]),
-      );
-    });
+    const handlers = computed(() => Object.fromEntries(
+      Object.entries(runtime.value?.handlers ?? {}).map(([name, handle]) => [
+        name, async (params: Record<string, unknown>) => {
+          if (disabled.value) return;
+          const current = generation.value;
+          busy.value = true;
+          failed.value = false;
+          try {
+            await handle(params);
+          } catch {
+            if (current === generation.value) failed.value = true;
+          } finally {
+            if (current === generation.value) busy.value = false;
+          }
+        },
+      ]),
+    ));
     return () => {
       const instance = runtime.value;
-      const card = validated.value;
-      if (!instance || !card?.success) {
-        return h(
-          'div',
-          { class: 'ai-generative-ui-fallback' },
-          getCardFallbackText(props.card) || t('卡片暂时无法显示'),
-        );
+      const result = validated.value;
+      if (!instance && !loadFailed.value) return h('span', t('正在生成界面'));
+      if (!instance || !result?.success) {
+        return h('div', { class: 'ai-generative-ui-fallback' }, t('界面暂时无法显示'));
       }
-      const registry = instance.registry;
-      return h(
-        'div',
-        {
-          class: 'ai-generative-ui-card',
-          onClickCapture: activate,
-          onKeydownCapture: (event: KeyboardEvent) => {
-            if (event.key === 'Enter' || event.key === ' ') activate(event);
-          },
-        },
-        [
-          h(
-            JSONUIProvider,
-            { registry, handlers: handlers.value },
-            {
-              default: () => h(Renderer, { registry, spec: card.data.spec, loading: disabled.value }),
-            },
-          ),
-          failed.value ? h('div', { role: 'alert' }, t('卡片操作失败，请重试')) : null,
-        ],
-      );
+      const spec: ChatXUISpec = result.data;
+      return h('div', {
+        class: 'ai-generative-ui-spec',
+        inert: busy.value,
+        onClickCapture: activate,
+        onDropCapture: activate,
+        onInputCapture: activate,
+        onChangeCapture: activate,
+        onSubmitCapture: activate,
+        onKeydownCapture: activate,
+        onKeyupCapture: activate,
+        onPointerdownCapture: activate,
+        onPointerupCapture: activate,
+      }, [
+        h(JSONUIProvider, {
+          key: generation.value,
+          registry: instance.registry,
+          handlers: handlers.value,
+          initialState: spec.state,
+        }, {
+          default: () => h(Renderer, { registry: instance.registry, spec, loading: disabled.value }),
+        }),
+        failed.value ? h('div', { role: 'alert' }, t('操作失败，请重试')) : null,
+      ]);
     };
   },
 });
