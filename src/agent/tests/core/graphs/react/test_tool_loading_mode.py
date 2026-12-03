@@ -19,10 +19,14 @@ from langchain_core.tools import BaseTool, StructuredTool
 from aidev_agent.core.graphs.react import team_middleware
 from aidev_agent.core.graphs.react.graph import ReActAgentBuilder
 from aidev_agent.core.graphs.react.tool_loading_mode import (
+    MODE_DONT_INTERRUPT,
+    apply_channel_mode_default,
+    channel_default_loading_mode,
     command_approval_allowed,
     filter_tools_by_loading_mode,
     filter_tools_by_request,
 )
+from aidev_agent.enums import ChannelType
 from aidev_agent.core.nodes.tool import build_tool_node
 from aidev_agent.core.tools.ask_user_question import ask_user_question as _ask_user_question_tool
 from aidev_agent.packages.interrupt_manager import ASK_USER_QUESTION_TOOL_NAME
@@ -104,6 +108,29 @@ class TestFilterToolsByLoadingMode:
 
     def test_command_approval_allowed_unknown_mode_keeps_approval(self):
         assert command_approval_allowed("disabled") is True
+
+    @pytest.mark.parametrize(
+        "channel_type, expected",
+        [
+            (ChannelType.API.value, MODE_DONT_INTERRUPT),
+            (ChannelType.BKPLUGIN.value, MODE_DONT_INTERRUPT),
+            (ChannelType.POPUP.value, None),
+            (ChannelType.RTX.value, None),
+            ("", None),
+        ],
+    )
+    def test_channel_default_loading_mode(self, channel_type, expected):
+        assert channel_default_loading_mode(channel_type) == expected
+
+    def test_apply_channel_mode_default_fills_unattended_and_keeps_explicit(self):
+        filled = apply_channel_mode_default({}, ChannelType.API.value)
+        assert filled == {"mode": MODE_DONT_INTERRUPT}
+
+        explicit = apply_channel_mode_default({"mode": "default"}, ChannelType.API.value)
+        assert explicit == {"mode": "default"}
+
+        popup = apply_channel_mode_default({}, ChannelType.POPUP.value)
+        assert popup == {}
 
 
 # ============================================================================
