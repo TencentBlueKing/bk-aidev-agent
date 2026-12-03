@@ -369,6 +369,7 @@ class ConfigSynchronizer:
             return None
         if snapshot.path != self.root:
             raise ValueError("rollback snapshot belongs to another configuration")
+        checkpoint.mkdir(mode=0o700)
         for name in self._mounted_names():
             source = snapshot.path / name
             if source.exists() or source.is_symlink():

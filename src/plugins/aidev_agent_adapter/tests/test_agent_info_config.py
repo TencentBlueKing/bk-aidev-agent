@@ -477,3 +477,26 @@ async def test_agent_info_relays_stage_spans_with_resource_parent(tmp_path, monk
     assert spans["agent.info"]["attributes"]["http.response.status_code"] == 200
     _, trace_id, parent_id, _ = seen[0].split("-")
     assert trace_id == "3" * 32 and parent_id == spans["agent.info"]["span_id"]
+
+
+async def test_first_openclaw_generation_creates_its_private_rollback_checkpoint(tmp_path, monkeypatch):
+    agent_dir = _setup_agent_dir(tmp_path)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+    settings = _build_settings(tmp_path)
+
+    def handler(_request):
+        prompt = {"type": "inline", "content": "", "collection_content": []}
+        return httpx.Response(200, json={"result": True, "data": _agent_info(prompt=prompt, skills=[])})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        sync = ConfigSynchronizer(settings, client)
+        snapshot = await sync.sync()
+        checkpoint = tmp_path / "a"
+        assert not checkpoint.exists()
+        assert sync.capture_applied(snapshot, checkpoint) == checkpoint
+        assert checkpoint.stat().st_mode & 0o777 == 0o700
+        assert (checkpoint / "manifest.json").read_bytes() == (agent_dir / "manifest.json").read_bytes()
+        assert (checkpoint / "openclaw.json").is_file()
+    finally:
+        await client.close()
