@@ -232,8 +232,6 @@ def _build_model_chain(
         Runnable，支持 .invoke() 和 .ainvoke()
     """
 
-    retry_strategy = _resolve_retry_strategy(llm)
-
     def _with_completion_callback(runnable: Runnable) -> Runnable:
         """仅在接入个人记忆时挂载完成时间回调并标记待结算，普通模型调用保持原链。"""
         if not track_memory_source:
@@ -257,6 +255,8 @@ def _build_model_chain(
         一次装配只产生一条 ``context.assembly`` span，覆盖模板构建、变量装配
         （含压缩）、消息渲染与工具选择；span 在本次模型调用开始前结束。
         """
+        if ctx.llm is None:
+            ctx.llm = llm
         with observe_assembly(ctx, token_limit=token_limit, token_margin=token_margin) as observation:
             chat_prompt_template = context_assembly.get_chat_prompt_template(ctx)
             context_variables = context_assembly.get_chat_prompt_variables(ctx)
@@ -285,8 +285,9 @@ def _build_model_chain(
         会退化为不绑定工具。
         """
         tools = ctx.tools
+        retry_strategy = _resolve_retry_strategy(ctx.llm)
         llm_with_tools = build_llm_with_tools(
-            llm=llm,
+            llm=ctx.llm,
             tools=tools,
             use_structured_response=use_structured_response,
             enable_parallel_tool_calls=enable_parallel_tool_calls,
@@ -354,8 +355,9 @@ def _build_model_chain(
         同 ``_call_llm``：依赖装配步骤已填充 ``ctx.tools``。
         """
         tools = ctx.tools
+        retry_strategy = _resolve_retry_strategy(ctx.llm)
         llm_with_tools = build_llm_with_tools(
-            llm=llm,
+            llm=ctx.llm,
             tools=tools,
             use_structured_response=use_structured_response,
             enable_parallel_tool_calls=enable_parallel_tool_calls,

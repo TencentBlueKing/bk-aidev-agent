@@ -6,7 +6,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from ag_ui.core import CustomEvent, EventType, RunErrorEvent, RunFinishedEvent
+from ag_ui.core import (
+    CustomEvent,
+    EventType,
+    RunErrorEvent,
+    RunFinishedEvent,
+    TextMessageContentEvent,
+    TextMessageEndEvent,
+    TextMessageStartEvent,
+)
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import ToolException, tool
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph.message import add_messages
+from openai import RateLimitError
+
 from aidev_agent.config import settings
 from aidev_agent.core.ag_ui.aidev_agent import AidevAGUIAgent
 from aidev_agent.core.ag_ui.events import ExtendToolCallResultEvent
@@ -46,12 +61,6 @@ from aidev_agent.services.event_handlers.base import BaseSessionWriter
 from aidev_agent.services.messages_handler.streaming_helper import GeneratorStreamingHelper
 from aidev_agent.services.sandbox_pv_files import SandboxFileServerError
 from aidev_agent.utils.event import RunId
-from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.tools import ToolException, tool
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.graph.message import add_messages
-from openai import RateLimitError
 
 
 class _ConcreteWriter(BaseSessionWriter):
@@ -4448,3 +4457,159 @@ class TestInjectRoleSystem:
         )
         assert out[0].id == "role-system-preset"
         assert out[0].content == "新agent预设"
+
+
+@pytest.fixture(params=["tool", "model"])
+def steering_chat(monkeypatch, request):
+    started, release = threading.Event(), threading.Event()
+    model_inputs = []
+    original = MockChatModel._astream
+
+    async def record(self, messages, *args, **kwargs):
+        model_inputs.append(list(messages))
+        if request.param == "model" and len(model_inputs) == 1:
+            import asyncio
+
+            started.set()
+            assert await asyncio.to_thread(release.wait, 5)
+        async for chunk in original(self, messages, *args, **kwargs):
+            yield chunk
+
+    @tool
+    def blocked_work() -> str:
+        """Wait for the test to release this tool."""
+        started.set()
+        assert release.wait(5)
+        return "done"
+
+    monkeypatch.setattr(MockChatModel, "_astream", record)
+    model = MockChatModel(
+        mock_responses=[
+            MockResponse(tool_calls=[{"id": "work", "name": "blocked_work", "args": {}}]),
+            MockResponse(content="finished"),
+        ],
+        loop=False,
+    )
+    writer = _ConcreteWriter(session_code="steering-chat")
+    saver = MemorySaver()
+    writer.checkpoint_writes = []
+    original_put = saver.aput
+
+    async def capture_put(*args, **kwargs):
+        writer.checkpoint_writes.append(True)
+        return await original_put(*args, **kwargs)
+
+    monkeypatch.setattr(saver, "aput", capture_put)
+    agent = ChatCompletionAgent(
+        chat_model=model,
+        checkpointer=saver,
+        thread_id="steering-chat",
+        chat_history=[ChatPrompt(role="user", content="start")],
+        tools=[blocked_work],
+        event_handler=writer,
+    )
+    yield agent, started, release, model_inputs, writer
+    release.set()
+
+
+def test_streaming_chat_applies_steer_without_starting_another_run(steering_chat):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aidev_agent.services.messages_handler.factory import message_handler_factory
+
+    agent, started, release, inputs, writer = steering_chat
+
+    def collect():
+        return [json.loads(chunk[6:]) for chunk in agent.execute(ExecuteKwargs(stream=True))]
+
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(collect)
+        assert started.wait(5)
+        message_handler_factory.get().publish_current_control("steering-chat", "input", "focus on failures")
+        release.set()
+        events = result.result(timeout=10)
+    assert len([e for e in events if e["type"] == "RUN_STARTED"]) == 1
+    assert any("focus on failures" in str(m.content) for m in inputs[-1] if isinstance(m, HumanMessage))
+    assert not any(e.get("name") == "run_input_status" for e in events)
+    _assert_steer_user_message_delivery(events, writer)
+    assert len(writer.checkpoint_writes) == 1
+
+
+def _assert_steer_user_message_delivery(events, writer):
+    starts = [event for event in events if event["type"] == "TEXT_MESSAGE_START" and event["role"] == "user"]
+    assert len(starts) == 1
+    message_id = starts[0]["messageId"]
+    text_events = [event for event in events if event.get("messageId") == message_id]
+    assert [event["type"] for event in text_events] == [
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+    ]
+    assert text_events[1]["delta"] == "focus on failures"
+    records = [record for record in writer.created_contents if record["role"] == "user"]
+    assert len(records) == 1 and records[0]["property"]["builtin_property"]["message_id"] == message_id
+
+
+def _user_text_events():
+    return [
+        TextMessageStartEvent(message_id="steer-id", role="user", raw_event={"data": {"input_id": "input"}}),
+        TextMessageContentEvent(message_id="steer-id", delta="direction"),
+        TextMessageEndEvent(message_id="steer-id"),
+    ]
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_user_text_events_persist_and_deduplicate(failure):
+    writer = _ConcreteWriter(session_code="steer-received")
+    if failure:
+        writer._do_create_content = MagicMock(side_effect=RuntimeError("platform unavailable"))
+    events = _user_text_events()
+    for event in events:
+        writer(event)
+    assert ("steer-id" in writer._written_message_ids) is (not failure)
+    if not failure:
+        for event in events:
+            writer(event)
+        assert len(writer.created_contents) == 1
+
+
+def test_user_text_uses_shared_buffer_and_is_written_only_at_end():
+    writer = _ConcreteWriter(session_code="user-stream")
+    start, content, end = _user_text_events()
+    writer(start)
+    writer(content)
+    assert not writer.created_contents
+    assert writer._streaming_messages["steer-id"]["role"] == "user"
+    assert writer._streaming_messages["steer-id"]["content"] == "direction"
+    writer(end)
+    assert writer.created_contents[0]["role"] == "user"
+    assert writer.created_contents[0]["content"] == "direction"
+    assert not writer._streaming_messages
+
+
+@pytest.mark.parametrize("terminal", ["finished", "error", "cancelled_finished", "cancelled_error"])
+@pytest.mark.parametrize("with_assistant", [False, True])
+def test_terminal_only_settles_assistant_text_from_shared_buffer(terminal, with_assistant):
+    writer = _ConcreteWriter(session_code="shared-stream")
+    start, content, _ = _user_text_events()
+    writer(start)
+    writer(content)
+    writer._thinking_content = "reasoning"
+    if with_assistant:
+        writer(TextMessageStartEvent(message_id="assistant-id", role="assistant"))
+        writer(TextMessageContentEvent(message_id="assistant-id", delta="assistant fragment"))
+        writer(TextMessageEndEvent(message_id="assistant-id"))
+        assert writer._streaming_messages["assistant-id"]["role"] == "assistant"
+    if terminal.endswith("finished"):
+        run_id = RunId.CANCELLED if terminal.startswith("cancelled") else "run"
+        writer(RunFinishedEvent(thread_id="thread", run_id=run_id))
+    else:
+        message = RunId.CANCELLED_MESSAGE if terminal.startswith("cancelled") else "model failed"
+        writer(RunErrorEvent(message=message))
+    assert not any(record["content"] == "direction" for record in writer.created_contents)
+    assert any(record["role"] == "reasoning" for record in writer.created_contents)
+    if with_assistant:
+        assert any(record["content"] == "assistant fragment" for record in writer.created_contents)
+    elif terminal.startswith("cancelled"):
+        assert any(record["content"] == writer.PAUSED_CONTENT_MESSAGE for record in writer.created_contents)
+    assert not writer._streaming_messages

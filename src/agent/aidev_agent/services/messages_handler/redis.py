@@ -17,6 +17,7 @@ from redis.exceptions import RedisError
 
 from .base import BaseMessageQueueHandler
 from .constants import EOD_CHUNK, EnvVarNames, QueueTTLConfig
+from .control import ControlInputError, encode_input
 from .replay_buffer_mixin import ReplayBufferMixin
 from .telemetry import record_message_publish_metrics
 
@@ -24,7 +25,137 @@ logger = logging.getLogger(__name__)
 env = Env()
 
 
-class RedisMessageHandler(ReplayBufferMixin, BaseMessageQueueHandler):
+class RedisControlMixin:
+    # All keys use the existing session hash tag. Scripts serialize publish and close.
+    _CONTROL_PUBLISH = """
+        if redis.call('get', KEYS[1]) ~= ARGV[1] then return 'NO_ACTIVE_RUN' end
+        if redis.call('get', KEYS[2]) ~= ARGV[2] then return 'NO_ACTIVE_RUN' end
+        local old = redis.call('hget', KEYS[4], ARGV[3])
+        if old then
+            if old ~= ARGV[4] then return 'MESSAGE_ID_CONFLICT' end
+            return 'published'
+        end
+        if redis.call('hlen', KEYS[4]) >= 128 then return 'INPUT_LIMIT' end
+        redis.call('xadd', KEYS[3], '*', 'data', ARGV[4])
+        redis.call('hset', KEYS[4], ARGV[3], ARGV[4])
+        redis.call('expire', KEYS[3], ARGV[5])
+        redis.call('expire', KEYS[4], ARGV[5])
+        return 'published'
+    """
+    _CONTROL_DRAIN = """
+        if redis.call('get', KEYS[1]) ~= ARGV[1] then return false end
+        if redis.call('get', KEYS[2]) ~= ARGV[2] then return false end
+        local entries = redis.call('xrange', KEYS[3], '-', '+', 'COUNT', 128)
+        local result = {}
+        for _, entry in ipairs(entries) do
+            table.insert(result, entry[2][2])
+            redis.call('xdel', KEYS[3], entry[1])
+        end
+        if ARGV[3] == '1' and #result == 0 then redis.call('del', KEYS[2]) end
+        return result
+    """
+
+    def _control_keys(self, thread_id: str, run_id: str) -> list[str]:
+        return [
+            self._producer_lock_key(thread_id),
+            self._key(thread_id, "control_run"),
+            self._key(thread_id, f"control:{run_id}"),
+            self._key(thread_id, f"control_seen:{run_id}"),
+        ]
+
+    def open_control(self, thread_id: str, run_id: str) -> None:
+        token = self._producer_tokens.get(thread_id)
+        if token is None:
+            raise ControlInputError("NO_PRODUCER_OWNERSHIP")
+        identity = json.dumps([run_id, token.decode()])
+        script = """
+            if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+            redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3])
+            return 1
+        """
+        if not self._client.eval(
+            script, 2, *self._control_keys(thread_id, run_id)[:2], token, identity, self._queue_ttl_seconds
+        ):
+            raise ControlInputError("NO_PRODUCER_OWNERSHIP")
+        with self._producer_lock_guard:
+            self._control_runs[thread_id] = run_id
+
+    def renew_control(self, thread_id: str, token: bytes) -> None:
+        with self._producer_lock_guard:
+            run_id = self._control_runs.get(thread_id)
+        if run_id is None:
+            return
+        script = """
+            if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+            if redis.call('get', KEYS[2]) ~= ARGV[2] then return 0 end
+            for i = 2, 4 do redis.call('expire', KEYS[i], ARGV[3]) end
+            return 1
+        """
+        self._client.eval(
+            script,
+            4,
+            *self._control_keys(thread_id, run_id),
+            token,
+            json.dumps([run_id, token.decode()]),
+            self._queue_ttl_seconds,
+        )
+
+    def publish_current_control(
+        self, thread_id: str, message_id: str, content: str, *, configuration: dict | None = None
+    ) -> str:
+        identity = self._client.get(self._key(thread_id, "control_run"))
+        if identity is None:
+            raise ControlInputError("NO_ACTIVE_RUN")
+        return self.publish_control(
+            thread_id, json.loads(identity)[0], message_id, content, configuration=configuration
+        )
+
+    def publish_control(
+        self, thread_id: str, run_id: str, message_id: str, content: str, *, configuration: dict | None = None
+    ) -> str:
+        payload = encode_input(run_id, message_id, content, configuration=configuration)
+        keys = self._control_keys(thread_id, run_id)
+        identity = self._client.get(keys[1])
+        if identity is None:
+            raise ControlInputError("NO_ACTIVE_RUN")
+        target_run, token = json.loads(identity)
+        if target_run != run_id:
+            raise ControlInputError("RUN_MISMATCH")
+        result = self._client.eval(
+            self._CONTROL_PUBLISH, 4, *keys, token, identity, message_id, payload, self._queue_ttl_seconds
+        )
+        result = result.decode() if isinstance(result, bytes) else result
+        if result != "published":
+            raise ControlInputError(result)
+        return result
+
+    def drain_control(self, thread_id: str, run_id: str, *, close: bool = False) -> list[dict]:
+        token = self._producer_tokens.get(thread_id)
+        if token is None:
+            raise ControlInputError("NO_PRODUCER_OWNERSHIP")
+        identity = json.dumps([run_id, token.decode()])
+        values = self._client.eval(
+            self._CONTROL_DRAIN, 3, *self._control_keys(thread_id, run_id)[:3], token, identity, "1" if close else "0"
+        )
+        if values is None:
+            raise ControlInputError("NO_ACTIVE_RUN")
+        return [json.loads(value) for value in values]
+
+    def release_control(self, thread_id: str, run_id: str) -> None:
+        token = self._producer_tokens.get(thread_id)
+        with self._producer_lock_guard:
+            if self._control_runs.get(thread_id) == run_id:
+                self._control_runs.pop(thread_id)
+        if token is not None:
+            self._client.eval(
+                self._DELETE_IF_VALUE_SCRIPT,
+                1,
+                self._key(thread_id, "control_run"),
+                json.dumps([run_id, token.decode()]),
+            )
+
+
+class RedisMessageHandler(RedisControlMixin, ReplayBufferMixin, BaseMessageQueueHandler):
     """使用 Redis Streams 保存会话事件并按游标增量回放。
 
     该实现仅依赖 Redis 6.2 的普通数据命令，不调用 ``INFO``、``CONFIG``、
@@ -137,6 +268,7 @@ class RedisMessageHandler(ReplayBufferMixin, BaseMessageQueueHandler):
         self._producer_last_renewed: dict[str, float] = {}
         self._lost_producer_locks: set[str] = set()
         self._producer_lock_guard = threading.Lock()
+        self._control_runs: dict[str, str] = {}
         self._eod_commit_events: dict[str, set[threading.Event]] = {}
         self._eod_commit_events_lock = threading.Lock()
         self._cancel_check_cache: dict[tuple[str, str], float] = {}
@@ -351,6 +483,8 @@ class RedisMessageHandler(ReplayBufferMixin, BaseMessageQueueHandler):
                     token,
                     self._producer_lock_ttl_ms,
                 )
+                if renewed == 1:
+                    self.renew_control(thread_id, token)
                 with self._producer_lock_guard:
                     if renewed == 1:
                         self._producer_last_renewed[thread_id] = now

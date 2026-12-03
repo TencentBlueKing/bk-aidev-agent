@@ -14,11 +14,12 @@ import subprocess
 from unittest.mock import MagicMock
 
 import pytest
-from aidev_agent.core.ag_ui.agent import LangGraphAgent
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph, add_messages
 from typing_extensions import Annotated, TypedDict
+
+from aidev_agent.core.ag_ui.agent import LangGraphAgent
 
 # 读取 chat.py 源码（避免 import 触发 ag_ui 等不可用依赖）
 _CHAT_PY_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "..", "aidev_agent", "services", "agent", "chat.py")
@@ -184,7 +185,7 @@ class TestRemoveMessageSync:
         execute_source = _extract_method_source(source, "_execute")
         # _sync_checkpoint_messages 调用应在流式/非流式分支之前
         sync_call_pos = execute_source.find("_sync_checkpoint_messages")
-        stream_pos = execute_source.find("execute_kwargs.stream")
+        stream_pos = execute_source.find("if execute_kwargs.stream:")
         invoke_dispatch_pos = execute_source.find("self._invoke(")
 
         assert sync_call_pos > 0, "_execute() 应调用 _sync_checkpoint_messages"

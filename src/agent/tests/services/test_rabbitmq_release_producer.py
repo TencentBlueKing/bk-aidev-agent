@@ -17,6 +17,7 @@ def _make_handler():
     handler._producer_lock_connections = {}
     handler._producer_lock_guard = threading.Lock()
     handler._producer_lock_io_lock = threading.Lock()
+    handler._control_channels = {}
     return handler
 
 

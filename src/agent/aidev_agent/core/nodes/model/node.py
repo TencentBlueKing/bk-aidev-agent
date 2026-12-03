@@ -30,6 +30,8 @@ from langgraph.graph.message import add_messages
 from langgraph.store.base import BaseStore
 from typing_extensions import Required, TypedDict
 
+from aidev_agent.packages.langchain_core.models.runtime import RunModelProvider
+
 from .basic_middleware import (
     BaseVariablesMiddleware,
     DeepSeekR1VariablesMiddleware,
@@ -101,7 +103,7 @@ def _build_node_result(ctx: ProcessorContext) -> Dict[str, Any]:
 
 def build_model_node(
     *,
-    llm: BaseChatModel,
+    llm: BaseChatModel | RunModelProvider,
     non_thinking_llm: BaseChatModel = None,
     judge_llm: BaseChatModel | None = None,
     tools: List[BaseTool],
@@ -114,7 +116,7 @@ def build_model_node(
     无需在 graph 层添加额外的 recovery 节点。
 
     Args:
-        llm: 语言模型
+        llm: 固定模型实例或运行级模型引用；节点入口获取快照，内部重试保持不变
         non_thinking_llm: 辅助模型
         judge_llm: 判断用 LLM（用于 quality_gate 评估任务完成度）；None 时 fail-open
         tools: 工具列表（全量工具，内部会根据 state 决策筛选）
@@ -262,7 +264,7 @@ def build_model_node(
             state=state,
             config=config,
             store=store,
-            llm=llm,
+            llm=llm.current_model() if isinstance(llm, RunModelProvider) else llm,
             model_chain_state=ModelChainState(
                 max_retries=node_options.max_model_retries,
             ),
@@ -285,7 +287,7 @@ def build_model_node(
             state=state,
             config=config,
             store=store,
-            llm=llm,
+            llm=llm.current_model() if isinstance(llm, RunModelProvider) else llm,
             model_chain_state=ModelChainState(
                 max_retries=node_options.max_model_retries,
             ),

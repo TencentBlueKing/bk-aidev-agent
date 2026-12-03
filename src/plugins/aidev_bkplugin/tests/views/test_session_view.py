@@ -33,6 +33,7 @@ sys.modules["aidev_bkplugin.services.agent_config"] = agent_config_mod
 
 from aidev_bkplugin.constants import AGUI_PROTOCOL_VERSION  # noqa: E402
 from aidev_bkplugin.services import agent_session as agent_session_mod  # noqa: E402
+from aidev_bkplugin.views import chat_steer as steer_mod  # noqa: E402
 from aidev_bkplugin.views import session as session_mod  # noqa: E402
 
 
@@ -56,10 +57,66 @@ def _view(view_cls, api):
     """
     view = view_cls()
     view.client = SimpleNamespace(api=api)
+    view.get_username = lambda: "alice"
     resource_manager = MagicMock()
     resource_manager.get_client.return_value = view.client
     view.get_resource_manager = lambda: resource_manager
     return view
+
+
+@pytest.mark.parametrize("stream_mode", ["steer", "start"])
+def test_steer_checks_session_access_and_does_not_start_agent(monkeypatch, stream_mode):
+    api = MagicMock()
+    handler = MagicMock()
+    handler.publish_current_control.return_value = "published"
+    monkeypatch.setattr(steer_mod.message_handler_factory, "get", lambda: handler)
+    monkeypatch.setattr(steer_mod.LLMService, "get_llm", lambda **_: {"property": {"support_vision": False}})
+    data = {
+        "session_code": "session",
+        "model": "deepseek-v4.1-flash",
+        "reasoning_effort": "low",
+        "message_id": "input",
+        "input": "new direction",
+        "execute_kwargs": {"stream": True, "stream_mode": stream_mode, "persist_input": True},
+    }
+    response = _view(steer_mod.ChatSteerViewSet, api).create(_request(data=data))
+    assert response.status_code == 202 and response.data["status"] == "published"
+    api.retrieve_chat_session.assert_called_once_with(
+        path_params={"session_code": "session"}, headers={"X-BKAIDEV-USER": "alice"}
+    )
+    handler.publish_current_control.assert_called_once_with(
+        "session",
+        "input",
+        "new direction",
+        configuration={"model": "deepseek-v4.1-flash", "support_vision": False, "reasoning_effort": "low"},
+    )
+
+
+def test_steer_rejects_closed_run(monkeypatch):
+    handler = MagicMock()
+    handler.publish_current_control.side_effect = steer_mod.ControlInputError("NO_ACTIVE_RUN")
+    monkeypatch.setattr(steer_mod.message_handler_factory, "get", lambda: handler)
+    monkeypatch.setattr(steer_mod.LLMService, "get_llm", lambda **_: {"property": {"support_vision": False}})
+    data = {
+        "session_code": "session",
+        "model": "deepseek-v4.1-flash",
+        "reasoning_effort": "low",
+        "message_id": "input",
+        "input": "new direction",
+        "execute_kwargs": {"stream": True, "stream_mode": "steer", "persist_input": True},
+    }
+    response = _view(steer_mod.ChatSteerViewSet, MagicMock()).create(_request(data=data))
+    assert response.status_code == 409 and response.data["code"] == "STEER_RUN_ENDED"
+
+
+def test_steer_never_publishes_when_session_access_is_denied(monkeypatch):
+    handler = MagicMock()
+    monkeypatch.setattr(steer_mod.message_handler_factory, "get", lambda: handler)
+    view = _view(steer_mod.ChatSteerViewSet, MagicMock())
+    view.client.api.retrieve_chat_session.side_effect = PermissionError("denied")
+    with pytest.raises(PermissionError):
+        view.create(_request(data={"session_code": "session", "message_id": "id", "input": "private input"}))
+    handler.publish_current_control.assert_not_called()
 
 
 def test_list_without_pagination_returns_legacy_array():
@@ -417,3 +474,34 @@ def test_fork_forwards_content_id_and_user_ticket(settings):
         headers={"X-BKAIDEV-USER": "alice", "AIDEV-TICKET": "t"},
     )
     assert response.data == {"session_code": "s2", "session_name": "排查(1)"}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"stream_mode": "attach"},
+        {"stream": False},
+        {"persist_input": False},
+    ],
+)
+def test_chat_steer_rejects_invalid_execution_flags(kwargs):
+    from rest_framework.exceptions import ValidationError
+
+    api = MagicMock()
+    view = _view(steer_mod.ChatSteerViewSet, api)
+    data = {"session_code": "session", "message_id": "id", "input": "direction", "execute_kwargs": kwargs}
+    with pytest.raises(ValidationError):
+        view.create(_request(data=data))
+    api.retrieve_chat_session.assert_not_called()
+
+
+def test_chat_steer_rejects_unauthorized_model_before_publishing(monkeypatch):
+    from rest_framework.exceptions import ValidationError
+
+    handler = MagicMock()
+    monkeypatch.setattr(steer_mod.message_handler_factory, "get", lambda: handler)
+    monkeypatch.setattr(steer_mod.LLMService, "get_llm", lambda **_: None)
+    data = {"session_code": "session", "message_id": "id", "input": "direction", "model": "private"}
+    with pytest.raises(ValidationError):
+        _view(steer_mod.ChatSteerViewSet, MagicMock()).create(_request(data=data))
+    handler.publish_current_control.assert_not_called()
