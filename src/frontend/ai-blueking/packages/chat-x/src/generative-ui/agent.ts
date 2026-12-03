@@ -23,10 +23,8 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import manifest from '../../generative-ui/catalog.json';
-import schemas from '../../generative-ui/components.schema.json';
 
-import { loadBkuiCatalog } from './bkui/load-catalog';
+import { getBaseCatalog } from './bkui/base-catalog';
 
 export * from './catalog';
-export const baseCatalog = loadBkuiCatalog(manifest, schemas);
+export const baseCatalog = getBaseCatalog();

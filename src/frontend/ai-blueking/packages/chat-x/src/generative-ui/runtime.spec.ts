@@ -73,14 +73,33 @@ describe('GenerativeUIRenderer', () => {
     await button.trigger('click');
     await wrapper.get('a').trigger('click');
     expect(button.attributes('disabled')).toBeDefined();
+    expect(wrapper.element.hasAttribute('inert')).toBe(true);
     expect(open).toHaveBeenCalledTimes(1);
     reject();
     await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).toContain('重试');
+    expect(wrapper.element.hasAttribute('inert')).toBe(false);
     await button.trigger('click');
     await flushPromises();
     expect(open).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+  });
+
+  it('分享时可以选择、复制和查找文本，业务动作仍被拦截', async () => {
+    const open = vi.fn();
+    const wrapper = mount(GenerativeUIRenderer, { props: { spec, generativeUi: makeRuntime(open), readonly: true } });
+    expect(wrapper.element.hasAttribute('inert')).toBe(false);
+    const summary = wrapper.get('a').element;
+    for (const event of [
+      new Event('pointerdown', { bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    ]) expect(summary.dispatchEvent(event)).toBe(true);
+    await wrapper.get('a').trigger('click');
+    await flushPromises();
+    expect(open).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it('经宿主继承目录，容器可覆盖目录，分享和多选只读逐层生效', async () => {
@@ -107,7 +126,7 @@ describe('GenerativeUIRenderer', () => {
       global: { stubs: { ResizeLayout: { template: '<slot name="main" />' }, ChatInput: true } },
     });
     const [inherited, local] = wrapper.findAllComponents(ChatContainer);
-    const inheritedCard = inherited.getComponent(GenerativeUIRenderer);
+    const inheritedCard = await vi.waitFor(() => inherited.getComponent(GenerativeUIRenderer));
     const localCard = local.getComponent(GenerativeUIRenderer);
     await inheritedCard.get('a').trigger('click');
     await localCard.get('a').trigger('click');

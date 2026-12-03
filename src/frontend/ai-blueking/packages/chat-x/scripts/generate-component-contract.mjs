@@ -21,6 +21,11 @@ if (!fs.existsSync(entry)) throw new Error(`找不到组件库公开入口 ${ent
 // 使干净的源码检出也可以用于生成，无须构建或修改组件库。
 const require = createRequire(import.meta.url);
 const installedEntry = require.resolve('bkui-vue/package.json');
+const bkuiVersion = require(path.join(root, 'package.json')).version;
+const expectedVersion = require('../package.json').dependencies['bkui-vue'];
+if (bkuiVersion !== expectedVersion || require(installedEntry).version !== expectedVersion) {
+  throw new Error(`生成契约需要 bkui-vue ${expectedVersion}，源码版本为 ${bkuiVersion}，已安装版本为 ${require(installedEntry).version}`);
+}
 const installedModules = path.resolve(path.dirname(installedEntry), '..');
 const lodashTypes = path.dirname(require.resolve('@types/lodash/package.json'));
 options.paths = {
@@ -406,7 +411,7 @@ for (const s of checker.getExportsOfModule(checker.getSymbolAtLocation(source)))
 }
 // 公共 JSON 与消息中的实际可用组件边界一致，宿主提供其余能力。
 applyComponentContract(components, definitions);
-const catalog = { id: 'chat-x', version: '1', components, actions: {}, nonComponents };
+const catalog = { id: 'chat-x', version: '1', bkuiVersion, components, actions: {}, nonComponents };
 const schemas = {
   $schema:'https://json-schema.org/draft/2020-12/schema',title:'chat-x 基础组件',
   oneOf:Object.entries(components).map(([name,d])=>({

@@ -19,7 +19,9 @@ Agent 在 Assistant 的 Markdown 正文中写出结论，在顶层 `generative_u
 
 ## 从 chat-x 读取基础组件契约
 
-执行 `pnpm add @blueking/chat-x` 后，Node 可以直接读取包内 JSON。Vue 应用在入口导入 `@blueking/chat-x/dist/index.css`。下面的 CommonJS 示例先在目录中找到 `bk.Input`，再取出它的 `modelValue` 属性定义。[组件目录](../generative-ui/catalog.json) · [全量组件 Schema](../generative-ui/components.schema.json)
+Vue 应用在入口导入 `@blueking/chat-x/dist/index.css`。如果宿主已经加载同版本的 BKUI 样式，可直接复用。尚未加载时，再导入 `@blueking/chat-x/dist/bkui.css`，其中包含 BKUI 的全局样式。
+
+执行 `pnpm add @blueking/chat-x` 后，Node 可以直接读取包内 JSON。下面的 CommonJS 示例先在目录中找到 `bk.Input`，再取出它的 `modelValue` 属性定义。[组件目录](../generative-ui/catalog.json) · [全量组件 Schema](../generative-ui/components.schema.json)
 
 ```js
 const catalog = require('@blueking/chat-x/generative-ui/catalog.json');
@@ -114,7 +116,7 @@ uv run playground/generative-ui/agent.py markdown --text '支付网关延迟超�
 
 ## chat-x 维护者更新内置契约
 
-生成器、基础组件目录、属性 Schema 和 Vue 适配器都由 chat-x 维护。调整组件支持范围时，从 chat-x 仓库运行以下命令。参数是用于提取组件声明的源码根目录。
+生成器、基础组件目录、属性 Schema 和 Vue 适配器都由 chat-x 维护。调整组件支持范围时，从 chat-x 仓库运行以下命令。参数是与 chat-x 固定依赖版本一致的组件库源码根目录。当前契约使用 [bkui-vue 3.0.10 的发布提交](https://github.com/TencentBlueKing/bkui-vue3/commit/07507da78c66cb1200eae7d53e04d9b7cbacac53)，生成的基础目录通过 `bkuiVersion` 记录版本。
 
 ```sh
 pnpm generative-ui:generate /path/to/bkui-vue3

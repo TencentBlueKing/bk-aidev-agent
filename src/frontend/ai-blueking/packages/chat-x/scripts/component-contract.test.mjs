@@ -8,6 +8,11 @@ const catalog = require('@blueking/chat-x/generative-ui/catalog.json');
 const schema = require('@blueking/chat-x/generative-ui/components.schema.json');
 const components = catalog.components;
 
+test('基础目录记录的 BKUI 版本与运行时依赖一致', () => {
+  assert.equal(catalog.bkuiVersion, require('../package.json').dependencies['bkui-vue']);
+  assert.equal(catalog.bkuiVersion, require('bkui-vue/package.json').version);
+});
+
 test('每条公开组件路径具有唯一的属性定义与校验分支', () => {
   assert.equal(catalog.id, 'chat-x');
   const branches = new Map(schema.oneOf.map(node => [node.properties.type.const, node.properties.props.$ref]));

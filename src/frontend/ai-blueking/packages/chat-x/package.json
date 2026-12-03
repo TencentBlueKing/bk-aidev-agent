@@ -4,7 +4,7 @@
   "description": "蓝鲸智云 AI Chat 组件库 —— 遵循 AG-UI，为 AI Agent 和人类开发者共同设计的对话 UI 组件库。",
   "main": "index.js",
   "scripts": {
-    "prepublishOnly": "node --test scripts/component-contract.test.mjs && vite --config vite.config.ts build && pnpm dts && pnpm mcp:build",
+    "prepublishOnly": "node --test scripts/component-contract.test.mjs && vite --config vite.config.ts build && node --input-type=module -e \"await import('@blueking/chat-x/generative-ui/catalog')\" && pnpm dts && pnpm mcp:build",
     "generative-ui:generate": "node scripts/generate-component-contract.mjs",
     "generative-ui:check": "node --test scripts/component-contract.test.mjs",
     "dev": "vite --config vite.config.ts",
@@ -46,7 +46,7 @@
     },
     "./generative-ui/vue": {
       "types": "./dist/generative-ui/runtime.d.ts",
-      "import": "./dist/generative-ui/vue.mjs"
+      "default": "./dist/generative-ui/vue.mjs"
     }
   },
   "types": "dist/index.d.ts",
@@ -71,7 +71,7 @@
     "@json-render/core": "0.23.2",
     "@json-render/vue": "0.23.2",
     "@modelcontextprotocol/sdk": "^1.27.1",
-    "bkui-vue": "latest",
+    "bkui-vue": "3.0.10",
     "dompurify": "^3.3.1",
     "highlight.js": "^11.11.1",
     "katex": "^0.16.27",

@@ -38,6 +38,7 @@ import {
   markRaw,
   provide,
   ref,
+  shallowRef,
   toHandlerKey,
   toRaw,
   watch,
@@ -55,7 +56,8 @@ import {
 import { schema } from '@json-render/vue/schema';
 
 import { t } from '../lang/lang';
-import { baseCatalog } from './agent';
+import { runtimeKey } from './context';
+export { provideGenerativeUI } from './context';
 import { createBkuiRegistry } from './bkui/vue';
 import { type UICatalog, type ChatXUISpec, validateUIActionParams, validateUIProps, validateUISpec, validateUIState } from './catalog';
 
@@ -85,28 +87,22 @@ export function defineUIAdapter(renderUI: (context: UIAdapterContext) => null | 
   return { renderUI };
 }
 
-const runtimeKey: InjectionKey<{
-  readonly: () => boolean;
-  runtime: () => GenerativeUI | undefined;
-}> = Symbol('chat-x-generative-ui');
-
-export function provideGenerativeUI(runtime: () => GenerativeUI | undefined, readonly = () => false) {
-  const parent = inject(runtimeKey, undefined);
-  provide(runtimeKey, {
-    runtime: () => runtime() ?? parent?.runtime(),
-    // 容器可以覆盖目录，仍需遵守上层分享视图的只读状态。
-    readonly: () => readonly() || !!parent?.readonly(),
-  });
-}
-
 const interactionKey: InjectionKey<{
   active: () => boolean;
   enabled: () => boolean;
   write: (path: string, value: unknown, store: ReturnType<typeof useStateStore>) => void;
 }> = Symbol('chat-x-spec-interaction');
 
-let baseRegistry: UIRegistryPreset | undefined;
-let defaultRuntime: GenerativeUI | undefined;
+let defaultRuntime: Promise<GenerativeUI> | undefined;
+
+function loadDefaultRuntime() {
+  return defaultRuntime ??= import('./bkui/base-catalog')
+    .then(({ getBaseCatalog }) => createGenerativeUI({ catalog: getBaseCatalog() }))
+    .catch(error => {
+      defaultRuntime = undefined;
+      throw error;
+    });
+}
 
 export function createGenerativeUI<C extends UICatalog>(options: {
   actions?: { [K in keyof C['actions']]: (params: z.output<C['actions'][K]['params']>) => unknown };
@@ -134,9 +130,10 @@ export function createGenerativeUI<C extends UICatalog>(options: {
   for (const name of Object.keys(options.hostProps ?? {})) {
     if (!Object.hasOwn(catalog.components, name)) throw new Error(`组件未在目录声明 ${name}`);
   }
-  const native = options.hostProps
-    ? createBkuiRegistry({ hostProps: options.hostProps })
-    : (baseRegistry ??= createBkuiRegistry());
+  const native = createBkuiRegistry({
+    names: Object.keys(catalog.components).filter(name => !implementations.has(name)),
+    hostProps: options.hostProps,
+  });
 
   for (const name of Object.keys(actions ?? {})) {
     if (!Object.hasOwn(catalog.actions, name)) throw new Error(`动作未在目录声明 ${name}`);
@@ -226,8 +223,19 @@ export const GenerativeUIRenderer = defineComponent({
   },
   setup(props) {
     const inherited = inject(runtimeKey, undefined);
-    const runtime = computed(() => props.generativeUi ?? inherited?.runtime()
-      ?? (defaultRuntime ??= createGenerativeUI({ catalog: baseCatalog })));
+    const supplied = computed(() => props.generativeUi ?? inherited?.runtime());
+    const fallback = shallowRef<GenerativeUI>();
+    const loadFailed = ref(false);
+    watch(supplied, async instance => {
+      if (instance || fallback.value) return;
+      loadFailed.value = false;
+      try {
+        fallback.value = await loadDefaultRuntime();
+      } catch {
+        loadFailed.value = true;
+      }
+    }, { immediate: true });
+    const runtime = computed(() => supplied.value ?? fallback.value);
     const validated = computed(() => runtime.value && validateUISpec(runtime.value.catalog, props.spec));
     const busy = ref(false);
     const failed = ref(false);
@@ -243,7 +251,13 @@ export const GenerativeUIRenderer = defineComponent({
     let activation: Event | undefined;
     const activate = (event: Event) => {
       if (disabled.value) {
-        event.preventDefault();
+        // 分享页保留浏览器的文本选择、复制、查找与焦点导航，组件仍不能据此执行业务操作。
+        const reading = readonly.value && !busy.value && (
+          event.type.startsWith('pointer') ||
+          (event instanceof KeyboardEvent && (event.key === 'Tab' ||
+            ((event.ctrlKey || event.metaKey) && ['a', 'c', 'f'].includes(event.key.toLowerCase()))))
+        );
+        if (!reading) event.preventDefault();
         event.stopPropagation();
       } else {
         if (event.type === 'submit') event.preventDefault();
@@ -283,13 +297,14 @@ export const GenerativeUIRenderer = defineComponent({
     return () => {
       const instance = runtime.value;
       const result = validated.value;
+      if (!instance && !loadFailed.value) return h('span', t('正在生成界面'));
       if (!instance || !result?.success) {
         return h('div', { class: 'ai-generative-ui-fallback' }, t('界面暂时无法显示'));
       }
       const spec: ChatXUISpec = result.data;
       return h('div', {
         class: 'ai-generative-ui-spec',
-        inert: disabled.value,
+        inert: busy.value,
         onClickCapture: activate,
         onDropCapture: activate,
         onInputCapture: activate,

@@ -35,8 +35,8 @@ importers:
         specifier: workspace:*
         version: link:../chat-x
       bkui-vue:
-        specifier: 2.0.2-beta.81
-        version: 2.0.2-beta.81(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3))
+        specifier: 3.0.10
+        version: 3.0.10(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3))
       tippy.js:
         specifier: ^6.3.7
         version: 6.3.7
@@ -102,8 +102,8 @@ importers:
         specifier: workspace:*
         version: link:..
       bkui-vue:
-        specifier: 2.0.2-beta.81
-        version: 2.0.2-beta.81(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3))
+        specifier: 3.0.10
+        version: 3.0.10(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3))
       echarts:
         specifier: ^6.0.0
         version: 6.0.0
@@ -164,7 +164,7 @@ importers:
         specifier: ^1.27.1
         version: 1.29.0(zod@4.3.6)
       bkui-vue:
-        specifier: latest
+        specifier: 3.0.10
         version: 3.0.10(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3))
       dompurify:
         specifier: ^3.3.1
@@ -772,15 +772,6 @@ packages:
   '@eslint/plugin-kit@0.4.1':
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
-
-  '@floating-ui/core@1.7.5':
-    resolution: {integrity: sha512-1Ih4WTWyw0+lKyFMcBHGbb5U5FtuHJuujoyyr5zTaWS5EYMeT6Jb2AuDeftsCsEuchO+mM2ij5+q9crhydzLhQ==}
-
-  '@floating-ui/dom@1.5.4':
-    resolution: {integrity: sha512-jByEsHIY+eEdCjnTVu+E3ephzTOzkQ8hgUfGwos+bg7NlH33Zc5uO+QHz1mrQUOgIKKDD1RtS201P9NvAfq3XQ==}
-
-  '@floating-ui/utils@0.2.11':
-    resolution: {integrity: sha512-RiB/yIh78pcIxl6lLMG0CgBXAZ2Y0eVHqMPYugu+9U0AeT6YBeiJpf7lbdJNIugFP5SIjwNRgo4DhR1Qxi26Gg==}
 
   '@hapi/hoek@9.3.0':
     resolution: {integrity: sha512-/c6rf4UJlmHlC9b5BaNvzAcFv7HZ2QHaV0D4/HNlBdvFnvQq8RI4kYdhyPCl7Xj+oWvTWQ8ujhqS53LIgAe6KQ==}
@@ -2405,12 +2396,6 @@ packages:
     engines: {node: <= 16.14}
     peerDependencies:
       vue: ^2.6.0
-
-  bkui-vue@2.0.2-beta.81:
-    resolution: {integrity: sha512-Tdq1MI2YjKN9takjE0Wt4bC/dfIRvJ+ywOmnkIMKZDjZmlZVN3ZmOaLfrWlhTWKN/LsP/rckuYPnhAJl74L2pw==}
-    peerDependencies:
-      highlight.js: ~11.5.0
-      vue: ^3.2.0
 
   bkui-vue@3.0.10:
     resolution: {integrity: sha512-rtZoUR0lkohVMdIOru0d8Vuk2trKHGQsSqdmUqIwIrhg7kSax8AcnNfypz48a3z6e7ALqT/x4VlkxpO4nDLLTQ==}
@@ -4701,9 +4686,6 @@ packages:
   lodash.uniq@4.5.0:
     resolution: {integrity: sha512-xfBaXQd9ryd9dlSDvnvI0lvxfLJlYAZzXomUYzLKtUeOQvOP5piqAWuGtrhWeqaXK9hhoM/iyJc5AV+XfsX3HQ==}
 
-  lodash@4.17.23:
-    resolution: {integrity: sha512-LgVTMpQtIopCi79SJeDiP0TfWi5CNEc/L/aRdTh3yIvmZXTnheWpKjSZhnvMl8iXbC1tFg9gdHHDMLoV7CnG+w==}
-
   lodash@4.18.1:
     resolution: {integrity: sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==}
 
@@ -6809,12 +6791,6 @@ packages:
     peerDependencies:
       typescript: '>=5.0.0'
 
-  vue-types@4.1.1:
-    resolution: {integrity: sha512-Jq2GZ/w6rExJbLA/h7nHBFLciu+YNekgox0DB64wN1snZ4IIJMq+qnqp1/vE4fc7vEjZcP5KGhLzkkSjIHLRzw==}
-    engines: {node: '>=12.16.0'}
-    peerDependencies:
-      vue: ^2.0.0 || ^3.0.0
-
   vue-types@6.0.0:
     resolution: {integrity: sha512-fBgCA4nrBrB8SCU/AN40tFq8HUxLGBvU2ds7a5+SEDse6dYc+TJyvy8mWiwwL8oWIC/aGS/8nTqmhwxApgU5eA==}
     engines: {node: '>=14.0.0'}
@@ -7570,17 +7546,6 @@ snapshots:
     dependencies:
       '@eslint/core': 0.17.0
       levn: 0.4.1
-
-  '@floating-ui/core@1.7.5':
-    dependencies:
-      '@floating-ui/utils': 0.2.11
-
-  '@floating-ui/dom@1.5.4':
-    dependencies:
-      '@floating-ui/core': 1.7.5
-      '@floating-ui/utils': 0.2.11
-
-  '@floating-ui/utils@0.2.11': {}
 
   '@hapi/hoek@9.3.0': {}
 
@@ -9367,20 +9332,6 @@ snapshots:
       spark-md5: 3.0.2
       tinycolor2: 1.6.0
       vue: 2.7.16
-
-  bkui-vue@2.0.2-beta.81(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3)):
-    dependencies:
-      '@floating-ui/dom': 1.5.4
-      '@popperjs/core': 2.11.8
-      date-fns: 2.30.0
-      dompurify: 3.2.6
-      highlight.js: 11.11.1
-      js-calendar: 1.2.3
-      json-formatter-js: 2.3.4
-      lodash: 4.17.23
-      tinycolor2: 1.6.0
-      vue: 3.5.32(typescript@5.9.3)
-      vue-types: 4.1.1(vue@3.5.32(typescript@5.9.3))
 
   bkui-vue@3.0.10(highlight.js@11.11.1)(vue@3.5.32(typescript@5.9.3)):
     dependencies:
@@ -11798,8 +11749,6 @@ snapshots:
 
   lodash.uniq@4.5.0: {}
 
-  lodash@4.17.23: {}
-
   lodash@4.18.1: {}
 
   log-symbols@4.1.0:
@@ -14188,11 +14137,6 @@ snapshots:
       '@volar/typescript': 2.4.28
       '@vue/language-core': 3.2.6
       typescript: 5.9.3
-
-  vue-types@4.1.1(vue@3.5.32(typescript@5.9.3)):
-    dependencies:
-      is-plain-object: 5.0.0
-      vue: 3.5.32(typescript@5.9.3)
 
   vue-types@6.0.0(vue@3.5.32(typescript@5.9.3)):
     optionalDependencies:

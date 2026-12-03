@@ -71,7 +71,7 @@ description: >-
 </script>
 ```
 
-在 Vue 3.5 应用中安装 `@blueking/chat-x`。生成界面时，从 `@blueking/chat-x/generative-ui/catalog.json` 选择组件，用同目录的 `components.schema.json` 查询属性；ChatContainer 会渲染 Assistant 消息中的 `generative_ui` 围栏。
+在 Vue 3.5 应用中安装 `@blueking/chat-x`。宿主未加载同版本 BKUI 样式时，在应用入口额外导入 `@blueking/chat-x/dist/bkui.css`。生成界面时，从 `@blueking/chat-x/generative-ui/catalog.json` 选择组件，用同目录的 `components.schema.json` 查询属性；ChatContainer 会渲染 Assistant 消息中的 `generative_ui` 围栏。
 需要完全控制布局时改用「`MessageContainer` + `ChatInput` + `useMessageGroup`」组合——细节查 `references/components/message-container.md` 与 `chat-input.md`。
 
 ## 怎么查一个组件（标准流程）

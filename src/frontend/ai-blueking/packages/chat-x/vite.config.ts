@@ -26,7 +26,7 @@
 import vue from '@vitejs/plugin-vue';
 import fs from 'node:fs';
 import path from 'node:path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { analyzer, unstableRolldownAdapter } from 'vite-bundle-analyzer';
 
 import { vitePluginHighlightGithubDarkScope } from './vite-plugins/highlight-github-dark-scope';
@@ -36,11 +36,10 @@ const packageJson = JSON.parse(fs.readFileSync(resolve('./package.json'), 'utf-8
 const externals = Object.keys(packageJson.dependencies || {});
 const BKUI_PREFIX = 'bk';
 /**
- * 合并组件和代码高亮的样式，使宿主只需加载 chat-x 的 dist/index.css。
+ * 代码高亮样式需经过选择器收敛并合并进 dist/index.css。
  */
 const isExternal = (id: string) => {
   const normalized = id.split('?')[0];
-  if (normalized === 'bkui-vue/dist/style.css') return false;
   if (normalized.includes('highlight.js/styles/') && normalized.endsWith('.css')) {
     return false;
   }
@@ -52,6 +51,16 @@ export default defineConfig(({ mode }) => {
     plugins: [
       vitePluginHighlightGithubDarkScope(),
       vue(),
+      {
+        name: 'optional-bkui-stylesheet',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'bkui.css',
+            source: fs.readFileSync(resolve('./node_modules/bkui-vue/dist/style.css')),
+          });
+        },
+      } satisfies Plugin,
       mode === 'preview' ? unstableRolldownAdapter(analyzer()) : undefined,
     ].filter(Boolean),
     root: resolve('./playground'),
@@ -69,9 +78,9 @@ export default defineConfig(({ mode }) => {
       sourcemap: mode === 'development' ? 'inline' : 'hidden',
       lib: {
         entry: {
-          index: resolve('./src/build-entry.ts'),
+          index: resolve('./src/index.ts'),
           'generative-ui/catalog': resolve('./src/generative-ui/agent.ts'),
-          'generative-ui/vue': resolve('./src/generative-ui/runtime.ts'),
+          'generative-ui/vue': resolve('./src/generative-ui/vue.ts'),
         },
         name: 'BkUIChatX',
         fileName: (_format, name) => name === 'index' ? 'index.js' : name + '.mjs',
@@ -82,7 +91,11 @@ export default defineConfig(({ mode }) => {
       rolldownOptions: {
         external: isExternal,
         // 使用组件库的预编译 JS，消费 chat-x 的项目无需自行编译原生组件的 Less。
-        output: { paths: { 'bkui-vue': 'bkui-vue/dist/index.esm.js' } },
+        output: {
+          paths: { 'bkui-vue': 'bkui-vue/dist/index.esm.js' },
+          // Node Agent 的目录子入口也使用 ESM 辅助函数，不能间接依赖带 CSS 的浏览器入口。
+          codeSplitting: { groups: [{ name: 'esm-helpers', test: /rolldown\/runtime\.js$/ }] },
+        },
       },
     },
     server: {

@@ -92,7 +92,8 @@ export type {
 export { AGUIProtocol, useChatHelper } from '@blueking/chat-helper';
 
 // 与当前入口的 ChatContainer 共享渲染上下文。
-export { createGenerativeUI, MessageContentType, RenderMode } from '@blueking/chat-x';
+export { MessageContentType, RenderMode } from '@blueking/chat-x';
+export { createGenerativeUI } from '@blueking/chat-x/generative-ui/vue';
 
 // ==================== 工具函数 ====================
 export { parseCustomBlocks, type ContentBlock, type CustomBlock, type TextBlock } from './utils';

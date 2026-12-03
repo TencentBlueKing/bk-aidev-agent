@@ -30,10 +30,12 @@ npm install @blueking/chat-x
 yarn add @blueking/chat-x
 ```
 
-在 Vue 3.5 应用入口加载 chat-x 样式，ChatContainer 和内置基础组件共用这一份 CSS。
+在 Vue 3.5 应用入口加载 chat-x 样式。BKUI 组件使用宿主已加载的同版本样式，也可以单独引入随包提供的样式表。
 
 ```ts
 import '@blueking/chat-x/dist/index.css';
+// 宿主尚未加载 BKUI 样式时，取消下一行注释
+// import '@blueking/chat-x/dist/bkui.css';
 ```
 
 ## 快速开始

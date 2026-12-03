@@ -1,6 +1,7 @@
 {
   "id": "chat-x",
   "version": "1",
+  "bkuiVersion": "3.0.10",
   "components": {
     "bk.Affix": {
       "description": "Affix 图钉",

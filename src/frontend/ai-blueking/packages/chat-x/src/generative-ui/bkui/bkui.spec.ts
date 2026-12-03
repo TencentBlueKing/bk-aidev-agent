@@ -54,6 +54,22 @@ describe('bkui-vue 原生目录', () => {
     expect(loadBkuiCatalog({ ...manifest, version: 'next' }, schemas).version).toBe('next');
   });
 
+  it('目录未使用或宿主已覆盖的原生组件缺失时，其他实现仍可注册', () => {
+    const entry = manifest.components['bk.Button'];
+    const original = entry.exportPath;
+    entry.exportPath = ['Missing'];
+    try {
+      const button = baseCatalog.components['bk.Button']!;
+      const catalog = defineUICatalog({ id: 'test', version: '1', components: { 'bk.Button': button } });
+      expect(() => createGenerativeUI({ catalog })).toThrow('Missing');
+      expect(() => createGenerativeUI({ catalog, components: { 'bk.Button': () => '自定义按钮' } })).not.toThrow();
+      const input = defineUICatalog({ id: 'test', version: '1', components: { 'bk.Input': baseCatalog.components['bk.Input']! } });
+      expect(() => createGenerativeUI({ catalog: input })).not.toThrow();
+    } finally {
+      entry.exportPath = original;
+    }
+  });
+
   it('渲染原生属性、默认内容与具名插槽，时间线按文本显示', () => {
     const spec = { root: 'card', elements: {
       card: { type: 'bk.Card', props: { title: '发布状态', showFooter: true }, children: ['progress','timeline'], slots: { footer: ['tag'] } },

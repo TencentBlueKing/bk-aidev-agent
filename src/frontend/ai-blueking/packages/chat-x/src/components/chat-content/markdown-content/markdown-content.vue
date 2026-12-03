@@ -73,7 +73,7 @@
   import { useContainerScrollConsumer } from '../../../composables';
   import { getGenerativeMessageText, isGenerativeFence, readGenerativeFence } from '../../../generative-ui/message';
   import { GENERATIVE_UI_FENCE } from '../../../generative-ui/protocol';
-  import { GenerativeUIRenderer } from '../../../generative-ui/runtime';
+  import { GenerativeUIRenderer } from '../../../generative-ui/context';
   import { t } from '../../../lang/lang';
   import MarkdownIt from '../../../markdown-it/index';
   import { markdownItBkInlineStyle, markdownItLatex, markdownItMermaid } from '../../../plugins';

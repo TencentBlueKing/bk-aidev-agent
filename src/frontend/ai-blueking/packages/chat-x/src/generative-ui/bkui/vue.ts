@@ -32,6 +32,7 @@ import type { UIAdapterContext, UIRegistryPreset } from '../runtime';
 import { acceptsHost, type BkuiManifest } from './load-catalog';
 
 interface RegistryOptions {
+  names?: readonly string[];
   hostProps?: Record<string, Record<string, unknown>>;
 }
 
@@ -133,7 +134,9 @@ export function createBkuiRegistry(options: RegistryOptions = {}, source: BkuiMa
     if (!Object.hasOwn(source.components, name)) throw new Error(`未声明的 bkui-vue 组件 ${name}`);
   }
   const components: UIRegistryPreset['components'] = Object.create(null);
-  for (const [name, entry] of Object.entries(source.components)) {
+  for (const name of options.names ?? Object.keys(source.components)) {
+    if (!Object.hasOwn(source.components, name)) continue;
+    const entry = source.components[name]!;
     const implementation = resolveComponent(entry.exportPath);
     if (!implementation) throw new Error(`缺少 bkui-vue 原生组件 ${name} (${entry.exportPath.join('.')})`);
     const trusted = { ...(name === 'bk.CodeDiff' ? { hljs } : {}), ...options.hostProps?.[name] };

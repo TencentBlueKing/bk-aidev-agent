@@ -232,6 +232,7 @@ export const createBuildConfig = (
             'bkui-vue': 'BKUIVUE',
             '@blueking/chat-helper': 'ChatHelper',
             '@blueking/chat-x': 'BkUIChatX',
+            '@blueking/chat-x/generative-ui/vue': 'BkUIChatXGenerativeUI',
             '@blueking/bkui-library': 'BKUI',
             'tippy.js': 'tippy',
             'vue-tippy': 'VueTippy',

@@ -49,11 +49,11 @@ describe('助手界面围栏', () => {
     const wrapper = mount(MarkdownContent, {
       props: { assistantContent: true, content: [block, opening].join('\n'), status: MessageStatus.Streaming },
     });
-    expect(wrapper.findAllComponents(GenerativeUIRenderer)).toHaveLength(1);
+    await vi.waitFor(() => expect(wrapper.findAllComponents(GenerativeUIRenderer)).toHaveLength(1));
     expect(wrapper.text()).toContain('正在生成界面');
     await wrapper.setProps({ status: MessageStatus.Stop });
     expect(wrapper.text()).toContain('界面内容不完整');
-    expect(wrapper.find('.ai-generative-ui-spec').exists()).toBe(true);
+    await vi.waitFor(() => expect(wrapper.find('.ai-generative-ui-spec').exists()).toBe(true));
 
     await wrapper.setProps({
       content: [block, '```generative_ui', 'invalid', '```', '总结'].join('\n'),
