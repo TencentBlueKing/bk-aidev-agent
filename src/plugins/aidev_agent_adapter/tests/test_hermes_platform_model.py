@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -159,3 +160,22 @@ def test_runtime_home_updates_managed_config_but_keeps_session_files(tmp_path):
     assert not (home / "skills").exists()
     assert (home / "config.yaml").read_text() == "configured"
     assert (home / "state.db").read_text() == "session data"
+
+
+async def test_resident_runner_checks_readiness_before_registering(settings, monkeypatch):
+    adapter = AsyncMock()
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=adapter)
+    monkeypatch.setattr(runner, "Adapter", lambda *_: context)
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
+    monkeypatch.setenv("CHANNEL_RUNNER_TICKET_FILE", "/tmp/test-runner-ticket")
+    monkeypatch.setenv("SANDBOX_ID", "42")
+
+    async def register(value, url, ticket, sandbox_id, **kwargs):
+        assert value is adapter and sandbox_id == "42"
+        adapter.ready.assert_awaited_once()
+        return {"registered": True}
+
+    monkeypatch.setattr(runner, "serve_runner", register)
+    prepared = runner.Prepared(MagicMock(spec=Snapshot), None)
+    assert await runner._generation(settings, prepared, None, {}, {}, None) == {"registered": True}

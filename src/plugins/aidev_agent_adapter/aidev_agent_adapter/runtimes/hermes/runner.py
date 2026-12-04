@@ -85,7 +85,7 @@ async def _generation(
         if prompt is None:
             with progress.phase("runner.connect"):
                 started = asyncio.get_running_loop().time()
-                with asyncio.timeout(30):
+                async with asyncio.timeout(30):
                     await adapter.ready()
                 ready_ms = round((asyncio.get_running_loop().time() - started) * 1000)
                 return await serve_runner(
