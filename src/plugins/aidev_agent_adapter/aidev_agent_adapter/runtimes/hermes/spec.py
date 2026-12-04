@@ -66,7 +66,11 @@ class HermesSpec(RuntimeSpec):
         shared: Path | None,
     ) -> None:
         config = json.loads(json.dumps(settings.native_config))
-        config["mcp_servers"] = mcp_servers
+        # The supervisor keeps the original headers in memory for the generation-bound proxy.
+        config["mcp_servers"] = {
+            name: {key: value for key, value in server.items() if key != "headers"}
+            for name, server in mcp_servers.items()
+        }
         if settings.hermes_platform_model:
             if not bundle.model_code:
                 raise ValueError("Hermes requires a bound platform model")

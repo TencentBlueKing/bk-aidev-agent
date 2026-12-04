@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 import httpx
+import pytest
 import yaml
 from aidev_agent_adapter.runtimes.hermes import mcp_proxy
 from aidev_agent_adapter.runtimes.hermes.home import prepare_runtime_home
@@ -8,10 +9,13 @@ from aidev_agent_adapter.runtimes.hermes.mcp_proxy import runtime_mcp_config, se
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
 
 
-async def test_authenticated_mcp_snapshot_home_and_headers(settings, platform, api_data, monkeypatch):
+@pytest.mark.parametrize("blueapps", [False, True])
+async def test_authenticated_mcp_snapshot_home_and_headers(settings, platform, api_data, monkeypatch, blueapps):
     settings.engine = "hermes"
     docs = api_data["agent"]["mcp_server_config"]["mcpServers"]["docs"]
-    docs["credential_type"] = "blueapps"
+    docs["headers"] = {"X-Test-Key": "private-fixture-value"}
+    if blueapps:
+        docs["credential_type"] = "blueapps"
     docs["url"] = settings.endpoint + "/mcp"
     snapshot = await ConfigSynchronizer(settings, platform).sync()
     token = settings.access_token.get_secret_value()
@@ -39,8 +43,11 @@ async def test_authenticated_mcp_snapshot_home_and_headers(settings, platform, a
         async with httpx.AsyncClient(trust_env=False) as downstream:
             assert (await downstream.post(native["url"], json={"id": 1})).status_code == 200
     assert len(received) == 1
-    assert token in received[0].headers["X-Bkapi-Authorization"]
+    assert received[0].headers["X-Test-Key"] == "private-fixture-value"
+    if blueapps:
+        assert token in received[0].headers["X-Bkapi-Authorization"]
     for folder in (home, snapshot.path):
+        assert "private-fixture-value" not in (folder / "config.yaml").read_text()
         assert token not in (folder / "config.yaml").read_text()
     await platform.close()
 

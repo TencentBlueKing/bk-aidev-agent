@@ -270,6 +270,7 @@ class ConfigSynchronizer:
         }
         if self.settings.engine == EngineType.HERMES:
             identity["hermes_observer"] = observer_revision()
+            identity["hermes_mcp_schema"] = 2
         if volume_skills:
             identity["volume_skills"] = [
                 (s.get("id"), s["version"], s["skill_code"], digest) for s, _path, digest in volume_skills
@@ -318,11 +319,7 @@ class ConfigSynchronizer:
             engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
             routes = {}
             if self.settings.engine == EngineType.HERMES:
-                routes = {
-                    name: server
-                    for name, server in bundle.mcp_servers.items()
-                    if any(k.lower() == "x-bkapi-authorization" for k in server.get("headers", {}))
-                }
+                routes = {name: server for name, server in bundle.mcp_servers.items() if server.get("headers")}
             return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code, routes)
         finally:
             if stage.exists():

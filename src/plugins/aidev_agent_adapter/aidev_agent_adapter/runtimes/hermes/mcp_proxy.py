@@ -9,6 +9,7 @@ import httpx
 from aiohttp import web
 
 from ...api.platform import origin
+from ...exceptions import PlatformError
 
 _REQUEST_HEADERS = ("Accept", "Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-ID")
 _RESPONSE_HEADERS = ("Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Retry-After")
@@ -32,38 +33,46 @@ async def serve_mcp_routes(routes, client):
         headers.update(configured_headers)
         headers["Accept-Encoding"] = "identity"
         body = await request.read()
-        async with client.stream(request.method, url, headers=headers, content=body) as upstream:
-            if upstream.is_redirect:
-                raise web.HTTPBadGateway()
-            response = web.StreamResponse(
-                status=upstream.status_code,
-                headers={k: upstream.headers[k] for k in _RESPONSE_HEADERS if k in upstream.headers},
-            )
-            await response.prepare(request)
-            if legacy and request.method == "GET" and upstream.status_code == 200:
-                # Legacy SSE advertises a POST endpoint per connection. Accept only
-                # same-origin destinations from that upstream and expire them on disconnect.
-                post_key = secrets.token_urlsafe(24)
-                endpoint_event = False
-                try:
-                    async for line in upstream.aiter_lines():
-                        if line.startswith("event:"):
-                            endpoint_event = line[6:].strip() == "endpoint"
-                        elif not line:
-                            endpoint_event = False
-                        elif endpoint_event and line.startswith("data:"):
-                            target = urljoin(url, line[5:].strip())
-                            if origin(target) != origin(url):
-                                raise ValueError("invalid upstream MCP endpoint")
-                            destinations[post_key] = (target, configured_headers, False)
-                            line = "data: /" + post_key
-                        await response.write((line + "\n").encode())
-                finally:
-                    destinations.pop(post_key, None)
-            else:
-                async for chunk in upstream.aiter_bytes():
-                    await response.write(chunk)
-            return response
+        response = None
+        try:
+            async with client.stream(request.method, url, headers=headers, content=body) as upstream:
+                if upstream.is_redirect:
+                    raise web.HTTPBadGateway()
+                response = web.StreamResponse(
+                    status=upstream.status_code,
+                    headers={k: upstream.headers[k] for k in _RESPONSE_HEADERS if k in upstream.headers},
+                )
+                await response.prepare(request)
+                if legacy and request.method == "GET" and upstream.status_code == 200:
+                    # Legacy SSE advertises a POST endpoint per connection. Accept only
+                    # same-origin destinations from that upstream and expire them on disconnect.
+                    post_key = secrets.token_urlsafe(24)
+                    endpoint_event = False
+                    try:
+                        async for line in upstream.aiter_lines():
+                            if line.startswith("event:"):
+                                endpoint_event = line[6:].strip() == "endpoint"
+                            elif not line:
+                                endpoint_event = False
+                            elif endpoint_event and line.startswith("data:"):
+                                target = urljoin(url, line[5:].strip())
+                                if origin(target) != origin(url):
+                                    raise ValueError("invalid upstream MCP endpoint")
+                                destinations[post_key] = (target, configured_headers, False)
+                                line = "data: /" + post_key
+                            await response.write((line + "\n").encode())
+                    finally:
+                        destinations.pop(post_key, None)
+                else:
+                    async for chunk in upstream.aiter_bytes():
+                        await response.write(chunk)
+                return response
+        except (httpx.HTTPError, ValueError, PlatformError):
+            if response is not None and response.prepared:
+                if request.transport is not None:
+                    request.transport.close()
+                return response
+            raise web.HTTPBadGateway() from None
 
     app = web.Application(client_max_size=16 * 1024 * 1024)
     app.router.add_route("*", "/{key}", forward)
