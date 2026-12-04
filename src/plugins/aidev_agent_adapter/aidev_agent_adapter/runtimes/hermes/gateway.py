@@ -40,7 +40,7 @@ async def _wait_ready(process: asyncio.subprocess.Process, home: Path) -> None:
         try:
             async with asyncio.timeout(1):
                 status = await _read_status(home / "gateway.sock")
-        except (OSError, TimeoutError):
+        except (OSError, TimeoutError, json.JSONDecodeError):
             await asyncio.sleep(0.2)
             continue
         if status.get("answering_pid") != process.pid:

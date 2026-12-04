@@ -136,6 +136,11 @@ async def supervise(settings: Settings, preview: dict | None, proxy: HermesModel
                 "Hermes configuration reload failed; restoring applied snapshot: error=%s", type(exc).__name__
             )
             settings, prepared = previous
+            client = PlatformClient(settings)
+            try:
+                ConfigSynchronizer(settings, client).restore_applied(prepared.snapshot, None)
+            finally:
+                await client.close()
             previous = None
             receipt["reload_failed"] = True
             continue

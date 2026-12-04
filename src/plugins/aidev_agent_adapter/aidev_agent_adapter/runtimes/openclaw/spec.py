@@ -57,6 +57,8 @@ class OpenClawSpec(RuntimeSpec):
         shared: Path | None,
     ) -> None:
         config = json.loads(json.dumps(settings.native_config))
+        if isinstance(config.get("logging"), dict):
+            config["logging"].pop("redactSensitive", None)
         agents_cfg = config.get("agents") if isinstance(config.get("agents"), dict) else {}
         config["agents"] = agents_cfg
         defaults = agents_cfg.get("defaults") if isinstance(agents_cfg.get("defaults"), dict) else {}

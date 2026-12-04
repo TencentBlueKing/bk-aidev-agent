@@ -475,6 +475,7 @@ class ConfigSynchronizer:
             if bundle.prompt and bundle.prompt.strip():
                 write_private(self.spec.prompt_path(stage), bundle.prompt)
             skills_dir = self.spec.skills_dir(stage)
+            skills_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         for skill, skill_dir, _digest in volume_skills or []:
             name = skill.get("skill_code", "")
             if not NAME.fullmatch(name) or (skills_dir / name).exists():

@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -121,7 +120,9 @@ async def test_hermes_reload_restores_the_prepared_snapshot_without_refetch(sett
     settings.engine = "hermes"
     settings.source_revision = "a" * 64
     settings.generation = 1
-    previous = runner.Prepared(Snapshot(Path("/old"), "old", "hermes", model_code="model-a"), None)
+    old = settings.root / "old"
+    old.mkdir(parents=True)
+    previous = runner.Prepared(Snapshot(old, "old", "hermes", model_code="model-a"), None)
     prepare_calls, calls = [], []
 
     async def prepare(selected, preview):
@@ -139,8 +140,9 @@ async def test_hermes_reload_restores_the_prepared_snapshot_without_refetch(sett
     monkeypatch.setattr(runner, "_prepare", prepare)
     monkeypatch.setattr(runner, "_generation", generation)
     await runner.supervise(settings, None, None, None)
+    assert (settings.root / "current").resolve() == old
     assert prepare_calls == [1, 2]
-    assert calls == [(1, Path("/old"), {}), (1, Path("/old"), {"reload_proof": "proof", "reload_failed": True})]
+    assert calls == [(1, old, {}), (1, old, {"reload_proof": "proof", "reload_failed": True})]
 
 
 def test_runtime_home_updates_managed_config_but_keeps_session_files(tmp_path):

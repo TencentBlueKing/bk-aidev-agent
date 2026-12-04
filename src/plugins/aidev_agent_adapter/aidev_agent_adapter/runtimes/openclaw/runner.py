@@ -269,7 +269,7 @@ async def supervise(settings, preview, binary, prompt):
                     checkpoint=checkpoint,
                     restore=applied if receipt.get("reload_failed") else None,
                 )
-            except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+            except Exception as exc:
                 if (
                     previous is None
                     or applied is None

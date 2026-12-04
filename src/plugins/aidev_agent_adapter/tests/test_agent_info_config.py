@@ -500,3 +500,19 @@ async def test_first_openclaw_generation_creates_its_private_rollback_checkpoint
         assert (checkpoint / "openclaw.json").is_file()
     finally:
         await client.close()
+
+
+async def test_hermes_renders_bound_volume_skill_into_fresh_snapshot(tmp_path, monkeypatch):
+    volume = tmp_path / "volume"
+    _write_skill(volume, "abc_skill", "0.0.1", "pinned skill")
+    monkeypatch.setattr(config_sync, "AGENT_VOLUME", volume)
+    settings = _build_settings(tmp_path)
+    settings.engine = EngineType.HERMES
+    settings.openclaw_model_provider = None
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"result": True, "data": _agent_info()}))
+    client = PlatformClient(settings, transport=transport)
+    try:
+        snapshot = await ConfigSynchronizer(settings, client).sync()
+    finally:
+        await client.close()
+    assert (snapshot.path / "skills" / "abc_skill" / "SKILL.md").read_text() == "pinned skill"
