@@ -11,7 +11,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -96,6 +96,7 @@ class Snapshot:
     engine: str
     engine_config: Path | None = None
     model_code: str | None = None
+    mcp_routes: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def workspace(self) -> Path:
@@ -315,7 +316,14 @@ class ConfigSynchronizer:
                 stage.rename(final)
             self._activate_revision(final)
             engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
-            return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code)
+            routes = {}
+            if self.settings.engine == EngineType.HERMES:
+                routes = {
+                    name: server
+                    for name, server in bundle.mcp_servers.items()
+                    if any(k.lower() == "x-bkapi-authorization" for k in server.get("headers", {}))
+                }
+            return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code, routes)
         finally:
             if stage.exists():
                 shutil.rmtree(stage)

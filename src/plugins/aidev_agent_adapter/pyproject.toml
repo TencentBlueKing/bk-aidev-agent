@@ -1,6 +1,6 @@
 [project]
 name = "aidev-agent-adapter"
-version = "0.2.26"
+version = "0.2.27"
 description = "AIDev configuration sync and ACP to AG-UI adapter"
 readme = "readme.md"
 requires-python = ">=3.11"

@@ -21,6 +21,7 @@ from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..runtimes.hermes.gateway import managed_gateway, watch_gateway
 from ..runtimes.hermes.home import prepare_runtime_home
+from ..runtimes.hermes.mcp_proxy import runtime_mcp_config
 from ..runtimes.hermes.otel_plugin import SOCKET_ENV
 from ..telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
 from ..telemetry.hermes_tools import HermesToolSpans
@@ -132,7 +133,10 @@ class Adapter:
         receiver = gateway = None
         async with AsyncExitStack() as startup:
             if self.settings.engine == EngineType.HERMES:
-                home = prepare_runtime_home(self.settings.root, self.snapshot.path)
+                urls = await startup.enter_async_context(
+                    runtime_mcp_config(self.snapshot.mcp_routes, self.settings.access_token.get_secret_value())
+                )
+                home = prepare_runtime_home(self.settings.root, self.snapshot.path, urls)
                 environment["HERMES_HOME"] = str(home)
                 try:
                     receiver = startup.enter_context(

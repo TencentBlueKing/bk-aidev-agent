@@ -332,7 +332,11 @@ class PlatformClient:
             }
             headers["X-Bk-Tenant-Id"] = self.settings.tenant_id
             headers["X-Bkapi-Authorization"] = json.dumps(
-                {"access_token": self.settings.access_token.get_secret_value()}
+                {
+                    "access_token": "${AIDEV_ACCESS_TOKEN}"
+                    if self.settings.engine == "hermes"
+                    else self.settings.access_token.get_secret_value()
+                }
             )
         if any("{{" in value or "bk_app_secret" in value for value in headers.values()):
             raise PlatformError("unresolved or privileged MCP credentials are not allowed")

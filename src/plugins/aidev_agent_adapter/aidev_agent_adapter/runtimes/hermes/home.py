@@ -4,6 +4,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import yaml
+
 from .spec import HermesSpec
 from ...packages.storage import private_directory
 
@@ -22,7 +24,7 @@ def _copy(source: Path, destination: Path) -> None:
         raise ValueError("unexpected Hermes snapshot file type")
 
 
-def prepare_runtime_home(root: Path, snapshot: Path) -> Path:
+def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """Keep state.db/session state across generations; never let Hermes write to the source."""
     home = private_directory(root / "hermes-runtime")
     names = HermesSpec().managed_files()
@@ -32,6 +34,14 @@ def prepare_runtime_home(root: Path, snapshot: Path) -> Path:
         backup.mkdir()
         for name in names:
             _copy(snapshot / name, stage / name)
+        if mcp_urls:
+            config_path = stage / "config.yaml"
+            config = yaml.safe_load(config_path.read_text())
+            for name, url in mcp_urls.items():
+                server = config["mcp_servers"][name]
+                server["url"] = url
+                server.pop("headers", None)
+            config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
         moved, installed = [], []
         try:
             for name in names:
