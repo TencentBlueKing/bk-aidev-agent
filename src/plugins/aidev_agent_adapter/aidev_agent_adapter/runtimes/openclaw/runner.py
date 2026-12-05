@@ -1,0 +1,428 @@
+"""Run OpenClaw inside one user's sandbox. Read the prompt from stdin or run as a Channel runner."""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import secrets
+import shutil
+import sys
+import tempfile
+import uuid
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import httpx
+from opentelemetry import trace
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from pydantic import SecretStr
+
+from ..base import RuntimeLauncher
+from ...api.platform import PlatformClient
+from ...enums import EngineType
+from ...packages.storage import open_private_log, private_directory, resolve_writable_directory, write_private
+from ...protocols.models import Settings, load_settings
+from ...services.adapter import Adapter
+from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
+from ...services.runner import serve_runner
+from ...telemetry import progress
+from ...telemetry.engine_relay import engine_trace_receiver
+from ...telemetry.otel import configure_otel, configure_relay_otel, platform_engine_export
+from ...telemetry.platform_otlp import PlatformTraceTarget
+from ...telemetry.startup import startup_span
+
+logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
+_PROPAGATOR = TraceContextTextMapPropagator()
+GATEWAY_PORT = 18789
+GATEWAY_READY_TIMEOUT = 60
+DEFAULT_MAX_CONCURRENT_TURNS = 10
+_SANDBOX_DEFAULT_ENV = {
+    "OPENCLAW_SKIP_CRON": "1",
+    "OPENCLAW_DISABLE_BONJOUR": "1",
+    "OPENCLAW_NO_AUTO_UPDATE": "1",
+    "OPENCLAW_SKIP_BROWSER_CONTROL_SERVER": "1",
+}
+
+
+def configure_gateway(settings: Settings) -> None:
+    """收口沙箱内 OpenClaw 运行配置：仅回环 ACP 调用、关闭热重载/后台子系统、限制并发与超时。"""
+    settings.native_config["gateway"] = {
+        "mode": "local",
+        "bind": "loopback",
+        "port": GATEWAY_PORT,
+        "reload": {"mode": "off"},
+        "controlUi": {"enabled": False},
+    }
+    # OpenClaw 沙箱不开放自身 channels 功能，所有调用统一经 ACP 进入。
+    settings.native_config.pop("channels", None)
+
+    agents_cfg = settings.native_config.get("agents")
+    if not isinstance(agents_cfg, dict):
+        agents_cfg = {}
+        settings.native_config["agents"] = agents_cfg
+    defaults = agents_cfg.get("defaults")
+    if not isinstance(defaults, dict):
+        defaults = {}
+        agents_cfg["defaults"] = defaults
+    defaults["skipBootstrap"] = True
+    defaults.setdefault("maxConcurrent", DEFAULT_MAX_CONCURRENT_TURNS)
+    defaults.setdefault("timeoutSeconds", max(1, int(settings.prompt_timeout)))
+
+    logging_cfg = settings.native_config.get("logging")
+    # OpenClaw 2026.11.6 内建日志脱敏；旧配置中的该键会导致 Gateway 拒绝启动。
+    if isinstance(logging_cfg, dict):
+        logging_cfg.pop("redactSensitive", None)
+    elif "logging" in settings.native_config:
+        settings.native_config.pop("logging")
+
+    settings.engine_env["OPENCLAW_SKIP_CHANNELS"] = "1"
+    for key, value in _SANDBOX_DEFAULT_ENV.items():
+        settings.engine_env.setdefault(key, value)
+
+
+def install_user_config(settings: Settings, snapshot: Snapshot, user_root: Path) -> Snapshot:
+    """Compatibility helper for older standalone integrations that request a persisted profile."""
+    user_root = private_directory(user_root)
+    config = json.loads((snapshot.path / "openclaw.json").read_text(encoding="utf-8"))
+    for index, server in enumerate(config.get("mcp", {}).get("servers", {}).values()):
+        for position, (key, value) in enumerate(server.get("headers", {}).items()):
+            variable = f"AIDEV_MCP_{index}_HEADER_{position}"
+            settings.engine_env[variable] = value
+            server["headers"][key] = "${" + variable + "}"
+    target = user_root / "openclaw.json"
+    stage = Path(tempfile.mkstemp(dir=user_root, prefix=".openclaw-")[1])
+    try:
+        os.chmod(stage, 0o600)
+        with stage.open("w", encoding="utf-8") as tmp:
+            json.dump(config, tmp, ensure_ascii=False, indent=2)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(stage, target)
+    finally:
+        stage.unlink(missing_ok=True)
+    return replace(snapshot, engine_config=target)
+
+
+async def wait_for_gateway(gateway: asyncio.subprocess.Process) -> None:
+    last_status = "not probed"
+    async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+        try:
+            async with asyncio.timeout(GATEWAY_READY_TIMEOUT):
+                while gateway.returncode is None:
+                    try:
+                        response = await client.get(f"http://127.0.0.1:{GATEWAY_PORT}/readyz")
+                        if response.status_code == 200:
+                            return
+                        last_status = f"HTTP {response.status_code}"
+                    except httpx.RequestError as exc:
+                        last_status = type(exc).__name__
+                    await asyncio.sleep(1)
+                raise RuntimeError(f"OpenClaw Gateway exited with status {gateway.returncode}")
+        except TimeoutError as exc:
+            raise RuntimeError(f"OpenClaw Gateway readiness timed out; last probe: {last_status}") from exc
+
+
+async def run_runner_with_gateway(gateway: asyncio.subprocess.Process, runner_coro) -> dict | None:
+    """联动监控 Gateway 与 Runner；Gateway 异常退出时立即中止 Runner，避免僵尸心跳。"""
+    runner_task = asyncio.create_task(runner_coro)
+    gateway_task = asyncio.create_task(gateway.wait())
+    try:
+        done, pending = await asyncio.wait({runner_task, gateway_task}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        if gateway_task in done and runner_task not in done:
+            raise RuntimeError(f"OpenClaw Gateway exited unexpectedly with status {gateway_task.result()}")
+        return runner_task.result()
+    finally:
+        for task in (runner_task, gateway_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(runner_task, gateway_task, return_exceptions=True)
+
+
+@asynccontextmanager
+async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
+    gateway = await asyncio.create_subprocess_exec(
+        binary,
+        "gateway",
+        "run",
+        "--bind",
+        "loopback",
+        "--port",
+        str(GATEWAY_PORT),
+        "--auth",
+        "token",
+        env=env,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=stderr_stream,
+    )
+    try:
+        yield gateway
+    finally:
+        if gateway.returncode is None:
+            gateway.terminate()
+            try:
+                await asyncio.wait_for(gateway.wait(), 10)
+            except TimeoutError:
+                gateway.kill()
+                await gateway.wait()
+
+
+async def run(config: Path, prompt: str | None) -> None:
+    if sys.platform != "linux" or Path.cwd().resolve() not in {Path("/opt/adapter"), Path("/app/workspace")}:
+        raise RuntimeError("use the OpenClaw sandbox image entrypoint")
+    settings = load_settings(config)
+    if settings.engine != EngineType.OPENCLAW or (prompt is not None and not prompt.strip()):
+        raise ValueError("expected an OpenClaw profile and a nonempty prompt")
+    binary = shutil.which("openclaw")
+    if not binary:
+        raise RuntimeError("install openclaw in the sandbox first")
+    configure_gateway(settings)
+
+    otel_providers = None
+    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    if endpoint:
+        otel_providers = configure_otel(settings, endpoint)
+    elif prompt is None:
+        # Runner 模式没有 OTLP 出口时，阶段 Span 经 Channel 转交，保持与平台同一条 Trace。
+        otel_providers = configure_relay_otel()
+
+    raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
+    preview = (
+        None if settings.config_source == "agent_info" else json.loads(raw_preview) if raw_preview is not None else None
+    )
+    if prompt is None:
+        os.environ.pop("AIDEV_ACCESS_TOKEN", None)
+
+    # Both processes share the same user-private state, token and immutable config.
+    if settings.mounted_storage and not settings.ephemeral_state:
+        state_dir = private_directory(Path("/app/.storage/user/state"))
+    elif settings.mounted_storage and settings.ephemeral_state:
+        user_local = resolve_writable_directory(Path("/app/.storage/user"), settings.root / "openclaw-user")
+        state_dir = private_directory(user_local / "state")
+    else:
+        state_dir = private_directory(settings.root / "openclaw-state")
+    settings.engine_env.update(
+        {
+            "PATH": os.environ["PATH"],
+            "HOME": str(private_directory(settings.root / "engine-home")),
+            "OPENCLAW_STATE_DIR": str(state_dir),
+            "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
+        }
+    )
+    for name in (
+        "OPENCLAW_MODEL_KEY",
+        "OPENCLAW_APP_AUTH",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+    ):
+        if name in os.environ:
+            settings.engine_env[name] = os.environ[name]
+    settings.command = [binary, "acp"]
+    try:
+        async with AsyncExitStack() as stack:
+            if not endpoint and prompt is None:
+                await stack.enter_async_context(engine_trace_receiver(settings))
+            await supervise(settings, preview, binary, prompt)
+    finally:
+        for provider in otel_providers or ():
+            provider.shutdown()
+
+
+@dataclass(frozen=True)
+class AppliedGeneration:
+    snapshot: Snapshot
+    trace_target: PlatformTraceTarget | None
+    checkpoint: Path | None
+
+
+async def supervise(settings, preview, binary, prompt):
+    receipt = {}
+    previous = None
+    applied = None
+    carrier = {
+        field: os.environ[name]
+        for field, name in (("traceparent", "AIDEV_STARTUP_TRACEPARENT"), ("tracestate", "AIDEV_STARTUP_TRACESTATE"))
+        if name in os.environ
+    }
+    with tempfile.TemporaryDirectory(prefix="aidev-applied-config-") as directory:
+        root = Path(directory)
+        while True:
+            checkpoint = root / "a"
+            if applied and applied.checkpoint == checkpoint:
+                checkpoint = root / "b"
+            if checkpoint.is_dir():
+                shutil.rmtree(checkpoint)
+            try:
+                change, applied = await run_generation(
+                    settings,
+                    preview,
+                    binary,
+                    prompt,
+                    receipt,
+                    carrier,
+                    checkpoint=checkpoint,
+                    restore=applied if receipt.get("reload_failed") else None,
+                )
+            except Exception as exc:
+                if (
+                    previous is None
+                    or applied is None
+                    or not receipt.get("reload_proof")
+                    or receipt.get("reload_failed")
+                ):
+                    raise
+                logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
+                settings, preview = previous
+                previous = None
+                receipt["reload_failed"] = True
+                continue
+            if change is None:
+                return
+            carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
+            # Credential rotation also applies if the new configuration fails.
+            token = change["access_token"]
+            settings = settings.model_copy(deep=True)
+            settings.access_token = SecretStr(token)
+            settings.engine_env["OPENCLAW_MODEL_KEY"] = token
+            settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
+                {"bk_app_code": settings.agent_app_code, "access_token": token}
+            )
+            if "AIDEV_ACCESS_TOKEN" in settings.engine_env:
+                settings.engine_env["AIDEV_ACCESS_TOKEN"] = token
+            previous = settings, preview
+            settings = settings.model_copy(deep=True)
+            settings.source_revision = change["revision"]
+            settings.generation = change["generation"]
+            settings.engine_env = {
+                key: value
+                for key, value in settings.engine_env.items()
+                if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
+            }
+            preview = None if settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
+            receipt = {"reload_proof": change["proof"]}
+
+
+async def prepare_generation(stack, settings, preview, binary, *, checkpoint=None, restore=None):
+    loop = asyncio.get_running_loop()
+    sync_started = loop.time()
+    with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync") as span:
+        if settings.mounted_storage:
+            try:
+                read_only = bool(os.statvfs(AGENT_VOLUME).f_flag & os.ST_RDONLY)
+            except OSError:
+                logger.warning("Could not read mount flags for %s", AGENT_VOLUME)
+            else:
+                span.set_attribute("aidev.sandbox.agent_volume.read_only", read_only)
+                logger.info("Agent volume %s read_only=%s", AGENT_VOLUME, read_only)
+        client = PlatformClient(settings)
+        client.preview_config = preview
+        try:
+            synchronizer = ConfigSynchronizer(settings, client)
+            if restore is None:
+                snapshot = await synchronizer.sync()
+                applied = AppliedGeneration(
+                    snapshot,
+                    getattr(client, "trace_target", None),
+                    synchronizer.capture_applied(snapshot, checkpoint)
+                    if checkpoint is not None and settings.source_revision
+                    else None,
+                )
+            else:
+                snapshot = synchronizer.restore_applied(restore.snapshot, restore.checkpoint)
+                applied = restore
+        finally:
+            await client.close()
+    await stack.enter_async_context(platform_engine_export(applied.trace_target))
+    logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
+    env = {**settings.engine_env, **snapshot.environment}
+    with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
+        adapter = await stack.enter_async_context(Adapter(settings, snapshot))
+        gateway_log = stack.enter_context(
+            open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
+        )
+        gateway_started = loop.time()
+        gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
+    with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
+        await wait_for_gateway(gateway)
+    return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
+
+
+async def run_generation(settings, preview, binary, prompt, receipt, carrier, *, checkpoint=None, restore=None):
+    registration_trace = {}
+    mode = "rollback" if receipt.get("reload_failed") else "reload" if receipt else "startup"
+    async with AsyncExitStack() as stack:
+        with startup_span(
+            tracer,
+            "adapter.prepare",
+            context=_PROPAGATOR.extract(carrier),
+            attributes={"aidev.config.mode": mode, "aidev.config.generation": settings.generation},
+        ):
+            adapter, gateway, gateway_ready_ms, applied = await prepare_generation(
+                stack, settings, preview, binary, checkpoint=checkpoint, restore=restore
+            )
+            _PROPAGATOR.inject(registration_trace)
+        logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
+        if prompt is None:
+            with progress.phase("runner.connect"):
+                change = await run_runner_with_gateway(
+                    gateway,
+                    serve_runner(
+                        adapter,
+                        os.environ["CHANNEL_RUNNER_URL"],
+                        Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
+                        os.environ["SANDBOX_ID"],
+                        receipt=receipt,
+                        gateway_ready_ms=gateway_ready_ms,
+                        startup_trace=registration_trace,
+                    ),
+                )
+                return change, applied
+        run_id = uuid.uuid4().hex
+        await adapter.submit(run_id, uuid.uuid4().hex, prompt)
+        async for item in adapter.events(run_id):
+            print(json.dumps(item["event"], ensure_ascii=False), flush=True)
+            if item["event"]["type"] == "RUN_ERROR":
+                raise RuntimeError("OpenClaw run failed")
+        return None, applied
+
+
+class OpenClawLauncher(RuntimeLauncher):
+    engine = EngineType.OPENCLAW
+
+    async def run(self, config: Path, prompt: str | None) -> None:
+        await run(config, prompt)
+
+
+async def run_bootstrap():
+    async with progress.reporting():
+        # PaaS supplies bootstrap data as environment variables. Keep credentials off the user PV.
+        with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
+            profile = Path(directory) / "profile.json"
+            write_private(profile, os.environ.pop("AIDEV_ADAPTER_CONFIG"))
+            ticket = Path(directory) / "runner.ticket"
+            write_private(ticket, os.environ.pop("CHANNEL_RUNNER_TICKET"))
+            os.environ["CHANNEL_RUNNER_TICKET_FILE"] = str(ticket)
+            await run(profile, None)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--runner", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.config:
+            asyncio.run(run(args.config, None if args.runner else sys.stdin.read()))
+        elif args.runner:
+            asyncio.run(run_bootstrap())
+        else:
+            parser.error("--config is required for a single prompt")
+    except Exception as exc:
+        logger.error("OpenClaw adapter exited with error: %s", type(exc).__name__)
+        raise SystemExit(1) from None
