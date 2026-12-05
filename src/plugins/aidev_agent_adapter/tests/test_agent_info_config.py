@@ -335,6 +335,34 @@ async def test_supervise_agent_info_reload_clears_preview_and_fetches_draft_agai
     assert seen_previews == [None, None]
 
 
+async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(tmp_path, monkeypatch):
+    profile = _build_settings(tmp_path, version="draft", ephemeral_state=True)
+    profile.generation = 1
+    profile.engine_env.update(AIDEV_ACCESS_TOKEN="before", AIDEV_MCP_0_HEADER_0="original-mcp")
+    calls = []
+
+    async def generation(settings, preview, binary, prompt, receipt, carrier, *, checkpoint, restore):
+        calls.append(settings.generation)
+        if len(calls) == 1:
+            return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}, SimpleNamespace(
+                checkpoint=checkpoint
+            )
+        if settings.generation == 2:
+            assert "AIDEV_MCP_0_HEADER_0" not in settings.engine_env
+            raise ValueError("invalid new configuration")
+        assert receipt["reload_failed"]
+        assert restore is not None
+        assert settings.access_token.get_secret_value() == "fresh"
+        assert settings.engine_env["OPENCLAW_MODEL_KEY"] == settings.engine_env["AIDEV_ACCESS_TOKEN"] == "fresh"
+        assert json.loads(settings.engine_env["OPENCLAW_APP_AUTH"])["access_token"] == "fresh"
+        assert settings.engine_env["AIDEV_MCP_0_HEADER_0"] == "original-mcp"
+        return None, restore
+
+    monkeypatch.setattr(runner, "run_generation", generation)
+    await runner.supervise(profile, None, "openclaw", None)
+    assert calls == [1, 2, 1]
+
+
 def test_ephemeral_debug_prefers_writable_local_storage_dirs(tmp_path, monkeypatch):
     preferred_session = tmp_path / "local-session"
     preferred_session.mkdir()

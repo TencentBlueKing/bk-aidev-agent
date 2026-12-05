@@ -146,6 +146,7 @@ async def supervise(settings: Settings, preview: dict | None, proxy: HermesModel
             continue
         if change is None:
             return
+        settings = settings.model_copy(update={"access_token": SecretStr(change["access_token"])})
         previous = settings, prepared
         prepared = None
         settings = settings.model_copy(
@@ -153,7 +154,6 @@ async def supervise(settings: Settings, preview: dict | None, proxy: HermesModel
             update={
                 "source_revision": change["revision"],
                 "generation": change["generation"],
-                "access_token": SecretStr(change["access_token"]),
             },
         )
         carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}

@@ -17,6 +17,7 @@ from aidev_agent_adapter.runtimes.hermes.model_proxy import (
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer, Snapshot
 from aiohttp.test_utils import TestClient, TestServer
 from opentelemetry import trace
+from pydantic import SecretStr
 
 
 async def test_hermes_platform_profile_renders_bound_model_without_credentials(settings):
@@ -132,6 +133,12 @@ async def test_hermes_reload_restores_the_prepared_snapshot_without_refetch(sett
         return previous
 
     async def generation(selected, prepared, proxy, carrier, receipt, prompt):
+        if receipt.get("reload_failed"):
+            assert selected.access_token.get_secret_value() == "next"
+            assert (
+                selected.gateway_headers()
+                == settings.model_copy(update={"access_token": SecretStr("next")}).gateway_headers()
+            )
         calls.append((selected.generation, prepared.snapshot.path, dict(receipt)))
         if len(calls) == 1:
             return {"revision": "b" * 64, "generation": 2, "access_token": "next", "proof": "proof"}

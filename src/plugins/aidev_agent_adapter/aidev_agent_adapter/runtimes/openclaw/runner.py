@@ -285,20 +285,25 @@ async def supervise(settings, preview, binary, prompt):
             if change is None:
                 return
             carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
+            # Credential rotation also applies if the new configuration fails.
+            token = change["access_token"]
+            settings = settings.model_copy(deep=True)
+            settings.access_token = SecretStr(token)
+            settings.engine_env["OPENCLAW_MODEL_KEY"] = token
+            settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
+                {"bk_app_code": settings.agent_app_code, "access_token": token}
+            )
+            if "AIDEV_ACCESS_TOKEN" in settings.engine_env:
+                settings.engine_env["AIDEV_ACCESS_TOKEN"] = token
             previous = settings, preview
             settings = settings.model_copy(deep=True)
             settings.source_revision = change["revision"]
             settings.generation = change["generation"]
-            settings.access_token = SecretStr(change["access_token"])
             settings.engine_env = {
                 key: value
                 for key, value in settings.engine_env.items()
                 if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
             }
-            settings.engine_env["OPENCLAW_MODEL_KEY"] = change["access_token"]
-            settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
-                {"bk_app_code": settings.agent_app_code, "access_token": change["access_token"]}
-            )
             preview = None if settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
             receipt = {"reload_proof": change["proof"]}
 
