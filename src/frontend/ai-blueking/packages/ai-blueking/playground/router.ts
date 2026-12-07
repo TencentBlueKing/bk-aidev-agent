@@ -80,6 +80,12 @@ const router = createRouter({
       meta: { title: 'RenderMode 渲染模式', group: 'example' },
     },
     {
+      path: '/examples/nimbus-size-position',
+      name: 'NimbusSizePosition',
+      component: () => import('./views/NimbusSizePositionView.vue'),
+      meta: { title: '悬浮球大小与位置', group: 'example' },
+    },
+    {
       path: '/examples/error-handling',
       name: 'ErrorHandling',
       component: () => import('./views/ErrorHandlingView.vue'),

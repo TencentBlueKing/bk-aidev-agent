@@ -3,9 +3,9 @@ name: ai-blueking-dev
 description: 蓝鲸 AI 小鲸组件开发指南。基于 @blueking/chat-x（UI 组件）和 @blueking/chat-helper（业务 SDK）开发 AI 聊天应用、智能体、对话界面。涵盖 ChatBot 独立使用、嵌入模式业务 Header（会话名称 + asideCollapsed 侧栏开关）、AIBlueking 完整集成、流式响应、快捷指令、划词选择、模型选择（Model Select）、自定义消息渲染（图表/表单/iframe）、HITL 人机协同（工具审批/用户提问/中断恢复）、流程化智能体节点重试跳过、渲染模式（chat/share/test 分享态）、字号主题、消息时间（timezone / MessageTime 四档格式）、消息折叠（enableMessageCollapse）、侧栏自定义与自定义 Tab、欢迎区 `#welcome` 插槽、Header `#headerLeft` / `#headerActions` 插槽、消息工具栏扩展（messageTools/updateTools）、非 Vue 宿主挂载等。触发场景：开发 AI 小鲸、集成 AI Agent、使用 chat-x/chat-helper、构建 AI 对话 UI、实现流式聊天、模型热切换、自定义消息组件渲染、human-in-the-loop、interrupt/resume、flow agent、自定义欢迎页、自定义消息工具按钮、嵌入式 ChatBot Header、侧栏展开收起、消息时间、timezone、headerActions。
 metadata:
   author: blueking
-  version: '5.59'
+  version: '5.60'
   packages:
-    ai-blueking: 3.2.0-beta.2
+    ai-blueking: 3.2.0-beta.5
     chat-x: 3.2.0-beta.2
     chat-helper: 3.2.0-beta.2
 ---
@@ -235,6 +235,10 @@ const handleNewChatCreated = (session) => {
 ### `addNewSession` 接受 `CreateSessionOptions`
 
 `AIBluekingExpose.addNewSession` 签名为 `(options?: CreateSessionOptions) => Promise<void>`，不传参数则自动生成 sessionCode/name。`CreateSessionOptions` 包含 `sessionCode?`、`name?`、`isTemporary?`。
+
+### Nimbus 自定义大小与位置
+
+`nimbusSize` 保留 `'small' | 'normal' | 'large'`（40 / 48 / 56px），也可传像素直径（钳制 28–120，小数四舍五入）。`nimbusPosition` 按视口边缘定位：水平 `left` 优先于 `right`（缺省 `right: 16`），垂直 `top` 优先于 `bottom`（缺省 `bottom: 40`）；偏移严格校验数字 px、`'24px'`、`'20%'`。悬浮球仍只竖向拖拽，按展开态水平中心自动左/右贴边最小化；`resize` 保留竖向拖拽偏移，修改 `nimbusPosition` 重置偏移。Vue2 通过 `reactiveProps` 轻量桥接（不放 `deepWatchProps`，避免整树重挂）；Standalone 宿主更新请通过 `updateProps({ nimbusPosition: 新对象 })`。
 
 ### `beforeNimbusClick` 拦截 Nimbus 点击
 

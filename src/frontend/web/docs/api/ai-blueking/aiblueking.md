@@ -87,7 +87,8 @@ function openAI() {
 
 | 属性 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `nimbusSize` | `'large' \| 'normal' \| 'small'` | `'normal'` | 悬浮球大小 |
+| `nimbusSize` | `'large' \| 'normal' \| 'small' \| number` | `'normal'` | 悬浮球大小。预设对应 40 / 48 / 56px；数字为像素直径（钳制 28–120，非法值回退 `normal`） |
+| `nimbusPosition` | `NimbusPosition` | — | 相对视口边缘定位。水平 `left` 优先于 `right`（缺省 `right: 16`）；垂直 `top` 优先于 `bottom`（缺省 `bottom: 40`）。偏移支持 px 数字 / `'24px'` / `'20%'` |
 | `defaultMinimize` | `boolean` | `false` | 是否默认最小化 |
 
 ### 快捷方式配置
@@ -315,6 +316,8 @@ function openAI() {
 | `defaultLeft` / `defaultTop` | 面板初始位置 |
 | `miniPadding` | 面板距离视口边缘的最小距离 |
 | `hideNimbus` | 隐藏悬浮球入口，需通过 `ref.show()` 控制显隐 |
+| `nimbusSize` | 悬浮球大小：预设档位或像素直径（支持响应式更新） |
+| `nimbusPosition` | 悬浮球相对视口边缘的位置（支持响应式更新；变更时重置竖向拖拽偏移，窗口 resize 保留偏移） |
 
 ## 会话管理
 

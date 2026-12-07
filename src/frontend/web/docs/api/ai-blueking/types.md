@@ -26,6 +26,27 @@ interface IHostSkillItem {
 
 `AIBlueking` 只有 `resources`，没有 `skills`。
 
+## NimbusSize / NimbusPosition
+
+悬浮球尺寸与相对视口边缘的定位。
+
+```typescript
+type NimbusSizePreset = 'large' | 'normal' | 'small';
+type NimbusSize = NimbusSizePreset | number;
+type NimbusOffset = number | string;
+
+interface NimbusPosition {
+  bottom?: NimbusOffset;
+  left?: NimbusOffset;
+  right?: NimbusOffset;
+  top?: NimbusOffset;
+}
+```
+
+- `nimbusSize` 预设对应 40 / 48 / 56px；传入数字时按像素直径（钳制 28–120，非法值回退 `normal`）
+- `nimbusPosition` 水平 `left` 优先于 `right`（缺省 `right: 16`），垂直 `top` 优先于 `bottom`（缺省 `bottom: 40`）
+- 偏移支持数字 px、`'24px'`、视口百分比 `'20%'`
+
 ## AIBluekingProps
 
 `AIBlueking` 组件的 Props 类型。
@@ -110,8 +131,10 @@ interface AIBluekingProps {
   defaultChatInputPosition?: 'bottom' | undefined;
 
   // Nimbus 配置
-  /** 悬浮球大小 */
-  nimbusSize?: 'large' | 'normal' | 'small';
+  /** 悬浮球大小：预设档位或像素直径 */
+  nimbusSize?: NimbusSize;
+  /** 悬浮球相对视口边缘的定位 */
+  nimbusPosition?: NimbusPosition;
   /** 是否默认最小化 */
   defaultMinimize?: boolean;
 

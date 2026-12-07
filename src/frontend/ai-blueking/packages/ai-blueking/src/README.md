@@ -214,6 +214,8 @@ const requestOptionsReactive = {
 | enablePopup | boolean | false | 是否启用选中文本弹窗 |
 | draggable | boolean | true | 是否可拖拽 |
 | hideNimbus | boolean | false | 是否隐藏悬浮球 |
+| nimbusSize | `'small' \| 'normal' \| 'large' \| number` | `'normal'` | 悬浮球大小（预设或像素直径） |
+| nimbusPosition | NimbusPosition | - | 悬浮球相对视口边缘的位置 |
 | requestOptions | `MaybeRefOrGetter<IRequestOptions>` | - | 请求配置（headers/data 支持对象、函数、ref、computed） |
 
 ### AIBlueking Emits

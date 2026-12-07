@@ -334,7 +334,8 @@ AIBlueking 是完整面板组件（Nimbus 悬浮球 + 浮窗 + 拖拽 + Header +
 | showMoreIcon | `boolean` | `true` | 是否显示更多图标 |
 | showNewChatIcon | `boolean` | `true` | 是否显示新建会话图标 |
 | **Nimbus / 容器** |||
-| nimbusSize | `'large' \| 'normal' \| 'small'` | `normal` | 悬浮球大小 |
+| nimbusSize | `NimbusSize`（`'large' \| 'normal' \| 'small' \| number`） | `normal` | 悬浮球大小。预设对应 40 / 48 / 56px；数字为像素直径（钳制 28–120，非法值回退 `normal`） |
+| nimbusPosition | `NimbusPosition` | - | 相对视口边缘定位。水平 `left` 优先于 `right`（缺省 `right: 16`）；垂直 `top` 优先于 `bottom`（缺省 `bottom: 40`）。偏移支持 px 数字 / `'24px'` / `'20%'`。竖向拖拽，按水平中心自动左/右贴边最小化 |
 | draggable | `boolean` | `true` | 是否可拖拽 |
 | defaultMinimize | `boolean` | `false` | 是否默认最小化 |
 | miniPadding | `number` | `0` | 最小化时的内边距 |

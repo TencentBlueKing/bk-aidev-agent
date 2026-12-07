@@ -1,5 +1,14 @@
 # 小鲸组件 V2 重构变更日志
 
+## 悬浮球自定义大小与位置
+
+`AIBlueking` 悬浮球支持自定义像素直径与视口边缘定位。
+
+- `nimbusSize` 保留 `'small' | 'normal' | 'large'`（40 / 48 / 56px），也可传像素直径（钳制 28–120，非法值回退 `normal`）
+- 新增 `nimbusPosition`：水平 `left` 优先于 `right`（缺省 `right: 16`），垂直 `top` 优先于 `bottom`（缺省 `bottom: 40`）；偏移支持数字 px、`'24px'`、`'20%'`
+- 仍只竖向拖拽；最小化按展开态水平中心自动贴到左或右边缘
+- Vue2 / Standalone 入口支持响应式更新同一套 Props（Vue2 经 `reactiveProps` 轻量桥接，不触发整树重挂）
+
 ## 分支会话（Fork）
 
 `ChatBot` / `AIBlueking` 内置处理 chat-x「新建分支会话」与「从其他会话中继续」。

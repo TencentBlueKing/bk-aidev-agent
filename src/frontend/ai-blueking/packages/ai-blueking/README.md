@@ -225,6 +225,8 @@ const handleError = (error: Error) => {
 | `shortcuts` | `Shortcut[]` | `[]` | 快捷操作列表 |
 | `enablePopup` | `boolean` | `true` | 是否启用选中文本弹窗 |
 | `hideNimbus` | `boolean` | `false` | 是否隐藏悬浮球 |
+| `nimbusSize` | `'small' \| 'normal' \| 'large' \| number` | `'normal'` | 悬浮球大小（预设或像素直径） |
+| `nimbusPosition` | `NimbusPosition` | — | 悬浮球相对视口边缘的位置 |
 | `draggable` | `boolean` | `true` | 是否可拖拽 |
 | `defaultWidth` | `number` | `400` | 默认宽度 |
 | `defaultHeight` | `number` | `600` | 默认高度 |

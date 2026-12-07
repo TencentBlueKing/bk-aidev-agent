@@ -324,14 +324,28 @@ const onConfirmShare = (messages: Message[], source?: IToolBtn) => {
 
 时间的四档格式、展示位置与数据来源见 [聊天交互 · 消息时间展示](/guide/core-features/chat-interaction#消息时间展示)。
 
-### nimbusSize
+### nimbusSize / nimbusPosition {#nimbussize}
 
-设置悬浮球大小：
+<a id="nimbus-size-position" />
+
+设置悬浮球大小和相对视口边缘的位置。未传 `nimbusPosition` 时默认右下角（`right: 16`、`bottom: 40`）。
+
+| Prop | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `nimbusSize` | `'small' \| 'normal' \| 'large' \| number` | `'normal'` | 预设对应 40 / 48 / 56px；数字为像素直径（钳制 28–120） |
+| `nimbusPosition` | `{ left?, right?, top?, bottom? }` | — | 水平 `left` 优先于 `right`；垂直 `top` 优先于 `bottom`。偏移支持 px 数字、`'24px'`、`'20%'` |
+
+悬浮球只支持竖向拖拽，按展开态水平中心自动贴到左或右边缘最小化。窗口 `resize` 会保留用户竖向拖拽偏移，响应式修改 `nimbusPosition` 时会重置竖向偏移。Standalone 宿主动态更新请传入新对象（`handle.updateProps({ nimbusPosition: { ... } })`）。
 
 ```vue
 <template>
-  <!-- 可选值: 'small' | 'normal' | 'large' -->
   <AIBlueking :url="apiUrl" nimbus-size="small" />
+
+  <AIBlueking
+    :url="apiUrl"
+    :nimbus-size="36"
+    :nimbus-position="{ left: 20, bottom: '10%' }"
+  />
 </template>
 ```
 

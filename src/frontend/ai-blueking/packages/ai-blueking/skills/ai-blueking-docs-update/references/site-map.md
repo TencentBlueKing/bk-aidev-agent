@@ -22,7 +22,7 @@
 
 | 链接 | 文件 |
 | --- | --- |
-| `/guide/integration-modes/aiblueking-floating` | `aiblueking-floating.md`；浮窗侧栏固定右侧、`showAsideToggle`、两阶段扩宽、收起移回展开前位置（≥ v2.2.3）；`enablePopup` / `enableChatSession` 与 info 联动（≥ v2.2.4）；`minWidth` / 浮层 toast（≥ v3.1.1） |
+| `/guide/integration-modes/aiblueking-floating` | `aiblueking-floating.md`；浮窗侧栏固定右侧、`showAsideToggle`、两阶段扩宽、收起移回展开前位置（≥ v2.2.3）；`enablePopup` / `enableChatSession` 与 info 联动（≥ v2.2.4）；`minWidth` / 浮层 toast（≥ v3.1.1）；Nimbus `nimbusSize` 像素直径 / `nimbusPosition` 贴边定位 |
 | `/guide/integration-modes/chatbot-embedded` | `chatbot-embedded.md` | 嵌入式 ChatBot；**业务 Header**（会话名 + `v-model:asideCollapsed`，侧栏固定右侧） |
 | `/guide/integration-modes/atomic-composition` | `atomic-composition.md`；`useToastContainerProvider` 浮层 toast（≥ v3.1.1） |
 | `/guide/integration-modes/standalone-bundle` | `standalone-bundle.md` | 非 Vue 宿主、`/standalone`（≥ v2.1.4-beta.8） |
@@ -41,7 +41,7 @@
 | `/guide/core-features/sharing` | `sharing.md` | 分享；`confirm-share` 的 `source`、自定义 `triggerSelection` |
 | `/guide/core-features/custom-message-rendering` | `custom-message-rendering.md` | `custom-component` 块 |
 | `/guide/core-features/side-render-customization` | `side-render-customization.md` | 侧栏 Tab `getSideRenderComponent` 等（≥ v2.1.4-beta.7）；chat-x 3.0.0 起内建「执行情况」Tab 已下线，`executionTabVisible` 不再生效；常驻默认 Tab 为「文件产物」（`loadOnSelect: false` 不走业务渲染器）；侧栏固定右侧 + 嵌入模式须业务 Header。示例页按 3.2.0-beta.2 |
-| `/guide/core-features/ui-customization` | `ui-customization.md` | 主题、布局；`#welcome` 插槽、`#headerLeft` / `#headerActions`（≥ v2.2.4）、`messageTools`/`updateTools`（生成中可复制 ≥ v3.1.1）；动态 placeholder（≥ v2.2.4）；`size` / `timezone`（≥ v2.2.3）；`minWidth`（≥ v3.1.1） |
+| `/guide/core-features/ui-customization` | `ui-customization.md` | 主题、布局；`#welcome` 插槽、`#headerLeft` / `#headerActions`（≥ v2.2.4）、`messageTools`/`updateTools`（生成中可复制 ≥ v3.1.1）；动态 placeholder（≥ v2.2.4）；`size` / `timezone`（≥ v2.2.3）；`minWidth`（≥ v3.1.1）；Nimbus `nimbusSize` / `nimbusPosition` |
 | `/guide/core-features/skill-guide` | `skill-guide.md` | AIDev Skill 市场指引 |
 
 ### 高级用法
