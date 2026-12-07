@@ -3,7 +3,12 @@ from threading import Event
 
 import pytest
 from aidev_bkplugin.services import answer_stream
-from aidev_bkplugin.services.answer_stream import AnswerStreamObserver, reasoning_messages, replay_handler, stream_answer
+from aidev_bkplugin.services.answer_stream import (
+    AnswerStreamObserver,
+    reasoning_messages,
+    replay_handler,
+    stream_answer,
+)
 
 
 class ReplayHandler:

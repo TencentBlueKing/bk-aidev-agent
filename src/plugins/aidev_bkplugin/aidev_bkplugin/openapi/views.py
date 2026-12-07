@@ -2,15 +2,26 @@
 
 from logging import getLogger
 
+from aidev_agent.enums import ChannelType
+from blueapps.account.decorators import login_exempt
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied
+from django.utils.decorators import method_decorator
+from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from aidev_bkplugin.packages.apigw.permissions import ApigwPermission
+from aidev_bkplugin.packages.drf.renderers import APIRenderer
 from aidev_bkplugin.permissions import AgentPluginPermission
-from aidev_agent.enums import ChannelType
 from aidev_bkplugin.services.agent_helpers import AgentHelper
+from aidev_bkplugin.services.answer_stream import (
+    PREVIEW_ERROR_MESSAGES,
+    answer_stream_capability,
+    get_preview_execution_error,
+    reasoning_messages,
+)
 from aidev_bkplugin.views.agent import AgentInfoViewSet
 from aidev_bkplugin.views.base import PluginViewSet
 from aidev_bkplugin.views.chat import ChatCompletionViewSet
@@ -81,6 +92,75 @@ class OpenapiChatSessionContentViewSet(OpenapiPluginViewSet, ChatSessionContentV
     pass
 
 
+@method_decorator(login_exempt, name="dispatch")
+class OpenapiAnswerHistoryViewSet(PluginViewSet):
+    """标准插件调用方读取本次执行的历史思考。"""
+
+    authentication_classes = []
+    # 此接口校验原调用应用和节点执行标识，用户取自执行记录。
+    permission_classes = []
+    renderer_classes = [APIRenderer]
+    http_method_names = ["get"]
+    lookup_field = "trace_id"
+    lookup_value_regex = r"[a-zA-Z0-9_-]{1,64}"
+
+    @staticmethod
+    def _error(reason: str, status_code: int) -> Response:
+        return Response(
+            data={"message": PREVIEW_ERROR_MESSAGES[reason], "reason": reason},
+            status=status_code,
+        )
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        data = response.data if isinstance(response, Response) else None
+        reason = data.get("reason") if isinstance(data, dict) else None
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if reason:
+            response.data["data"] = {"reason": reason}
+        response["Cache-Control"] = "no-store"
+        return response
+
+    def retrieve(self, request, trace_id: str, **kwargs):
+        if not answer_stream_capability():
+            return self._error("unsupported", status.HTTP_404_NOT_FOUND)
+
+        # 旧版框架仍可启动，其执行查询接口只在启用预览后加载。
+        from bk_plugin_framework.constants import State
+        from bk_plugin_framework.kit.execution import (
+            InvalidExecutionRecord,
+            get_execution,
+            require_execution_caller,
+            verified_caller_app_code,
+        )
+
+        if not verified_caller_app_code(request):
+            return self._error("not_found", status.HTTP_404_NOT_FOUND)
+        try:
+            execution = get_execution(trace_id)
+            if execution is None:
+                return self._error("not_found", status.HTTP_404_NOT_FOUND)
+            require_execution_caller(request, execution)
+        except PermissionDenied:
+            return self._error("not_found", status.HTTP_404_NOT_FOUND)
+        except InvalidExecutionRecord:
+            return self._error("unsupported", status.HTTP_409_CONFLICT)
+
+        reason = get_preview_execution_error(execution, request.query_params.get("node_execution_id"))
+        if reason is not None:
+            return self._error(reason, status.HTTP_409_CONFLICT)
+        if execution.state not in {State.SUCCESS, State.FAIL}:
+            return self._error("not_ready", status.HTTP_409_CONFLICT)
+
+        from aidev_bkplugin.services.agent_session import SessionManager
+
+        storage = execution.storage
+        session_code, turn_id = storage.get("session_code"), storage.get("turn_id")
+        if not session_code or not turn_id:
+            return self._error("unsupported", status.HTTP_409_CONFLICT)
+        contents = SessionManager(storage.get("plugin_username") or "").list_session_contents(session_code)
+        return Response(data={"messages": reasoning_messages(contents, turn_id)})
+
+
 class OpenapiAgentInfoViewSet(OpenapiPluginViewSet, AgentInfoViewSet):
     pass
 
@@ -91,5 +171,3 @@ class OpenapiUserOperationViewSet(OpenapiPluginViewSet, UserOperationViewSet):
 
 class OpenapiLLMViewSet(OpenapiPluginViewSet, LLMViewSet):
     """应用态 LLM 列表接口：供小鲸等已发布智能体入口拉取空间可用模型。"""
-
-    pass

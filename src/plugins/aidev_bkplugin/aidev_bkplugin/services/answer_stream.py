@@ -1,4 +1,5 @@
-"""Execution-scoped answer replay for opted-in standard Chat plugin invocations."""
+# -*- coding: utf-8 -*-
+"""标准 Chat 插件执行的回答预览和历史思考。"""
 
 from __future__ import annotations
 
@@ -11,6 +12,12 @@ from contextlib import suppress
 from importlib.util import find_spec
 from queue import Empty, Full, Queue
 from threading import Lock, Thread
+from typing import TYPE_CHECKING
+
+from aidev_agent.enums import AgentType
+
+if TYPE_CHECKING:
+    from bk_plugin_framework.kit.execution import Execution
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +40,21 @@ PROTOCOL = "agui-sse-v1"
 FINISHED_DRAIN_SECONDS = 3
 PREVIEW_QUEUE_SIZE = 256
 PREVIEW_BATCH_SIZE = 32
+PREVIEW_ERROR_MESSAGES = {
+    "not_found": "未找到插件执行记录",
+    "unsupported": "本次插件执行不支持回答预览",
+    "execution_mismatch": "节点执行标识与记录不匹配",
+    "not_ready": "插件执行结束后可读取历史思考",
+}
+
+
+def get_preview_execution_error(execution: Execution, node_execution_id: str | None) -> str | None:
+    storage = execution.storage
+    if not storage.get("answer_stream") or storage.get("agent_type") != AgentType.CHAT.value:
+        return "unsupported"
+    if not node_execution_id or storage.get("node_execution_id") != node_execution_id:
+        return "execution_mismatch"
+    return None
 
 
 class _PreviewPublisher:

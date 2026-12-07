@@ -9,6 +9,6 @@ Worker 通过进程内有界队列提交预览，后台线程写 Redis。队列�
 插件版本使用 `Meta.output_stream` 声明实时输出能力，并实现 `Plugin.stream_output()`。框架校验调用应用后，把流式请求交给该次执行对应的插件版本。标准运维页面仍通过标准运维自己的 `output_stream` 入口读取预览。
 
 - 实时读取 `GET /bk_plugin/stream/{trace_id}`，接收 `ready`、`agui`、`end` SSE 事件。部署后同步独立的 APIGW `stream` 资源，并确认标准运维调用应用有资源权限。
-- 结束后读取 `GET /bk_plugin/openapi/answer_history/<trace_id>/`，从本轮会话记录返回思考消息。正文仍由正式输出提供。
+- 结束后读取 `GET /bk_plugin/openapi/agent/answer_history/{trace_id}/`，从本轮会话记录返回思考消息。正文仍由正式输出提供。
 
 两条路由都要求调用应用与原 invoke 一致，且查询参数 `node_execution_id` 与执行记录一致。实时回放有独立的队列键和读取游标。每个 Web 进程最多处理 8 条预览长连接，超出时返回 `end(busy)`，调用方可限次重连。启用前验证 APIGW 和入口的 SSE 透传及并发容量。
