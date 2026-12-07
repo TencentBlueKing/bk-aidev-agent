@@ -418,8 +418,9 @@ class BkpluginChat(BkpluginAgentRunner):
                 runner = ProducerOnlyRunner(
                     on_started=lambda session, _: manager.update_session_status(session, SessionsStatus.PENDING.value),
                     publish_to_queue=False,
-                    observer=AnswerStreamObserver(preview_trace_id) if preview_trace_id else None,
                 )
+                if preview_trace_id and hasattr(runner, "observer"):
+                    runner.observer = AnswerStreamObserver(preview_trace_id)
             resources = ProducerResourceManager(
                 AgentResourceManager(username=self.username) if self.username else resource_manager_factory(), runner
             )

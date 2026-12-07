@@ -1,4 +1,5 @@
 import json
+from threading import BoundedSemaphore
 from types import SimpleNamespace
 
 import pytest
@@ -48,3 +49,18 @@ def test_history_waits_for_terminal_state(record):
     response = views.answer_history(request(), "trace")
     assert response.status_code == 409
     assert json.loads(response.content)["reason"] == "not_ready"
+
+
+def test_preview_connection_limit_releases_slot_on_disconnect(record, mocker):
+    mocker.patch.object(views, "_stream_slots", BoundedSemaphore(1))
+    mocker.patch.object(views, "replay_handler")
+    mocker.patch.object(views, "stream_answer", side_effect=lambda *args: iter(["event: ready\n\n"]))
+
+    first = views.answer_stream(request(), "trace")
+    assert next(iter(first.streaming_content)) == b"event: ready\n\n"
+    overflow = views.answer_stream(request(), "trace")
+    assert b'"reason": "busy"' in b"".join(overflow.streaming_content)
+    first.close()
+
+    next_response = views.answer_stream(request(), "trace")
+    assert b"".join(next_response.streaming_content) == b"event: ready\n\n"

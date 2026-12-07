@@ -1,6 +1,6 @@
 import json
 
-from aidev_bkplugin.services.answer_stream import AnswerStreamObserver, reasoning_messages, stream_answer
+from aidev_bkplugin.services.answer_stream import AnswerStreamObserver, reasoning_messages, replay_handler, stream_answer
 
 
 class ReplayHandler:
@@ -54,6 +54,17 @@ def test_preview_backend_failure_isolated_from_agent(mocker):
     observer.on_chunk('data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hello"}')
     observer.on_complete(None)
     backend.put.assert_not_called()
+
+
+def test_preview_uses_redis_independently_of_the_chat_backend(mocker, monkeypatch):
+    backend = mocker.patch("aidev_agent.services.messages_handler.redis.RedisMessageHandler")
+    monkeypatch.setenv("MESSAGE_HANDLER_TYPE", "rabbitmq")
+    monkeypatch.delenv("MESSAGE_REDIS_URL", raising=False)
+    assert replay_handler() is None
+    backend.assert_not_called()
+
+    monkeypatch.setenv("MESSAGE_REDIS_URL", "redis://unit-test")
+    assert replay_handler() is backend.return_value
 
 
 def test_history_is_limited_to_current_turn_and_display_fields():

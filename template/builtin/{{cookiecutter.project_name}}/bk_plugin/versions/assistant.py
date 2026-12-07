@@ -5,6 +5,7 @@
 - 2.0.0sse：流式轮询，基于 wait_poll 机制突破超时限制
 """
 
+from importlib.util import find_spec
 from logging import getLogger
 from typing import Any
 
@@ -15,7 +16,6 @@ from aidev_bkplugin.services import (
     poll_bkplugin_agent,
     record_plugin_poll_failure,
 )
-from aidev_bkplugin.services.answer_stream import answer_stream_capability
 from bk_plugin_framework.constants import State
 from bk_plugin_framework.kit import (
     Context,
@@ -26,9 +26,20 @@ from bk_plugin_framework.kit import (
     OutputsModel,
     Plugin,
 )
+from django.conf import settings
 
 logger = getLogger(__name__)
 POLL_INTERVAL_SECONDS = 5
+
+
+def _answer_stream_capability():
+    if not getattr(settings, "ENABLE_PLUGIN_ANSWER_STREAM", False):
+        return None
+    if find_spec("aidev_bkplugin.services.answer_stream") is None:
+        return None
+    from aidev_bkplugin.services.answer_stream import answer_stream_capability
+
+    return answer_stream_capability()
 
 
 class CommonInputsFormMixin:
@@ -157,7 +168,7 @@ class CommonAgentSSE(Plugin):
     class Meta:
         version = "2.0.0sse"
         desc = "Common AI agent with streaming support via polling"
-        answer_stream = answer_stream_capability()
+        answer_stream = _answer_stream_capability()
 
     Inputs = AssistantInputs
     Outputs = AssistantOutputs

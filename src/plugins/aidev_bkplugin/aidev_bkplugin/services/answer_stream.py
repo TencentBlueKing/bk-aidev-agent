@@ -32,6 +32,11 @@ def answer_stream_capability() -> dict | None:
 
     if not getattr(settings, "ENABLE_PLUGIN_ANSWER_STREAM", False):
         return None
+    from aidev_agent.services.messages_handler.config import MessageHandlerConfig
+    from aidev_agent.services.messages_handler.producer import ProducerOnlyRunner
+
+    if not MessageHandlerConfig.has_redis_config() or not hasattr(ProducerOnlyRunner, "observer"):
+        return None
     try:
         installed = find_spec("bk_plugin_framework.kit.execution") and find_spec("bk_plugin_framework.kit.sse")
     except ModuleNotFoundError:
@@ -46,10 +51,11 @@ def replay_key(trace_id: str) -> str:
 
 
 def replay_handler():
-    from aidev_agent.services.messages_handler.factory import message_handler_factory
+    from aidev_agent.services.messages_handler.config import MessageHandlerConfig
+    from aidev_agent.services.messages_handler.redis import RedisMessageHandler
 
-    handler = message_handler_factory.get()
-    return handler if handler.supports_replay_from_start() else None
+    # Preview requires an incremental cursor. Keep the regular chat backend independent.
+    return RedisMessageHandler() if MessageHandlerConfig.has_redis_config() else None
 
 
 def parse_frame(chunk: object) -> dict | None:
