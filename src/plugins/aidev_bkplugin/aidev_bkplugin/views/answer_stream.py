@@ -1,115 +1,93 @@
-# -*- coding: utf-8 -*-
-"""只读回答流接口：``GET plugin_api/answer_stream/{trace_id}/``，返回 SSE。
-
-运行中回放 Agent 的思考过程和正文；执行结束后返回会话记录中本次执行的思考过程。
-与 ``schedule`` 接口相同，不做用户鉴权，靠 trace_id（BPF 生成的随机值）定位执行；只读，不影响执行。
-
-配置（Django settings，均可选）：
-- ``ANSWER_STREAM_OUTPUT_KEY``：流式内容对应的插件输出字段，默认 ``output``
-- ``ANSWER_STREAM_MAX_SECONDS``：单连接最长时长，默认 30 分钟
-- ``ANSWER_STREAM_EVENT_TYPES``：转发的 AG-UI 事件类型，默认正文和思考过程
-"""
-
-import logging
+"""Application-authenticated answer preview and history for standard plugin executions."""
 
 from blueapps.account.decorators import login_exempt
-from django.conf import settings
-from django.http import JsonResponse, StreamingHttpResponse
-from django.views.decorators.csrf import csrf_exempt
+from django.core.exceptions import PermissionDenied
+from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 
 from aidev_bkplugin.services.answer_stream import (
-    DEFAULT_EVENT_TYPES,
-    StreamSettings,
-    StreamUnsupported,
-    TargetNotFound,
-    history_answer,
-    resolve_target,
-    sse,
+    answer_stream_capability,
+    reasoning_messages,
+    replay_handler,
     stream_answer,
 )
 
-logger = logging.getLogger(__name__)
+
+def _error(reason: str, status: int) -> JsonResponse:
+    return JsonResponse({"result": False, "reason": reason}, status=status)
 
 
-def _load_schedule(trace_id: str):
-    from bk_plugin_framework.runtime.schedule.models import Schedule
+def _load_execution(request, trace_id: str):
+    if not answer_stream_capability():
+        return _error("unsupported", 404)
 
-    return Schedule.objects.filter(trace_id=trace_id).only("trace_id", "state", "data").first()
+    from bk_plugin_framework.kit.execution import InvalidExecutionRecord, get_execution, require_execution_caller
 
+    try:
+        execution = get_execution(trace_id)
+        if execution is None:
+            return _error("not_found", 404)
+        require_execution_caller(request, execution)
+    except PermissionDenied:
+        return _error("not_found", 404)
+    except InvalidExecutionRecord:
+        return _error("unsupported", 409)
 
-def _load_state(trace_id: str):
-    from bk_plugin_framework.runtime.schedule.models import Schedule
-
-    return Schedule.objects.filter(trace_id=trace_id).values_list("state", flat=True).first()
-
-
-def _get_handler():
-    from aidev_agent.services.messages_handler.factory import message_handler_factory
-
-    handler = message_handler_factory.get()
-    if not handler.supports_replay_from_start():
-        raise StreamUnsupported("message handler does not support cross-process replay")
-    return handler
-
-
-def _load_contents(target) -> list:
-    from aidev_bkplugin.services.agent_session import SessionManager
-
-    return SessionManager(target.username).list_session_contents(target.session_code)
-
-
-def _stream_settings() -> StreamSettings:
-    return StreamSettings(
-        output_key=getattr(settings, "ANSWER_STREAM_OUTPUT_KEY", "output"),
-        max_duration=float(getattr(settings, "ANSWER_STREAM_MAX_SECONDS", 30 * 60)),
-        event_types=frozenset(getattr(settings, "ANSWER_STREAM_EVENT_TYPES", DEFAULT_EVENT_TYPES)),
-    )
-
-
-def _sse_response(chunks, trace_id: str):
-    """实时流和历史流共用发送、异常终止与关闭日志。"""
-
-    def events():
-        sent = 0
-        try:
-            for chunk in chunks:
-                sent += 1
-                yield chunk
-        except Exception:
-            logger.exception("[answer_stream] error trace_id=%s", trace_id)
-            yield sse("end", {"reason": "error"})
-        finally:
-            logger.info("[answer_stream] close trace_id=%s events=%s", trace_id, sent)
-
-    response = StreamingHttpResponse(events(), content_type="text/event-stream; charset=utf-8")
-    response["Cache-Control"] = "no-cache"
-    response["X-Accel-Buffering"] = "no"
-    return response
+    storage = execution.storage
+    if not storage.get("answer_stream") or storage.get("agent_type") != "chat":
+        return _error("unsupported", 409)
+    expected = request.GET.get("node_execution_id")
+    if not expected or storage.get("node_execution_id") != expected:
+        return _error("execution_mismatch", 409)
+    return execution
 
 
 @login_exempt
-@csrf_exempt
 @require_GET
 def answer_stream(request, trace_id: str):
-    try:
-        target = resolve_target(trace_id, _load_schedule(trace_id))
-        if target.finished:
-            # 执行已结束：从会话记录返回思考过程
-            try:
-                contents = _load_contents(target)
-            except Exception:
-                logger.exception("[answer_stream] load history failed trace_id=%s", trace_id)
-                raise StreamUnsupported("execution finished")
-            chunks = history_answer(target, contents, _stream_settings())
-        else:
-            handler = _get_handler()
-            chunks = stream_answer(target, handler, lambda: _load_state(trace_id), _stream_settings())
-    except TargetNotFound:
-        return JsonResponse({"result": False, "reason": "not_found"}, status=404)
-    except StreamUnsupported as e:
-        return JsonResponse({"result": False, "reason": str(e)}, status=409)
+    execution = _load_execution(request, trace_id)
+    if isinstance(execution, JsonResponse):
+        return execution
 
-    logger.info("[answer_stream] open trace_id=%s session_code=%s", trace_id, target.session_code)
+    from bk_plugin_framework.constants import State
+    from bk_plugin_framework.kit.execution import get_execution_state
+    from bk_plugin_framework.kit.sse import encode_sse, sse_response
 
-    return _sse_response(chunks, trace_id)
+    if execution.state not in {State.POLL, State.SUCCESS, State.FAIL}:
+        return _error("unsupported", 409)
+    handler = replay_handler()
+    if handler is None:
+        return _error("unsupported", 409)
+
+    def is_finished() -> bool:
+        return get_execution_state(trace_id) in {None, State.SUCCESS, State.FAIL}
+
+    return sse_response(
+        stream_answer(trace_id, handler, is_finished, encode_sse),
+        trace_id=trace_id,
+        error_event=encode_sse("end", {"reason": "error"}),
+    )
+
+
+@login_exempt
+@require_GET
+def answer_history(request, trace_id: str):
+    execution = _load_execution(request, trace_id)
+    if isinstance(execution, JsonResponse):
+        return execution
+
+    from bk_plugin_framework.constants import State
+
+    if execution.state not in {State.SUCCESS, State.FAIL}:
+        return _error("not_ready", 409)
+
+    from aidev_bkplugin.services.agent_session import SessionManager
+
+    storage = execution.storage
+    session_code, turn_id = storage.get("session_code"), storage.get("turn_id")
+    if not session_code or not turn_id:
+        return _error("unsupported", 409)
+    contents = SessionManager(storage.get("plugin_username") or "").list_session_contents(session_code)
+    response = JsonResponse({"result": True, "data": {"messages": reasoning_messages(contents, turn_id)}})
+    response["Cache-Control"] = "no-store"
+    return response

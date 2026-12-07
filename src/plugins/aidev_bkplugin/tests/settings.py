@@ -7,6 +7,7 @@
 
 import os
 import tempfile
+from importlib.util import find_spec
 
 SECRET_KEY = "aidev-bkplugin-test-secret"
 DEBUG = False
@@ -39,6 +40,9 @@ INSTALLED_APPS = [
     # 绕开 aidev_bkplugin.apps.AgentConfig.ready() 的 OTel/grpc/bkoauth 等运行时副作用
     "tests.apps.AidevBkpluginTestConfig",
 ]
+
+if find_spec("bk_plugin_framework") is not None:
+    INSTALLED_APPS.append("tests.apps.PluginScheduleTestConfig")
 
 MIDDLEWARE: list = []
 ROOT_URLCONF = "aidev_bkplugin.urls"

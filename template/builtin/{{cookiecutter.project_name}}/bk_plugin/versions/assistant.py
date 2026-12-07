@@ -15,6 +15,7 @@ from aidev_bkplugin.services import (
     poll_bkplugin_agent,
     record_plugin_poll_failure,
 )
+from aidev_bkplugin.services.answer_stream import answer_stream_capability
 from bk_plugin_framework.constants import State
 from bk_plugin_framework.kit import (
     Context,
@@ -114,6 +115,7 @@ class AssistantOutputs(OutputsModel):
 
 class AssistantContextInputs(ContextRequire):
     executor: str = Field(title="任务执行人")
+    node_execution_id: str | None = Field(default=None, max_length=180)
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +157,7 @@ class CommonAgentSSE(Plugin):
     class Meta:
         version = "2.0.0sse"
         desc = "Common AI agent with streaming support via polling"
+        answer_stream = answer_stream_capability()
 
     Inputs = AssistantInputs
     Outputs = AssistantOutputs
@@ -172,7 +175,13 @@ class CommonAgentSSE(Plugin):
 
     def _start_stream(self, inputs: Inputs, context: Context):
         """EMPTY：先分流 chat/flow，再写入轮询上下文。"""
-        storage = build_bkplugin_runner_from_plugin(inputs, context).dispatch_async()
+        runner = build_bkplugin_runner_from_plugin(inputs, context)
+        if self.Meta.answer_stream and context.data.node_execution_id:
+            storage = runner.dispatch_async(preview_trace_id=context.trace_id)
+            if storage.get("answer_stream"):
+                storage["node_execution_id"] = context.data.node_execution_id
+        else:
+            storage = runner.dispatch_async()
         context.storage.update(storage)
         self.wait_poll(interval=POLL_INTERVAL_SECONDS)
 

@@ -158,6 +158,8 @@ class GeneratorStreamingHelper:
         self.defer_cleanup_on_complete = defer_cleanup_on_complete
         self._producer_runner = resolve_producer_runner(resource_manager)
         self.producer_observer = producer_observer
+        if producer_observer is None and isinstance(self._producer_runner, ProducerOnlyRunner):
+            self.producer_observer = self._producer_runner.observer
         self._producer_completion_error: Exception | None = None
         self.run_id: str = ""
         self._cancel_event: threading.Event | None = None
