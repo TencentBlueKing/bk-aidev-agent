@@ -168,7 +168,7 @@ class CommonAgentSSE(Plugin):
     class Meta:
         version = "2.0.0sse"
         desc = "Common AI agent with streaming support via polling"
-        answer_stream = _answer_stream_capability()
+        output_stream = _answer_stream_capability()
 
     Inputs = AssistantInputs
     Outputs = AssistantOutputs
@@ -187,7 +187,7 @@ class CommonAgentSSE(Plugin):
     def _start_stream(self, inputs: Inputs, context: Context):
         """EMPTY：先分流 chat/flow，再写入轮询上下文。"""
         runner = build_bkplugin_runner_from_plugin(inputs, context)
-        if self.Meta.answer_stream and context.data.node_execution_id:
+        if self.Meta.output_stream and context.data.node_execution_id:
             storage = runner.dispatch_async(preview_trace_id=context.trace_id)
             if storage.get("answer_stream"):
                 storage["node_execution_id"] = context.data.node_execution_id

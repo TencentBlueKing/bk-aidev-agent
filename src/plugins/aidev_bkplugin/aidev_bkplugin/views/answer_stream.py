@@ -48,7 +48,7 @@ def _load_execution(request, trace_id: str):
 
 @login_exempt
 @require_GET
-def answer_stream(request, trace_id: str):
+def output_stream(request, trace_id: str):
     execution = _load_execution(request, trace_id)
     if isinstance(execution, JsonResponse):
         return execution

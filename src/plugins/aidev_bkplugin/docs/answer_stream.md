@@ -6,7 +6,9 @@ Web 和 Worker 要配置同一个 `MESSAGE_REDIS_URL`，预览使用 Redis Strea
 
 Worker 通过进程内有界队列提交预览，后台线程写 Redis。队列满或写入失败时停止该次预览，正式执行继续。业务结束后，已打开的连接会短暂等待仍在队列中的最后一批事件。
 
-- 实时读取 `GET /bk_plugin/openapi/answer_stream/<trace_id>/`，接收 `ready`、`agui`、`end` SSE 事件。
+插件版本使用 `output_stream` 声明实时输出能力，标准运维页面调用 `output_stream` 入口。插件侧由以下 AIDev 接口提供回答和历史思考。
+
+- 实时读取 `GET /bk_plugin/openapi/output_stream/<trace_id>/`，接收 `ready`、`agui`、`end` SSE 事件。
 - 结束后读取 `GET /bk_plugin/openapi/answer_history/<trace_id>/`，从本轮会话记录返回思考消息。正文仍由正式输出提供。
 
 两条路由都要求调用应用与原 invoke 一致，且查询参数 `node_execution_id` 与执行记录一致。实时回放有独立的队列键和读取游标。每个 Web 进程最多处理 8 条预览长连接，超出时返回 `end(busy)`，调用方可限次重连。启用前验证 APIGW 和入口的 SSE 透传及并发容量。
