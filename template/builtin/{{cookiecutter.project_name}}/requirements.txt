@@ -1,6 +1,6 @@
 ag-ui-protocol==0.1.10
 aidev-agent==3.2.0rc250
-aidev-ai-blueking==3.2.0b5
+aidev-ai-blueking==3.2.0b6
 aidev-bkplugin==3.2.0rc250
 aidev-wxbot==3.2.0rc250
 aiohappyeyeballs==2.6.1
