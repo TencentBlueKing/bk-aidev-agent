@@ -157,7 +157,7 @@
         v-if="!props.hideNimbus"
         v-model:is-minimize="nimbusMinimized"
         v-model:is-panel-show="panelVisible"
-        :default-minimize="props.defaultMinimize"
+        :position="props.nimbusPosition"
         :size="props.nimbusSize"
         @click="handleNimbusClick"
       />

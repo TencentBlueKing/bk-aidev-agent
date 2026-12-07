@@ -250,8 +250,12 @@ export default createVue2Wrapper(AIBlueking, {
       default: true,
     },
     nimbusSize: {
-      type: String,
+      type: [String, Number],
       default: 'normal',
+    },
+    nimbusPosition: {
+      type: Object,
+      default: undefined,
     },
     miniPadding: {
       type: Number,
@@ -323,6 +327,7 @@ export default createVue2Wrapper(AIBlueking, {
   exposeKeys: [...aiBluekingExposeKeys],
   slots: ['codeHeader', 'headerActions', 'headerLeft', 'message', 'welcome'],
   deepWatchProps: ['requestOptions', 'shortcuts', 'beforeNimbusClick'],
+  reactiveProps: ['nimbusSize', 'nimbusPosition'],
   methods: {
     show(): Promise<void> {
       console.warn('AIBluekingV2: show method not ready');

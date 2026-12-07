@@ -220,6 +220,27 @@ export interface AIBluekingExpose {
   updateSize: (w: number, h: number) => void;
 }
 
+/** 悬浮球预设尺寸档位 */
+export type NimbusSizePreset = 'large' | 'normal' | 'small';
+
+/** 悬浮球大小：预设档位或自定义像素直径 */
+export type NimbusSize = NimbusSizePreset | number;
+
+/** 偏移值：数字表示 px；字符串支持 px（如 '24px'）或视口百分比（如 '20%'） */
+export type NimbusOffset = number | string;
+
+/**
+ * 悬浮球相对视口边缘的定位配置
+ * - 水平：left 优先于 right，缺省 right: 16
+ * - 垂直：top 优先于 bottom，缺省 bottom: 40
+ */
+export interface NimbusPosition {
+  bottom?: NimbusOffset;
+  left?: NimbusOffset;
+  right?: NimbusOffset;
+  top?: NimbusOffset;
+}
+
 /**
  * 侧栏 ResizeLayout 配置（执行情况 / 文件产物侧面板拖拽）
  */
@@ -331,8 +352,16 @@ export interface AIBluekingProps {
   /** 最小化时的内边距 */
   miniPadding?: number;
   // Nimbus 配置
-  /** 悬浮球大小 */
-  nimbusSize?: 'large' | 'normal' | 'small';
+  /**
+   * 悬浮球大小。预设 `'small' | 'normal' | 'large'` 对应 40 / 48 / 56px；
+   * 也可传入像素直径（钳制到 28–120，非法值回退 `normal`）
+   */
+  nimbusSize?: NimbusSize;
+  /**
+   * 悬浮球相对视口边缘的定位。水平 left 优先于 right（缺省 right: 16）；
+   * 垂直 top 优先于 bottom（缺省 bottom: 40）。偏移支持 px 数字 / `'24px'` / `'20%'`
+   */
+  nimbusPosition?: NimbusPosition;
   /** 覆盖默认 Flow 节点详情拉取；未传则使用 ChatBot 内置逻辑 */
   onCustomTabChange?: OnCustomTabChange;
   /** 输入框占位文本 */

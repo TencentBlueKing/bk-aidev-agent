@@ -7,7 +7,7 @@
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
  */
 import { ConfigProvider } from 'bkui-vue';
-import { createApp, h } from 'vue';
+import { createApp, h, shallowReactive } from 'vue';
 import type { Component } from 'vue';
 
 declare const BKUI_PREFIX: string | undefined;
@@ -33,15 +33,36 @@ export interface Vue2WrapperConfig {
   name: string;
   /** Vue2 侧 props 定义 */
   props: Vue2PropDefinition;
+  /** 变化时同步到内层 Vue3 响应式状态，不触发整棵应用重挂 */
+  reactiveProps?: string[];
   /** 需要从 Vue2 $scopedSlots 透传到 Vue3 的插槽名 */
   slots?: string[];
+}
+
+function clonePropSnapshot(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return [...value];
+  }
+  if (value !== null && typeof value === 'object') {
+    return { ...(value as Record<string, unknown>) };
+  }
+  return value;
 }
 
 /**
  * 创建在 Vue2 环境中用 Vue3 createApp 渲染 Vue3 组件的桥接组件
  */
 export function createVue2Wrapper(Vue3Component: Component, config: Vue2WrapperConfig): unknown {
-  const { name, props: propsDefinition, emitNames, exposeKeys, slots = [], deepWatchProps = [], methods = {} } = config;
+  const {
+    name,
+    props: propsDefinition,
+    emitNames,
+    exposeKeys,
+    slots = [],
+    deepWatchProps = [],
+    reactiveProps = [],
+    methods = {},
+  } = config;
 
   const propKeys = Object.keys(propsDefinition);
 
@@ -71,6 +92,11 @@ export function createVue2Wrapper(Vue3Component: Component, config: Vue2WrapperC
         unWatchStack: Array<() => void>;
       };
 
+      const reactivePropValues: null | Record<string, unknown> =
+        reactiveProps.length > 0
+          ? shallowReactive(Object.fromEntries(reactiveProps.map(key => [key, clonePropSnapshot(that[key])])))
+          : null;
+
       // Vue3 的 app 实例挂载一次后不可再挂载（unmount 不会重置内部 isMounted），
       // 因此 deepWatch 触发重挂时必须创建全新的 app 实例，否则卸载后无法再渲染。
       const buildApp = (): ReturnType<typeof createApp> =>
@@ -79,7 +105,8 @@ export function createVue2Wrapper(Vue3Component: Component, config: Vue2WrapperC
             return () => {
               const explicit: Record<string, unknown> = {};
               for (const key of propKeys) {
-                explicit[key] = that[key];
+                explicit[key] =
+                  reactivePropValues && key in reactivePropValues ? reactivePropValues[key] : that[key];
               }
 
               const slotBuilders: Record<string, (slotProps: unknown) => unknown> = {};
@@ -115,6 +142,20 @@ export function createVue2Wrapper(Vue3Component: Component, config: Vue2WrapperC
         });
 
       that.app = buildApp();
+
+      if (reactivePropValues) {
+        for (const path of reactiveProps) {
+          that.unWatchStack.push(
+            (that.$watch as (path: string, cb: (val: unknown) => void, opts?: { deep?: boolean }) => () => void)(
+              path,
+              val => {
+                reactivePropValues[path] = clonePropSnapshot(val);
+              },
+              { deep: true },
+            ),
+          );
+        }
+      }
 
       for (const path of deepWatchProps) {
         that.unWatchStack.push(

@@ -74,6 +74,10 @@ export type {
   IHostResourceItem,
   IHostSkillItem,
   IShortcut,
+  NimbusOffset,
+  NimbusPosition,
+  NimbusSize,
+  NimbusSizePreset,
   OnCustomTabChange,
 } from './types';
 

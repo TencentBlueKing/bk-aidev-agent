@@ -31,7 +31,21 @@ export {
 } from './use-event-bridge';
 export { useHistoryPanel } from './use-history-panel';
 
-export { useNimbus } from './use-nimbus';
+export {
+  DEFAULT_NIMBUS_BOTTOM,
+  DEFAULT_NIMBUS_RIGHT,
+  MAX_NIMBUS_SIZE,
+  MIN_NIMBUS_SIZE,
+  MINIMIZE_OFFSET_RATIO,
+  parseNimbusOffset,
+  resolveNimbusDimensions,
+  resolveNimbusLayout,
+  type NimbusDimensions,
+  type NimbusDockSide,
+  type NimbusLayout,
+  type ResolveNimbusLayoutInput,
+} from './nimbus-geometry';
+export { useNimbus, type UseNimbusOptions, type UseNimbusReturn } from './use-nimbus';
 
 export { usePanelContainer, type UsePanelContainerParams } from './use-panel-container';
 

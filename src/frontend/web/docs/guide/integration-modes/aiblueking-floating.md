@@ -56,6 +56,8 @@ const showWithSession = async (code: string) => {
 
 Nimbus 是页面右下角的浮球入口，点击后展开对话面板。可通过 `hideNimbus` 属性隐藏浮球，改为自行控制面板的显示/隐藏。
 
+默认贴在视口右下角（`right: 16`、`bottom: 40`）。`nimbusSize` 可选用预设 `'small' | 'normal' | 'large'`（40 / 48 / 56px）或像素直径；`nimbusPosition` 按视口边缘定位（水平 `left` 优先于 `right`，垂直 `top` 优先于 `bottom`）。浮球只支持竖向拖拽，最小化时按水平中心自动收向左或右边缘。详见 [UI 定制 · 悬浮球大小与位置](/guide/core-features/ui-customization#nimbus-size-position)。
+
 ### DraggableContainer 可拖拽容器
 
 对话面板支持自由拖拽和调整大小，通过 `draggable` 属性启用。可通过 `defaultHeight`、`defaultWidth`、`defaultLeft`、`defaultTop` 设置初始位置和尺寸。
@@ -107,7 +109,8 @@ Nimbus 是页面右下角的浮球入口，点击后展开对话面板。可通�
 | `draggable` | `boolean` | `true` | 是否启用面板拖拽 |
 | `hideHeader` | `boolean` | `false` | 是否隐藏顶部 Header 区域 |
 | `hideNimbus` | `boolean` | `false` | 是否隐藏 Nimbus 浮球入口 |
-| `nimbusSize` | `'small' \| 'normal' \| 'large'` | `'normal'` | Nimbus 浮球尺寸 |
+| `nimbusSize` | `'small' \| 'normal' \| 'large' \| number` | `'normal'` | Nimbus 浮球尺寸（预设或像素直径） |
+| `nimbusPosition` | `NimbusPosition` | — | 相对视口边缘定位，缺省右下角 |
 | `teleportTo` | `string` | `'body'` | 面板挂载的目标 DOM 节点选择器 |
 | `defaultHeight` | `number` | `600` | 面板默认高度（px） |
 | `defaultWidth` | `number` | `400` | 面板默认宽度（px） |
