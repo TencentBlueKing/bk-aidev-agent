@@ -4,6 +4,8 @@
 
 Web 和 Worker 要配置同一个 `MESSAGE_REDIS_URL`，预览使用 Redis Streams 增量读取。模板的 `MESSAGE_HANDLER_TYPE=rabbitmq` 可继续供原有 Chat 使用。只有声明该能力且调用方随 invoke 提供节点执行标识的异步 Chat 会发布预览。普通轮询继续使用会话状态和正式输出。
 
+Worker 通过进程内有界队列提交预览，后台线程写 Redis。队列满或写入失败时停止该次预览，正式执行继续。业务结束后，已打开的连接会短暂等待仍在队列中的最后一批事件。
+
 - 实时读取 `GET /bk_plugin/openapi/answer_stream/<trace_id>/`，接收 `ready`、`agui`、`end` SSE 事件。
 - 结束后读取 `GET /bk_plugin/openapi/answer_history/<trace_id>/`，从本轮会话记录返回思考消息。正文仍由正式输出提供。
 

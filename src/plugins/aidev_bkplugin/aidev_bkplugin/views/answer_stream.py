@@ -59,6 +59,7 @@ def answer_stream(request, trace_id: str):
 
     if execution.state not in {State.POLL, State.SUCCESS, State.FAIL}:
         return _error("unsupported", 409)
+
     def is_finished() -> bool:
         return get_execution_state(trace_id) in {None, State.SUCCESS, State.FAIL}
 

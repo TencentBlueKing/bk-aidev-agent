@@ -360,6 +360,23 @@ class RedisMessageHandler(ReplayBufferMixin, BaseMessageQueueHandler):
             except RedisError:
                 logger.exception("Failed to renew Redis producer lock for thread_id=%s", thread_id)
 
+    @staticmethod
+    def _encode_stream_payloads(messages: list[Any]) -> list[bytes]:
+        return [json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8") for message in messages]
+
+    def _write_stream(self, thread_id: str, payloads: list[bytes], ttl: int) -> None:
+        stream_key = self._stream_key(thread_id)
+        pipeline = self._client.pipeline(transaction=True)
+        for payload in payloads:
+            pipeline.xadd(stream_key, {b"data": payload})
+        pipeline.expire(stream_key, ttl)
+        pipeline.execute()
+
+    def append_replay_batch(self, thread_id: str, messages: list[dict], *, completed: bool = False) -> None:
+        """Append directly to an independent replay stream without buffering retries."""
+        ttl = self._completed_stream_ttl_seconds if completed else self._queue_ttl_seconds
+        self._write_stream(thread_id, self._encode_stream_payloads(messages), ttl)
+
     def _flush_thread(self, thread_id: str) -> bool:
         flush_lock = self._get_flush_lock(thread_id)
         with flush_lock:
@@ -369,17 +386,12 @@ class RedisMessageHandler(ReplayBufferMixin, BaseMessageQueueHandler):
                 return False
 
             published_messages = self._coalesce_sse_messages(messages)
-            stream_key = self._stream_key(thread_id)
             message_sizes: list[int] = []
             publish_started_at = time.monotonic()
             try:
-                pipeline = self._client.pipeline(transaction=True)
-                for message in published_messages:
-                    payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                    message_sizes.append(len(payload))
-                    pipeline.xadd(stream_key, {b"data": payload})
-                pipeline.expire(stream_key, self._queue_ttl_seconds)
-                pipeline.execute()
+                payloads = self._encode_stream_payloads(published_messages)
+                message_sizes = [len(payload) for payload in payloads]
+                self._write_stream(thread_id, payloads, self._queue_ttl_seconds)
             except Exception as error:
                 record_message_publish_metrics(
                     handler_type="redis",

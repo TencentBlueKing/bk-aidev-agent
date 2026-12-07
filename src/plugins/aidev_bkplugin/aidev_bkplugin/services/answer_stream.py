@@ -1,11 +1,16 @@
 """Execution-scoped answer replay for opted-in standard Chat plugin invocations."""
 
+from __future__ import annotations
+
 import json
 import logging
+import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from importlib.util import find_spec
+from queue import Empty, Full, Queue
+from threading import Lock, Thread
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +30,55 @@ EVENT_TYPES = frozenset(
 END_EVENT = "__answer_stream_end__"
 OUTPUT_KEY = "output"
 PROTOCOL = "agui-sse-v1"
+FINISHED_DRAIN_SECONDS = 3
+PREVIEW_QUEUE_SIZE = 256
+PREVIEW_BATCH_SIZE = 32
+
+
+class _PreviewPublisher:
+    """Move Redis I/O off the agent worker thread with a bounded pending queue."""
+
+    def __init__(self, max_pending: int = PREVIEW_QUEUE_SIZE):
+        self.pending: Queue[tuple[AnswerStreamObserver, dict]] = Queue(maxsize=max_pending)
+        Thread(target=self._run, name="plugin-answer-preview", daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            batch = [self.pending.get()]
+            with suppress(Empty):
+                for _ in range(PREVIEW_BATCH_SIZE - 1):
+                    batch.append(self.pending.get_nowait())
+            by_observer: dict[AnswerStreamObserver, list[dict]] = {}
+            for observer, frame in batch:
+                by_observer.setdefault(observer, []).append(frame)
+            try:
+                for observer, frames in by_observer.items():
+                    observer._publish(frames)
+            finally:
+                for _ in batch:
+                    self.pending.task_done()
+
+
+_publisher = None
+_publisher_lock = Lock()
+
+
+def _reset_publisher() -> None:
+    global _publisher, _publisher_lock
+    _publisher = None
+    _publisher_lock = Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_publisher)
+
+
+def _get_publisher() -> _PreviewPublisher:
+    global _publisher
+    with _publisher_lock:
+        if _publisher is None:
+            _publisher = _PreviewPublisher()
+        return _publisher
 
 
 def answer_stream_capability() -> dict | None:
@@ -34,8 +88,13 @@ def answer_stream_capability() -> dict | None:
         return None
     from aidev_agent.services.messages_handler.config import MessageHandlerConfig
     from aidev_agent.services.messages_handler.producer import ProducerOnlyRunner
+    from aidev_agent.services.messages_handler.redis import RedisMessageHandler
 
-    if not MessageHandlerConfig.has_redis_config() or not hasattr(ProducerOnlyRunner, "observer"):
+    if not (
+        MessageHandlerConfig.has_redis_config()
+        and hasattr(ProducerOnlyRunner, "observer")
+        and hasattr(RedisMessageHandler, "append_replay_batch")
+    ):
         return None
     try:
         installed = find_spec("bk_plugin_framework.kit.execution") and find_spec("bk_plugin_framework.kit.sse")
@@ -74,10 +133,25 @@ class AnswerStreamObserver:
     def __init__(self, trace_id: str):
         self.key = replay_key(trace_id)
         self.handler = None
+        self.publisher: _PreviewPublisher | None = None
         self.disabled = False
         self.failed = False
 
-    def _write(self, frame: dict, *, flush: bool = False) -> None:
+    def _enqueue(self, frame: dict) -> None:
+        if self.disabled:
+            return
+        try:
+            if self.publisher is None:
+                self.publisher = _get_publisher()
+            self.publisher.pending.put_nowait((self, frame))
+        except Full:
+            self.disabled = True
+            logger.warning("Plugin answer preview queue is full (key=%s)", self.key)
+        except RuntimeError:
+            self.disabled = True
+            logger.exception("Unable to start plugin answer preview publisher")
+
+    def _publish(self, frames: list[dict]) -> None:
         if self.disabled:
             return
         try:
@@ -86,9 +160,7 @@ class AnswerStreamObserver:
                 if self.handler is None or self.handler.has_replay_stream(self.key):
                     self.disabled = True
                     return
-            self.handler.put(self.key, frame)
-            if flush:
-                self.handler.flush(self.key)
+            self.handler.append_replay_batch(self.key, frames, completed=frames[-1]["type"] == END_EVENT)
         except Exception:
             self.disabled = True
             logger.exception("Unable to publish plugin answer events")
@@ -101,15 +173,10 @@ class AnswerStreamObserver:
         if event_type == "RUN_ERROR":
             self.failed = True
         elif isinstance(event_type, str) and event_type in EVENT_TYPES:
-            self._write(frame)
+            self._enqueue(frame)
 
     def on_complete(self, error: Exception | None) -> None:
-        self._write({"type": END_EVENT, "reason": "error" if error or self.failed else "completed"}, flush=True)
-        if self.handler is not None and not self.disabled:
-            try:
-                self.handler.arm_completed_replay_expiry(self.key)
-            except Exception:
-                logger.exception("Unable to shorten plugin answer replay retention")
+        self._enqueue({"type": END_EVENT, "reason": "error" if error or self.failed else "completed"})
 
 
 def stream_answer(
@@ -124,30 +191,32 @@ def stream_answer(
     started = last_ping = clock()
     yield encode("ready", {"output_key": OUTPUT_KEY})
     offset = 0
+    finish_deadline = None
     while clock() - started < 30 * 60:
-        if not handler.has_replay_stream(key):
-            if is_finished():
-                yield encode("end", {"reason": "finished"})
-                return
-            if clock() - started >= 30:
-                yield encode("end", {"reason": "not_ready"})
-                return
-            sleep(1)
-        else:
-            try:
+        frames = []
+        has_stream = handler.has_replay_stream(key)
+        if has_stream:
+            with suppress(TimeoutError):
                 frames, offset = handler.get_messages_since(key, offset, timeout=2)
-            except TimeoutError:
-                if is_finished():
+        for frame in frames:
+            event_type = frame.get("type") if isinstance(frame, dict) else None
+            if event_type == END_EVENT:
+                yield encode("end", {"reason": frame["reason"]})
+                return
+            if isinstance(event_type, str) and event_type in EVENT_TYPES:
+                yield encode("agui", frame)
+        if not frames:
+            if is_finished():
+                if finish_deadline is None:
+                    finish_deadline = clock() + FINISHED_DRAIN_SECONDS
+                elif clock() >= finish_deadline:
                     yield encode("end", {"reason": "finished"})
                     return
-            else:
-                for frame in frames:
-                    event_type = frame.get("type") if isinstance(frame, dict) else None
-                    if event_type == END_EVENT:
-                        yield encode("end", {"reason": frame["reason"]})
-                        return
-                    if isinstance(event_type, str) and event_type in EVENT_TYPES:
-                        yield encode("agui", frame)
+            elif not has_stream and clock() - started >= 30:
+                yield encode("end", {"reason": "not_ready"})
+                return
+            if not has_stream:
+                sleep(1)
         if clock() - last_ping >= 15:
             last_ping = clock()
             yield ": ping\n\n"
