@@ -11,8 +11,8 @@ from django.urls import Resolver404, resolve
 
 execution_sdk = pytest.importorskip("bk_plugin_framework.kit.execution")
 
-HISTORY_URLCONF = "aidev_bkplugin.openapi.urls"
-HISTORY_PATH = "/agent/answer_history/trace/"
+OPENAPI_URLCONF = "aidev_bkplugin.openapi.urls"
+REASONING_PATH = "/agent/execution/trace/reasoning/"
 
 
 @pytest.fixture
@@ -33,36 +33,38 @@ def record(mocker):
 
 
 @pytest.fixture
-def history_route(monkeypatch, mocker):
+def reasoning_route(monkeypatch, mocker):
     monkeypatch.setenv("BK_APP_CONFIG_PATH", "tests.settings")
     mocker.patch("aidev_bkplugin.openapi.views.answer_stream_capability", return_value=True)
-    return resolve(HISTORY_PATH, urlconf=HISTORY_URLCONF)
+    return resolve(REASONING_PATH, urlconf=OPENAPI_URLCONF)
 
 
 def _request(app="sops", execution_id="node:version:1", verified=True, method="GET"):
-    result = RequestFactory().generic(method, f"{HISTORY_PATH}?node_execution_id={execution_id}")
+    result = RequestFactory().generic(method, f"{REASONING_PATH}?node_execution_id={execution_id}")
     result.user = AnonymousUser()
     result.app = SimpleNamespace(bk_app_code=app, verified=verified)
     result.otel_trace_id = "request-trace"
     return result
 
 
-def test_history_uses_the_agent_openapi_router(history_route):
-    assert history_route.url_name == "answer_history-detail"
-    assert history_route.func.actions["get"] == "retrieve"
-    assert history_route.func.login_exempt is True
-    assert history_route.kwargs == {"trace_id": "trace"}
+def test_reasoning_is_an_execution_detail_action(reasoning_route):
+    assert reasoning_route.url_name == "plugin_execution-reasoning"
+    assert reasoning_route.func.actions["get"] == "reasoning"
+    assert reasoning_route.func.login_exempt is True
+    assert reasoning_route.kwargs == {"trace_id": "trace"}
 
 
-@pytest.mark.parametrize("path", ["/answer_history/trace/", "/agent/answer_history/invalid+trace/"])
-def test_unregistered_history_urls_do_not_resolve(history_route, path):
+@pytest.mark.parametrize(
+    "path", ["/agent/answer_history/trace/", "/agent/execution/trace/", "/agent/execution/invalid+trace/reasoning/"]
+)
+def test_unregistered_reasoning_urls_do_not_resolve(reasoning_route, path):
     with pytest.raises(Resolver404):
-        resolve(path, urlconf=HISTORY_URLCONF)
+        resolve(path, urlconf=OPENAPI_URLCONF)
 
 
 @pytest.mark.parametrize("app,verified", [("other", True), ("sops", False), ("", True)])
-def test_caller_denied_for_history(record, history_route, app, verified):
-    response = history_route.func(_request(app, verified=verified), **history_route.kwargs).render()
+def test_caller_denied_for_reasoning(record, reasoning_route, app, verified):
+    response = reasoning_route.func(_request(app, verified=verified), **reasoning_route.kwargs).render()
     assert response.status_code == 404
     assert json.loads(response.content)["error"]["data"]["reason"] == "not_found"
 
@@ -73,21 +75,21 @@ def test_stream_attempt_mismatch(record):
     assert json.loads(response.content)["reason"] == "execution_mismatch"
 
 
-def test_history_attempt_mismatch(record, history_route):
-    response = history_route.func(_request(execution_id="node:next-version:1"), **history_route.kwargs).render()
+def test_reasoning_attempt_mismatch(record, reasoning_route):
+    response = reasoning_route.func(_request(execution_id="node:next-version:1"), **reasoning_route.kwargs).render()
     assert response.status_code == 409
     assert json.loads(response.content)["error"]["data"]["reason"] == "execution_mismatch"
 
 
-def test_history_waits_for_terminal_state(record, history_route):
-    response = history_route.func(_request(), **history_route.kwargs).render()
+def test_reasoning_waits_for_terminal_state(record, reasoning_route):
+    response = reasoning_route.func(_request(), **reasoning_route.kwargs).render()
     assert response.status_code == 409
     payload = json.loads(response.content)
     assert payload["error"]["data"]["reason"] == "not_ready"
     assert payload["trace_id"] == "request-trace"
 
 
-def test_history_uses_standard_success_response(record, history_route, mocker):
+def test_reasoning_uses_standard_success_response(record, reasoning_route, mocker):
     execution_sdk.get_execution.return_value = replace(
         record,
         state=execution_sdk.State.SUCCESS,
@@ -95,7 +97,7 @@ def test_history_uses_standard_success_response(record, history_route, mocker):
     )
     manager = mocker.patch("aidev_bkplugin.services.agent_session.SessionManager")
     manager.return_value.list_session_contents.return_value = []
-    response = history_route.func(_request(), **history_route.kwargs).render()
+    response = reasoning_route.func(_request(), **reasoning_route.kwargs).render()
     assert response.status_code == 200
     assert response["Cache-Control"] == "no-store"
     assert json.loads(response.content) == {
@@ -108,8 +110,8 @@ def test_history_uses_standard_success_response(record, history_route, mocker):
     manager.return_value.list_session_contents.assert_called_once_with("session")
 
 
-def test_history_renders_http_method_error(history_route):
-    response = history_route.func(_request(method="POST"), **history_route.kwargs).render()
+def test_reasoning_renders_http_method_error(reasoning_route):
+    response = reasoning_route.func(_request(method="POST"), **reasoning_route.kwargs).render()
     assert response.status_code == 405
     assert json.loads(response.content)["error"]["code"] == "405"
 

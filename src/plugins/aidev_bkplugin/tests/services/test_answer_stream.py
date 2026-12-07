@@ -5,7 +5,7 @@ import pytest
 from aidev_bkplugin.services import answer_stream
 from aidev_bkplugin.services.answer_stream import (
     AnswerStreamObserver,
-    reasoning_messages,
+    get_turn_reasoning_messages,
     replay_handler,
     stream_answer,
 )
@@ -122,12 +122,12 @@ def test_preview_uses_redis_independently_of_the_chat_backend(mocker, monkeypatc
     assert replay_handler() is backend.return_value
 
 
-def test_history_is_limited_to_current_turn_and_display_fields():
+def test_reasoning_is_limited_to_current_turn_and_display_fields():
     items = [
         {"role": "reasoning", "content": ["old"], "property": {"turn_id": "old"}},
         {"role": "assistant", "content": "final", "property": {"turn_id": "current"}},
         {"role": "reasoning", "content": '["thinking"]', "duration": 8, "property": {"turn_id": "current"}},
     ]
-    assert reasoning_messages(items, "current") == [
+    assert get_turn_reasoning_messages(items, "current") == [
         {"id": None, "role": "reasoning", "content": ["thinking"], "duration": 8, "status": "complete"}
     ]

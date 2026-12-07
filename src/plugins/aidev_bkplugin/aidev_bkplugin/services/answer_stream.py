@@ -247,7 +247,7 @@ def stream_answer(
     yield encode("end", {"reason": "timeout"})
 
 
-def reasoning_messages(contents: list[dict], turn_id: str) -> list[dict]:
+def get_turn_reasoning_messages(contents: list[dict], turn_id: str) -> list[dict]:
     if not turn_id:
         return []
     messages = []

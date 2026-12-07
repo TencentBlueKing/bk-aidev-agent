@@ -20,7 +20,7 @@ from aidev_bkplugin.services.answer_stream import (
     PREVIEW_ERROR_MESSAGES,
     answer_stream_capability,
     get_preview_execution_error,
-    reasoning_messages,
+    get_turn_reasoning_messages,
 )
 from aidev_bkplugin.views.agent import AgentInfoViewSet
 from aidev_bkplugin.views.base import PluginViewSet
@@ -93,8 +93,8 @@ class OpenapiChatSessionContentViewSet(OpenapiPluginViewSet, ChatSessionContentV
 
 
 @method_decorator(login_exempt, name="dispatch")
-class OpenapiAnswerHistoryViewSet(PluginViewSet):
-    """标准插件调用方读取本次执行的历史思考。"""
+class OpenapiPluginExecutionViewSet(PluginViewSet):
+    """标准插件执行的查询接口。"""
 
     authentication_classes = []
     # 此接口校验原调用应用和节点执行标识，用户取自执行记录。
@@ -120,7 +120,9 @@ class OpenapiAnswerHistoryViewSet(PluginViewSet):
         response["Cache-Control"] = "no-store"
         return response
 
-    def retrieve(self, request, trace_id: str, **kwargs):
+    @action(["GET"], url_path="reasoning", detail=True)
+    def reasoning(self, request, trace_id: str, **kwargs):
+        """读取本次插件执行所属会话轮次的思考消息。"""
         if not answer_stream_capability():
             return self._error("unsupported", status.HTTP_404_NOT_FOUND)
 
@@ -158,7 +160,7 @@ class OpenapiAnswerHistoryViewSet(PluginViewSet):
         if not session_code or not turn_id:
             return self._error("unsupported", status.HTTP_409_CONFLICT)
         contents = SessionManager(storage.get("plugin_username") or "").list_session_contents(session_code)
-        return Response(data={"messages": reasoning_messages(contents, turn_id)})
+        return Response(data={"messages": get_turn_reasoning_messages(contents, turn_id)})
 
 
 class OpenapiAgentInfoViewSet(OpenapiPluginViewSet, AgentInfoViewSet):
