@@ -6,7 +6,7 @@
 2. 用户信息由接入系统通过 Header 头传入，Key 是 X-BKAIDEV-USER
 """
 
-from django.urls import include, re_path
+from django.urls import include, path, re_path
 from rest_framework.routers import DefaultRouter
 
 from aidev_bkplugin.openapi.views import (
@@ -18,7 +18,7 @@ from aidev_bkplugin.openapi.views import (
     OpenapiLLMViewSet,
     OpenapiUserOperationViewSet,
 )
-from aidev_bkplugin.views.answer_stream import answer_history
+from aidev_bkplugin.views.answer_stream import AnswerHistory
 
 _router = DefaultRouter()
 _router.register("chat_completion", OpenapiChatCompletionViewSet, "chat_completion")
@@ -31,6 +31,6 @@ _router.register("llms", OpenapiLLMViewSet, "openapi_llms")
 
 
 urlpatterns = [
-    re_path(r"^answer_history/(?P<trace_id>[a-zA-Z0-9_-]{1,64})/$", answer_history, name="answer_history"),
+    path("answer_history/<str:trace_id>/", AnswerHistory.as_view(), name="answer_history"),
     re_path("agent/", include(_router.urls)),
 ]

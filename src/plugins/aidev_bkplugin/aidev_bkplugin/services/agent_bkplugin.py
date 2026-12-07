@@ -181,7 +181,7 @@ class BkpluginAgentRunner(ABC):
         """子类实现：实际同步执行 Agent。"""
 
     @abstractmethod
-    def _do_dispatch_async(self) -> dict:
+    def _do_dispatch_async(self, *, preview_trace_id: str = "") -> dict:
         """子类实现：实际投递 Celery 任务。"""
 
     def execute(self) -> str:
@@ -212,7 +212,7 @@ class BkpluginAgentRunner(ABC):
     def dispatch_async(self, *, preview_trace_id: str = "") -> dict:
         """投递 Celery 后台任务并返回 POLL storage；投递失败时写回失败状态 。"""
         try:
-            if preview_trace_id and isinstance(self, BkpluginChat):
+            if preview_trace_id:
                 return self._do_dispatch_async(preview_trace_id=preview_trace_id)
             return self._do_dispatch_async()
         except Exception as e:
@@ -465,7 +465,7 @@ class BkpluginFlow(BkpluginAgentRunner):
             raise ValueError(detail or "Agent 执行失败")
         return detail or ""
 
-    def _do_dispatch_async(self) -> dict:
+    def _do_dispatch_async(self, *, preview_trace_id: str = "") -> dict:
         session_code, turn_id, execute_payload = self._prepare_flow_payload()
         return self._enqueue_background(session_code, turn_id, execute_payload)
 
