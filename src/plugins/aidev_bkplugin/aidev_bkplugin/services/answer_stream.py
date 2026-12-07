@@ -97,10 +97,12 @@ def answer_stream_capability() -> dict | None:
     ):
         return None
     try:
+        from bk_plugin_framework.kit import Plugin
+
         installed = find_spec("bk_plugin_framework.kit.execution") and find_spec("bk_plugin_framework.kit.sse")
-    except ModuleNotFoundError:
-        installed = None
-    if not installed:
+    except ImportError:
+        return None
+    if not installed or not hasattr(Plugin, "stream_output"):
         return None
     return {"protocol": PROTOCOL, "output_key": OUTPUT_KEY}
 

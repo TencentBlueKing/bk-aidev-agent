@@ -177,6 +177,12 @@ class CommonAgentSSE(Plugin):
     class InputsForm(CommonInputsFormMixin, FormModel):
         pass
 
+    @classmethod
+    def stream_output(cls, request, execution):
+        from aidev_bkplugin.views.answer_stream import output_stream
+
+        return output_stream(request, execution)
+
     def execute(self, inputs: Inputs, context: Context):
         if context.state is State.EMPTY:
             return self._start_stream(inputs, context)

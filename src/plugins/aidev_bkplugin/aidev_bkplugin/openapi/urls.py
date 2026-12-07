@@ -18,7 +18,7 @@ from aidev_bkplugin.openapi.views import (
     OpenapiLLMViewSet,
     OpenapiUserOperationViewSet,
 )
-from aidev_bkplugin.views.answer_stream import answer_history, output_stream
+from aidev_bkplugin.views.answer_stream import answer_history
 
 _router = DefaultRouter()
 _router.register("chat_completion", OpenapiChatCompletionViewSet, "chat_completion")
@@ -31,7 +31,6 @@ _router.register("llms", OpenapiLLMViewSet, "openapi_llms")
 
 
 urlpatterns = [
-    re_path(r"^output_stream/(?P<trace_id>[a-zA-Z0-9_-]{1,64})/$", output_stream, name="output_stream"),
     re_path(r"^answer_history/(?P<trace_id>[a-zA-Z0-9_-]{1,64})/$", answer_history, name="answer_history"),
     re_path("agent/", include(_router.urls)),
 ]

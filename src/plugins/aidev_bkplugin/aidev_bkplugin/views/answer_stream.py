@@ -37,21 +37,23 @@ def _load_execution(request, trace_id: str):
     except InvalidExecutionRecord:
         return _error("unsupported", 409)
 
+    return _preview_execution_error(request, execution) or execution
+
+
+def _preview_execution_error(request, execution):
     storage = execution.storage
     if not storage.get("answer_stream") or storage.get("agent_type") != "chat":
         return _error("unsupported", 409)
     expected = request.GET.get("node_execution_id")
     if not expected or storage.get("node_execution_id") != expected:
         return _error("execution_mismatch", 409)
-    return execution
+    return None
 
 
-@login_exempt
-@require_GET
-def output_stream(request, trace_id: str):
-    execution = _load_execution(request, trace_id)
-    if isinstance(execution, JsonResponse):
-        return execution
+def output_stream(request, execution):
+    error = _preview_execution_error(request, execution)
+    if error is not None:
+        return error
 
     from bk_plugin_framework.constants import State
     from bk_plugin_framework.kit.execution import get_execution_state
@@ -59,6 +61,8 @@ def output_stream(request, trace_id: str):
 
     if execution.state not in {State.POLL, State.SUCCESS, State.FAIL}:
         return _error("unsupported", 409)
+
+    trace_id = execution.trace_id
 
     def is_finished() -> bool:
         return get_execution_state(trace_id) in {None, State.SUCCESS, State.FAIL}

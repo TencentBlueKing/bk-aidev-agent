@@ -34,21 +34,20 @@ def request(app="sops", execution_id="node:version:1", verified=True):
     return result
 
 
-def test_openapi_uses_output_stream_route(monkeypatch):
+def test_history_route_stays_in_openapi(monkeypatch):
     monkeypatch.setenv("BK_APP_CONFIG_PATH", "tests.settings")
-    match = resolve("/output_stream/trace/", urlconf="aidev_bkplugin.openapi.urls")
-    assert match.func is views.output_stream
+    match = resolve("/answer_history/trace/", urlconf="aidev_bkplugin.openapi.urls")
+    assert match.func is views.answer_history
     assert match.kwargs == {"trace_id": "trace"}
 
 
 @pytest.mark.parametrize("app,verified", [("other", True), ("sops", False), ("", True)])
-def test_caller_denied_for_stream_and_history(record, app, verified):
-    for view in (views.output_stream, views.answer_history):
-        assert view(request(app, verified=verified), "trace").status_code == 404
+def test_caller_denied_for_history(record, app, verified):
+    assert views.answer_history(request(app, verified=verified), "trace").status_code == 404
 
 
 def test_attempt_mismatch(record):
-    response = views.output_stream(request(execution_id="node:next-version:1"), "trace")
+    response = views.output_stream(request(execution_id="node:next-version:1"), record)
     assert response.status_code == 409
     assert json.loads(response.content)["reason"] == "execution_mismatch"
 
@@ -64,11 +63,11 @@ def test_preview_connection_limit_releases_slot_on_disconnect(record, mocker):
     mocker.patch.object(views, "replay_handler")
     mocker.patch.object(views, "stream_answer", side_effect=lambda *args: iter(["event: ready\n\n"]))
 
-    first = views.output_stream(request(), "trace")
+    first = views.output_stream(request(), record)
     assert next(iter(first.streaming_content)) == b"event: ready\n\n"
-    overflow = views.output_stream(request(), "trace")
+    overflow = views.output_stream(request(), record)
     assert b'"reason": "busy"' in b"".join(overflow.streaming_content)
     first.close()
 
-    next_response = views.output_stream(request(), "trace")
+    next_response = views.output_stream(request(), record)
     assert b"".join(next_response.streaming_content) == b"event: ready\n\n"
