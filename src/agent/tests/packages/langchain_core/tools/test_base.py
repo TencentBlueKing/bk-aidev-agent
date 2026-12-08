@@ -21,6 +21,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from aidev_agent.api.constants import TENANT_HEADER
 from aidev_agent.config import settings
 from aidev_agent.packages.langchain_core.tools.base import (
     MCPExceptionWrapper,
@@ -1292,6 +1293,33 @@ def test_construct_tool_uses_agent_identity_for_proxied_null_tool(sample_weather
     with patch("requests.Session.request", return_value=response) as send:
         assert tool.invoke({"query__sheng": "广东", "query__place": "深圳"}) == {"weather": "sunny"}
     assert send.call_args.args[1] == sample_weather_tool_data["url"]
+
+
+@pytest.mark.parametrize(
+    "multi_tenant,use_proxy,executor_tenant,expected",
+    [
+        (True, True, "executor", "executor"),
+        (True, True, "", "agent"),
+        (False, True, "executor", None),
+        (True, False, "executor", None),
+    ],
+)
+def test_construct_tool_tenant_header(
+    sample_weather_tool_data, monkeypatch, multi_tenant, use_proxy, executor_tenant, expected
+):
+    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", multi_tenant)
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": use_proxy}, credential_type="null")
+    rm.tenant_id = "agent"
+    tool = rm.construct_tool("weather-query", executor_info={"tenant_id": executor_tenant})
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = {"result": True, "data": {}}
+    with patch("requests.Session.request", return_value=response) as send:
+        tool.invoke({"query__sheng": "广东", "query__place": "深圳"})
+    headers = send.call_args.kwargs["headers"] or {}
+    if expected is None:
+        assert TENANT_HEADER not in headers
+    else:
+        assert headers[TENANT_HEADER] == expected
 
 
 def test_construct_tool_skips_header_when_credential_type_is_null(sample_weather_tool_data):
