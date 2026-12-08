@@ -272,6 +272,13 @@ class OpenApiGroup(OperationGroup):
         path="/openapi/aidev/resource/v1/agent/access/apply/",
     )
 
+    get_agent_observability = bind_property(
+        Operation,
+        name="get_agent_observability",
+        method="GET",
+        path="/openapi/aidev/resource/v1/agent/observability/config/",
+    )
+
     retrieve_resource_v1_prompt = bind_property(
         Operation,
         name="retrieve_resource_v1_prompt",
