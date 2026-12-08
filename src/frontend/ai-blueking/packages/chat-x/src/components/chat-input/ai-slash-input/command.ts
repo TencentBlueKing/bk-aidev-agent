@@ -89,7 +89,7 @@ export const InsertMenuTag: EditorCommand<[Position, IInputMenuItem]> = (
           label: item.name,
           value: item.id,
           type: item.type,
-          // DOM 属性只能承载字符串，组件形式的图标存不下，标签内交由类型默认图标兜底
+          // 文档只保存 URL，Vue 图标组件由输入框按 type 和 id 从当前菜单源解析。
           icon: typeof item.icon === 'string' ? item.icon : '',
           description: item.description ?? '',
         },

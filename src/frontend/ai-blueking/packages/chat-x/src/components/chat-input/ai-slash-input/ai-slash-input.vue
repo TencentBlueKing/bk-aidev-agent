@@ -22,6 +22,7 @@
                 :description="item.data.description"
                 :icon="item.data.icon"
                 :label="item.data.label"
+                :source-icon="menuSourceMap?.get(`${item.data.type}:${item.data.value}`)?.icon"
                 :type="item.data.type"
                 :value="item.data.value"
               />
@@ -61,6 +62,7 @@
 
   const props = withDefaults(
     defineProps<{
+      menuSourceMap?: ReadonlyMap<string, IInputMenuItem>;
       modelValue: string | TagSchema;
       placeholder?: string;
     }>(),

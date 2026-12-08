@@ -16,7 +16,7 @@
     @click="handleClick"
   >
     <ResourceIcon
-      :icon="icon"
+      :icon="sourceIcon && typeof sourceIcon !== 'string' ? sourceIcon : icon"
       :name="label"
       :type="type"
     />
@@ -29,10 +29,12 @@
   import { directive as vTippy } from 'vue-tippy';
 
   import { useArtifactPreviewConsumer } from '../../composables/use-artifact-preview';
-  import { getMenuTypeLabel } from '../chat-input/input-menu/constants';
   import { t } from '../../lang/lang';
+  import { getMenuTypeLabel } from '../chat-input/input-menu/constants';
   import { ResourceIcon } from '../resource-icon';
   import { createMentionTippy } from './create-mention-tippy';
+
+  import type { IInputMenuItem } from '../../types/input-menu';
 
   import 'tippy.js/dist/tippy.css';
 
@@ -41,6 +43,8 @@
     description?: string;
     icon?: string;
     label: string;
+    /** 组件图标从当前菜单源恢复。URL 使用文档快照，保持复制和回填时的外观。 */
+    sourceIcon?: IInputMenuItem['icon'];
     type: string;
     value: string;
   }>();

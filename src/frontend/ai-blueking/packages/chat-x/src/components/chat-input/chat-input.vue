@@ -15,6 +15,9 @@
         @select="handleSelectMenuItem"
         @toggle-group="handleToggleGroup"
       >
+        <template #menu-item="slotProps">
+          <slot name="menu-item" v-bind="slotProps" />
+        </template>
         <div
           class="chat-input"
           :class="{ 'is-dragover': isDragOver }"
@@ -49,6 +52,7 @@
           </slot>
           <AiSlashInput
             ref="aiSlashInputRef"
+            :menu-source-map="menuSourceMap"
             :model-value="modelValue"
             :placeholder="resolvedPlaceholder"
             @keydown="handleKeyDown"
@@ -263,13 +267,15 @@
   const uploadedArtifacts = computed(() =>
     uploadFiles.value.map(toUploadArtifact).filter((file): file is AIFileInfo => !!file),
   );
-  const resolvedMenuSources = computed(() => {
+  // 已插入的资源会从候选列表隐藏。输入框按完整索引取图标，草稿回填也能找到同一个条目。
+  const menuSourceMap = computed(() => {
     const sources = new Map(props.menuSources.map(item => [`${item.type}:${item.id}`, item]));
     for (const file of uploadedArtifacts.value) {
       sources.set(`artifact:${file.outputId}`, toArtifactMenuItem(file));
     }
-    return [...sources.values()];
+    return sources;
   });
+  const resolvedMenuSources = computed(() => [...menuSourceMap.value.values()]);
   const selectedShortcut = computed(() => {
     return props.shortcuts?.find(shortcut => shortcut.id === props.shortcutId);
   });
@@ -639,7 +645,7 @@
     const selectedResourceList = value
       .flat()
       .filter(node => node.type === 'tag')
-      .map(node => resolvedMenuSources.value.find(item => item.id === node.data.value && item.type === node.data.type))
+      .map(node => menuSourceMap.value.get(`${node.data.type}:${node.data.value}`))
       .filter((item): item is IInputMenuItem => Boolean(item));
     emit('update:modelValue', value, selectedResourceList);
   };

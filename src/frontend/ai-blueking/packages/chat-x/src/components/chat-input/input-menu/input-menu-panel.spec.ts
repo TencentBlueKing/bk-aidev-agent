@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, h } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 
 import { type VueWrapper, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -81,6 +81,39 @@ describe('InputMenuPanel', () => {
     wrapper = mount(InputMenuPanel, { props: { groups: [group], flatItems: group.items } });
     expect(wrapper.find('.ai-input-menu-title').text()).toBe('Skill');
     expect(wrapper.findAll('.ai-input-menu-option')).toHaveLength(2);
+    expect(wrapper.get('.ai-input-menu-option-name').text()).toBe('Hangzhou');
+  });
+
+  it('自定义内容保留图标和禁用行为，并随键盘高亮实际可选的条目', async () => {
+    const group = buildGroup({
+      items: [
+        { id: 'shared', type: 'doc', name: '文档' },
+        { id: 'shared', type: 'knowledgebase', name: '知识库' },
+        { id: 'disabled', type: 'doc', name: '禁用文档', disabled: true },
+      ],
+    });
+    wrapper = mount(InputMenuPanel, {
+      props: { groups: [group], flatItems: group.items.slice(0, 2) },
+      slots: {
+        'menu-item': ({ item, active }) => h('strong', { 'data-active': active }, item.name),
+      },
+    });
+    const items = wrapper.findAll('strong');
+    expect(items.map(el => el.text())).toEqual(['文档', '知识库', '禁用文档']);
+    expect(items.map(el => el.attributes('data-active'))).toEqual(['true', 'false', 'false']);
+    expect(wrapper.findAll('.mock-resource-icon')).toHaveLength(3);
+    await items[2].trigger('click');
+    expect(wrapper.emitted('select')).toBeUndefined();
+    await items[0].trigger('click');
+    expect(wrapper.emitted('select')).toEqual([[group.items[0]]]);
+
+    // DOM 测试环境不计算布局，显式模拟浮层可见。
+    Object.defineProperty(wrapper.element, 'offsetParent', { value: document.body });
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    await nextTick();
+    expect(items.map(el => el.attributes('data-active'))).toEqual(['false', 'true', 'false']);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(wrapper.emitted('select')).toEqual([[group.items[0]], [group.items[1]]]);
   });
 
   it('分组无数据时展示暂无数据', () => {

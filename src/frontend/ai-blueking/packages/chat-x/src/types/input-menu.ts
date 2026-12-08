@@ -60,8 +60,8 @@ export interface IInputMenuItem {
   /**
    * 图标：URL 字符串或 Vue 组件；缺省时按 type 回退到内置图标，artifact 按文件名后缀推导。
    *
-   * 注意：选中后插入输入框的标签会把图标序列化到 DOM 属性上（文档需脱离数据源独立还原），
-   * 因此只有字符串形式能被保留，传组件时标签内会回退为类型默认图标。
+   * URL 随标签文档保存。Vue 图标组件由输入框按 type 和 id 从当前菜单源恢复，
+   * 找不到组件时回退到文档中的 URL 或类型默认图标。
    */
   icon?: Component | string;
   /** artifact 类型必须使用文件的 outputId，不能用 URL 或文件名代替 */

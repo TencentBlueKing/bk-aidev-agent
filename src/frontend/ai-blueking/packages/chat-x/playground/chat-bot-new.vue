@@ -79,6 +79,10 @@
       @stop-streaming="handleStopStreaming"
       @update:model-value="handleUpdateInputValue"
     >
+      <template #menu-item="{ item }">
+        {{ item.name }}
+        <small v-if="item.type === 'tool' && item.description">（{{ item.description }}）</small>
+      </template>
       <!-- <template #group="{ group }">
         <div class="group-messagesxxxx">
           <div

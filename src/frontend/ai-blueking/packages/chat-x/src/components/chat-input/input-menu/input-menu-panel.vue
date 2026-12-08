@@ -12,11 +12,18 @@
       <div class="ai-input-menu-title">{{ t(group.name) }}</div>
       <InputMenuOption
         v-for="item in group.items"
-        :key="item.id"
-        :active="activeItem?.id === item.id"
+        :key="`${item.type}:${item.id}`"
+        :active="activeItem?.type === item.type && activeItem.id === item.id"
         :item="item"
         @select="emit('select', $event)"
-      />
+      >
+        <template #menu-item="slotProps">
+          <slot
+            name="menu-item"
+            v-bind="slotProps"
+          />
+        </template>
+      </InputMenuOption>
       <div
         v-if="!group.items.length"
         class="ai-input-menu-empty"

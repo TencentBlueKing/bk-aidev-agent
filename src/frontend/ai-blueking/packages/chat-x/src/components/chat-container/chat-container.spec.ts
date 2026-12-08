@@ -458,9 +458,14 @@ vi.mock('../chat-input/chat-input.vue', () => ({
       'modelChange',
       'reasoningEffortChange',
     ],
-    setup(_, { slots, expose }) {
+    setup(props, { slots, expose }) {
       expose({ uploadedArtifacts: mockUploadedArtifactsRef });
-      return () => h('div', { class: 'mock-chat-input' }, [slots.top?.(), slots.interrupt?.()]);
+      return () =>
+        h('div', { class: 'mock-chat-input' }, [
+          slots.top?.(),
+          slots.interrupt?.(),
+          props.menuSources?.length && slots['menu-item']?.({ item: props.menuSources[0], active: true }),
+        ]);
     },
   }),
 }));
@@ -1132,6 +1137,19 @@ describe('ChatContainer', () => {
       expect(ci.props('menuSources')).toEqual(menuSources);
     });
 
+    it('自定义菜单项内容传给主输入框和历史消息编辑态', () => {
+      const item = { id: 'inspect', type: 'tool' as const, name: '巡检' };
+      wrapper = mount(ChatContainer, {
+        props: { ...defaultProps, menuSources: [item] },
+        slots: {
+          'menu-item': ({ item, active }) => h('strong', active ? item.name : ''),
+        },
+      });
+
+      expect(wrapper.get('.mock-chat-input strong').text()).toBe('巡检');
+      expect(vi.mocked(useGlobalConfig).mock.calls[0][0].menuItemSlot).toBe(wrapper.vm.$slots['menu-item']);
+    });
+
     it('未传入 artifact 时自动从消息里收集会话产物', () => {
       const messages = [
         {
@@ -1637,10 +1655,10 @@ describe('ChatContainer', () => {
       const OriginalResizeObserver = globalThis.ResizeObserver;
       class ResizeObserverStub {
         constructor(private readonly callback: ResizeCallback) {}
+        disconnect() {}
         observe(target: Element) {
           callbacksByTarget.set(target, this.callback);
         }
-        disconnect() {}
       }
       vi.stubGlobal('ResizeObserver', ResizeObserverStub);
 

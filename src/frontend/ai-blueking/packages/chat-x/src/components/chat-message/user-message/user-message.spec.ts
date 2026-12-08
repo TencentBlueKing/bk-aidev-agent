@@ -171,7 +171,10 @@ vi.mock('../../chat-input/chat-input.vue', () => ({
             'data-menu-sources': JSON.stringify(props.menuSources),
             'data-support-upload': String(props.supportUpload),
           },
-          [slots['send-icon']?.({ sendDisabledTip: mockSendDisabledTip })],
+          [
+            slots['send-icon']?.({ sendDisabledTip: mockSendDisabledTip }),
+            props.menuSources.length && slots['menu-item']?.({ item: props.menuSources[0], active: true }),
+          ],
         );
     },
   }),
@@ -616,8 +619,9 @@ describe('UserMessage', () => {
     });
 
     it('编辑态输入框接收 globalConfig 下发的 menuSources', async () => {
-      const menuSources = [{ id: 's1', type: 'skill', name: 'Code Review' }];
+      const menuSources = [{ id: 's1', type: 'skill' as const, name: 'Code Review' }];
       vi.mocked(injectGlobalConfig).mockReturnValue({
+        menuItemSlot: ({ item, active }) => [h('strong', active ? item.name : '')],
         menuSources: computed(() => menuSources),
         supportUpload: computed(() => true),
       });
@@ -625,6 +629,7 @@ describe('UserMessage', () => {
       await triggerEdit({ content: '原始消息' });
 
       expect(wrapper.find('.mock-chat-input').attributes('data-menu-sources')).toBe(JSON.stringify(menuSources));
+      expect(wrapper.get('.mock-chat-input strong').text()).toBe('Code Review');
       expect(wrapper.find('.mock-chat-input').attributes('data-support-upload')).toBe('true');
     });
 
@@ -706,7 +711,7 @@ describe('UserMessage', () => {
       });
 
       const cancelButton = wrapper.findAll('button').find(button => button.text() === '取消');
-      await cancelButton!.trigger('click');
+      await cancelButton?.trigger('click');
 
       expect(onDeleteFile).toHaveBeenCalledExactlyOnceWith(newFile);
       expect(wrapper.find('.mock-chat-input').exists()).toBe(false);
@@ -717,7 +722,7 @@ describe('UserMessage', () => {
       await triggerEdit({ content: '原始消息' });
 
       const sendButton = wrapper.findAll('button').find(button => button.text() === '发送');
-      await sendButton!.trigger('click');
+      await sendButton?.trigger('click');
       await nextTick();
 
       expect(wrapper.find('.mock-chat-input').exists()).toBe(true);
@@ -740,7 +745,7 @@ describe('UserMessage', () => {
       });
 
       const sendButton = wrapper.findAll('button').find(button => button.text() === '发送');
-      await sendButton!.trigger('click');
+      await sendButton?.trigger('click');
       await nextTick();
 
       expect(onDeleteFile).not.toHaveBeenCalled();
@@ -752,9 +757,9 @@ describe('UserMessage', () => {
       await triggerEdit({ content: '原始消息' });
 
       const sendButton = wrapper.findAll('button').find(button => button.text() === '发送');
-      expect(sendButton!.attributes('disabled')).toBeDefined();
+      expect(sendButton?.attributes('disabled')).toBeDefined();
 
-      await sendButton!.trigger('click');
+      await sendButton?.trigger('click');
       expect(mockTriggerSendMessage).not.toHaveBeenCalled();
     });
   });

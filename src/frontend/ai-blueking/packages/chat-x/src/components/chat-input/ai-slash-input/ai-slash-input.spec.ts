@@ -184,6 +184,26 @@ describe('AiSlashInput', () => {
       expect(wrapper.find('.ai-resource-icon img').attributes('src')).toBe('https://example.com/kb.png');
     });
 
+    it('草稿按类型和 ID 取当前菜单源的组件图标，数据源移除后保留文档中的 URL', async () => {
+      const url = 'https://example.com/saved.png';
+      const item: IInputMenuItem = { type: 'knowledgebase', id: 'k1', name: '知识库01', icon: stubIcon('KbIcon', 'kb-icon') };
+      const tool: IInputMenuItem = { ...item, type: 'tool', icon: stubIcon('OtherIcon', 'other-icon') };
+      wrapper = mount(AiSlashInput, { props: { modelValue: buildDoc(url) } });
+
+      await wrapper.setProps({ menuSourceMap: new Map([['knowledgebase:k1', item], ['tool:k1', tool]]) });
+      const tag = wrapper.get('.ai-mention-tag');
+      expect(tag.find('.kb-icon').exists()).toBe(true);
+      expect(tag.find('.other-icon').exists()).toBe(false);
+      expect(tag.attributes('data-tag-icon')).toBe(url);
+
+      await wrapper.setProps({ menuSourceMap: new Map([['knowledgebase:k1', { ...item, icon: '/new.png' }]]) });
+      expect(tag.get('img').attributes('src')).toBe(url);
+
+      await wrapper.setProps({ menuSourceMap: new Map([['tool:k1', tool]]) });
+      expect(tag.get('img').attributes('src')).toBe(url);
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+    });
+
     it('标签节点缺失 icon 时按类型回退到知识库图标', () => {
       wrapper = mount(AiSlashInput, { props: { modelValue: buildDoc() } });
       expect(wrapper.find('.mock-knowledge-base-icon').exists()).toBe(true);
