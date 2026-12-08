@@ -1296,18 +1296,14 @@ def test_construct_tool_uses_agent_identity_for_proxied_null_tool(sample_weather
 
 
 @pytest.mark.parametrize(
-    "multi_tenant,use_proxy,executor_tenant,expected",
+    "use_proxy,executor_tenant,expected",
     [
-        (True, True, "executor", "executor"),
-        (True, True, "", "agent"),
-        (False, True, "executor", None),
-        (True, False, "executor", None),
+        (True, "executor", "executor"),
+        (True, "", "agent"),
+        (False, "executor", None),
     ],
 )
-def test_construct_tool_tenant_header(
-    sample_weather_tool_data, monkeypatch, multi_tenant, use_proxy, executor_tenant, expected
-):
-    monkeypatch.setattr(settings, "ENABLE_MULTI_TENANT_MODE", multi_tenant)
+def test_construct_tool_tenant_header(sample_weather_tool_data, use_proxy, executor_tenant, expected):
     rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": use_proxy}, credential_type="null")
     rm.tenant_id = "agent"
     tool = rm.construct_tool("weather-query", executor_info={"tenant_id": executor_tenant})
