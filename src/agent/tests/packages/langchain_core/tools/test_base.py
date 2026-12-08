@@ -309,8 +309,9 @@ def test_make_structured_tool_timeout_error(mock_session_class, sample_weather_t
     assert "timeout" in str(exc_info.value).lower()
 
 
+@pytest.mark.parametrize("use_proxy", [True, False])
 @patch("aidev_agent.packages.langchain_core.tools.base.requests.Session")
-def test_make_structured_tool_path_params(mock_session_class, sample_path_param_tool_data):
+def test_make_structured_tool_path_params(mock_session_class, sample_path_param_tool_data, use_proxy):
     """测试路径参数的处理"""
     # Mock 响应
     mock_response = Mock()
@@ -323,6 +324,8 @@ def test_make_structured_tool_path_params(mock_session_class, sample_path_param_
     mock_session_class.return_value = mock_session
 
     # 创建工具
+    if use_proxy:
+        sample_path_param_tool_data.update(url="https://gw.example/tool/call/", use_proxy=True)
     tool = Tool.model_validate(sample_path_param_tool_data)
     structured_tool = make_structured_tool(tool)
 
@@ -334,7 +337,11 @@ def test_make_structured_tool_path_params(mock_session_class, sample_path_param_
     mock_session.request.assert_called_once()
     call_args = mock_session.request.call_args
     # 验证 URL 中的路径参数被正确替换
-    assert "users/123" in call_args[0][1]
+    if use_proxy:
+        assert call_args.args[1] == sample_path_param_tool_data["url"]
+        assert json.loads(call_args.kwargs["headers"]["X-BKAIDEV-Tool-Path"]) == {"user_id": "123"}
+    else:
+        assert "users/123" in call_args.args[1]
 
 
 @patch("aidev_agent.packages.langchain_core.tools.base.requests.Session")
@@ -1274,6 +1281,17 @@ def _extract_auth_header(tool) -> str | None:
         return None
     header = api_wrapper._extra.header or {}
     return header.get("X-Bkapi-Authorization")
+
+
+def test_construct_tool_uses_agent_identity_for_proxied_null_tool(sample_weather_tool_data):
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": True}, credential_type="null")
+    tool = rm.construct_tool("weather-query")
+    assert json.loads(_extract_auth_header(tool)) == {"bk_app_code": "dummy_app", "bk_app_secret": "dummy_credential"}
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = {"result": True, "data": {"weather": "sunny"}}
+    with patch("requests.Session.request", return_value=response) as send:
+        assert tool.invoke({"query__sheng": "广东", "query__place": "深圳"}) == {"weather": "sunny"}
+    assert send.call_args.args[1] == sample_weather_tool_data["url"]
 
 
 def test_construct_tool_skips_header_when_credential_type_is_null(sample_weather_tool_data):

@@ -36,6 +36,7 @@ from typing_extensions import Annotated
 
 from aidev_agent.api.constants import AUTHORIZATION_HEADER
 from aidev_agent.config import settings
+from aidev_agent.enums import CredentialType
 from aidev_agent.utils.executor_identity import approver_authorization
 
 from .enums import FieldType, FuncType
@@ -179,6 +180,8 @@ class ToolExtra(BaseModel):
 class Tool(BaseModel):
     """工具定义"""
 
+    use_proxy: bool = False
+    credential_type: str | None = None
     tool_id: int | None = None
     tool_code: str
     tool_name: str
@@ -210,9 +213,13 @@ class ApiWrapper:
         timeout: int | None = None,
         tool_code: str = "",
         ssl_verify: bool = True,
+        use_proxy: bool = False,
+        unwrap_proxy_response: bool = False,
     ):
         self.session = requests.Session()
         self.session.verify = ssl_verify
+        self._use_proxy = use_proxy
+        self._unwrap_proxy_response = unwrap_proxy_response
         self._tool_code = tool_code
         self._method = http_method
         self._url = url
@@ -269,6 +276,9 @@ class ApiWrapper:
             if approver_auth is not None:
                 headers = {**headers, AUTHORIZATION_HEADER: approver_auth}
 
+        if self._use_proxy and self._path:
+            headers = {**headers, "X-BKAIDEV-Tool-Path": json.dumps(self._path)}
+
         # LLM填充url模版
         self._url = self._build_dynamic_url()
 
@@ -284,7 +294,9 @@ class ApiWrapper:
             resp.raise_for_status()
             try:
                 if resp.headers.get("content-type", "") == "application/json":
-                    return resp.json()
+                    payload = resp.json()
+                    # 原先直连的工具继续向智能体返回上游结果。
+                    return payload["data"] if self._unwrap_proxy_response else payload
                 else:
                     return resp.text
             except JSONDecodeError:
@@ -504,6 +516,8 @@ def make_structured_tool(
         builtin_fields=builtin_fields,
         extra=tool.extra,
         tool_code=tool.tool_code,
+        use_proxy=tool.use_proxy,
+        unwrap_proxy_response=tool.use_proxy and tool.credential_type == CredentialType.NULL.value,
         ssl_verify=ssl_verify,
     )
 
