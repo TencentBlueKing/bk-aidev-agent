@@ -22,6 +22,7 @@ from typing import List
 
 from langchain_core.tools import BaseTool
 
+from aidev_agent.enums import ChannelType
 from aidev_agent.packages.interrupt_manager import ASK_USER_QUESTION_TOOL_NAME, is_approval_configured
 from aidev_agent.pydantic_models import ExecuteKwargs
 
@@ -36,6 +37,25 @@ MODE_DONT_ASK = "dontAsk"
 
 #: 需要剔除 ask 类工具的 mode。
 _MODES_WITHOUT_ASK: frozenset[str] = frozenset({MODE_DONT_INTERRUPT, MODE_DONT_ASK})
+
+#: 无人值守渠道：未显式传 mode 时默认 dontInterrupt，避免提问卡 / 审批卡住后台调用。
+_UNATTENDED_CHANNEL_TYPES: frozenset[str] = frozenset({ChannelType.API.value, ChannelType.BKPLUGIN.value})
+
+
+def channel_default_loading_mode(channel_type: str) -> str | None:
+    """未显式传 ``mode`` 时的渠道默认值；有人值守渠道返回 ``None``（沿用模型默认 ``default``）。"""
+    if channel_type in _UNATTENDED_CHANNEL_TYPES:
+        return MODE_DONT_INTERRUPT
+    return None
+
+
+def apply_channel_mode_default(execute_kwargs: dict, channel_type: str) -> dict:
+    """调用方未写 ``mode`` 时，按渠道填入默认加载模式。原地改入参并返回同一 dict。"""
+    if "mode" not in execute_kwargs:
+        default_mode = channel_default_loading_mode(channel_type)
+        if default_mode:
+            execute_kwargs["mode"] = default_mode
+    return execute_kwargs
 
 
 def _is_ask_tool(tool: BaseTool) -> bool:

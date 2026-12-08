@@ -16,6 +16,7 @@
 
 import uuid
 
+from aidev_agent.core.graphs.react.tool_loading_mode import apply_channel_mode_default
 from aidev_agent.enums import ReasoningEffort
 from aidev_agent.pydantic_models import ExecuteKwargs
 from pydantic import ValidationError
@@ -92,7 +93,9 @@ class ChatCompletionRequestSerializer(serializers.Serializer):
     def validate_execute_kwargs(self, value: dict) -> ExecuteKwargs:
         # 显式声明 stream 默认值（与 ExecuteKwargs pydantic 默认一致），保持行为不变；
         # 同时直接返回 ExecuteKwargs 实例，避免下游再做一次 model_validate。
+        # API 渠道未传 mode 时默认 dontInterrupt；显式传入（含 default）原样保留。
         merged = {"stream": False, **(value or {})}
+        apply_channel_mode_default(merged, (self.context or {}).get("channel_type") or "")
         username = (self.context or {}).get("username")
         try:
             return build_execute_kwargs(merged, username)

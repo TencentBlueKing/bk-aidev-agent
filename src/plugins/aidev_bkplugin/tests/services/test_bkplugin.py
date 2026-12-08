@@ -287,8 +287,17 @@ class TestBkpluginExecution:
         assert runner.username == "alice"
         assert runner.input_text == "hi"
         assert runner.execute_kwargs["session_code"] == "thread-x"
+        assert runner.execute_kwargs["mode"] == "dontInterrupt"
+        assert runner._parsed_ek.mode == "dontInterrupt"
         assert runner.plugin_context == [{"k": "v"}]
         mock_resolve.assert_called_once_with("alice")
+
+    def test_plugin_runner_keeps_explicit_mode(self):
+        from aidev_bkplugin.services.agent_bkplugin import BkpluginChat
+
+        agent = BkpluginChat(chat_history=[], execute_kwargs={"mode": "default"}, username="alice")
+        assert agent.execute_kwargs["mode"] == "default"
+        assert agent._parsed_ek.mode == "default"
 
     def test_run_worker_skips_save_stream_failure_when_session_finished(self, monkeypatch):
         """心跳超时误报：producer 实际已完成（session=FINISHED），不应覆盖为 FAILED。"""

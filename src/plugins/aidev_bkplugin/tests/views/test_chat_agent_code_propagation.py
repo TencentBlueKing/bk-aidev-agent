@@ -8,7 +8,7 @@
 
 serializer 侧的取值断言见 tests/views/test_chat_completion_serializer.py，
 本文件专门守护 view → serializer 这一段传递：context 含 username、agent_code、
-以及用于 model 热切换授权校验的请求级 resource_manager。
+用于 model 热切换授权校验的请求级 resource_manager，以及渠道默认 mode 用的 channel_type。
 """
 
 import sys
@@ -57,4 +57,38 @@ def test_create_passes_request_scoped_agent_code_to_serializer(monkeypatch):
         "username": "alice",
         "agent_code": "sub-agent",
         "resource_manager": rm,
+        "channel_type": "popup",
     }
+
+
+def test_create_passes_api_channel_type_when_app_verified(monkeypatch):
+    from aidev_agent.enums import ChannelType
+    from aidev_bkplugin.views import chat as mod
+
+    captured = {}
+
+    class _CapturingSerializer:
+        def __init__(self, data=None, context=None):
+            captured["context"] = context
+
+        def is_valid(self, raise_exception=False):
+            raise RuntimeError("stop-after-context-capture")
+
+    monkeypatch.setattr(mod, "ChatCompletionRequestSerializer", _CapturingSerializer)
+
+    rm = MagicMock()
+    rm.get_agent_code.return_value = "sub-agent"
+    view = mod.ChatCompletionViewSet()
+    monkeypatch.setattr(view, "get_username", lambda: "alice", raising=False)
+    monkeypatch.setattr(view, "get_resource_manager", lambda: rm, raising=False)
+
+    request = SimpleNamespace(
+        data={"input": "hi"},
+        user=SimpleNamespace(username="alice"),
+        app=SimpleNamespace(verified=True),
+    )
+    view.request = request
+    with pytest.raises(Exception):
+        view.create(request)
+
+    assert captured["context"]["channel_type"] == ChannelType.API.value
