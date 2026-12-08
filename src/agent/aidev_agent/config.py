@@ -178,6 +178,8 @@ BK_SSM_ENDPOINT = env.str("BK_SSM_ENDPOINT", "https://bkssm.service.consul")  # 
 # 此处不另造判据。
 BKAI_SECURITY_COMMAND_RULES: list = env.json("BKAI_SECURITY_COMMAND_RULES", [])
 
+ENABLE_MULTI_TENANT_MODE = env.bool("BKPAAS_MULTI_TENANT_MODE", False)
+
 # BkAI 工具开关配置
 BKAI_TOOL_A2A_ENABLED = env.bool("BKAI_TOOL_A2A_ENABLED", True)
 BKAI_TOOL_TEAM_ENABLED = env.bool("BKAI_TOOL_TEAM_ENABLED", True)

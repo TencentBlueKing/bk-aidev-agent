@@ -660,7 +660,10 @@ class BaseResourceManager(abc.ABC):
                 if resolved_username:
                     auth_info["bk_username"] = resolved_username
 
-            tool.extra = ToolExtra(header={AUTHORIZATION_HEADER: json.dumps(auth_info)})
+            headers = {AUTHORIZATION_HEADER: json.dumps(auth_info)}
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                headers[TENANT_HEADER] = (executor_info or {}).get("tenant_id") or self.tenant_id
+            tool.extra = ToolExtra(header=headers)
 
             _logger.info(
                 f"[credential] construct_tool: tool_code={tool_code}, "
