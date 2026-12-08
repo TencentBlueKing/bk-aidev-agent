@@ -26,20 +26,17 @@ from bk_plugin_framework.kit import (
     OutputsModel,
     Plugin,
 )
-from django.conf import settings
 
 logger = getLogger(__name__)
 POLL_INTERVAL_SECONDS = 5
 
 
-def _answer_stream_capability():
-    if not getattr(settings, "ENABLE_PLUGIN_ANSWER_STREAM", False):
+def _output_stream_capability():
+    if find_spec("aidev_bkplugin.services.execution_preview") is None:
         return None
-    if find_spec("aidev_bkplugin.services.answer_stream") is None:
-        return None
-    from aidev_bkplugin.services.answer_stream import answer_stream_capability
+    from aidev_bkplugin.services.execution_preview import output_stream_capability
 
-    return answer_stream_capability()
+    return output_stream_capability()
 
 
 class CommonInputsFormMixin:
@@ -168,7 +165,7 @@ class CommonAgentSSE(Plugin):
     class Meta:
         version = "2.0.0sse"
         desc = "Common AI agent with streaming support via polling"
-        output_stream = _answer_stream_capability()
+        output_stream = _output_stream_capability()
 
     Inputs = AssistantInputs
     Outputs = AssistantOutputs
@@ -179,7 +176,7 @@ class CommonAgentSSE(Plugin):
 
     @classmethod
     def stream_output(cls, request, execution):
-        from aidev_bkplugin.views.answer_stream import output_stream
+        from aidev_bkplugin.views.output_stream import output_stream
 
         return output_stream(request, execution)
 
@@ -194,8 +191,10 @@ class CommonAgentSSE(Plugin):
         """EMPTY：先分流 chat/flow，再写入轮询上下文。"""
         runner = build_bkplugin_runner_from_plugin(inputs, context)
         if self.Meta.output_stream and context.data.node_execution_id:
+            from aidev_bkplugin.services.execution_preview import is_output_stream_enabled
+
             storage = runner.dispatch_async(preview_trace_id=context.trace_id)
-            if storage.get("answer_stream"):
+            if is_output_stream_enabled(storage):
                 storage["node_execution_id"] = context.data.node_execution_id
         else:
             storage = runner.dispatch_async()

@@ -2,12 +2,13 @@ import json
 from threading import Event
 
 import pytest
-from aidev_bkplugin.services import answer_stream
-from aidev_bkplugin.services.answer_stream import (
-    AnswerStreamObserver,
+from aidev_bkplugin.services import execution_preview
+from aidev_bkplugin.services.execution_preview import (
+    OutputStreamObserver,
     get_turn_reasoning_messages,
+    is_output_stream_enabled,
+    iter_output_stream,
     replay_handler,
-    stream_answer,
 )
 
 
@@ -26,22 +27,35 @@ class ReplayHandler:
 
 
 def collect(trace_id, backend):
-    return list(stream_answer(trace_id, backend, lambda: False, lambda name, data: (name, data)))
+    return list(iter_output_stream(trace_id, backend, lambda: False, lambda name, data: (name, data)))
+
+
+@pytest.mark.parametrize(
+    "storage,expected",
+    [
+        ({}, False),
+        ({"answer_stream": True}, True),
+        ({"output_stream_enabled": True}, True),
+        ({"output_stream_enabled": False, "answer_stream": True}, False),
+    ],
+)
+def test_output_stream_enabled_reads_legacy_storage(storage, expected):
+    assert is_output_stream_enabled(storage) is expected
 
 
 @pytest.fixture
 def publisher(mocker):
-    publisher = answer_stream._PreviewPublisher(max_pending=8)
-    mocker.patch.object(answer_stream, "_get_publisher", return_value=publisher)
+    publisher = execution_preview._PreviewPublisher(max_pending=8)
+    mocker.patch.object(execution_preview, "_get_publisher", return_value=publisher)
     yield publisher
     publisher.pending.join()
 
 
 def test_two_watchers_and_distinct_executions(mocker, publisher):
     backend = ReplayHandler()
-    mocker.patch("aidev_bkplugin.services.answer_stream.replay_handler", return_value=backend)
+    mocker.patch("aidev_bkplugin.services.execution_preview.replay_handler", return_value=backend)
     for trace_id in ("first", "second"):
-        observer = AnswerStreamObserver(trace_id)
+        observer = OutputStreamObserver(trace_id)
         observer.on_chunk('data: {"type": "TOOL_CALL_RESULT", "delta": "hidden"}')
         observer.on_chunk(f"data: {json.dumps({'type': 'TEXT_MESSAGE_CONTENT', 'delta': trace_id})}")
         observer.on_complete(None)
@@ -60,8 +74,8 @@ def test_two_watchers_and_distinct_executions(mocker, publisher):
 def test_preview_backend_failure_isolated_from_agent(mocker, publisher):
     backend = mocker.Mock()
     backend.has_replay_stream.side_effect = RuntimeError("backend unavailable")
-    mocker.patch("aidev_bkplugin.services.answer_stream.replay_handler", return_value=backend)
-    observer = AnswerStreamObserver("execution")
+    mocker.patch("aidev_bkplugin.services.execution_preview.replay_handler", return_value=backend)
+    observer = OutputStreamObserver("execution")
     observer.on_chunk('data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hello"}')
     observer.on_complete(None)
     publisher.pending.join()
@@ -70,8 +84,8 @@ def test_preview_backend_failure_isolated_from_agent(mocker, publisher):
 
 
 def test_blocked_redis_drops_preview_when_queue_is_full(mocker):
-    publisher = answer_stream._PreviewPublisher(max_pending=1)
-    mocker.patch.object(answer_stream, "_get_publisher", return_value=publisher)
+    publisher = execution_preview._PreviewPublisher(max_pending=1)
+    mocker.patch.object(execution_preview, "_get_publisher", return_value=publisher)
     entered, unblock = Event(), Event()
     backend = mocker.Mock()
     backend.has_replay_stream.return_value = False
@@ -81,8 +95,8 @@ def test_blocked_redis_drops_preview_when_queue_is_full(mocker):
         assert unblock.wait(5)
 
     backend.append_replay_batch.side_effect = slow_write
-    mocker.patch.object(answer_stream, "replay_handler", return_value=backend)
-    observer = AnswerStreamObserver("blocked")
+    mocker.patch.object(execution_preview, "replay_handler", return_value=backend)
+    observer = OutputStreamObserver("blocked")
     chunk = 'data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hello"}'
     try:
         observer.on_chunk(chunk)
@@ -103,9 +117,11 @@ def test_stream_drains_events_written_after_formal_completion():
     def sleep(seconds):
         nonlocal now
         now += seconds
-        backend.append_replay_batch("bkplugin-answer-trace", [{"type": answer_stream.END_EVENT, "reason": "completed"}])
+        backend.append_replay_batch(
+            "bkplugin-answer-trace", [{"type": execution_preview.END_EVENT, "reason": "completed"}]
+        )
 
-    events = stream_answer(
+    events = iter_output_stream(
         "trace", backend, lambda: True, lambda event, data: (event, data), clock=lambda: now, sleep=sleep
     )
     assert list(events)[-1] == ("end", {"reason": "completed"})

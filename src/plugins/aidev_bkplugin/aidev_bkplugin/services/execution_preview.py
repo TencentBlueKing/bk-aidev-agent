@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""标准 Chat 插件执行的回答预览和历史思考。"""
+"""标准 Chat 插件的实时输出预览和执行后思考回看。"""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ EVENT_TYPES = frozenset(
         "THINKING_END",
     }
 )
+# Keep the end marker readable by workers running either version.
 END_EVENT = "__answer_stream_end__"
 OUTPUT_KEY = "output"
 PROTOCOL = "agui-sse-v1"
@@ -48,9 +49,13 @@ PREVIEW_ERROR_MESSAGES = {
 }
 
 
+def is_output_stream_enabled(storage: dict) -> bool:
+    return bool(storage.get("output_stream_enabled", storage.get("answer_stream", False)))
+
+
 def get_preview_execution_error(execution: Execution, node_execution_id: str | None) -> str | None:
     storage = execution.storage
-    if not storage.get("answer_stream") or storage.get("agent_type") != AgentType.CHAT.value:
+    if not is_output_stream_enabled(storage) or storage.get("agent_type") != AgentType.CHAT.value:
         return "unsupported"
     if not node_execution_id or storage.get("node_execution_id") != node_execution_id:
         return "execution_mismatch"
@@ -61,8 +66,8 @@ class _PreviewPublisher:
     """Move Redis I/O off the agent worker thread with a bounded pending queue."""
 
     def __init__(self, max_pending: int = PREVIEW_QUEUE_SIZE):
-        self.pending: Queue[tuple[AnswerStreamObserver, dict]] = Queue(maxsize=max_pending)
-        Thread(target=self._run, name="plugin-answer-preview", daemon=True).start()
+        self.pending: Queue[tuple[OutputStreamObserver, dict]] = Queue(maxsize=max_pending)
+        Thread(target=self._run, name="plugin-output-preview", daemon=True).start()
 
     def _run(self) -> None:
         while True:
@@ -70,7 +75,7 @@ class _PreviewPublisher:
             with suppress(Empty):
                 for _ in range(PREVIEW_BATCH_SIZE - 1):
                     batch.append(self.pending.get_nowait())
-            by_observer: dict[AnswerStreamObserver, list[dict]] = {}
+            by_observer: dict[OutputStreamObserver, list[dict]] = {}
             for observer, frame in batch:
                 by_observer.setdefault(observer, []).append(frame)
             try:
@@ -103,10 +108,12 @@ def _get_publisher() -> _PreviewPublisher:
         return _publisher
 
 
-def answer_stream_capability() -> dict | None:
+def output_stream_capability() -> dict | None:
     from django.conf import settings
 
-    if not getattr(settings, "ENABLE_PLUGIN_ANSWER_STREAM", False):
+    if not getattr(
+        settings, "ENABLE_PLUGIN_EXECUTION_PREVIEW", getattr(settings, "ENABLE_PLUGIN_ANSWER_STREAM", False)
+    ):
         return None
     from aidev_agent.services.messages_handler.config import MessageHandlerConfig
     from aidev_agent.services.messages_handler.producer import ProducerOnlyRunner
@@ -130,6 +137,7 @@ def answer_stream_capability() -> dict | None:
 
 
 def replay_key(trace_id: str) -> str:
+    # Existing streams remain readable during rolling upgrades.
     return f"bkplugin-answer-{trace_id}"
 
 
@@ -151,7 +159,7 @@ def parse_frame(chunk: object) -> dict | None:
     return frame if isinstance(frame, dict) else None
 
 
-class AnswerStreamObserver:
+class OutputStreamObserver:
     """Mirror allowlisted frames without consuming or retaining the session queue."""
 
     def __init__(self, trace_id: str):
@@ -170,10 +178,10 @@ class AnswerStreamObserver:
             self.publisher.pending.put_nowait((self, frame))
         except Full:
             self.disabled = True
-            logger.warning("Plugin answer preview queue is full (key=%s)", self.key)
+            logger.warning("Plugin output preview queue is full (key=%s)", self.key)
         except RuntimeError:
             self.disabled = True
-            logger.exception("Unable to start plugin answer preview publisher")
+            logger.exception("Unable to start plugin output preview publisher")
 
     def _publish(self, frames: list[dict]) -> None:
         if self.disabled:
@@ -187,7 +195,7 @@ class AnswerStreamObserver:
             self.handler.append_replay_batch(self.key, frames, completed=frames[-1]["type"] == END_EVENT)
         except Exception:
             self.disabled = True
-            logger.exception("Unable to publish plugin answer events")
+            logger.exception("Unable to publish plugin output events")
 
     def on_chunk(self, chunk: object) -> None:
         frame = parse_frame(chunk)
@@ -203,7 +211,7 @@ class AnswerStreamObserver:
         self._enqueue({"type": END_EVENT, "reason": "error" if error or self.failed else "completed"})
 
 
-def stream_answer(
+def iter_output_stream(
     trace_id: str,
     handler,
     is_finished: Callable[[], bool],

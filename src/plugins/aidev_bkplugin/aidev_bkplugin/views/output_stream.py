@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""标准插件回答流的 SSE 响应。"""
+"""标准插件实时输出的 SSE 响应。"""
 
 from threading import BoundedSemaphore
 
@@ -7,11 +7,11 @@ from bk_plugin_framework.constants import State
 from django.http import JsonResponse
 from rest_framework import status
 
-from aidev_bkplugin.services.answer_stream import (
+from aidev_bkplugin.services.execution_preview import (
     PREVIEW_ERROR_MESSAGES,
     get_preview_execution_error,
+    iter_output_stream,
     replay_handler,
-    stream_answer,
 )
 
 _stream_slots = BoundedSemaphore(8)
@@ -50,7 +50,7 @@ def output_stream(request, execution):
             if handler is None:
                 yield encode_sse("end", {"reason": "unsupported"})
                 return
-            yield from stream_answer(trace_id, handler, is_finished, encode_sse)
+            yield from iter_output_stream(trace_id, handler, is_finished, encode_sse)
         finally:
             _stream_slots.release()
 

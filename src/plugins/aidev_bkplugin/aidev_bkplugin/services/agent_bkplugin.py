@@ -41,8 +41,8 @@ from .agent_config import AgentConfigFetcher
 from .agent_execution import AgentExecutor, build_execute_kwargs
 from .agent_helpers import AgentHelper
 from .agent_session import SessionManager
-from .answer_stream import AnswerStreamObserver
 from .background_dispatch import attach_trace_context, capture_trace_context, detach_trace_context
+from .execution_preview import OutputStreamObserver
 from .producer_resources import ProducerResourceManager
 from ..enums import PluginPollTaskState
 from ..views.base import PluginResourceManager
@@ -397,6 +397,8 @@ class BkpluginChat(BkpluginAgentRunner):
             payload["_preview_trace_id"] = preview_trace_id
         storage = self._enqueue_background(session_code, turn_id, payload, chat_context=self._build_chat_context())
         if payload.get("_preview_trace_id"):
+            storage["output_stream_enabled"] = True
+            # Older web instances still read this field during a rolling upgrade.
             storage["answer_stream"] = True
         return storage
 
@@ -420,7 +422,7 @@ class BkpluginChat(BkpluginAgentRunner):
                     publish_to_queue=False,
                 )
                 if preview_trace_id and hasattr(runner, "observer"):
-                    runner.observer = AnswerStreamObserver(preview_trace_id)
+                    runner.observer = OutputStreamObserver(preview_trace_id)
             resources = ProducerResourceManager(
                 AgentResourceManager(username=self.username) if self.username else resource_manager_factory(), runner
             )

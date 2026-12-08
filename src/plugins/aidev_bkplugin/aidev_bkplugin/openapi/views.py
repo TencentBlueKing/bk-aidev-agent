@@ -16,11 +16,11 @@ from aidev_bkplugin.packages.apigw.permissions import ApigwPermission
 from aidev_bkplugin.packages.drf.renderers import APIRenderer
 from aidev_bkplugin.permissions import AgentPluginPermission
 from aidev_bkplugin.services.agent_helpers import AgentHelper
-from aidev_bkplugin.services.answer_stream import (
+from aidev_bkplugin.services.execution_preview import (
     PREVIEW_ERROR_MESSAGES,
-    answer_stream_capability,
     get_preview_execution_error,
     get_turn_reasoning_messages,
+    output_stream_capability,
 )
 from aidev_bkplugin.views.agent import AgentInfoViewSet
 from aidev_bkplugin.views.base import PluginViewSet
@@ -123,7 +123,7 @@ class OpenapiPluginExecutionViewSet(PluginViewSet):
     @action(["GET"], url_path="reasoning", detail=True)
     def reasoning(self, request, trace_id: str, **kwargs):
         """读取本次插件执行所属会话轮次的思考消息。"""
-        if not answer_stream_capability():
+        if not output_stream_capability():
             return self._error("unsupported", status.HTTP_404_NOT_FOUND)
 
         # 旧版框架仍可启动，其执行查询接口只在启用预览后加载。
