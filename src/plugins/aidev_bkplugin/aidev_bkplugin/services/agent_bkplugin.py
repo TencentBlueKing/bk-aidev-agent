@@ -398,8 +398,6 @@ class BkpluginChat(BkpluginAgentRunner):
         storage = self._enqueue_background(session_code, turn_id, payload, chat_context=self._build_chat_context())
         if payload.get("_preview_trace_id"):
             storage["output_stream_enabled"] = True
-            # Older web instances still read this field during a rolling upgrade.
-            storage["answer_stream"] = True
         return storage
 
     def invoke_agent(

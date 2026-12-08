@@ -18,14 +18,14 @@ OPENAPI_URLCONF = "aidev_bkplugin.openapi.urls"
 REASONING_PATH = "/agent/execution/trace/reasoning/"
 
 
-@pytest.fixture(params=["output_stream_enabled", "answer_stream"])
-def record(mocker, request):
+@pytest.fixture
+def record(mocker):
     execution = execution_sdk.Execution(
         "trace",
         "version",
         execution_sdk.State.POLL,
         {
-            request.param: True,
+            "output_stream_enabled": True,
             "agent_type": "chat",
             "node_execution_id": "node:version:1",
         },
@@ -35,16 +35,12 @@ def record(mocker, request):
     return execution
 
 
-def test_output_stream_capability_uses_new_setting_first(settings, mocker):
+def test_output_stream_capability_requires_execution_preview_setting(settings, mocker):
     mocker.patch.object(MessageHandlerConfig, "has_redis_config", return_value=True)
-    settings.ENABLE_PLUGIN_ANSWER_STREAM = True
-    assert output_stream_capability() == {"protocol": "agui-sse-v1", "output_key": "output"}
-
     settings.ENABLE_PLUGIN_EXECUTION_PREVIEW = False
     assert output_stream_capability() is None
 
     settings.ENABLE_PLUGIN_EXECUTION_PREVIEW = True
-    settings.ENABLE_PLUGIN_ANSWER_STREAM = False
     assert output_stream_capability() == {"protocol": "agui-sse-v1", "output_key": "output"}
 
 

@@ -6,7 +6,6 @@ from aidev_bkplugin.services import execution_preview
 from aidev_bkplugin.services.execution_preview import (
     OutputStreamObserver,
     get_turn_reasoning_messages,
-    is_output_stream_enabled,
     iter_output_stream,
     replay_handler,
 )
@@ -28,19 +27,6 @@ class ReplayHandler:
 
 def collect(trace_id, backend):
     return list(iter_output_stream(trace_id, backend, lambda: False, lambda name, data: (name, data)))
-
-
-@pytest.mark.parametrize(
-    "storage,expected",
-    [
-        ({}, False),
-        ({"answer_stream": True}, True),
-        ({"output_stream_enabled": True}, True),
-        ({"output_stream_enabled": False, "answer_stream": True}, False),
-    ],
-)
-def test_output_stream_enabled_reads_legacy_storage(storage, expected):
-    assert is_output_stream_enabled(storage) is expected
 
 
 @pytest.fixture

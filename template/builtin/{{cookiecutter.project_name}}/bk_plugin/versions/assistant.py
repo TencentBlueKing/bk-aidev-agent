@@ -191,10 +191,8 @@ class CommonAgentSSE(Plugin):
         """EMPTY：先分流 chat/flow，再写入轮询上下文。"""
         runner = build_bkplugin_runner_from_plugin(inputs, context)
         if self.Meta.output_stream and context.data.node_execution_id:
-            from aidev_bkplugin.services.execution_preview import is_output_stream_enabled
-
             storage = runner.dispatch_async(preview_trace_id=context.trace_id)
-            if is_output_stream_enabled(storage):
+            if storage.get("output_stream_enabled"):
                 storage["node_execution_id"] = context.data.node_execution_id
         else:
             storage = runner.dispatch_async()

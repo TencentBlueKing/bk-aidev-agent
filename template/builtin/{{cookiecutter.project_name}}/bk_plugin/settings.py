@@ -168,6 +168,4 @@ def _enable_console_log_for_local_debug():
 _enable_console_log_for_local_debug()
 
 # Enable the application-authenticated execution preview for the async Chat plugin.
-ENABLE_PLUGIN_EXECUTION_PREVIEW = (
-    os.getenv("BKAPP_ENABLE_PLUGIN_EXECUTION_PREVIEW", os.getenv("BKAPP_ENABLE_PLUGIN_ANSWER_STREAM", "0")) == "1"
-)
+ENABLE_PLUGIN_EXECUTION_PREVIEW = os.getenv("BKAPP_ENABLE_PLUGIN_EXECUTION_PREVIEW") == "1"

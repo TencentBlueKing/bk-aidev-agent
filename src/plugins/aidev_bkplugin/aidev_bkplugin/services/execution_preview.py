@@ -34,8 +34,7 @@ EVENT_TYPES = frozenset(
         "THINKING_END",
     }
 )
-# Keep the end marker readable by workers running either version.
-END_EVENT = "__answer_stream_end__"
+END_EVENT = "__output_stream_end__"
 OUTPUT_KEY = "output"
 PROTOCOL = "agui-sse-v1"
 FINISHED_DRAIN_SECONDS = 3
@@ -49,13 +48,9 @@ PREVIEW_ERROR_MESSAGES = {
 }
 
 
-def is_output_stream_enabled(storage: dict) -> bool:
-    return bool(storage.get("output_stream_enabled", storage.get("answer_stream", False)))
-
-
 def get_preview_execution_error(execution: Execution, node_execution_id: str | None) -> str | None:
     storage = execution.storage
-    if not is_output_stream_enabled(storage) or storage.get("agent_type") != AgentType.CHAT.value:
+    if not storage.get("output_stream_enabled") or storage.get("agent_type") != AgentType.CHAT.value:
         return "unsupported"
     if not node_execution_id or storage.get("node_execution_id") != node_execution_id:
         return "execution_mismatch"
@@ -111,9 +106,7 @@ def _get_publisher() -> _PreviewPublisher:
 def output_stream_capability() -> dict | None:
     from django.conf import settings
 
-    if not getattr(
-        settings, "ENABLE_PLUGIN_EXECUTION_PREVIEW", getattr(settings, "ENABLE_PLUGIN_ANSWER_STREAM", False)
-    ):
+    if not getattr(settings, "ENABLE_PLUGIN_EXECUTION_PREVIEW", False):
         return None
     from aidev_agent.services.messages_handler.config import MessageHandlerConfig
     from aidev_agent.services.messages_handler.producer import ProducerOnlyRunner
@@ -137,7 +130,6 @@ def output_stream_capability() -> dict | None:
 
 
 def replay_key(trace_id: str) -> str:
-    # Existing streams remain readable during rolling upgrades.
     return f"bkplugin-answer-{trace_id}"
 
 

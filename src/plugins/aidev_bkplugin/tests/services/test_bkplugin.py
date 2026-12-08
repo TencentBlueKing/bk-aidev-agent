@@ -164,11 +164,9 @@ class TestBkpluginExecution:
         if preview_trace_id and agent_type is AgentType.CHAT:
             assert execute_payload["_preview_trace_id"] == preview_trace_id
             assert storage["output_stream_enabled"] is True
-            assert storage["answer_stream"] is True
         else:
             assert "_preview_trace_id" not in execute_payload
             assert "output_stream_enabled" not in storage
-            assert "answer_stream" not in storage
 
     def test_enqueue_background_uses_delay(self):
         from aidev_bkplugin.services.agent_bkplugin import BkpluginChat
