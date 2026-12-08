@@ -661,8 +661,9 @@ class BaseResourceManager(abc.ABC):
                     auth_info["bk_username"] = resolved_username
 
             headers = {AUTHORIZATION_HEADER: json.dumps(auth_info)}
-            if settings.ENABLE_MULTI_TENANT_MODE:
-                headers[TENANT_HEADER] = (executor_info or {}).get("tenant_id") or self.tenant_id
+            tenant_id = (executor_info or {}).get("tenant_id") or self.tenant_id
+            if tenant_id:
+                headers[TENANT_HEADER] = tenant_id
             tool.extra = ToolExtra(header=headers)
 
             _logger.info(
