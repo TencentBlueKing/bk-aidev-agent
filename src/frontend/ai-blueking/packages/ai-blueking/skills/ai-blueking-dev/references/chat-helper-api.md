@@ -108,6 +108,7 @@ chatHelper.onError(
 | isChatting | `Ref<boolean>` | 是否正在聊天 |
 | models | `Ref<ILlmItem[]>` | 可用模型列表（`getLlms` 成功后写入） |
 | isModelsLoading | `Ref<boolean>` | 是否正在加载模型列表 |
+| pendingSteers | `Ref<ISteerItem[]>` | 已通过 `steer` 提交、尚未收到 `steer_accepted` 的待插入改道指令列表 |
 
 ### 方法
 
@@ -168,6 +169,24 @@ await agent.chat(userInput, sessionCode, undefined, {
 ```
 
 > `property` 会随乐观更新的用户消息写入 `message.list`，用于承载 `cite`（引用）、`command`（快捷键）、`context`、`resources` 等信息。
+
+#### steer
+
+提交运行中的 Agent Steering 改道指令（`POST chat_steer/`，普通 JSON 请求，不触碰当前活跃 SSE 连接）。
+
+```typescript
+const item = await agent.steer({
+  sessionCode: 'session-123',
+  content: 'ToB 改成 ToC',
+  property,
+  model: 'hy3-preview',
+  reasoningEffort: 'medium',
+});
+```
+
+- 请求体与 `chat_completion/` 共用字段组装，并在顶层携带前端生成的 UUID `message_id`（复用 AG-UI 消息标识，不额外引入 `steer_id`）。
+- 提交前将条目加入 `agent.pendingSteers`（若本轮 `chat_completion` 尚未收到 `RUN_STARTED`，先留在 UI 待插入列表展示，等收到 `RUN_STARTED` 后再按顺序发出 `POST chat_steer/`，期间停止或切会话则取消）；若 `chat_steer/` 返回 `409` 且业务码为 `STEER_RUN_ENDED`（后端旧 run 已结束但前端旧 SSE 尚未接收完），自动跳过全局错误提示，保留待插入展示直至上一条 `chat_completion` 流自然收尾，再降级为新一轮 `chat()`（`POST chat_completion/`）；等待期间若用户停止或切会话则取消降级；其它请求失败则立即移除并 reject；原 SSE 收到 `role: 'user'` 的 `TEXT_MESSAGE_START` / `TEXT_MESSAGE_CHUNK`（匹配 `messageId`、`rawEvent.data.input_id` 或 `CUSTOM run_input_status` 映射的 `message_id`）后移除对应条目（同时兼容 `CUSTOM steer_accepted` 及重连首帧 `MESSAGES_SNAPSHOT` 兜底消重），`AGUIProtocol` 将用户消息追加到 `message.list`。
+- 本轮结束（`RUN_FINISHED` / `RUN_ERROR`）、`stopChat` 封口或 `abortChat` 时自动清空 `pendingSteers`。
 
 #### stopChat
 
@@ -949,6 +968,7 @@ enum CustomEventName {
   KnowledgeRagResult = 'knowledge_rag_result',
   KnowledgeRagEnd = 'knowledge_rag_end',
   ReferenceDocument = 'reference_document',
+  SteerAccepted = 'steer_accepted',
   TempMessage = 'temp_message',
   ApprovalResult = 'approval_result',   // HITL：审批结果，原地更新中断消息
 }

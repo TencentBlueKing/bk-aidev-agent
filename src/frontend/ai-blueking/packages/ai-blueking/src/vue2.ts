@@ -310,6 +310,10 @@ export default createVue2Wrapper(AIBlueking, {
       type: Boolean,
       default: true,
     },
+    enableSteer: {
+      type: Boolean,
+      default: true,
+    },
     resizeProps: {
       type: Object,
       default: undefined,
@@ -559,6 +563,10 @@ export const ChatBotV2 = createVue2Wrapper(ChatBot, {
       default: true,
     },
     enableMessageCollapse: {
+      type: Boolean,
+      default: true,
+    },
+    enableSteer: {
       type: Boolean,
       default: true,
     },

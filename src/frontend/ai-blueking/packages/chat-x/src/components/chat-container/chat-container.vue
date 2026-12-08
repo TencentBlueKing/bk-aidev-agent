@@ -259,6 +259,7 @@
               :on-upload="onUpload"
               :placeholder="placeholder"
               :send-disabled-tip="pendingApprovalTipText"
+              :send-while-streaming="sendWhileStreaming"
               :shortcut-id="selectedShortcut?.id"
               :shortcuts="shortcuts"
               :support-upload="supportUpload"
@@ -295,6 +296,10 @@
                 <InputInfoAlert
                   v-if="pendingApprovalTipText"
                   :content="pendingApprovalTipText"
+                />
+                <SteerPendingList
+                  v-if="pendingSteers?.length"
+                  :items="pendingSteers"
                 />
               </template>
             </ChatInput>
@@ -342,6 +347,7 @@
   import ContentRender from '../chat-content/content-render/content-render.vue';
   import ChatInput, { type ChatInputEmits, type ChatInputProps } from '../chat-input/chat-input.vue';
   import InputInfoAlert from '../chat-input/input-info-alert.vue';
+  import { type SteerPendingItem, SteerPendingList } from '../chat-input/steer-pending-list';
   import FileArtifactPanel from '../chat-message/assistant-message/message-artifacts/file-artifact-panel.vue';
   import { buildSkipResumePayload, UserQuestionCard } from '../chat-message/interrupt-message/user-question';
   import { getVisibleMessageGroups } from '../chat-message/message-container/get-visible-message-groups';
@@ -392,6 +398,8 @@
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onCustomTabChange?: (tab: CustomTab<CustomBkFlowTabData>) => Promise<any>;
     openingRemark?: string;
+    /** 运行中已提交、尚未被后端吸收的 Agent Steering 指令列表 */
+    pendingSteers?: SteerPendingItem[];
     resizeProps?: ChatContainerResizeProps;
     /** 字号主题档位：small(默认 12px) / normal(14px) */
     size?: AiSizeMode;

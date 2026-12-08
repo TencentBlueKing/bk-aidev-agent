@@ -392,6 +392,12 @@ vi.mock('../../icons', () => ({
       return () => h('span', { class: 'mock-artifact-tab-icon' });
     },
   }),
+  SteerDirectionIcon: defineComponent({
+    name: 'SteerDirectionIcon',
+    setup() {
+      return () => h('span', { class: 'mock-steer-direction-icon' });
+    },
+  }),
 }));
 
 vi.mock('tippy.js/dist/tippy.css', () => ({}));
@@ -445,6 +451,7 @@ vi.mock('../chat-input/chat-input.vue', () => ({
       onSendMessage: Function,
       onStopSending: Function,
       onUpload: Function,
+      sendWhileStreaming: Boolean,
       tippyOptions: Object,
     },
     emits: [
@@ -1326,6 +1333,30 @@ describe('ChatContainer', () => {
       await send('普通消息', docSchema);
 
       expect(onSendMessage).toHaveBeenCalledWith('普通消息', docSchema, undefined);
+    });
+
+    it('应将 sendWhileStreaming 透传给 ChatInput', () => {
+      wrapper = mount(ChatContainer, {
+        props: { ...defaultProps, sendWhileStreaming: true },
+      });
+      const ci = wrapper.findComponent({ name: 'ChatInput' });
+      expect(ci.props('sendWhileStreaming')).toBe(true);
+    });
+
+    it('pendingSteers 非空时应在输入框 interrupt 槽渲染改道待插入列表', () => {
+      wrapper = mount(ChatContainer, {
+        props: {
+          ...defaultProps,
+          pendingSteers: [{ messageId: 'msg-1', content: 'ToB 改成 ToC' }],
+        },
+      });
+      expect(wrapper.find('.ai-steer-pending-list').exists()).toBe(true);
+      expect(wrapper.find('.ai-steer-pending-list__text').text()).toBe('ToB 改成 ToC');
+    });
+
+    it('pendingSteers 为空时不渲染改道待插入列表', () => {
+      wrapper = mount(ChatContainer, { props: defaultProps });
+      expect(wrapper.find('.ai-steer-pending-list').exists()).toBe(false);
     });
   });
 

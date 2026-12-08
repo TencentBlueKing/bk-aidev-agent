@@ -6,8 +6,8 @@ metadata:
   version: '5.60'
   packages:
     ai-blueking: 3.2.0-beta.5
-    chat-x: 3.2.0-beta.2
-    chat-helper: 3.2.0-beta.2
+    chat-x: 3.2.0-beta.3
+    chat-helper: 3.2.0-beta.3
 ---
 
 # AI 小鲸组件开发指南
@@ -124,6 +124,14 @@ metadata:
 > 原子组件自行组装的完整示例见 [集成模式与示例](references/integration-patterns.md)。
 
 ## 关键陷阱
+
+### 生成中回车 = Steer（Agent Steering，≥ v3.2.0-beta.5）
+
+- 默认 `enableSteer: true`（`AIBlueking` / `ChatBot` / Vue2 wrapper 均支持；`ChatInput` 对应 `sendWhileStreaming`）。
+- 开启时，流式生成中（`Streaming` / `Pending` / `Fetching`「请求中」）输入框为空时右下角仍显示停止按钮；输入内容或添加附件后右下角切换为发送按钮，点击发送或按 `Enter` 会先将条目加入输入框上方的 `SteerPendingList`「待插入」列表（最多显示 5 行，超出滚动，无操作按钮），若本轮流尚未收到 `RUN_STARTED` 则等 `RUN_STARTED` 到来后再发 `chat_steer/`。发送清空输入后右下角自动切回停止按钮；仅 `StopLoading` 仍保持停止态并拦截发送。
+- 正在监听的 `chat_completion` SSE 收到 `role: 'user'` 的文本消息事件（`TEXT_MESSAGE_START` / `TEXT_MESSAGE_CHUNK`；兼容 `CUSTOM steer_accepted` 与重连首帧 `MESSAGES_SNAPSHOT` 兜底）后，按同 `messageId` / `input_id`（含 `CUSTOM run_input_status` 映射的后端 `message_id`）从待插入列表移除对应条目，并将用户消息插入会话末尾；若 `chat_steer/` 返回 `409` 且业务码为 `STEER_RUN_ENDED`（后端旧 run 已结束但前端旧 SSE 尚未接收完），SDK 会跳过全局错误提示，等待上一条 `chat_completion` 流完整收尾后再静默降级为新一轮 `chat_completion`（等待期间若用户停止或切会话则取消降级）；其它 `chat_steer/` 错误则移除该条目、回填输入框并上报错误。
+- HITL 活跃提问中断优先于 steer；本轮结束（`RUN_FINISHED` / `RUN_ERROR`）、停止、切会话或 `abortChat` 时清空待插入列表。
+- 需要保持「生成中禁止回车发送」的旧行为时，传 `:enable-steer="false"`。
 
 ### 嵌入式 ChatBot 没有 Header / 侧栏开关
 

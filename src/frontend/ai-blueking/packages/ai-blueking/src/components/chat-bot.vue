@@ -38,8 +38,10 @@
       :on-user-input-confirm="handleUserInputConfirm"
       :on-user-shortcut-confirm="handleUserShortcutConfirm"
       :opening-remark="openingRemark"
+      :pending-steers="props.enableSteer ? pendingSteers : []"
       :placeholder="props.placeholder"
       :resize-props="effectiveResizeProps"
+      :send-while-streaming="props.enableSteer"
       :shortcut-id="selectedShortcut?.id"
       :shortcuts="filteredShortcuts"
       :size="props.size"
@@ -123,6 +125,7 @@
     chatHelper: undefined,
     url: '',
     enableSelection: false,
+    enableSteer: true,
     enableMessageCollapse: true,
     enableModelSelect: true,
     executionTabVisible: true,
@@ -240,6 +243,7 @@
     stopGeneration,
   } = useMessageSender({
     emit,
+    enableSteer: () => props.enableSteer,
     chatHelper,
     chatBusinessManager,
     getRequestOptions: () => props.requestOptions as IRequestOptions | undefined,
@@ -272,6 +276,7 @@
     currentSession,
     isWelcomeState,
     openingRemark,
+    pendingSteers,
     effectiveMenuSources,
     effectiveSupportUpload,
     chatbotStyle,

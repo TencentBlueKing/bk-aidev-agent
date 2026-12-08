@@ -86,6 +86,7 @@ aiSummary: >
 | 组件 | 说明 |
 | ---- | ---- |
 | [ChatInput](./input/chat-input.md) | 聊天主输入区，含 `/` `@` `\` 与 + 号「文件」上传。 |
+| [SteerPendingList](./input/steer-pending-list.md) | 运行中改道待插入列表，展示已提交尚未被后端吸收的 Steering 指令。 |
 | [AiSlashInput](./input/ai-slash-input.md) | 富文本命令输入，负责触发符识别与资源标签插入。 |
 | [InputMenuPanel](./input/input-menu-panel.md) | 输入框上方的统一菜单面板，`@` `/` `\` 与 + 号共用。 |
 | [AddMenuBtn](./input/add-menu-btn.md) | 输入框左下角 + 号，唤起聚合菜单。 |

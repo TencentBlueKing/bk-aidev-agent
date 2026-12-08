@@ -24,7 +24,8 @@
  * IN THE SOFTWARE.
  */
 
-import type { IMessage } from '../message/type';
+import type { IMessage, IMessageProperty, IUserMessage } from '../message/type';
+import type { IRequestConfig } from '../http/fetch';
 
 export interface ISupportUpload {
   vision: boolean;
@@ -271,3 +272,16 @@ export interface ILlmItemApi {
  * - attach: 仅接管/回放已有流，不允许新建生产者
  */
 export type StreamMode = 'start' | 'attach';
+
+/**
+ * agent.steer 参数
+ */
+export interface ISteerParams {
+  config?: IRequestConfig;
+  content: IUserMessage['content'];
+  model?: string;
+  property?: IMessageProperty;
+  reasoningEffort?: ReasoningEffort | null;
+  sessionCode: string;
+  url?: string;
+}

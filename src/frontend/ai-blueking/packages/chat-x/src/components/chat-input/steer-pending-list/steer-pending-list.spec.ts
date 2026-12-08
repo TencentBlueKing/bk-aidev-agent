@@ -1,0 +1,67 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ */
+
+import { mount } from '@vue/test-utils';
+import { describe, expect, it } from 'vitest';
+
+import { MessageContentType } from '../../../ag-ui/types';
+import SteerPendingList, { type SteerPendingItem } from './steer-pending-list.vue';
+
+describe('SteerPendingList', () => {
+  it('空列表时不渲染任何 DOM', () => {
+    const wrapper = mount(SteerPendingList, { props: { items: [] } });
+    expect(wrapper.find('.ai-steer-pending-list').exists()).toBe(false);
+  });
+
+  it('渲染文本条目，带调整方向图标且不包含任何操作按钮', () => {
+    const items: SteerPendingItem[] = [{ messageId: 's1', content: 'ToB 改成 ToC' }];
+    const wrapper = mount(SteerPendingList, { props: { items } });
+
+    expect(wrapper.findAll('.ai-steer-pending-list__row')).toHaveLength(1);
+    expect(wrapper.find('.ai-steer-pending-list__direction-icon').exists()).toBe(true);
+    expect(wrapper.find('.ai-steer-pending-list__file-icon').exists()).toBe(false);
+    expect(wrapper.find('.ai-steer-pending-list__text').text()).toBe('ToB 改成 ToC');
+    expect(wrapper.findAll('button')).toHaveLength(0);
+  });
+
+  it('超过 5 条时标记可滚动', () => {
+    const items: SteerPendingItem[] = Array.from({ length: 6 }, (_, i) => ({
+      messageId: `s-${i}`,
+      content: `指令 ${i + 1}`,
+    }));
+    const wrapper = mount(SteerPendingList, { props: { items } });
+
+    expect(wrapper.findAll('.ai-steer-pending-list__row')).toHaveLength(6);
+    expect(wrapper.find('.ai-steer-pending-list').classes()).toContain('is-scrollable');
+  });
+
+  it('包含图片或文件附件时显示对应类型图标，纯附件回退展示文件名', () => {
+    const items: SteerPendingItem[] = [
+      {
+        messageId: 'img-1',
+        content: [
+          { type: MessageContentType.Binary, mimeType: 'image/png', filename: 'design.png' },
+          { type: MessageContentType.Text, text: 'ToB 改成 ToC' },
+        ],
+      },
+      {
+        messageId: 'pdf-1',
+        content: [{ type: MessageContentType.Binary, mimeType: 'application/pdf', filename: 'spec.pdf' }],
+      },
+    ];
+    const wrapper = mount(SteerPendingList, { props: { items } });
+    const rows = wrapper.findAll('.ai-steer-pending-list__row');
+
+    expect(rows[0].find('.ai-steer-pending-list__file-icon').exists()).toBe(true);
+    expect(rows[0].find('.ai-steer-pending-list__text').text()).toBe('ToB 改成 ToC');
+
+    expect(rows[1].find('.ai-steer-pending-list__file-icon').exists()).toBe(true);
+    expect(rows[1].find('.ai-steer-pending-list__text').text()).toBe('spec.pdf');
+  });
+});

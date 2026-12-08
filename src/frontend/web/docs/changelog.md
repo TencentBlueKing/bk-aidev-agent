@@ -9,6 +9,7 @@ v3.2.0 配套 `@blueking/chat-x` `3.2.0-beta.2`、`@blueking/chat-helper` `3.2.0
 - **悬浮球自定义大小与位置**：`nimbusSize` 除 `'small' | 'normal' | 'large'` 外支持像素直径（钳制 28–120）。新增 `nimbusPosition` 按视口边缘定位（`left` 优先于 `right`，`top` 优先于 `bottom`；偏移支持 px / `%`）。浮球仍只竖向拖拽，按水平中心自动左/右贴边最小化。详见 [UI 定制](/guide/core-features/ui-customization#nimbus-size-position)
 - **分支会话（Fork）**（≥ v3.2.0）：AI 消息工具栏新增「新建分支会话」。`ChatBot` / `AIBlueking` 内置处理：`POST session/{session_code}/fork/`，body `{ content_id }`，新会话插入历史列表顶部并切换。分叉点为 `role: info` + `property.fork_info`，渲染「从其他会话中继续」分隔线；点击按 `source_session_code` 切回来源会话，来源已删除或请求失败时进入新会话欢迎页。`fork` **不**走 `agent-action`。隐藏：`:message-tools="[{ id: 'fork', hidden: true }]"`。详见 [分支会话](/guide/core-features/session-management#分支会话)
 - **提问吸附置顶**（≥ v3.2.0）：聊天态下本轮用户提问在所在问答轮次内吸附置顶。分享态、多选态不吸附。无新增开关。详见 [聊天交互 · 提问吸附置顶](/guide/core-features/chat-interaction#提问吸附置顶)
+- **Agent Steering（运行中改道）**（≥ v3.2.0）：默认 `enableSteer: true`。生成中（`Streaming` / `Pending`）输入框为空时右下角显示停止按钮；输入内容或添加附件后切换为发送按钮，点击或回车调用 `POST chat_steer/` 提交改道指令，在输入框上方以 `SteerPendingList` 展示待插入列表（最多显示 5 行，超出滚动）；正在监听的 `chat_completion` SSE 返回 `CUSTOM steer_accepted` 后移出列表并插入用户消息；请求失败则回填输入框并上报错误。详见 [chat-helper SDK](/api/chat-helper/sdk#agent-模块) 与 [ChatBot](/api/ai-blueking/chatbot)
 
 ### 优化
 

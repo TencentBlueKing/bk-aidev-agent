@@ -698,4 +698,79 @@ describe('useMessageSender', () => {
       expect(cite.value).toBe('引用内容');
     });
   });
+
+  describe('agent steering', () => {
+    it('生成中且启用 steer 时走 steerMessage 并清空输入框，不调用 sendMessage', async () => {
+      const params = createParams();
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+
+      const sender = useMessageSender(params);
+      sender.userInput.value = [[{ type: 'text', text: 'ToB 改成 ToC' }]] as any;
+
+      await sender.handleSendMessage('ToB 改成 ToC', [[{ type: 'text', text: 'ToB 改成 ToC' }]] as any);
+
+      expect(params.chatBusinessManager.value!.steerMessage).toHaveBeenCalledWith('ToB 改成 ToC', 'session-1', {});
+      expect(params.chatBusinessManager.value!.sendMessage).not.toHaveBeenCalled();
+      expect(sender.userInput.value).toEqual([[]]);
+    });
+
+    it('第一轮已结束（agent.isChatting 为 false）即使 manager.isGenerating 仍为 true，下一次发送也走普通 sendMessage 而非 steerMessage', async () => {
+      const params = createParams();
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = false;
+      (params.chatBusinessManager.value!.isGenerating as any).value = true;
+
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('第二轮提问', [[{ type: 'text', text: '第二轮提问' }]] as any);
+
+      expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
+      expect(params.chatBusinessManager.value!.sendMessage).toHaveBeenCalledWith('第二轮提问', 'session-1', {});
+    });
+
+    it('steerMessage 失败时回填输入框与引用并上报错误', async () => {
+      const params = createParams();
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+      (params.chatBusinessManager.value!.steerMessage as any).mockRejectedValueOnce(new Error('steer failed'));
+
+      const sender = useMessageSender(params);
+      const originalDoc = [[{ type: 'text', text: 'ToB 改成 ToC' }]] as any;
+      sender.userInput.value = originalDoc;
+      sender.cite.value = '保留引用';
+
+      await sender.handleSendMessage('ToB 改成 ToC', originalDoc);
+
+      expect(sender.userInput.value).toEqual(originalDoc);
+      expect(sender.cite.value).toBe('保留引用');
+      expect(params.emit).toHaveBeenCalledWith('error', expect.any(Error));
+    });
+
+    it('关闭 enableSteer 时生成中不走 steerMessage', async () => {
+      const params = createParams({ enableSteer: () => false });
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('普通发送', [[{ type: 'text', text: '普通发送' }]] as any);
+
+      expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
+      expect(params.chatBusinessManager.value!.sendMessage).toHaveBeenCalled();
+    });
+
+    it('存在 HITL 恢复负载时优先走中断作答而非 steerMessage', async () => {
+      const resumeUserQuestionWithInput = vi.fn().mockResolvedValue(undefined);
+      const params = createParams({ resumeUserQuestionWithInput });
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('回答中断', [[]] as any, {
+        payload: { status: 'cancelled' } as any,
+      });
+
+      expect(resumeUserQuestionWithInput).toHaveBeenCalledTimes(1);
+      expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
+    });
+  });
 });

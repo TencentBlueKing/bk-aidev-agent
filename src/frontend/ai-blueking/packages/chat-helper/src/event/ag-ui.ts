@@ -53,6 +53,7 @@ import {
   type IRunStartedEvent,
   type IStateDeltaEvent,
   type IStateSnapshotEvent,
+  type ISteerAcceptedCustomValue,
   type IStepFinishedEvent,
   type IStepStartedEvent,
   type ITempMessageCustomValue,
@@ -189,6 +190,9 @@ export class AGUIProtocol implements ISSEProtocol {
         break;
       case CustomEventName.Info:
         this.handleInfoCustomEvent(event);
+        break;
+      case CustomEventName.SteerAccepted:
+        this.handleSteerAcceptedCustomEvent(event);
         break;
       default:
         break;
@@ -469,9 +473,47 @@ export class AGUIProtocol implements ISSEProtocol {
   }
 
   /**
+   * 自定义事件 处理 Steering 指令被后端吸收
+   * 将后端落库后的用户消息插入会话末尾；已存在同 id / messageId 时跳过，避免与快照重复
+   */
+  handleSteerAcceptedCustomEvent(event: ICustomEvent) {
+    const value = event.value as ISteerAcceptedCustomValue | undefined;
+    if (!value?.message) {
+      return;
+    }
+    const nextMessage = transferMessageApi2Message(value.message);
+    const exists = this.messageModule.list.value.some(
+      item =>
+        (nextMessage.id != null && item.id != null && String(item.id) === String(nextMessage.id)) ||
+        (nextMessage.messageId != null && item.messageId === nextMessage.messageId),
+    );
+    if (exists) {
+      return;
+    }
+    this.messageModule.plusMessage({
+      ...nextMessage,
+      status: nextMessage.status || MessageStatus.Complete,
+    });
+  }
+
+  /**
    * 处理文本消息块事件
    */
   handleTextMessageChunkEvent(event: ITextMessageChunkEvent) {
+    if (event.role === MessageRole.User) {
+      const existing = event.messageId ? this.messageModule.getMessageByMessageId(event.messageId) : undefined;
+      if (existing && existing.role === MessageRole.User && typeof existing.content === 'string') {
+        existing.content += event.delta || '';
+      } else {
+        this.messageModule.plusMessage({
+          role: MessageRole.User,
+          content: event.delta || '',
+          status: MessageStatus.Complete,
+          messageId: event.messageId,
+        });
+      }
+      return;
+    }
     const message = this.messageModule.getCurrentLoadingMessage();
     if (message) {
       message.content += event.delta || '';
@@ -517,7 +559,7 @@ export class AGUIProtocol implements ISSEProtocol {
       return;
     }
     this.messageModule.plusMessage({
-      role: event.role as MessageRole.Assistant,
+      role: event.role === MessageRole.User ? MessageRole.User : MessageRole.Assistant,
       content: '',
       status: MessageStatus.Streaming,
       messageId: event.messageId,

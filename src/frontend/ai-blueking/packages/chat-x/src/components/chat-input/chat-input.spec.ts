@@ -910,6 +910,71 @@ describe('ChatInput', () => {
       expect(onSendMessage).not.toHaveBeenCalled();
     });
 
+    it('未开启 sendWhileStreaming 时 Streaming 状态下按 Enter 不触发发送', async () => {
+      const onSendMessage = vi.fn();
+
+      wrapper = mount(ChatInput, {
+        props: {
+          modelValue: 'ToB 改成 ToC',
+          messageStatus: MessageStatus.Streaming,
+          onSendMessage,
+        },
+      });
+
+      await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+
+      expect(onSendMessage).not.toHaveBeenCalled();
+    });
+
+    it('开启 sendWhileStreaming 时，输入为空显示停止按钮，Streaming / Pending / Fetching 有内容切为发送按钮且回车/点击均可发送，仅 StopLoading 仍拦截', async () => {
+      const onSendMessage = vi.fn();
+
+      wrapper = mount(ChatInput, {
+        props: {
+          modelValue: '',
+          messageStatus: MessageStatus.Streaming,
+          sendWhileStreaming: true,
+          onSendMessage,
+        },
+      });
+
+      const inputAttachment = wrapper.findComponent({ name: 'InputAttachment' });
+      expect(inputAttachment.props('messageState')).toBe(MessageStatus.Streaming);
+
+      await wrapper.setProps({ modelValue: 'ToB 改成 ToC' });
+      expect(inputAttachment.props('messageState')).toBe(MessageStatus.Complete);
+
+      await wrapper.find('.send-btn').trigger('click');
+      expect(onSendMessage).toHaveBeenCalledTimes(1);
+      expect(onSendMessage).toHaveBeenLastCalledWith('ToB 改成 ToC', expect.any(Array));
+
+      await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+      expect(onSendMessage).toHaveBeenCalledTimes(2);
+
+      await wrapper.setProps({ messageStatus: MessageStatus.Pending });
+      expect(inputAttachment.props('messageState')).toBe(MessageStatus.Complete);
+      await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+      expect(onSendMessage).toHaveBeenCalledTimes(3);
+
+      await wrapper.setProps({ modelValue: '   ' });
+      expect(inputAttachment.props('messageState')).toBe(MessageStatus.Pending);
+
+      await wrapper.setProps({ modelValue: '', messageStatus: MessageStatus.Fetching });
+      expect(inputAttachment.props('messageState')).toBe(MessageStatus.Fetching);
+      await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+      expect(onSendMessage).toHaveBeenCalledTimes(3);
+
+      await wrapper.setProps({ modelValue: 'ToB 改成 ToC', messageStatus: MessageStatus.Fetching });
+      expect(inputAttachment.props('messageState')).toBe(MessageStatus.Complete);
+      await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+      expect(onSendMessage).toHaveBeenCalledTimes(4);
+
+      await wrapper.setProps({ messageStatus: MessageStatus.StopLoading });
+      expect(inputAttachment.props('messageState')).toBe(MessageStatus.StopLoading);
+      await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+      expect(onSendMessage).toHaveBeenCalledTimes(4);
+    });
+
     it('空内容点击发送不应该调用 onSendMessage', async () => {
       const onSendMessage = vi.fn();
 

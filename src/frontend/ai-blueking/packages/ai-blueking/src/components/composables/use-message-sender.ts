@@ -24,6 +24,8 @@ export interface UseMessageSenderParams {
   chatBusinessManager: Ref<ChatBusinessManager | null>;
   chatHelper: Ref<IChatHelper | null>;
   emit: ChatBotEmitFn;
+  /** 是否开启生成中 Agent Steering（默认 true） */
+  enableSteer?: () => boolean;
   /** 返回最新 requestOptions 的 getter（每次调用时读取，确保响应式） */
   getRequestOptions?: () => IRequestOptions | undefined;
   reportError: ReportChatBotError;
@@ -53,6 +55,7 @@ export interface UseMessageSenderReturn {
 export function useMessageSender(params: UseMessageSenderParams): UseMessageSenderReturn {
   const {
     emit,
+    enableSteer,
     chatHelper,
     chatBusinessManager,
     getRequestOptions,
@@ -229,6 +232,13 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
     await deleteRemotePvFile(sessionCode, path);
   };
 
+  const isEmptyInput = (value: string | TagSchema): boolean => {
+    if (typeof value === 'string') {
+      return value.trim() === '';
+    }
+    return value.every(line => line.length === 0 || line.every(node => node.type === 'text' && node.text.trim() === ''));
+  };
+
   /**
    * 处理发送消息
    */
@@ -256,6 +266,52 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
         ...(Object.keys(extra).length ? { extra } : {}),
         ...(docSchemaPayload ? { docSchema: docSchemaPayload } : {}),
       };
+
+      // 生成中（含「请求中」尚未首包返回阶段）且开启 steer 时，改为提交改道指令（chat_steer/）；失败回填输入框
+      // agent.isChatting 已覆盖 chat() 保存消息 → streamRequest → 流式收尾/停止的全程，避免误读未复位的 manager 状态
+      const isSteerEnabled = enableSteer ? enableSteer() : true;
+      if (isSteerEnabled && chatHelper.value?.agent?.isChatting?.value) {
+        if (!chatBusinessManager.value) {
+          throw new Error('[ChatBot] Cannot steer message: chatBusinessManager not initialized');
+        }
+        const sessionCode = chatHelper.value.session.current?.value?.sessionCode;
+        if (!sessionCode) {
+          throw new Error('[ChatBot] Cannot steer message: no active session');
+        }
+
+        const prevInput = cloneInputContent(userInput.value);
+        const prevCite = cite.value;
+        const fallbackRestoreInput = isEmptyInput(prevInput)
+          ? !isEmptyInput(docSchema)
+            ? cloneInputContent(docSchema)
+            : typeof content === 'string'
+              ? content
+              : prevInput
+          : prevInput;
+
+        userInput.value = [[]];
+        cite.value = '';
+
+        const mergedProperty = applyRequestOptionsContext(
+          Object.keys(property).length ? property : undefined,
+          getRequestOptions,
+        );
+        try {
+          await chatBusinessManager.value.steerMessage(
+            content as IUserMessage['content'],
+            sessionCode,
+            mergedProperty ? { property: mergedProperty } : {},
+          );
+        } catch (error) {
+          setInputContent(fallbackRestoreInput);
+          if (prevCite) {
+            cite.value = prevCite;
+          }
+          reportError(error, 'Failed to steer message');
+        }
+        return;
+      }
+
       await doSendMessage(content as IUserMessage['content'], Object.keys(property).length ? { property } : {});
     } catch (error) {
       reportError(error, 'Failed to send message');

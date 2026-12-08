@@ -228,6 +228,8 @@
     onUpload?: (files: File[]) => Promise<ChatInputUploadResult | ChatInputUploadResult[]>;
     placeholder?: string;
     sendDisabledTip?: string;
+    /** 允许在 Streaming / Pending / Fetching（请求中）状态下输入内容后切为发送按钮并提交（用于 Agent Steering）；输入为空或 StopLoading 时保持停止按钮 */
+    sendWhileStreaming?: boolean;
     shortcutId?: string;
     shortcuts?: Shortcut[];
     supportUpload?: boolean; // 是否支持上传文件 默认是true
@@ -244,6 +246,7 @@
     menuSources: () => [],
     menuGroupItemLimit: DEFAULT_GROUP_ITEM_LIMIT,
     inputMaxHeight: 280,
+    sendWhileStreaming: false,
     supportUpload: true,
     accept: DEFAULT_UPLOAD_ACCEPT,
   });
@@ -362,18 +365,25 @@
     MessageStatus.Fetching,
     MessageStatus.StopLoading,
   ];
+  // sendWhileStreaming 开启且有输入内容时，允许切为可发送态的生成中状态（含请求中占位 Fetching）
+  const STEERABLE_MESSAGE_STATUSES = [MessageStatus.Pending, MessageStatus.Streaming, MessageStatus.Fetching];
+  const hasSendableContent = computed(() => uploadFiles.value.length > 0 || Boolean(inputText.value.trim()));
   const messageState = computed(() => {
     if (props.messageStatus && STOP_MESSAGE_STATUSES.includes(props.messageStatus)) {
+      if (
+        props.sendWhileStreaming &&
+        STEERABLE_MESSAGE_STATUSES.includes(props.messageStatus) &&
+        hasSendableContent.value
+      ) {
+        return MessageStatus.Complete;
+      }
       return props.messageStatus;
     }
     // 已有附件即可发送，纯附件消息无需再输入文字
-    if (uploadFiles.value.length > 0) {
+    if (hasSendableContent.value) {
       return props.messageStatus;
     }
-    if (!inputText.value.trim()) {
-      return MessageStatus.Disabled;
-    }
-    return props.messageStatus;
+    return MessageStatus.Disabled;
   });
   const isUploading = computed(() => uploadFiles.value.some(file => file.status === UploadStatus.Pending));
   const hasUploadError = computed(() => uploadFiles.value.some(file => file.status === UploadStatus.Error));
@@ -415,7 +425,7 @@
       if (effectiveSendDisabledTip.value) {
         return false;
       }
-      // 生成中只允许停止。Fetching 时输入已被清空，放行会连点插入多条空 UserMessage。
+      // 停止态禁止发送（开启 sendWhileStreaming 且有输入内容时，messageState 已切为 Complete）
       if (messageState.value && STOP_MESSAGE_STATUSES.includes(messageState.value)) {
         return false;
       }

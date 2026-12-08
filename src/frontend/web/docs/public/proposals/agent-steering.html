@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Steering 前端实现方案（终稿）</title>
+  <style>
+    :root {
+      --ink: #1d1a16;
+      --soft: #57504a;
+      --paper: #f7f3ec;
+      --card: #fffdf9;
+      --rule: #ddd4c6;
+      --accent: #2f6fed;
+      --accent-bg: #eef3ff;
+      --mono: "SFMono-Regular", ui-monospace, Menlo, monospace;
+      --serif: "Songti SC", "Noto Serif SC", Georgia, serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+      font-size: 16px;
+      line-height: 1.7;
+    }
+    main { max-width: 880px; margin: 0 auto; padding: 56px 28px 96px; }
+    h1 { font-family: var(--serif); font-size: 40px; line-height: 1.2; margin: 0 0 12px; }
+    h2 {
+      font-family: var(--serif);
+      font-size: 24px;
+      margin: 52px 0 14px;
+      padding-top: 18px;
+      border-top: 1px solid var(--rule);
+    }
+    h2 small { font-family: var(--mono); font-size: 13px; color: var(--accent); margin-right: 10px; }
+    h3 { font-size: 16px; margin: 22px 0 8px; }
+    p { margin: 0 0 12px; }
+    ul { margin: 0 0 12px; padding-left: 1.2em; }
+    li { margin-bottom: 6px; }
+    code { font-family: var(--mono); font-size: 0.86em; background: #ece5d8; padding: 1px 5px; border-radius: 4px; }
+    pre {
+      margin: 0 0 16px;
+      padding: 14px 16px;
+      background: #1f1c18;
+      color: #f3eee5;
+      border-radius: 8px;
+      overflow: auto;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    pre code { background: none; padding: 0; color: inherit; }
+    .lede { font-size: 18px; color: var(--soft); margin-bottom: 28px; }
+    .summary {
+      background: var(--card);
+      border: 1px solid var(--rule);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 18px 22px;
+    }
+    .summary ol { margin: 0; padding-left: 1.3em; }
+    .summary li { margin-bottom: 8px; }
+    .flow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin: 14px 0 18px;
+      font-size: 14px;
+    }
+    .flow span { background: var(--card); border: 1px solid var(--rule); padding: 6px 12px; border-radius: 8px; }
+    .flow .hl { background: var(--accent-bg); border-color: #b9cdfa; font-weight: 600; }
+    .flow i { font-style: normal; color: #9a8f80; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); font-size: 14px; margin: 8px 0 16px; }
+    th, td { border: 1px solid var(--rule); padding: 9px 12px; text-align: left; vertical-align: top; }
+    th { background: #efe8dc; font-weight: 600; }
+    .note { color: var(--soft); font-size: 14px; }
+    footer { margin-top: 56px; color: #9a8f80; font-size: 13px; }
+    @media print {
+      body { background: #fff; }
+      main { padding: 0; }
+      pre, table { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Agent Steering 前端实现方案</h1>
+  <p class="lede">
+    用户在 Agent 运行过程中回车补充改道指令，当前 <code>chat_completion</code> SSE 不中断、不重开。
+    前端调用 <code>chat_steer/</code> 提交指令，在输入框上方展示「待插入」列表；后端在工具间隙吸收后，经原 SSE 回传 <code>steer_accepted</code> 事件。
+  </p>
+
+  <div class="summary">
+    <ol>
+      <li><strong>下行不变</strong>：正在监听的 <code>chat_completion</code> SSE 继续推送，不新开第二条流。</li>
+      <li><strong>上行接口</strong>：<code>POST chat_steer/</code>，普通 JSON 请求，请求体与 <code>chat_completion/</code> 保持一致，顶层携带前端生成的 <code>message_id</code>（标准 UUID，复用 AG-UI 消息标识，不造场景专属 ID）。</li>
+      <li><strong>待插入列表</strong>：指令进入输入框上方的 <code>SteerPendingList</code>（贴合输入框顶部、最多 5 行、超出滚动、无操作按钮）。</li>
+      <li><strong>吸收回执</strong>：原 SSE 推 <code>CUSTOM steer_accepted</code> 后，该条从列表移除，落库用户消息插入会话末尾。</li>
+      <li><strong>异常与结束</strong>：<code>chat_steer/</code> 失败则移除该条、回填输入框并上报错误；停止仍走原 <code>stopChat</code>，本轮结束 / 停止 / 切会话 / <code>abortChat</code> 时清空列表。</li>
+    </ol>
+  </div>
+
+  <h2><small>01</small>交互与链路</h2>
+  <div class="flow">
+    <span>生成中回车输入</span><i>→</i>
+    <span>清空输入并加入待插入列表</span><i>→</i>
+    <span class="hl">POST chat_steer/</span><i>→</i>
+    <span class="hl">SSE: CUSTOM steer_accepted</span><i>→</i>
+    <span>移出列表并插入用户消息</span>
+  </div>
+
+<pre><code>ChatInput               ChatBot / Manager        chatHelper.agent        chat_steer / SSE
+  │  已有 chat_completion SSE ──────────────────────────────────────────► 持续下行事件
+  │
+  │  Streaming / Pending 时按 Enter
+  │── onSendMessage ───► steerMessage() ────────► pendingSteers.push()
+  │                      清空输入框               POST chat_steer/ ─────► 后端写入改道指令
+  │                                               (若失败：移除 + 回填输入框 + reportError)
+  │
+  │                                               ◄── SSE CUSTOM steer_accepted ──────────
+  │                                               按 message.message_id 移除 pendingSteers
+  │                                               AGUIProtocol 插入落库 UserMessage
+  │  ◄──────────────── 后续 AI 输出接在插入的用户消息之后 ─────────────────────────────────
+  │  ◄──────────────── RUN_FINISHED / RUN_ERROR / stopChat（清空 pendingSteers）──────────</code></pre>
+
+  <p class="note">
+    生成中输入框为空时右下角显示停止按钮；输入内容或添加附件后切换为发送按钮（点击或按 Enter 均提交 steer），发送清空后自动切回停止按钮。
+    存在活跃 HITL 用户提问中断时，输入框提交仍优先走原有中断作答，不触发 steer；<code>Fetching</code> / <code>StopLoading</code> 状态保持停止态并拦截发送。
+  </p>
+
+  <h2><small>02</small>协议约定</h2>
+
+  <h3>请求 <code>POST chat_steer/</code></h3>
+<pre><code>{
+  "session_code": "sess_xxx",
+  "input": "ToB 改成 ToC",
+  "message_id": "0195f2c0-7a3b-7d4a-9c8e-123456789abc",
+  "model": "hy3-preview",
+  "reasoning_effort": "medium",
+  "property": { "extra": { "cite": "..." } },
+  "execute_kwargs": {
+    "stream": true,
+    "stream_mode": "start",
+    "persist_input": true
+  }
+}</code></pre>
+
+  <h3>SSE 回执（正在监听的 <code>chat_completion</code> 流）</h3>
+<pre><code>{
+  "type": "CUSTOM",
+  "name": "steer_accepted",
+  "value": {
+    "message": {
+      "id": 101,
+      "message_id": "0195f2c0-7a3b-7d4a-9c8e-123456789abc",
+      "role": "user",
+      "content": "ToB 改成 ToC",
+      "session_code": "sess_xxx",
+      "status": "complete"
+    }
+  }
+}</code></pre>
+  <p class="note">
+    前端通过 <code>transferMessageApi2Message(value.message)</code> 插入列表；已存在同 <code>id</code> 或 <code>messageId</code> 时跳过，避免与 <code>MESSAGES_SNAPSHOT</code> 重复。
+  </p>
+
+  <h2><small>03</small>各层实现</h2>
+  <table>
+    <thead><tr><th>包</th><th>实现内容</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>@blueking/chat-helper</strong></td>
+        <td>
+          抽取 <code>buildChatCompletionData</code> 供 <code>chat_completion/</code> 与 <code>chat_steer/</code> 共用。<br />
+          新增 HTTP <code>agent.steer</code>、<code>CustomEventName.SteerAccepted</code>、<code>ISteerAcceptedCustomValue</code>、<code>ISteerItem</code>。<br />
+          <code>useAgent</code> 新增 <code>pendingSteers</code> 与 <code>steer()</code>（不触碰 <code>activeStreamId</code> / <code>chatAbortController</code> / <code>isChatting</code>），并在收尾路径清空。<br />
+          <code>AGUIProtocol</code> 新增 <code>handleSteerAcceptedCustomEvent</code> 幂等插入用户消息。
+        </td>
+      </tr>
+      <tr>
+        <td><strong>@blueking/chat-x</strong></td>
+        <td>
+          新增 <code>SteerDirectionIcon</code> 图标与 <code>SteerPendingList</code> 组件（无操作按钮，超过 5 行滚动，支持图片/文件类型图标）。<br />
+          <code>ChatInput</code> 新增 <code>sendWhileStreaming</code> prop，开启时放行 <code>Streaming</code> / <code>Pending</code> 回车。<br />
+          <code>ChatContainer</code> 新增 <code>pendingSteers</code> prop，在 <code>#interrupt</code> 插槽内紧贴输入框顶部渲染 <code>SteerPendingList</code>。
+        </td>
+      </tr>
+      <tr>
+        <td><strong>@blueking/ai-blueking</strong></td>
+        <td>
+          <code>ChatBusinessManager.steerMessage()</code> 补齐 model 与 reasoning effort 后调用 <code>agent.steer</code>。<br />
+          <code>useMessageSender</code> 按「HITL 恢复 → 生成中 steer → 普通发送」顺序分流；steer 失败自动回填输入框与引用。<br />
+          <code>useChatbotState</code> 暴露 <code>pendingSteers</code>；<code>AIBlueking</code> / <code>ChatBot</code> / Vue2 wrapper 新增 <code>enableSteer</code>（默认 <code>true</code>）。
+        </td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2><small>04</small>与后端对齐的契约点</h2>
+  <ul>
+    <li>后端收到顶层 <code>message_id</code> 时，落库与入图沿用该 <code>message_id</code>，在 <code>CUSTOM steer_accepted</code>（及后续 <code>MESSAGES_SNAPSHOT</code>）中透出即可，无需额外 <code>steer_id</code> 字段。</li>
+    <li>本轮结束时仍未被吸收的指令由后端处理，前端直接清空待插入列表，不负责补发。</li>
+  </ul>
+
+  <footer>蓝鲸 AIDEV · Agent Steering 前端实现方案（终稿） · 2026-12-03</footer>
+</main>
+</body>
+</html>
