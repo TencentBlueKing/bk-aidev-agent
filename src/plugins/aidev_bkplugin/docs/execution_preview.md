@@ -1,8 +1,8 @@
 # 异步 Chat 插件执行回答预览
 
-在 Web 和 Worker 中安装包含本功能的 bk-plugin-framework、aidev-bkplugin 及 aidev-agent，再配置 `BKAPP_ENABLE_PLUGIN_EXECUTION_PREVIEW=1`。模板可以继续使用旧版本依赖运行普通插件。发布支持预览的模板时，需同时更新 requirements.txt、pyproject.toml 和 uv.lock。
+在 Web 和 Worker 中安装包含本功能的 bk-plugin-framework、aidev-bkplugin 及 aidev-agent。模板可以继续使用旧版本依赖运行普通插件。发布支持预览的模板时，需同时更新 requirements.txt、pyproject.toml 和 uv.lock。
 
-Web 和 Worker 要配置同一个 `MESSAGE_REDIS_URL`，预览使用 Redis Streams 增量读取。模板的 `MESSAGE_HANDLER_TYPE=rabbitmq` 可继续供原有 Chat 使用。只有声明该能力且调用方随 invoke 提供节点执行标识的异步 Chat 会发布预览。普通轮询继续使用会话状态和正式输出。
+Web 和 Worker 要配置同一个 `MESSAGE_REDIS_URL`，预览使用 Redis Streams 增量读取。模板的 `MESSAGE_HANDLER_TYPE=rabbitmq` 可继续供原有 Chat 使用。插件检测到所需配置和依赖后自动声明预览能力。标准运维通过 `BKAPP_ENABLE_NODE_EXECUTION_PREVIEW` 控制是否启用预览。只有声明该能力且调用方随 invoke 提供节点执行标识的异步 Chat 会发布预览。普通轮询继续使用会话状态和正式输出。
 
 Worker 通过进程内有界队列提交预览，后台线程写 Redis。队列满或写入失败时停止该次预览，正式执行继续。业务结束后，已打开的连接会短暂等待仍在队列中的最后一批事件。
 

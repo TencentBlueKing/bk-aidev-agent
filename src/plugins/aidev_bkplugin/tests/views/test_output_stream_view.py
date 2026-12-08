@@ -35,12 +35,11 @@ def record(mocker):
     return execution
 
 
-def test_output_stream_capability_requires_execution_preview_setting(settings, mocker):
-    mocker.patch.object(MessageHandlerConfig, "has_redis_config", return_value=True)
-    settings.ENABLE_PLUGIN_EXECUTION_PREVIEW = False
+def test_output_stream_capability_requires_redis_config(mocker):
+    has_redis_config = mocker.patch.object(MessageHandlerConfig, "has_redis_config", return_value=False)
     assert output_stream_capability() is None
 
-    settings.ENABLE_PLUGIN_EXECUTION_PREVIEW = True
+    has_redis_config.return_value = True
     assert output_stream_capability() == {"protocol": "agui-sse-v1", "output_key": "output"}
 
 

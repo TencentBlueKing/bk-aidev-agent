@@ -104,10 +104,6 @@ def _get_publisher() -> _PreviewPublisher:
 
 
 def output_stream_capability() -> dict | None:
-    from django.conf import settings
-
-    if not getattr(settings, "ENABLE_PLUGIN_EXECUTION_PREVIEW", False):
-        return None
     from aidev_agent.services.messages_handler.config import MessageHandlerConfig
     from aidev_agent.services.messages_handler.producer import ProducerOnlyRunner
     from aidev_agent.services.messages_handler.redis import RedisMessageHandler
