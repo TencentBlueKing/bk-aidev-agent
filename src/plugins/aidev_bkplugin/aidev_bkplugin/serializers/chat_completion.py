@@ -95,8 +95,7 @@ class ChatCompletionRequestSerializer(serializers.Serializer):
         # 同时直接返回 ExecuteKwargs 实例，避免下游再做一次 model_validate。
         # API 渠道未传 mode 时默认 dontInterrupt；显式传入（含 default）原样保留。
         merged = {"stream": False, **(value or {})}
-        if "mode" not in (value or {}):
-            apply_channel_mode_default(merged, (self.context or {}).get("channel_type") or "")
+        apply_channel_mode_default(merged, (self.context or {}).get("channel_type") or "")
         username = (self.context or {}).get("username")
         try:
             return build_execute_kwargs(merged, username)

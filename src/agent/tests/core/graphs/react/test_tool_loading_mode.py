@@ -21,7 +21,6 @@ from aidev_agent.core.graphs.react.graph import ReActAgentBuilder
 from aidev_agent.core.graphs.react.tool_loading_mode import (
     MODE_DONT_INTERRUPT,
     apply_channel_mode_default,
-    channel_default_loading_mode,
     command_approval_allowed,
     filter_tools_by_loading_mode,
     filter_tools_by_request,
@@ -110,27 +109,19 @@ class TestFilterToolsByLoadingMode:
         assert command_approval_allowed("disabled") is True
 
     @pytest.mark.parametrize(
-        "channel_type, expected",
+        "execute_kwargs, channel_type, expected",
         [
-            (ChannelType.API.value, MODE_DONT_INTERRUPT),
-            (ChannelType.BKPLUGIN.value, MODE_DONT_INTERRUPT),
-            (ChannelType.POPUP.value, None),
-            (ChannelType.RTX.value, None),
-            ("", None),
+            ({}, ChannelType.API.value, {"mode": MODE_DONT_INTERRUPT}),
+            ({}, ChannelType.BKPLUGIN.value, {"mode": MODE_DONT_INTERRUPT}),
+            ({}, ChannelType.POPUP.value, {}),
+            ({}, ChannelType.RTX.value, {}),
+            ({}, "", {}),
+            # 显式传入 mode（含 default）原样保留，不被渠道默认覆盖
+            ({"mode": "default"}, ChannelType.API.value, {"mode": "default"}),
         ],
     )
-    def test_channel_default_loading_mode(self, channel_type, expected):
-        assert channel_default_loading_mode(channel_type) == expected
-
-    def test_apply_channel_mode_default_fills_unattended_and_keeps_explicit(self):
-        filled = apply_channel_mode_default({}, ChannelType.API.value)
-        assert filled == {"mode": MODE_DONT_INTERRUPT}
-
-        explicit = apply_channel_mode_default({"mode": "default"}, ChannelType.API.value)
-        assert explicit == {"mode": "default"}
-
-        popup = apply_channel_mode_default({}, ChannelType.POPUP.value)
-        assert popup == {}
+    def test_apply_channel_mode_default(self, execute_kwargs, channel_type, expected):
+        assert apply_channel_mode_default(execute_kwargs, channel_type) == expected
 
 
 # ============================================================================

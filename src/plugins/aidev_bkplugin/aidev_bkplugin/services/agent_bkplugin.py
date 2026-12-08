@@ -160,15 +160,15 @@ class BkpluginAgentRunner(ABC):
         input_text: str | None = None,
         username: str | None = None,
         plugin_context: list | None = None,
-        parsed_ek: ExecuteKwargs | None = None,
     ):
         self._worker_execution = False
+        # 插件渠道唯一的 mode 默认填充点，必须先于 build_execute_kwargs。
         execute_kwargs = apply_channel_mode_default(dict(execute_kwargs), ChannelType.BKPLUGIN.value)
         self.execute_kwargs = execute_kwargs
         self.input_text = input_text
         self.username = username
         self.plugin_context = plugin_context or []
-        self._parsed_ek = parsed_ek or build_execute_kwargs(execute_kwargs, username)
+        self._parsed_ek = build_execute_kwargs(execute_kwargs, username)
 
     # ----- 公开接口 -----
 
@@ -539,10 +539,10 @@ def build_bkplugin_runner(
     :param agent_type: 显式指定时跳过主站查询（Celery worker 重建 runner 走这条路径）；
                        不传时按主站 Agent 配置决定。
     """
-    execute_kwargs = apply_channel_mode_default(dict(execute_kwargs), ChannelType.BKPLUGIN.value)
-    parsed_ek = build_execute_kwargs(execute_kwargs, username)
     if agent_type is None:
-        agent_config = AgentConfigFetcher.get_info(username=username or "", version=parsed_ek.version)
+        agent_config = AgentConfigFetcher.get_info(
+            username=username or "", version=(execute_kwargs or {}).get("version")
+        )
         try:
             agent_type = AgentType(agent_config.get("agent_type") or AgentType.CHAT.value)
         except ValueError:
@@ -553,7 +553,6 @@ def build_bkplugin_runner(
         input_text=input_text,
         username=username,
         plugin_context=plugin_context,
-        parsed_ek=parsed_ek,
     )
     if agent_type is AgentType.FLOW:
         return BkpluginFlow(**runner_kwargs)
