@@ -1,28 +1,8 @@
 # -*- coding: utf-8 -*-
 
-import sys
-import types
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
-base_mod = types.ModuleType("aidev_bkplugin.views.base")
-base_mod.PluginViewSet = object
-sys.modules["aidev_bkplugin.views.base"] = base_mod
-
-agent_config_mod = types.ModuleType("aidev_bkplugin.services.agent_config")
-agent_config_mod.AgentConfigFetcher = MagicMock()
-sys.modules["aidev_bkplugin.services.agent_config"] = agent_config_mod
-
-agent_helpers_mod = types.ModuleType("aidev_bkplugin.services.agent_helpers")
-agent_helpers_mod.AgentHelper = MagicMock()
-sys.modules["aidev_bkplugin.services.agent_helpers"] = agent_helpers_mod
-
-utils_mod = types.ModuleType("aidev_bkplugin.utils")
-utils_mod.is_local_dev = lambda: False
-utils_mod.set_user_access_token = MagicMock()
-sys.modules["aidev_bkplugin.utils"] = utils_mod
-
-from aidev_bkplugin.views import agent as agent_mod  # noqa: E402
+from aidev_bkplugin.views import agent as agent_mod
 
 
 def test_agent_info_keeps_role_template_and_variables(mocker):

@@ -6,8 +6,6 @@
 - 产物下载 action 只转发 path，不透传请求人身份
 """
 
-import sys
-import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -23,17 +21,6 @@ if not settings.configured:
         USE_I18N=False,
     )
 
-base_mod = types.ModuleType("aidev_bkplugin.views.base")
-base_mod.IgnoreClientContentNegotiation = object
-base_mod.PluginResourceManager = MagicMock()
-base_mod.PluginViewSet = object
-base_mod.logger = MagicMock()
-sys.modules["aidev_bkplugin.views.base"] = base_mod
-
-agent_config_mod = types.ModuleType("aidev_bkplugin.services.agent_config")
-agent_config_mod.AgentConfigFetcher = MagicMock()
-sys.modules["aidev_bkplugin.services.agent_config"] = agent_config_mod
-
 from aidev_bkplugin.views import session as session_mod  # noqa: E402
 
 
@@ -48,9 +35,9 @@ def _request(username="alice", cookies=None, meta=None, query_params=None, data=
 
 
 def _view(api):
-    """构造分享视图并注入 mock client；``PluginViewSet`` 是假基类，``client`` 可直接赋值。"""
+    """构造分享视图，并在请求中注入缓存的 client。"""
     view = session_mod.ChatSessionShareView()
-    view.client = SimpleNamespace(api=api)
+    view.request = SimpleNamespace(_plugin_client=SimpleNamespace(api=api))
     return view
 
 

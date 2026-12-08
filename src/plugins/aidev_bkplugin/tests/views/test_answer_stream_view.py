@@ -4,12 +4,13 @@ from threading import BoundedSemaphore
 from types import SimpleNamespace
 
 import pytest
-from aidev_bkplugin.views import answer_stream as views
 from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory
 from django.urls import Resolver404, resolve
 
 execution_sdk = pytest.importorskip("bk_plugin_framework.kit.execution")
+
+from aidev_bkplugin.views import answer_stream as views  # noqa: E402
 
 OPENAPI_URLCONF = "aidev_bkplugin.openapi.urls"
 REASONING_PATH = "/agent/execution/trace/reasoning/"
