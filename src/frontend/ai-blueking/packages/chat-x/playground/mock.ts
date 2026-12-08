@@ -48,6 +48,7 @@ import {
   ShareIcon,
   t,
 } from '../src';
+import AlertTrendIcon from './alert-trend-icon.vue';
 import { createMockUploadedFile, getMockUploadedFileUrls } from './upload-file';
 
 // 模型图标示例：图标为图片地址（string），贴合后端返回的 icon 字段
@@ -1765,8 +1766,8 @@ export const MOCK_MENU_SOURCES: IInputMenuItem[] = [
   { id: 'mcp_4', type: 'mcp', name: 'Mcp_4' },
   { id: 'mcp_5', type: 'mcp', name: 'Mcp_5' },
 
-  { id: 'tool_1', type: 'tool', name: '告警收敛分析', description: '按服务聚合近 7 天 P1 告警' },
-  { id: 'tool_2', type: 'tool', name: '日志检索' },
+  { id: 'tool_1', type: 'tool', name: '告警收敛分析', icon: AlertTrendIcon, description: '按服务聚合近 7 天 P1 告警' },
+  { id: 'tool_2', type: 'tool', name: '日志检索', icon: TOOL_ICON },
   // 超长名称：验证省略号与溢出 tips
   {
     id: 'tool_3',

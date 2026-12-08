@@ -61,7 +61,7 @@ describe('InsertMenuTag', () => {
     });
   });
 
-  it('组件形式的图标无法写入 DOM 属性，存为空字符串交给类型默认图标兜底', () => {
+  it('组件图标不写入文档，仅保留空的 URL 快照', () => {
     const { data } = readInsertedData({
       id: 't1',
       type: 'tool',

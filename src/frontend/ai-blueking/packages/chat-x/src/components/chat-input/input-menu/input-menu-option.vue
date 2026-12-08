@@ -10,12 +10,20 @@
       :name="item.name"
       :type="item.type"
     />
-    <span
-      v-overflow-tips="{ text: item.name, zIndex: EDITOR_MENU_Z_INDEX }"
-      class="ai-input-menu-option-name"
-    >
-      {{ item.name }}
-    </span>
+    <div class="ai-input-menu-option-content">
+      <slot
+        :active="!!active"
+        :item="item"
+        name="menu-item"
+      >
+        <span
+          v-overflow-tips="{ text: item.name, zIndex: EDITOR_MENU_Z_INDEX }"
+          class="ai-input-menu-option-name"
+        >
+          {{ item.name }}
+        </span>
+      </slot>
+    </div>
   </div>
 </template>
 <script setup lang="ts">
@@ -80,9 +88,13 @@
       color: variables.$color-text-secondary;
     }
 
-    &-name {
+    &-content {
       flex: 1;
       min-width: 0;
+    }
+
+    &-name {
+      display: block;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;

@@ -13,7 +13,14 @@
         @close="emit('close')"
         @select="emit('select', $event)"
         @toggle-group="emit('toggleGroup', $event)"
-      />
+      >
+        <template #menu-item="slotProps">
+          <slot
+            name="menu-item"
+            v-bind="slotProps"
+          />
+        </template>
+      </InputMenuPanel>
     </template>
   </Tippy>
 </template>

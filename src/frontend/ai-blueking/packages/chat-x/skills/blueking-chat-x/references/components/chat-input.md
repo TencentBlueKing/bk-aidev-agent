@@ -147,11 +147,37 @@ ai-chat-input-container（padding: 0 16px 16px）
 
 ### 图标
 
-条目的 `icon` 支持图片 URL 字符串或 Vue 组件，缺省时由 [ResourceIcon](/components/helper/resource-icon) 按 `type` 兜底（`artifact` 按文件名后缀推导）。
+在 `item.icon` 传入业务自己的 Vue 组件或图片 URL，菜单项和选中后的输入框标签会显示同一图标。PNG 等静态资源可以直接传打包工具导入的 URL，无需在 chat-x 注册图标。
 
-::: warning 组件形式的图标不会随标签保留
-插入编辑器后，标签会把图标序列化到 DOM 属性上（这样文档可以脱离 `menuSources` 独立还原），因此只有字符串 URL 能被保留；传 Vue 组件时标签内会回退为类型默认图标。
-:::
+图片 URL 会随标签保存。恢复草稿时，输入框按 `type` 和 `id` 从当前菜单数据源查找 Vue 图标组件。没有对应组件时使用标签保存的图片 URL，无可用图片时由 [ResourceIcon](/components/helper/resource-icon) 按类型显示默认图标。
+
+### 自定义菜单项内容
+
+`ChatInput` 和 `ChatContainer` 均支持 `#menu-item="{ item, active }"`。插槽替换菜单行的名称区域，默认显示 `item.name`。`active` 表示键盘导航当前高亮的条目。菜单继续处理图标、点击、键盘选择和禁用状态。搜索和选中标签仍使用 `item.name`。
+
+```vue
+<script setup lang="ts">
+  import { ref } from 'vue';
+  import { ChatInput, type IInputMenuItem, type TagSchema } from '@blueking/chat-x';
+  import LogSearchIcon from './LogSearchIcon.vue';
+  import reportIconUrl from './report.png';
+
+  const draft = ref<string | TagSchema>('');
+  const menuSources: IInputMenuItem[] = [
+    { id: 'logs', type: 'tool', name: '日志检索', icon: LogSearchIcon, description: '按关键字查询服务日志' },
+    { id: 'report', type: 'tool', name: '生成报表', icon: reportIconUrl },
+  ];
+</script>
+
+<template>
+  <ChatInput v-model="draft" :menu-sources="menuSources">
+    <template #menu-item="{ item }">
+      {{ item.name }}
+      <small v-if="item.description">（{{ item.description }}）</small>
+    </template>
+  </ChatInput>
+</template>
+```
 
 ### 发送后的文本形态
 
@@ -517,6 +543,7 @@ const defaultFiles: UploadFile[] = [
 
 | 插槽名         | 参数                                                             | 说明                                                     |
 | -------------- | ---------------------------------------------------------------- | -------------------------------------------------------- |
+| menu-item | `{ item: IInputMenuItem; active: boolean }` | 自定义菜单行名称区域，默认显示 `item.name` |
 | top            | -                                                                | 框体外部顶部，适合展示模型 / Token 信息                  |
 | interrupt      | -                                                                | 框体外部顶部，位于 `top` 之后，适合展示审批 / 中断提示   |
 | input-header   | -                                                                | 框体内顶部，替换引用区（`CiteContent`）                  |

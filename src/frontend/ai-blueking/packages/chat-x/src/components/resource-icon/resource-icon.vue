@@ -7,7 +7,7 @@
       @error="isBroken = true"
     />
     <component
-      :is="icon"
+      :is="toRaw(icon)"
       v-else-if="renderMode === 'component'"
     />
     <FileIcon
@@ -22,7 +22,7 @@
   </span>
 </template>
 <script setup lang="ts">
-  import { computed, shallowRef, watch } from 'vue';
+  import { computed, shallowRef, toRaw, watch } from 'vue';
 
   import { FileUploadIcon, KnowledgeBaseIcon, McpIcon, ModuleIcon, PromptIcon, ToolIcon } from '../../icons';
   import FileIcon from '../file-icon/file-icon.vue';

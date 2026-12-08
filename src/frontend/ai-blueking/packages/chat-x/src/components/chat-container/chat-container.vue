@@ -270,6 +270,15 @@
               @select-shortcut="handleSelectShortcut"
               @update:model-value="handleUpdateModelValue"
             >
+              <template
+                v-if="$slots['menu-item']"
+                #menu-item="scope"
+              >
+                <slot
+                  name="menu-item"
+                  v-bind="scope"
+                />
+              </template>
               <template #interrupt>
                 <UserQuestionCard
                   v-if="activeUserQuestionInterrupt"
@@ -391,7 +400,7 @@
     welcomeTitle?: string;
   };
   const TabPanel = Tab.TabPanel;
-  defineSlots<{
+  const slots = defineSlots<{
     codeHeader: (props: { language: string; token: Token[] }) => null | undefined | VNode;
     default: (props: {
       commonTippyOptions?: AITippyProps;
@@ -411,6 +420,7 @@
     }) => null | undefined | VNode;
     group: (props: { group: MessageGroup }) => unknown;
     interruptQuestion: UserQuestionCardSlots['question'];
+    'menu-item'?: InstanceType<typeof ChatInput>['$slots']['menu-item'];
     message: (props: MessageSlotProps) => null | undefined | VNode;
     welcome: (props: {
       openingRemark: ChatContainerProps['openingRemark'];
@@ -469,6 +479,9 @@
   });
   useGlobalConfig({
     // 消息编辑态会就地渲染 ChatInput，菜单与上传经此下发，避免逐层透传
+    get menuItemSlot() {
+      return slots['menu-item'];
+    },
     menuSources: resolvedMenuSources,
     onDeleteFile: file => emits('deleteFile', file),
     onUpload: props.onUpload,

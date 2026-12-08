@@ -78,6 +78,15 @@
         :support-upload="globalConfig?.supportUpload.value ?? false"
         @delete-file="handleDraftDeleteFile"
       >
+        <template
+          v-if="globalConfig?.menuItemSlot"
+          #menu-item="scope"
+        >
+          <component
+            :is="globalConfig.menuItemSlot"
+            v-bind="scope"
+          />
+        </template>
         <template #send-icon="{ sendDisabledTip }">
           <div class="user-edit-footer">
             <Button
