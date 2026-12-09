@@ -3,10 +3,11 @@ from __future__ import annotations
 import argparse
 import re
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
 # (relative_path, pattern, component_key for version)
-VERSION_RULES: list[tuple[str, str, str]] = [
+SOURCE_VERSION_RULES: list[tuple[str, str, str]] = [
     ("src/agent/pyproject.toml", r'^version = "[^"]*"$', "agent"),
     ("src/plugins/aidev_bkplugin/pyproject.toml", r'^version = "[^"]*"$', "bkplugin"),
     (
@@ -27,52 +28,92 @@ VERSION_RULES: list[tuple[str, str, str]] = [
         r'"aidev-agent>=[^"]*"',
         "agent",
     ),
-    ("template/builtin/{{cookiecutter.project_name}}/pyproject.toml", r'^version = "[^"]*"$', "template"),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
-        r'"aidev-agent(?P<agent_extras>\[[^"]+\])?==[^"]*"',
-        "agent",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
-        r'"aidev-bkplugin==[^"]*"',
-        "bkplugin",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
-        r'"aidev-wxbot==[^"]*"',
-        "wxbot",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
-        r'"aidev-ai-blueking==[^"]*"',
-        "ai_blueking",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
-        r'^"?aidev-agent(?P<agent_extras>\[[^\]"]+\])?==.*"?$',
-        "agent",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
-        r'^"?aidev-ai-blueking==.*"?$',
-        "ai_blueking",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
-        r'^"?aidev-bkplugin==.*"?$',
-        "bkplugin",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
-        r'^"?aidev-wxbot==.*"?$',
-        "wxbot",
-    ),
-    (
-        "template/builtin/{{cookiecutter.project_name}}/VERSION",
-        r"^.+$",
-        "template",
-    ),
+]
+
+TEMPLATE_VERSION_RULES: dict[str, list[tuple[str, str, str]]] = {
+    "builtin": [
+        ("template/builtin/{{cookiecutter.project_name}}/pyproject.toml", r'^version = "[^"]*"$', "template"),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
+            r'"aidev-agent(?P<agent_extras>\[[^"]+\])?==[^"]*"',
+            "agent",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
+            r'"aidev-bkplugin==[^"]*"',
+            "bkplugin",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
+            r'"aidev-wxbot==[^"]*"',
+            "wxbot",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
+            r'"aidev-ai-blueking==[^"]*"',
+            "ai_blueking",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
+            r'^"?aidev-agent(?P<agent_extras>\[[^\]"]+\])?==.*"?$',
+            "agent",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
+            r'^"?aidev-ai-blueking==.*"?$',
+            "ai_blueking",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
+            r'^"?aidev-bkplugin==.*"?$',
+            "bkplugin",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
+            r'^"?aidev-wxbot==.*"?$',
+            "wxbot",
+        ),
+        (
+            "template/builtin/{{cookiecutter.project_name}}/VERSION",
+            r"^.+$",
+            "template",
+        ),
+    ],
+    "remote": [
+        ("template/remote/{{cookiecutter.project_name}}/pyproject.toml", r'^version = "[^"]*"$', "template"),
+        (
+            "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
+            r'"aidev-bkplugin==[^"]*"',
+            "bkplugin",
+        ),
+        (
+            "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
+            r'"aidev-ai-blueking==[^"]*"',
+            "ai_blueking",
+        ),
+        (
+            "template/remote/{{cookiecutter.project_name}}/requirements.txt",
+            r'^"?aidev-bkplugin==.*"?$',
+            "bkplugin",
+        ),
+        (
+            "template/remote/{{cookiecutter.project_name}}/requirements.txt",
+            r'^"?aidev-ai-blueking==.*"?$',
+            "ai_blueking",
+        ),
+        (
+            "template/remote/{{cookiecutter.project_name}}/VERSION",
+            r"^.+$",
+            "template",
+        ),
+    ],
+}
+
+AVAILABLE_TEMPLATES: tuple[str, ...] = tuple(TEMPLATE_VERSION_RULES.keys())
+
+VERSION_RULES: list[tuple[str, str, str]] = [
+    *SOURCE_VERSION_RULES,
+    *(rule for rules in TEMPLATE_VERSION_RULES.values() for rule in rules),
 ]
 
 SOURCE_PACKAGE_VERSION_FILES: dict[str, str] = {
@@ -82,14 +123,48 @@ SOURCE_PACKAGE_VERSION_FILES: dict[str, str] = {
     "ai_blueking": "src/plugins/aidev_ai_blueking/pyproject.toml",
 }
 
-TEMPLATE_VERSION_TARGETS = {
-    Path("template/builtin/{{cookiecutter.project_name}}/pyproject.toml"),
-    Path("template/builtin/{{cookiecutter.project_name}}/requirements.txt"),
+TEMPLATE_VERSION_TARGETS: dict[str, set[Path]] = {
+    "builtin": {
+        Path("template/builtin/{{cookiecutter.project_name}}/pyproject.toml"),
+        Path("template/builtin/{{cookiecutter.project_name}}/requirements.txt"),
+    },
+    "remote": {
+        Path("template/remote/{{cookiecutter.project_name}}/pyproject.toml"),
+        Path("template/remote/{{cookiecutter.project_name}}/requirements.txt"),
+    },
 }
 
 # `make release_versions VERSION=...` 统一版本时不会触达的组件；
 # 这些组件需通过 per-component 参数（如 `aidev_ai_blueking_version=...`）单独发布。
 EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
+
+
+def parse_templates(templates: str | Sequence[str] | None) -> tuple[str, ...]:
+    available = ", ".join(AVAILABLE_TEMPLATES)
+    if templates is None:
+        raise ValueError(f"TEMPLATES is required and cannot be empty (available: {available})")
+
+    raw_items = templates.split(",") if isinstance(templates, str) else list(templates)
+    if not raw_items or (isinstance(templates, str) and not templates.strip()):
+        raise ValueError(f"TEMPLATES is required and cannot be empty (available: {available})")
+
+    resolved: list[str] = []
+    for item in raw_items:
+        name = item.strip()
+        if not name:
+            raise ValueError(f"Invalid empty template entry in TEMPLATES={templates!r} (available: {available})")
+        if name not in TEMPLATE_VERSION_RULES:
+            raise ValueError(f"Unknown template {name!r} (available: {available})")
+        if name not in resolved:
+            resolved.append(name)
+    return tuple(resolved)
+
+
+def rules_for_templates(templates: Sequence[str]) -> list[tuple[str, str, str]]:
+    rules = list(SOURCE_VERSION_RULES)
+    for template_name in templates:
+        rules.extend(TEMPLATE_VERSION_RULES[template_name])
+    return rules
 
 
 def replacement_for(pattern: str, version: str) -> str:
@@ -141,11 +216,13 @@ def normalize_versions(versions: str | dict[str, str]) -> dict[str, str]:
 def build_file_rules(
     repo_root: Path,
     versions: str | dict[str, str],
+    templates: str | Sequence[str],
     allowed_paths: set[Path] | None = None,
 ) -> dict[Path, list[tuple[str, str]]]:
+    selected_templates = parse_templates(templates)
     resolved_versions = normalize_versions(versions)
     file_rules: dict[Path, list[tuple[str, str]]] = {}
-    for relative_path, pattern, component in VERSION_RULES:
+    for relative_path, pattern, component in rules_for_templates(selected_templates):
         if component not in resolved_versions:
             continue
         resolved_path = repo_root / relative_path
@@ -168,8 +245,13 @@ def apply_file_rules(repo_root: Path, file_rules: dict[Path, list[tuple[str, str
     return updated_files
 
 
-def update_repo_versions(repo_root: Path, versions: str | dict[str, str]) -> list[Path]:
-    file_rules = build_file_rules(repo_root, versions)
+def update_repo_versions(
+    repo_root: Path,
+    versions: str | dict[str, str],
+    templates: str | Sequence[str] | None = None,
+) -> list[Path]:
+    selected_templates = parse_templates(templates)
+    file_rules = build_file_rules(repo_root, versions, templates=selected_templates)
     return apply_file_rules(repo_root, file_rules)
 
 
@@ -188,11 +270,16 @@ def get_repo_sdk_versions(repo_root: Path) -> dict[str, str]:
     }
 
 
-def sync_template_sdk_versions(repo_root: Path) -> tuple[dict[str, str], list[Path]]:
+def sync_template_sdk_versions(
+    repo_root: Path,
+    templates: str | Sequence[str] | None = None,
+) -> tuple[dict[str, str], list[Path]]:
+    selected_templates = AVAILABLE_TEMPLATES if templates is None else parse_templates(templates)
     versions = get_repo_sdk_versions(repo_root)
-    file_rules = build_file_rules(
-        repo_root, versions, allowed_paths={repo_root / path for path in TEMPLATE_VERSION_TARGETS}
-    )
+    allowed_paths = {
+        repo_root / path for template_name in selected_templates for path in TEMPLATE_VERSION_TARGETS[template_name]
+    }
+    file_rules = build_file_rules(repo_root, versions, templates=selected_templates, allowed_paths=allowed_paths)
     updated_files = apply_file_rules(repo_root, file_rules)
     return versions, updated_files
 
@@ -218,6 +305,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--aidev-template-version", dest="aidev_template_version", help="Template project version")
     parser.add_argument(
+        "--templates",
+        default=None,
+        help=f"Comma-separated template names to update (available: {', '.join(AVAILABLE_TEMPLATES)}). Required unless --sync-template-sdk-versions is set.",
+    )
+    parser.add_argument(
         "--repo-root",
         type=Path,
         default=Path(__file__).resolve().parents[1],
@@ -234,30 +326,44 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     if args.sync_template_sdk_versions:
-        resolved_versions, updated_files = sync_template_sdk_versions(args.repo_root)
-    elif args.version:
-        versions: str | dict[str, str] = args.version
-        resolved_versions = normalize_versions(versions)
-        updated_files = update_repo_versions(args.repo_root, versions)
+        try:
+            selected_templates = AVAILABLE_TEMPLATES if args.templates is None else parse_templates(args.templates)
+        except ValueError as err:
+            print(f"Error: {err}")
+            return 1
+        resolved_versions, updated_files = sync_template_sdk_versions(args.repo_root, templates=selected_templates)
     else:
-        partial_versions = {
-            "agent": args.aidev_agent_version,
-            "bkplugin": args.aidev_bkplugin_version,
-            "wxbot": args.aidev_wxbot_version,
-            "ai_blueking": args.aidev_ai_blueking_version,
-            "template": args.aidev_template_version,
-        }
-        versions = {component: version for component, version in partial_versions.items() if version}
-        if not versions:
-            print("Error: set VERSION=2.0.0b1 or pass at least one per-component version")
-            print(
-                "Example: make release_versions aidev_ai_blueking_version=2.0.0rc1 "
-                "or make release_versions aidev_agent_version=2.0.0b1 aidev_bkplugin_version=2.0.0b2"
-            )
+        try:
+            selected_templates = parse_templates(args.templates)
+        except ValueError as err:
+            print(f"Error: {err}")
+            print(f"Example: make release_versions VERSION=2.0.0b1 TEMPLATES={','.join(AVAILABLE_TEMPLATES)}")
             return 1
 
-        resolved_versions = normalize_versions(versions)
-        updated_files = update_repo_versions(args.repo_root, versions)
+        if args.version:
+            versions: str | dict[str, str] = args.version
+            resolved_versions = normalize_versions(versions)
+            updated_files = update_repo_versions(args.repo_root, versions, templates=selected_templates)
+        else:
+            partial_versions = {
+                "agent": args.aidev_agent_version,
+                "bkplugin": args.aidev_bkplugin_version,
+                "wxbot": args.aidev_wxbot_version,
+                "ai_blueking": args.aidev_ai_blueking_version,
+                "template": args.aidev_template_version,
+            }
+            versions = {component: version for component, version in partial_versions.items() if version}
+            if not versions:
+                print("Error: set VERSION=2.0.0b1 or pass at least one per-component version")
+                print(
+                    f"Example: make release_versions aidev_ai_blueking_version=2.0.0rc1 TEMPLATES={','.join(AVAILABLE_TEMPLATES)} "
+                    f"or make release_versions aidev_agent_version=2.0.0b1 aidev_bkplugin_version=2.0.0b2 TEMPLATES={','.join(AVAILABLE_TEMPLATES)}"
+                )
+                return 1
+
+            resolved_versions = normalize_versions(versions)
+            updated_files = update_repo_versions(args.repo_root, versions, templates=selected_templates)
+    print(f"Templates: {', '.join(selected_templates)}")
     print("Updated versions:")
     for k, v in resolved_versions.items():
         print(f"  {k}: {v}")

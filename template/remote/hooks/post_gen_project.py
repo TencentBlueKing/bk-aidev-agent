@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Post-generation hook for template/craw: update pyproject.toml project name."""
+"""Post-generation hook for template/remote: update pyproject.toml project name."""
 
 import os
 import re

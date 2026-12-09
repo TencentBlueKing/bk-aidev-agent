@@ -27,7 +27,7 @@ cp support-files/env.template .env
 
 - `make test` 运行 Channel Gateway 客户端测试，使用模拟响应覆盖流式事件、鉴权头和错误处理，可独立于真实网关运行。
 - `app_desc.yml` 定义 PaaS 的 Web 进程、HTTP 服务入口（80 转发到 5000）和部署环境变量。部署时由 `bin/pre_release.sh` 运行数据库迁移、创建缓存表并同步插件网关。该模板的会话转发无需单独配置 Redis。
-- 重新生成项目时可复用 `support-files/cookiecutter.yaml` 中的参数。在 SDK 仓库根目录执行 `cookiecutter template/craw --config-file /path/to/cookiecutter.yaml --no-input --output-dir /path/to/output`，将两个路径替换为配置文件和输出目录。
+- 重新生成项目时可复用 `support-files/cookiecutter.yaml` 中的参数。在 SDK 仓库根目录执行 `cookiecutter template/remote --config-file /path/to/cookiecutter.yaml --no-input --output-dir /path/to/output`，将两个路径替换为配置文件和输出目录。
 
 ## 修改入口
 
