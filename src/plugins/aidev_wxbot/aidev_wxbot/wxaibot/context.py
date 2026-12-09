@@ -29,6 +29,7 @@ from aidev_wxbot.api.bkaidev import BkAiDevApi
 from aidev_wxbot.context import Context, Message
 from aidev_wxbot.context.message import MsgType
 from aidev_wxbot.wxaibot.constants import QUEUE_EXPIRES_MS, THINKING_MESSAGE
+from aidev_wxbot.wxaibot.inbound import sanitize_inbound_text
 from aidev_wxbot.wxaibot.stream_registry import stream_registry
 from aidev_wxbot.wxaibot.tracing import CLIENT, record_failure, wxbot_span
 
@@ -303,7 +304,7 @@ class ContextGenerator:
         return ctx
 
     def _text_create(self, message: Message, payload: dict):
-        content = payload["text"]["content"]
+        content = sanitize_inbound_text(payload["text"]["content"])
         message.msg_type = MsgType.Text.value
         message.text = content
         return message
