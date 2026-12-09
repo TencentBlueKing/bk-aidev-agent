@@ -1,13 +1,16 @@
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
+from aidev_agent_adapter.runtimes.openclaw import runner as openclaw_runner
 from aidev_agent_adapter.runtimes.openclaw.runner import (
     DEFAULT_MAX_CONCURRENT_TURNS,
     GATEWAY_PORT,
     configure_gateway,
+    recover_stale_gateway_lock,
     run_runner_with_gateway,
     wait_for_gateway,
 )
@@ -124,3 +127,64 @@ def test_configure_gateway_preserves_explicit_optional_overrides():
     assert settings.native_config["logging"] == {"level": "info"}
     assert settings.engine_env["OPENCLAW_SKIP_BROWSER_CONTROL_SERVER"] == "0"
     assert settings.engine_env["OPENCLAW_SKIP_CHANNELS"] == "1"
+
+
+def _fake_subprocess_sequence(monkeypatch, responses: list[tuple[int, bytes]]):
+    calls: list[tuple[str, ...]] = []
+    iterator = iter(responses)
+
+    class _FakeProc:
+        def __init__(self, returncode: int, stdout: bytes):
+            self.returncode = returncode
+            self._stdout = stdout
+
+        async def communicate(self):
+            return self._stdout, b""
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        code, payload = next(iterator)
+        return _FakeProc(code, payload)
+
+    monkeypatch.setattr(openclaw_runner.asyncio, "create_subprocess_exec", fake_exec)
+    return calls
+
+
+async def test_recover_stale_gateway_lock_clean_start(monkeypatch):
+    calls = _fake_subprocess_sequence(monkeypatch, [(0, json.dumps({"present": False, "holders": []}).encode())])
+    assert await recover_stale_gateway_lock("/usr/local/bin/openclaw", {"OPENCLAW_STATE_DIR": "/s"}) == "clean_start"
+    assert calls == [("/usr/local/bin/openclaw", "gateway", "recover-lock", "--json")]
+
+
+async def test_recover_stale_gateway_lock_confirms_present_lock(monkeypatch):
+    fingerprint = "a" * 64
+    calls = _fake_subprocess_sequence(
+        monkeypatch,
+        [
+            (0, json.dumps({"present": True, "confirmation": fingerprint, "holders": ["old"]}).encode()),
+            (0, json.dumps({"recovered": True}).encode()),
+        ],
+    )
+    assert await recover_stale_gateway_lock("/usr/local/bin/openclaw", {"OPENCLAW_STATE_DIR": "/s"}) == "recovered"
+    assert calls == [
+        ("/usr/local/bin/openclaw", "gateway", "recover-lock", "--json"),
+        ("/usr/local/bin/openclaw", "gateway", "recover-lock", "--json", "--confirm", fingerprint),
+    ]
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [(1, b"")],
+        [(0, json.dumps({"present": True, "confirmation": "not-hex"}).encode())],
+        [
+            (0, json.dumps({"present": True, "confirmation": "b" * 64}).encode()),
+            (0, json.dumps({"recovered": False}).encode()),
+        ],
+        [(0, json.dumps({"present": "unknown"}).encode())],
+    ],
+)
+async def test_recover_stale_gateway_lock_rejects_invalid_or_failed_recovery(monkeypatch, responses):
+    _fake_subprocess_sequence(monkeypatch, responses)
+    with pytest.raises(RuntimeError):
+        await recover_stale_gateway_lock("/usr/local/bin/openclaw", {"OPENCLAW_STATE_DIR": "/s"})

@@ -5,8 +5,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
+import stat
 import sys
 import tempfile
 import uuid
@@ -53,7 +55,9 @@ tracer = trace.get_tracer(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
 GATEWAY_PORT = 18789
 GATEWAY_READY_TIMEOUT = 60
+LOCK_RECOVER_TIMEOUT = 30.0
 DEFAULT_MAX_CONCURRENT_TURNS = 10
+_LOCK_CONFIRMATION_RE = re.compile(r"^[a-f0-9]{64}$")
 _SANDBOX_DEFAULT_ENV = {
     "OPENCLAW_SKIP_CRON": "1",
     "OPENCLAW_DISABLE_BONJOUR": "1",
@@ -201,6 +205,64 @@ async def run_runner_with_gateway(gateway: asyncio.subprocess.Process, runner_co
         await asyncio.gather(runner_task, gateway_task, return_exceptions=True)
 
 
+async def _run_lock_recover(binary: str, env: dict[str, str], *extra_args: str) -> dict[str, object]:
+    proc = await asyncio.create_subprocess_exec(
+        binary,
+        "gateway",
+        "recover-lock",
+        "--json",
+        *extra_args,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(LOCK_RECOVER_TIMEOUT):
+            stdout, _ = await proc.communicate()
+    except TimeoutError as exc:
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 5)
+            except TimeoutError:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+        raise RuntimeError("OpenClaw lock recovery timed out") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"OpenClaw lock recovery failed with status {proc.returncode}")
+    try:
+        parsed = json.loads(stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("OpenClaw lock recovery returned invalid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError("OpenClaw lock recovery returned non-object JSON")
+    return parsed
+
+
+async def recover_stale_gateway_lock(binary: str, env: dict[str, str]) -> str:
+    """启动前在持久用户卷上清理前代已停止沙箱遗留的 OpenClaw Gateway 锁。
+
+    Channel 侧 reserve_user_volume 在创建本容器前已通过 PaaS strict 核验确认前代 owner 为 STOPPED，
+    因此 Adapter 在启动本地 Gateway 前可直接对检出的锁指纹执行 --confirm 恢复。
+    """
+    inspection = await _run_lock_recover(binary, env)
+    present = inspection.get("present")
+    if present is False:
+        return "clean_start"
+    if present is not True:
+        raise RuntimeError("Unexpected OpenClaw lock inspection")
+    confirmation = inspection.get("confirmation")
+    if not isinstance(confirmation, str) or not _LOCK_CONFIRMATION_RE.fullmatch(confirmation):
+        raise RuntimeError("Incomplete OpenClaw lock inspection")
+    result = await _run_lock_recover(binary, env, "--confirm", confirmation)
+    if result.get("recovered") is not True:
+        raise RuntimeError("OpenClaw lock recovery was not confirmed")
+    logger.info("Recovered stale OpenClaw gateway lock")
+    return "recovered"
+
+
 @asynccontextmanager
 async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
     gateway = await asyncio.create_subprocess_exec(
@@ -260,7 +322,12 @@ async def run(config: Path, prompt: str | None) -> None:
 
     # Both processes share the same user-private state, token and immutable config.
     if settings.mounted_storage and not settings.ephemeral_state:
-        state_dir = private_directory(Path("/app/.storage/user/state"))
+        user_root = Path("/app/.storage/user")
+        with suppress(OSError):
+            info = user_root.stat()
+            if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) != 0o700:
+                os.chmod(user_root, 0o700)
+        state_dir = private_directory(user_root / "state")
     elif settings.mounted_storage and settings.ephemeral_state:
         user_local = resolve_writable_directory(Path("/app/.storage/user"), settings.root / "openclaw-user")
         state_dir = private_directory(user_local / "state")
@@ -457,6 +524,10 @@ async def prepare_generation(
         _rewrite_openclaw_mcp_urls(snapshot, mcp_urls)
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
+    if settings.mounted_storage and not settings.ephemeral_state:
+        with progress.phase("openclaw.lock.recover"), startup_span(tracer, "openclaw.lock_recover") as lock_span:
+            outcome = await recover_stale_gateway_lock(binary, env)
+            lock_span.set_attribute("aidev.lock_recover.outcome", outcome)
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
         adapter = await stack.enter_async_context(Adapter(settings, snapshot))
         gateway_log = stack.enter_context(
