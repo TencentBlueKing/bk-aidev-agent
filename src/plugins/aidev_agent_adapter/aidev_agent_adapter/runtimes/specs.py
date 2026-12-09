@@ -6,11 +6,16 @@ from .hermes.acp import HermesACP
 from .hermes.spec import HermesSpec
 from .openclaw.acp import OpenClawACP
 from .openclaw.spec import OpenClawSpec
+from .opencode.acp import OpenCodeACP
+from .opencode.spec import OpenCodeSpec
+from .pi.spec import PiSpec
 from ..enums import EngineType
 
 _RUNTIMES: dict[str, tuple[RuntimeSpec, type[ACPRuntime]]] = {
     EngineType.OPENCLAW: (OpenClawSpec(), OpenClawACP),
     EngineType.HERMES: (HermesSpec(), HermesACP),
+    EngineType.OPENCODE: (OpenCodeSpec(), OpenCodeACP),
+    EngineType.PI: (PiSpec(), ACPRuntime),
 }
 
 

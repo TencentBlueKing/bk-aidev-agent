@@ -16,6 +16,7 @@ from ...protocols.models import Settings, gateway_headers
 DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
 _PROPAGATOR = TraceContextTextMapPropagator()
 _REQUEST_MAX_BYTES = 16 * 1024 * 1024
+_TRACER = trace.get_tracer(__name__)
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class ModelRoute:
     trace_parent: Callable[[str], Context | None] | None = None
     token_provider: Callable[[], str] | None = None
     extra_headers: dict[str, str] = field(default_factory=dict)
+    span_name: str | None = None
 
 
 def upstream_chat_url(settings: Settings) -> str:
@@ -84,6 +86,8 @@ class PlatformModelProxy:
         allowed_models = {route.model}
         if settings.openclaw_model_provider:
             allowed_models.add(f"{settings.openclaw_model_provider}/{route.model}")
+        if settings.platform_model or settings.hermes_platform_model:
+            allowed_models.add(f"bkaidev/{route.model}")
         requested_model = body.get("model")
         if requested_model not in allowed_models:
             raise web.HTTPForbidden()
@@ -99,6 +103,10 @@ class PlatformModelProxy:
         else:
             incoming = {key: request.headers[key] for key in ("traceparent", "tracestate") if key in request.headers}
             parent = _PROPAGATOR.extract(incoming) if incoming else None
+            if (
+                parent is None or not trace.get_current_span(parent).get_span_context().is_valid
+            ) and route.trace_parent is not None:
+                parent = route.trace_parent("")
 
         token = route.token_provider() if route.token_provider is not None else settings.access_token.get_secret_value()
         headers = gateway_headers(settings.agent_app_code, settings.tenant_id, token)
@@ -106,31 +114,50 @@ class PlatformModelProxy:
         headers["Accept-Encoding"] = "identity"
         for key, value in route.extra_headers.items():
             headers[key] = value
-        if parent is not None and trace.get_current_span(parent).get_span_context().is_valid:
-            _PROPAGATOR.inject(headers, context=parent)
 
-        response = None
-        try:
-            async with self.client.stream("POST", self.endpoint, json=body, headers=headers) as upstream:
-                if upstream.is_redirect:
-                    raise web.HTTPBadGateway()
-                resp_headers = {"Cache-Control": "no-store"}
-                for name in ("Content-Type", "Retry-After"):
-                    if value := upstream.headers.get(name):
-                        resp_headers[name] = value
-                response = web.StreamResponse(status=upstream.status_code, headers=resp_headers)
-                await response.prepare(request)
-                async for chunk in upstream.aiter_bytes():
-                    await response.write(chunk)
-                await response.write_eof()
-                return response
-        except (httpx.HTTPError, ConnectionError):
-            if response is not None and response.prepared:
-                # A partial SSE stream must close, not be replaced by a misleading success/error envelope.
-                if request.transport is not None:
-                    request.transport.close()
-                return response
-            raise web.HTTPBadGateway() from None
+        async def _forward(active_span: trace.Span | None) -> web.StreamResponse:
+            if active_span is not None:
+                _PROPAGATOR.inject(headers)
+            elif parent is not None and trace.get_current_span(parent).get_span_context().is_valid:
+                _PROPAGATOR.inject(headers, context=parent)
+
+            response = None
+            try:
+                async with self.client.stream("POST", self.endpoint, json=body, headers=headers) as upstream:
+                    if active_span is not None:
+                        active_span.set_attribute("http.response.status_code", upstream.status_code)
+                        if upstream.status_code >= 400:
+                            active_span.set_status(trace.Status(trace.StatusCode.ERROR, f"HTTP {upstream.status_code}"))
+                    if upstream.is_redirect:
+                        raise web.HTTPBadGateway()
+                    resp_headers = {"Cache-Control": "no-store"}
+                    for name in ("Content-Type", "Retry-After"):
+                        if value := upstream.headers.get(name):
+                            resp_headers[name] = value
+                    response = web.StreamResponse(status=upstream.status_code, headers=resp_headers)
+                    await response.prepare(request)
+                    async for chunk in upstream.aiter_bytes():
+                        await response.write(chunk)
+                    await response.write_eof()
+                    return response
+            except (httpx.HTTPError, ConnectionError):
+                if active_span is not None:
+                    active_span.set_status(trace.Status(trace.StatusCode.ERROR, "upstream_error"))
+                if response is not None and response.prepared:
+                    # A partial SSE stream must close, not be replaced by a misleading success/error envelope.
+                    if request.transport is not None:
+                        request.transport.close()
+                    return response
+                raise web.HTTPBadGateway() from None
+
+        if route.span_name:
+            with _TRACER.start_as_current_span(
+                route.span_name,
+                context=parent,
+                attributes={"aidev.engine": settings.engine.value, "gen_ai.request.model": route.model},
+            ) as span:
+                return await _forward(span)
+        return await _forward(None)
 
 
 def proxy_application(proxy: PlatformModelProxy) -> web.Application:

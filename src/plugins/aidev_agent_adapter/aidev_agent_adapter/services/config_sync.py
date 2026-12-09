@@ -305,7 +305,12 @@ class ConfigSynchronizer:
                 ),
             )
             routes = {}
-            if self.settings.engine in (EngineType.HERMES, EngineType.OPENCLAW):
+            if self.settings.engine in (
+                EngineType.HERMES,
+                EngineType.OPENCLAW,
+                EngineType.OPENCODE,
+                EngineType.PI,
+            ):
                 routes = {name: server for name, server in bundle.mcp_servers.items() if server.get("headers")}
             if self.direct_layout:
                 self._install_agent_files(stage)

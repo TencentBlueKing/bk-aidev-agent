@@ -23,7 +23,13 @@ from ..base import RuntimeLauncher
 from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
 from ...packages.process import run_until_terminated
-from ...packages.storage import open_private_log, private_directory, resolve_writable_directory, write_private
+from ...packages.storage import (
+    atomic_write_private,
+    open_private_log,
+    private_directory,
+    resolve_writable_directory,
+    write_private,
+)
 from ...protocols.models import Settings, load_settings
 from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
@@ -75,21 +81,6 @@ def _configure_proxy_profile(settings: Settings, address: str) -> None:
     settings.engine_env.pop("OPENCLAW_APP_AUTH", None)
 
 
-def _atomic_replace_private(target: Path, content: str) -> None:
-    """以 0o600 私有临时文件原子替换已有配置，避免 write_private(O_EXCL) 覆盖报错。"""
-    fd, filename = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}-")
-    stage = Path(filename)
-    try:
-        os.chmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-            tmp.write(content)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.replace(stage, target)
-    finally:
-        stage.unlink(missing_ok=True)
-
-
 def _rewrite_openclaw_mcp_urls(snapshot: Snapshot, urls: dict[str, str]) -> None:
     """将 OpenClaw 快照中的鉴权 MCP 地址改写为当前代次的本地回环 mcp_proxy 地址。"""
     if not urls:
@@ -110,7 +101,7 @@ def _rewrite_openclaw_mcp_urls(snapshot: Snapshot, urls: dict[str, str]) -> None
                 entry.pop("headers", None)
                 changed = True
         if changed:
-            _atomic_replace_private(target, json.dumps(data, ensure_ascii=False, indent=2))
+            atomic_write_private(target, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def configure_gateway(settings: Settings) -> None:

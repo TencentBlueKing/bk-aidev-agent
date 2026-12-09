@@ -8,6 +8,8 @@ from pathlib import Path
 from .base import RuntimeLauncher
 from .hermes.runner import HermesLauncher
 from .openclaw.runner import OpenClawLauncher
+from .opencode.runner import OpenCodeLauncher
+from .pi.runner import PiLauncher
 from ..enums import EngineType
 from ..packages.storage import write_private
 from ..protocols.models import load_settings
@@ -16,6 +18,8 @@ from ..telemetry import progress
 _LAUNCHERS: dict[str, RuntimeLauncher] = {
     EngineType.OPENCLAW: OpenClawLauncher(),
     EngineType.HERMES: HermesLauncher(),
+    EngineType.OPENCODE: OpenCodeLauncher(),
+    EngineType.PI: PiLauncher(),
 }
 
 

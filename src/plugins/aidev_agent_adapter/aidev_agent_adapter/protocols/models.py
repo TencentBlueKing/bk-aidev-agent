@@ -63,6 +63,7 @@ class Settings(BaseModel):
     engine_env: dict[str, str] = Field(default_factory=dict, repr=False)
     # Enable platform model selection for a deployment-owned OpenClaw provider.
     openclaw_model_provider: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]+$")
+    platform_model: bool = False
     hermes_platform_model: bool = False
     hermes_gateway_command: list[str] | None = Field(default=None, min_length=1)
     native_config: dict[str, Any] = Field(default_factory=dict, repr=False)

@@ -14,6 +14,10 @@ from aidev_agent_adapter.runtimes.hermes.spec import HermesSpec
 from aidev_agent_adapter.runtimes.openclaw.runner import OpenClawLauncher
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
 from aidev_agent_adapter.runtimes.openclaw.trace_bridge import install as runtime_trace_bridge_install
+from aidev_agent_adapter.runtimes.opencode.runner import OpenCodeLauncher
+from aidev_agent_adapter.runtimes.opencode.spec import OpenCodeSpec
+from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
+from aidev_agent_adapter.runtimes.pi.spec import PiSpec
 from aidev_agent_adapter.runtimes.specs import get_runtime_spec
 from aidev_agent_adapter.services import openclaw as compat_openclaw
 from aidev_agent_adapter.telemetry import trace_bridge as compat_trace_bridge
@@ -22,8 +26,12 @@ from aidev_agent_adapter.telemetry import trace_bridge as compat_trace_bridge
 def test_runtime_spec_and_launcher_registry():
     assert isinstance(get_runtime_spec(EngineType.OPENCLAW), OpenClawSpec)
     assert isinstance(get_runtime_spec(EngineType.HERMES), HermesSpec)
+    assert isinstance(get_runtime_spec(EngineType.OPENCODE), OpenCodeSpec)
+    assert isinstance(get_runtime_spec(EngineType.PI), PiSpec)
     assert isinstance(registry.get_runtime_launcher(EngineType.OPENCLAW), OpenClawLauncher)
     assert isinstance(registry.get_runtime_launcher(EngineType.HERMES), HermesLauncher)
+    assert isinstance(registry.get_runtime_launcher(EngineType.OPENCODE), OpenCodeLauncher)
+    assert isinstance(registry.get_runtime_launcher(EngineType.PI), PiLauncher)
 
     with pytest.raises(ValueError, match="unsupported runtime engine"):
         get_runtime_spec("unknown")
@@ -34,6 +42,8 @@ def test_runtime_spec_and_launcher_registry():
 def test_runtime_specs_define_distinct_layouts(tmp_path):
     openclaw_spec = get_runtime_spec(EngineType.OPENCLAW)
     hermes_spec = get_runtime_spec(EngineType.HERMES)
+    opencode_spec = get_runtime_spec(EngineType.OPENCODE)
+    pi_spec = get_runtime_spec(EngineType.PI)
 
     assert openclaw_spec.managed_files() == ["openclaw.json", "workspace/SOUL.md", "workspace/skills"]
     assert openclaw_spec.prompt_path(tmp_path) == tmp_path / "workspace" / "SOUL.md"
@@ -44,6 +54,19 @@ def test_runtime_specs_define_distinct_layouts(tmp_path):
     assert hermes_spec.prompt_path(tmp_path) == tmp_path / "SOUL.md"
     assert hermes_spec.skills_dir(tmp_path) == tmp_path / "skills"
     assert hermes_spec.snapshot_environment(tmp_path) == {"HERMES_HOME": str(tmp_path)}
+
+    assert opencode_spec.managed_files() == ["opencode.json", "AGENTS.md", "skills"]
+    assert opencode_spec.prompt_path(tmp_path) == tmp_path / "AGENTS.md"
+    assert opencode_spec.skills_dir(tmp_path) == tmp_path / "skills"
+    assert opencode_spec.snapshot_environment(tmp_path) == {
+        "OPENCODE_CONFIG": str(tmp_path / "opencode.json"),
+        "OPENCODE_CONFIG_DIR": str(tmp_path),
+    }
+
+    assert pi_spec.managed_files() == ["models.json", "settings.json", "mcp.json", "AGENTS.md", "skills"]
+    assert pi_spec.prompt_path(tmp_path) == tmp_path / "AGENTS.md"
+    assert pi_spec.skills_dir(tmp_path) == tmp_path / "skills"
+    assert pi_spec.snapshot_environment(tmp_path) == {"PI_CODING_AGENT_DIR": str(tmp_path)}
 
 
 async def test_run_runtime_routes_by_engine(tmp_path, monkeypatch):

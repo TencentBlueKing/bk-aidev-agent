@@ -1,6 +1,7 @@
 """安全文件、私有目录与文件锁公共工具。"""
 
 import os
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -53,6 +54,22 @@ def write_private(path: Path, data: str | bytes) -> None:
         stream.write(data.encode("utf-8") if isinstance(data, str) else data)
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def atomic_write_private(path: Path, data: str | bytes) -> None:
+    """以 0o600 私有临时文件原子写入或覆盖目标文件，避免 O_EXCL 覆盖报错。"""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, filename = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    stage = Path(filename)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data.encode("utf-8") if isinstance(data, str) else data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stage, path)
+    finally:
+        stage.unlink(missing_ok=True)
 
 
 def open_lock_file(path: Path):

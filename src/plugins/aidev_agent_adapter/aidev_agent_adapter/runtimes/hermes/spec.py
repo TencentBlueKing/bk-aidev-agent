@@ -71,7 +71,7 @@ class HermesSpec(RuntimeSpec):
             name: {key: value for key, value in server.items() if key != "headers"}
             for name, server in mcp_servers.items()
         }
-        if settings.hermes_platform_model:
+        if settings.platform_model or settings.hermes_platform_model:
             if not bundle.model_code:
                 raise ValueError("Hermes requires a bound platform model")
             model_section = config.get("model")

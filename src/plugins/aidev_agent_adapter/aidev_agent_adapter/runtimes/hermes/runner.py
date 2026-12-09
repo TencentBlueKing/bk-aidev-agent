@@ -90,7 +90,13 @@ async def _generation(
         if proxy is not None:
             if not snapshot.model_code:
                 raise ValueError("Hermes requires a bound platform model")
-            proxy.route = ModelRoute(settings, snapshot.model_code, adapter.runtime.trace_parent, token_provider=store)
+            proxy.route = ModelRoute(
+                settings,
+                snapshot.model_code,
+                adapter.runtime.trace_parent,
+                token_provider=store,
+                extra_headers={"X-Model-Name": snapshot.model_code},
+            )
             stack.callback(setattr, proxy, "route", None)
 
         def refresh_credential(token: str, version: int) -> bool:
@@ -196,40 +202,42 @@ async def run(config: Path, prompt: str | None) -> None:
     if not binary:
         raise RuntimeError("install hermes in the sandbox first")
 
+    use_platform_model = settings.platform_model or settings.hermes_platform_model
     otel_providers = None
     if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
         otel_providers = configure_adapter_otel()
-    elif prompt is None or settings.hermes_platform_model:
+    elif prompt is None or use_platform_model:
         otel_providers = configure_relay_otel()
 
-    preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
-    preview = json.loads(preview) if preview is not None and settings.config_source != "agent_info" else None
-    if prompt is None:
-        os.environ.pop("AIDEV_ACCESS_TOKEN", None)
-        os.environ.pop("AIDEV_APP_SECRET", None)
+    with progress.phase("adapter.init"):
+        preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
+        preview = json.loads(preview) if preview is not None and settings.config_source != "agent_info" else None
+        if prompt is None:
+            os.environ.pop("AIDEV_ACCESS_TOKEN", None)
+            os.environ.pop("AIDEV_APP_SECRET", None)
 
-    settings.engine_env.update(
-        {
-            "PATH": os.environ["PATH"],
-            "HOME": str(private_directory(settings.root / "engine-home")),
-        }
-    )
-    settings.command = settings.command or [binary, "acp"]
-    if os.environ.get("AIDEV_HERMES_MANAGED_GATEWAY") == "1":
-        settings.hermes_gateway_command = [
-            binary,
-            "gateway",
-            "run",
-            "--quiet",
-            "--no-supervise",
-            "--external-supervisor",
-        ]
+        settings.engine_env.update(
+            {
+                "PATH": os.environ["PATH"],
+                "HOME": str(private_directory(settings.root / "engine-home")),
+            }
+        )
+        settings.command = settings.command or [binary, "acp"]
+        if os.environ.get("AIDEV_HERMES_MANAGED_GATEWAY") == "1":
+            settings.hermes_gateway_command = [
+                binary,
+                "gateway",
+                "run",
+                "--quiet",
+                "--no-supervise",
+                "--external-supervisor",
+            ]
 
     async with AsyncExitStack() as stack:
         for provider in otel_providers or ():
             stack.callback(provider.shutdown)
         proxy = None
-        if settings.hermes_platform_model:
+        if use_platform_model:
             if settings.config_source != "agent_info":
                 raise ValueError("Hermes platform model requires Agent Info")
             proxy, address = await stack.enter_async_context(
