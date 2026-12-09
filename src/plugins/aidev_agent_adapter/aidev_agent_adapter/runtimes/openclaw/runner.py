@@ -218,9 +218,18 @@ async def run(config: Path, prompt: str | None) -> None:
             "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
         }
     )
+    for name in ("OPENCLAW_MODEL_KEY", "OPENCLAW_APP_AUTH"):
+        if name in os.environ:
+            settings.engine_env[name] = os.environ.pop(name)
+    token = settings.access_token.get_secret_value()
+    if token:
+        settings.engine_env.setdefault("OPENCLAW_MODEL_KEY", token)
+        if settings.agent_app_code:
+            settings.engine_env.setdefault(
+                "OPENCLAW_APP_AUTH",
+                json.dumps({"bk_app_code": settings.agent_app_code, "access_token": token}),
+            )
     for name in (
-        "OPENCLAW_MODEL_KEY",
-        "OPENCLAW_APP_AUTH",
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
         "REQUESTS_CA_BUNDLE",

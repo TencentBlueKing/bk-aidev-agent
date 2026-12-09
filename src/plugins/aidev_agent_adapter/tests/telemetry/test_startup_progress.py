@@ -1,4 +1,5 @@
 import json as json_module
+import os
 
 import httpx
 import pytest
@@ -118,3 +119,41 @@ async def test_relayed_stage_spans_follow_progress_events(monkeypatch):
     assert spans["agent.info"]["parent_span_id"] == spans["adapter.config.sync"]["span_id"]
     assert all(s["attributes"]["aidev.reason"] == s["status_message"] == "api_http_404" for s in spans.values())
     assert not relay.drain(16)
+
+
+async def test_reporting_reuses_runner_ticket_and_adapter_config_without_popping(monkeypatch):
+    captured = []
+
+    async def post(client, url, *, json, headers):
+        captured.append(
+            {
+                "url": url,
+                "ticket": headers["X-Startup-Ticket"],
+                "auth": json_module.loads(client.headers["X-Bkapi-Authorization"]),
+                "tenant": client.headers["X-Bk-Tenant-Id"],
+                "event": json,
+            }
+        )
+        return httpx.Response(204)
+
+    profile = json_module.dumps({"agent_app_code": "agent-app", "tenant_id": "tenant-a"})
+    monkeypatch.delenv("AIDEV_STARTUP_PROGRESS_TICKET", raising=False)
+    monkeypatch.delenv("AIDEV_STARTUP_PROGRESS_APP_CODE", raising=False)
+    monkeypatch.delenv("AIDEV_STARTUP_PROGRESS_TENANT_ID", raising=False)
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
+    monkeypatch.setenv("CHANNEL_RUNNER_TICKET", "runner-ticket")
+    monkeypatch.setenv("AIDEV_ADAPTER_CONFIG", profile)
+    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "tok-1")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+
+    async with progress.reporting():
+        assert os.environ["CHANNEL_RUNNER_TICKET"] == "runner-ticket"
+        assert os.environ["AIDEV_ADAPTER_CONFIG"] == profile
+        with progress.phase("adapter.config.sync"):
+            pass
+
+    assert captured
+    assert all(item["ticket"] == "runner-ticket" for item in captured)
+    assert all(item["auth"] == {"bk_app_code": "agent-app", "access_token": "tok-1"} for item in captured)
+    assert all(item["tenant"] == "tenant-a" for item in captured)

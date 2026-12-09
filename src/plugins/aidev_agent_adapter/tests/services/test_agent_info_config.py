@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -361,6 +362,68 @@ async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(t
     monkeypatch.setattr(runner, "run_generation", generation)
     await runner.supervise(profile, None, "openclaw", None)
     assert calls == [1, 2, 1]
+
+
+async def test_openclaw_run_derives_model_auth_env_from_access_token(tmp_path, monkeypatch):
+    config_file = tmp_path / "profile.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "engine": "openclaw",
+                "agent_code": "demo-agent",
+                "agent_app_code": "demo-app",
+                "tenant_id": "tenant-a",
+                "version": "draft",
+                "endpoint": "https://aidev.example",
+                "root": str(tmp_path / "runtime"),
+                "openclaw_model_provider": "bkaidev",
+                "native_config": {
+                    "models": {
+                        "providers": {
+                            "bkaidev": {
+                                "api": "openai-completions",
+                                "baseUrl": "https://llm.example",
+                                "apiKey": "${OPENCLAW_MODEL_KEY}",
+                                "headers": {"X-Bkapi-Authorization": "${OPENCLAW_APP_AUTH}"},
+                            }
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "derived-tok")
+    monkeypatch.delenv("OPENCLAW_MODEL_KEY", raising=False)
+    monkeypatch.delenv("OPENCLAW_APP_AUTH", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setattr(runner.sys, "platform", "linux")
+    monkeypatch.setattr(runner.Path, "cwd", staticmethod(lambda: Path("/app/workspace")))
+    monkeypatch.setattr(runner.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(runner, "configure_relay_otel", lambda: ())
+
+    @asynccontextmanager
+    async def noop_receiver(_settings):
+        yield
+
+    monkeypatch.setattr(runner, "engine_trace_receiver", noop_receiver)
+
+    captured = {}
+
+    async def fake_supervise(settings, preview, binary, prompt):
+        captured["engine_env"] = dict(settings.engine_env)
+
+    monkeypatch.setattr(runner, "supervise", fake_supervise)
+    await runner.run(config_file, None)
+
+    assert captured["engine_env"]["OPENCLAW_MODEL_KEY"] == "derived-tok"
+    assert json.loads(captured["engine_env"]["OPENCLAW_APP_AUTH"]) == {
+        "bk_app_code": "demo-app",
+        "access_token": "derived-tok",
+    }
+    assert "AIDEV_ACCESS_TOKEN" not in os.environ
+    assert "OPENCLAW_MODEL_KEY" not in os.environ
+    assert "OPENCLAW_APP_AUTH" not in os.environ
 
 
 def test_ephemeral_debug_prefers_writable_local_storage_dirs(tmp_path, monkeypatch):

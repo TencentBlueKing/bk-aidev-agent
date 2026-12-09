@@ -1,6 +1,7 @@
 """Best-effort progress for the first bootstrap, before the Runner socket exists."""
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -200,16 +201,33 @@ def registered():
         reporter.advance("")
 
 
+def _profile_identity() -> tuple[str, str]:
+    raw = os.environ.get("AIDEV_ADAPTER_CONFIG", "")
+    if not raw:
+        return "", ""
+    try:
+        profile = json.loads(raw)
+    except ValueError:
+        return "", ""
+    if not isinstance(profile, dict):
+        return "", ""
+    app_code = profile.get("agent_app_code")
+    tenant = profile.get("tenant_id")
+    return (app_code if isinstance(app_code, str) else "", tenant if isinstance(tenant, str) else "")
+
+
 @asynccontextmanager
 async def reporting():
     url = os.environ.pop("AIDEV_STARTUP_PROGRESS_URL", "")
-    ticket = os.environ.pop("AIDEV_STARTUP_PROGRESS_TICKET", "")
+    # 兼容历史独立票据，默认复用 CHANNEL_RUNNER_TICKET（保留原变量供后续 bootstrap 落盘）。
+    ticket = os.environ.pop("AIDEV_STARTUP_PROGRESS_TICKET", "") or os.environ.get("CHANNEL_RUNNER_TICKET", "")
     if not url.startswith("https://") or not ticket:
         yield
         return
-    # Bootstrap identity is independent of the profile so invalid profiles can still report failures.
-    app_code = os.environ.pop("AIDEV_STARTUP_PROGRESS_APP_CODE", "")
-    tenant = os.environ.pop("AIDEV_STARTUP_PROGRESS_TENANT_ID", "")
+    # 兼容历史独立身份环境变量；默认从 AIDEV_ADAPTER_CONFIG 读取，格式损坏时退化为空以保证失败仍可上报。
+    profile_app_code, profile_tenant = _profile_identity()
+    app_code = os.environ.pop("AIDEV_STARTUP_PROGRESS_APP_CODE", "") or profile_app_code
+    tenant = os.environ.pop("AIDEV_STARTUP_PROGRESS_TENANT_ID", "") or profile_tenant
     token = os.environ.get("AIDEV_ACCESS_TOKEN", "")
     runner = urlsplit(os.environ.get("CHANNEL_RUNNER_URL", ""))
     target = urlsplit(url)
