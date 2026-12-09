@@ -1,5 +1,5 @@
 [project]
-name = "aidev-memory"
+name = "aidev_memory"
 version = "0.0.1"
 description = "Storage-independent AIDev memory algorithm SDK"
 authors = [
