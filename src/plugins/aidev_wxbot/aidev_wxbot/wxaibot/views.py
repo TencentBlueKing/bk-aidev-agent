@@ -46,6 +46,7 @@ from .context import (
 )
 from .database import database_connection_scope
 from .decryption import WXBizJsonMsgCrypt
+from .inbound import loads_wework_json, sanitize_inbound_text
 from .models import AgentSession
 from .strategies import resolve_strategy
 from ..api.bkaidev import BkAiDevApi
@@ -197,7 +198,7 @@ class WxAiBotViewSet(ViewSet):
         try:
             # 提取并验证必要字段
             text_data = payload.get("text", {})
-            content = text_data.get("content", "")
+            content = sanitize_inbound_text(text_data.get("content", ""))
             chat_type = payload.get("chattype", "single")
             # 生成上下文和 stream_id
             current_context = ContextGenerator(payload).generate()
@@ -360,7 +361,7 @@ class WxAiBotViewSet(ViewSet):
             合并后的内容
         """
         quote_data = payload.get("quote", {}).get("text", {})
-        quote_content = quote_data.get("content")
+        quote_content = sanitize_inbound_text(quote_data.get("content") or "") or None
 
         if not quote_content:
             return content
@@ -513,7 +514,7 @@ class WxAiBotViewSet(ViewSet):
         if ret != 0:
             logger.error("消息内容解密失败")
             return Response({"error": "解密失败"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        post_json = json.loads(decrypt_post_json_data)
+        post_json = loads_wework_json(decrypt_post_json_data)
         logger.info(f"企微发送的消息\n=============\n{post_json}")
         return_msg = self._reply_wxaibot(post_json)
         ret, wxbot_encrypt_msg = crypt.EncryptMsg(json.dumps(return_msg, ensure_ascii=False), nonce, timestamp)

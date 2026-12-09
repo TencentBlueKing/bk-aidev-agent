@@ -77,7 +77,7 @@ def polling_case(monkeypatch, settings):
         assert ret == 0
         return json.loads(plain)
 
-    return SimpleNamespace(queue=queue, executor=executor, strategy=strategy, post=post)
+    return SimpleNamespace(queue=queue, executor=executor, strategy=strategy, post=post, crypt=crypt)
 
 
 @pytest.mark.parametrize("error", [False, True])
@@ -98,6 +98,32 @@ def test_encrypted_text_request_and_poll_return_terminal_reply(polling_case, err
     assert case.strategy.open_stream.call_args.kwargs["content"] == "1A；2BC"
     assert case.strategy.open_stream.call_args.kwargs["thread_id"] == "original-thread"
     assert case.queue.deleted == [response["stream"]["id"]]
+
+
+def test_encrypted_text_with_raw_control_char_still_runs_agent(polling_case):
+    """企微明文 JSON 含未转义 SYN 时，callback 不能解密失败，正文控制符要剥掉再进 Agent。"""
+    from urllib.parse import urlencode
+
+    from django.test import RequestFactory
+
+    case = polling_case
+    dirty_plain = (
+        '{"msgtype":"text","msgid":"m1","from":{"userid":"alice"},'
+        '"chattype":"single","text":{"content":"game_msg: \x16idip_protocol_not_exit"}}'
+    )
+    ret, envelope = case.crypt.EncryptMsg(dirty_plain, "test-nonce", "1234567890")
+    assert ret == 0
+    encrypted = json.loads(envelope)
+    query = {
+        "msg_signature": encrypted["msgsignature"],
+        "timestamp": encrypted["timestamp"],
+        "nonce": encrypted["nonce"],
+    }
+    request = RequestFactory().post("/callback/?" + urlencode(query), encrypted, content_type="application/json")
+    response = views.WxAiBotViewSet().callback(request)
+    assert response.status_code == 200
+    case.executor.submit.assert_called_once()
+    assert case.executor.submit.call_args.args[1] == "game_msg: idip_protocol_not_exit"
 
 
 def test_invalid_callback_signature_does_not_run_agent(polling_case):
