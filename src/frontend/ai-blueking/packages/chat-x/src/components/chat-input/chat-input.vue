@@ -178,6 +178,7 @@
   import InputAttachment from './input-attachment/input-attachment.vue';
   import { DEFAULT_GROUP_ITEM_LIMIT, InputMenu, useInputMenu } from './input-menu';
   import { ModelSelector } from './model-selector';
+  import { STEERABLE_MESSAGE_STATUSES, STOP_MESSAGE_STATUSES } from './send-status';
 
   import type { AIFileInfo } from '../../ag-ui/types/file';
   import type { MenuGroupKey } from './input-menu';
@@ -204,6 +205,7 @@
     (e: 'selectShortcut', shortcut: Shortcut): void;
     (e: 'deleteShortcut'): void;
     (e: 'deleteFile', file: Partial<UploadFile>): void;
+    (e: 'uploadFilesChange', files: Partial<UploadFile>[]): void;
     (e: 'update:modelValue', value: string | TagSchema, selectedResourceList: IInputMenuItem[]): void;
     (e: 'modelChange', model: IModelOption): void;
     (e: 'reasoningEffortChange', model: IModelOption, effort: ReasoningEffort): void;
@@ -358,15 +360,6 @@
   const inputText = computed(() =>
     typeof props.modelValue === 'string' ? props.modelValue : tagSchemaToMessageString(props.modelValue),
   );
-  // 与输入按钮的停止态一致。StopLoading 也要留在停止态，避免输入框里还有草稿时被当成可发送。
-  const STOP_MESSAGE_STATUSES = [
-    MessageStatus.Pending,
-    MessageStatus.Streaming,
-    MessageStatus.Fetching,
-    MessageStatus.StopLoading,
-  ];
-  // sendWhileStreaming 开启且有输入内容时，允许切为可发送态的生成中状态（含请求中占位 Fetching）
-  const STEERABLE_MESSAGE_STATUSES = [MessageStatus.Pending, MessageStatus.Streaming, MessageStatus.Fetching];
   const hasSendableContent = computed(() => uploadFiles.value.length > 0 || Boolean(inputText.value.trim()));
   const messageState = computed(() => {
     if (props.messageStatus && STOP_MESSAGE_STATUSES.includes(props.messageStatus)) {
@@ -574,6 +567,7 @@
     }
     // 设计稿标注：文件加入列表后光标自动回到输入区，便于继续输入
     if (acceptedItems.length > 0) {
+      emit('uploadFilesChange', uploadFiles.value.slice());
       focus();
       const acceptedFiles = acceptedItems.map(item => item.file).filter((file): file is File => !!file);
       const request = props.onUpload?.(acceptedFiles);
@@ -632,6 +626,7 @@
     }
   };
   const handleDeleteFile = (file: Partial<UploadFile>) => {
+    const prevLength = uploadFiles.value.length;
     uploadFiles.value = uploadFiles.value.filter(item => {
       if (item.id && file.id) {
         return item.id !== file.id;
@@ -647,6 +642,9 @@
       }
       return true;
     });
+    if (uploadFiles.value.length !== prevLength) {
+      emit('uploadFilesChange', uploadFiles.value.slice());
+    }
     // 仅通知业务方删除远端文件，UI 不等待接口结果。
     emit('deleteFile', file);
   };

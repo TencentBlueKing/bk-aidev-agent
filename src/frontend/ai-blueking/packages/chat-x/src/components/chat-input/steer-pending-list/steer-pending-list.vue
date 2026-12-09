@@ -34,6 +34,25 @@
           >
             {{ item.text }}
           </span>
+          <template v-if="item.retry">
+            <span class="ai-steer-pending-list__failure">{{ t('发送失败') }}</span>
+            <button
+              class="ai-steer-pending-list__action"
+              :disabled="retryDisabled"
+              type="button"
+              @click="!retryDisabled && item.retry()"
+            >
+              {{ t('重试') }}
+            </button>
+          </template>
+          <button
+            v-if="item.dismiss"
+            class="ai-steer-pending-list__action"
+            type="button"
+            @click="item.dismiss()"
+          >
+            {{ t('移除') }}
+          </button>
         </div>
       </div>
     </div>
@@ -45,6 +64,7 @@
 
   import { type BinaryInputContent, type UserMessage, MessageContentType } from '../../../ag-ui/types';
   import { SteerDirectionIcon } from '../../../icons';
+  import { t } from '../../../lang/lang';
   import FileIcon from '../../file-icon/file-icon.vue';
 
   defineOptions({ name: 'SteerPendingList' });
@@ -52,10 +72,13 @@
   export interface SteerPendingItem {
     content: UserMessage['content'];
     messageId: string;
+    dismiss?: () => void;
+    retry?: () => Promise<void> | void;
   }
 
   export interface SteerPendingListProps {
     items?: SteerPendingItem[];
+    retryDisabled?: boolean;
   }
 
   const MAX_VISIBLE_ITEMS = 5;
@@ -64,9 +87,8 @@
     items: () => [],
   });
 
-  interface ResolvedSteerItem {
-    attachment: { fileName?: string; fileType?: string } | null;
-    messageId: string;
+  interface ResolvedSteerItem extends Pick<SteerPendingItem, 'dismiss' | 'messageId' | 'retry'> {
+    attachment: null | { fileName?: string; fileType?: string };
     text: string;
   }
 
@@ -85,7 +107,7 @@
   const resolveItem = (item: SteerPendingItem): ResolvedSteerItem => {
     if (typeof item.content === 'string') {
       return {
-        messageId: item.messageId,
+        ...item,
         text: item.content,
         attachment: null,
       };
@@ -108,7 +130,7 @@
     const text = joinedText || firstBinary?.filename || '';
 
     return {
-      messageId: item.messageId,
+      ...item,
       text,
       attachment: firstBinary ? resolveAttachment(firstBinary) : null,
     };
@@ -149,6 +171,15 @@
       background: transparent;
     }
 
+    &__row-inner {
+      display: flex;
+      flex: 1 0 0;
+      gap: 4px;
+      align-items: center;
+      min-width: 0;
+      height: 100%;
+    }
+
     &__row {
       display: flex;
       flex-shrink: 0;
@@ -157,20 +188,9 @@
       height: 36px;
       padding: 0 12px;
 
-      & + & {
-        .ai-steer-pending-list__row-inner {
-          border-top: 1px solid #eaebf0;
-        }
+      & + & > div {
+        border-top: 1px solid #eaebf0;
       }
-    }
-
-    &__row-inner {
-      display: flex;
-      flex: 1 0 0;
-      gap: 4px;
-      align-items: center;
-      min-width: 0;
-      height: 100%;
     }
 
     &__direction-icon {
@@ -186,14 +206,38 @@
       font-size: 14px;
     }
 
+    &__failure,
+    &__action {
+      flex-shrink: 0;
+      font-size: var(--ai-font-size, 12px);
+      white-space: nowrap;
+    }
+
+    &__failure {
+      color: #b34e43;
+    }
+
+    &__action {
+      padding: 0 4px;
+      color: #3a84ff;
+      cursor: pointer;
+      background: transparent;
+      border: none;
+
+      &:disabled {
+        color: #979ba5;
+        cursor: not-allowed;
+      }
+    }
+
     &__text {
       flex: 1 1 auto;
       min-width: 0;
       overflow: hidden;
+      text-overflow: ellipsis;
       font-size: var(--ai-font-size, 12px);
       line-height: var(--ai-line-height-compact, 20px);
       color: #4d4f56;
-      text-overflow: ellipsis;
       white-space: nowrap;
     }
   }

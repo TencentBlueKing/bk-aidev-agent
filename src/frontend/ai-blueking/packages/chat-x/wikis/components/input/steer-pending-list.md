@@ -5,7 +5,7 @@ kind: component
 domain: input
 description: 运行中已提交、尚未被后端吸收的 Agent Steering 指令列表，挂在输入框上方。
 aiSummary: >
-  展示 pendingSteers：每行方向图标 + 可选附件图标 + 单行截断文本，无操作按钮。
+  展示 pendingSteers：每行方向图标 + 可选附件图标 + 单行截断文本，失败条目可选提供重试与移除。
   最多同时露出 5 行，超出滚动。空列表不渲染。
   源码位置：src/components/chat-input/steer-pending-list/steer-pending-list.vue。
 relatedComponents:
@@ -41,7 +41,7 @@ sinceVersion: 3.2.0
 
 运行中已提交、尚未被后端吸收的 Agent Steering 指令列表。由 [ChatContainer](/components/setup/chat-container) 在 `pendingSteers` 非空时挂到输入框 `#interrupt` 槽，业务也可单独使用。
 
-列表**没有**编辑 / 删除 / 立即发送按钮；条目只读，等待当前 `chat_completion` SSE 的 `CUSTOM steer_accepted` 后由业务侧从 `pendingSteers` 移除。
+等待插入的指令只读，由业务层在收到吸收回执后移除。失败条目可提供 `retry` 与 `dismiss` 回调，显示「发送失败」「重试」「移除」。
 
 ## 核心能力
 
@@ -84,6 +84,7 @@ sinceVersion: 3.2.0
 | 属性名 | 类型                 | 默认值 | 说明                                                                 |
 | ------ | -------------------- | ------ | -------------------------------------------------------------------- |
 | items  | `SteerPendingItem[]` | `[]`   | 待插入指令；`messageId` 作行 key，`content` 与用户消息 `content` 同形 |
+| retryDisabled | `boolean` | `false` | 禁用失败条目的重试，不影响移除 |
 
 ### 类型
 
@@ -91,5 +92,7 @@ sinceVersion: 3.2.0
 interface SteerPendingItem {
   content: UserMessage['content']; // string 或 Text / Binary 内容段数组
   messageId: string;
+  retry?: () => void | Promise<void>;
+  dismiss?: () => void;
 }
 ```

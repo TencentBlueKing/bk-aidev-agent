@@ -2053,6 +2053,28 @@ describe('ChatInput', () => {
       expect(onSendMessage).toHaveBeenCalled();
     });
 
+    it('P2-7: 添加或删除附件时应触发 uploadFilesChange 事件通知上层草稿已变更', async () => {
+      const onUpload = vi.fn().mockResolvedValue({ id: 'file-1', path: 'files/a.pdf', status: 'success' });
+      wrapper = mount(ChatInput, {
+        props: { modelValue: '', onUpload },
+      });
+
+      const file = new File(['pdf'], 'a.pdf', { type: 'application/pdf' });
+      const aiSlashInput = wrapper.findComponent({ name: 'AiSlashInput' });
+      await aiSlashInput.vm.$emit('upload', [file]);
+      await wrapper.vm.$nextTick();
+
+      const emittedAfterAdd = wrapper.emitted('uploadFilesChange');
+      expect(emittedAfterAdd).toHaveLength(1);
+      expect(emittedAfterAdd?.[0]?.[0]).toHaveLength(1);
+
+      await wrapper.find('.mock-file-item').trigger('click');
+
+      const emittedAfterDelete = wrapper.emitted('uploadFilesChange');
+      expect(emittedAfterDelete).toHaveLength(2);
+      expect(emittedAfterDelete?.[1]?.[0]).toEqual([]);
+    });
+
     it('上传失败后仍禁用，删除失败附件后恢复发送', async () => {
       const onUpload = vi.fn().mockResolvedValue({ status: 'failed' });
       const onSendMessage = vi.fn();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agent Steering 前端实现方案（终稿）</title>
+  <title>Agent Steering 前端实现方案（历史设计稿）</title>
   <style>
     :root {
       --ink: #1d1a16;
@@ -87,6 +87,10 @@
 <body>
 <main>
   <h1>Agent Steering 前端实现方案</h1>
+  <p class="note" style="background: #fff7e6; border: 1px solid #f0d399; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; color: #5c4314;">
+    <strong>历史设计提案说明</strong>：本文档为 Agent Steering 初版设计稿，仅供背景参考。实际已上线契约已演进（含 <code>Fetching</code> / <code>RUN_STARTED</code> 排队、<code>role: 'user'</code> SSE 与 <code>CUSTOM run_input_status</code> 别名消重、<code>409 STEER_RUN_ENDED</code> FIFO 自动降级与 HITL 门控拦截、终态事件提前清队列、条件回填与失败条目重试/移除及 <code>Disabled</code> / HITL / <code>StopLoading</code> 门控），请以最新
+    <a href="/api/chat-helper/sdk#agent-模块">chat-helper SDK 文档</a>、<a href="/api/ai-blueking/chatbot">ChatBot API 文档</a> 与 <a href="/changelog">更新日志</a> 为准。
+  </p>
   <p class="lede">
     用户在 Agent 运行过程中回车补充改道指令，当前 <code>chat_completion</code> SSE 不中断、不重开。
     前端调用 <code>chat_steer/</code> 提交指令，在输入框上方展示「待插入」列表；后端在工具间隙吸收后，经原 SSE 回传 <code>steer_accepted</code> 事件。

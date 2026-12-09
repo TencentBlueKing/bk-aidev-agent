@@ -23,6 +23,8 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { toRaw } from 'vue';
+
 import {
   type IKnowledgeRag,
   type IMessage,
@@ -81,6 +83,7 @@ import {
 import {
   transferMessageApi2Message
 } from '../http/transform'
+import { getActiveStreamTicket, lookupTranscriptController } from '../message/transcript-internal';
 
 import type { ISSEProtocol } from '../http/fetch';
 
@@ -94,6 +97,8 @@ export class AGUIProtocol implements ISSEProtocol {
   private onErrorCallback?: (error: unknown) => void;
   private onMessageCallback?: (message: IEvent) => void;
   private onStartCallback?: () => void;
+  /** 记录由 SSE 文本流（START / CHUNK）创建的临时用户消息占位，区分于快照/落库规范消息 */
+  private sseUserProjections = new WeakSet<IMessage>();
 
   constructor(params?: {
     onDone?: () => void;
@@ -341,9 +346,20 @@ export class AGUIProtocol implements ISSEProtocol {
    * 用于同步多端消息状态；chat_completion 首帧会全量返回历史消息（含 created_at）
    */
   handleMessagesSnapshotEvent(event: IMessagesSnapshotEvent) {
-    if (event.messages && event.messages.length > 0) {
-      this.messageModule.list.value = event.messages.map(transferMessageApi2Message);
+    if (!event.messages || event.messages.length === 0) {
+      return;
     }
+    const rows = event.messages.map(transferMessageApi2Message);
+    const controller = lookupTranscriptController(this.messageModule?.list);
+    const ticket = getActiveStreamTicket(this);
+    if (!controller) {
+      if (ticket && !ticket.isLive()) {
+        return;
+      }
+      this.messageModule.list.value = rows;
+      return;
+    }
+    controller.acceptSnapshot(rows, ticket);
   }
 
   /**
@@ -472,9 +488,27 @@ export class AGUIProtocol implements ISSEProtocol {
     }
   }
 
+  private isSseUserProjection(message: IMessage): boolean {
+    return message.role === MessageRole.User && this.sseUserProjections.has(toRaw(message));
+  }
+
+  private findMessageByEventId(messageId?: string): IMessage | undefined {
+    if (!messageId) {
+      return undefined;
+    }
+    const byMessageId = this.messageModule.getMessageByMessageId(messageId);
+    if (byMessageId) {
+      return byMessageId;
+    }
+    return this.messageModule.list.value.find(
+      item => item.role === MessageRole.User && item.id != null && String(item.id) === messageId,
+    );
+  }
+
   /**
    * 自定义事件 处理 Steering 指令被后端吸收
-   * 将后端落库后的用户消息插入会话末尾；已存在同 id / messageId 时跳过，避免与快照重复
+   * 将后端落库后的用户消息插入会话末尾；若已存在同 id / messageId 的文本流占位则升级为规范消息，
+   * 若已是规范消息则按需补齐缺失规范字段且不重复插入
    */
   handleSteerAcceptedCustomEvent(event: ICustomEvent) {
     const value = event.value as ISteerAcceptedCustomValue | undefined;
@@ -482,18 +516,52 @@ export class AGUIProtocol implements ISSEProtocol {
       return;
     }
     const nextMessage = transferMessageApi2Message(value.message);
-    const exists = this.messageModule.list.value.some(
+    const existingIndex = this.messageModule.list.value.findIndex(
       item =>
         (nextMessage.id != null && item.id != null && String(item.id) === String(nextMessage.id)) ||
         (nextMessage.messageId != null && item.messageId === nextMessage.messageId),
     );
-    if (exists) {
+    if (existingIndex === -1) {
+      this.messageModule.plusMessage({
+        ...nextMessage,
+        status: nextMessage.status || MessageStatus.Complete,
+      });
       return;
     }
-    this.messageModule.plusMessage({
-      ...nextMessage,
-      status: nextMessage.status || MessageStatus.Complete,
-    });
+
+    const existing = this.messageModule.list.value[existingIndex];
+    if (this.isSseUserProjection(existing)) {
+      this.messageModule.list.value[existingIndex] = {
+        ...existing,
+        ...nextMessage,
+        status: nextMessage.status || MessageStatus.Complete,
+      } as IMessage;
+      return;
+    }
+
+    const shouldUpgradeContent = !Array.isArray(existing.content) && Array.isArray(nextMessage.content);
+    const existingProperty = 'property' in existing ? existing.property : undefined;
+    const nextProperty = 'property' in nextMessage ? nextMessage.property : undefined;
+    const needsEnrich =
+      (existing.id == null && nextMessage.id != null) ||
+      (existing.messageId == null && nextMessage.messageId != null) ||
+      (existing.createdAt == null && nextMessage.createdAt != null) ||
+      (existing.sessionCode == null && nextMessage.sessionCode != null) ||
+      shouldUpgradeContent ||
+      (!existingProperty && Boolean(nextProperty));
+    if (needsEnrich) {
+      this.messageModule.list.value[existingIndex] = {
+        ...existing,
+        ...(existing.id == null && nextMessage.id != null ? { id: nextMessage.id } : {}),
+        ...(existing.messageId == null && nextMessage.messageId != null ? { messageId: nextMessage.messageId } : {}),
+        ...(existing.createdAt == null && nextMessage.createdAt != null ? { createdAt: nextMessage.createdAt } : {}),
+        ...(existing.sessionCode == null && nextMessage.sessionCode != null
+          ? { sessionCode: nextMessage.sessionCode }
+          : {}),
+        ...(shouldUpgradeContent ? { content: nextMessage.content } : {}),
+        ...(!existingProperty && nextProperty ? { property: nextProperty } : {}),
+      } as IMessage;
+    }
   }
 
   /**
@@ -501,17 +569,21 @@ export class AGUIProtocol implements ISSEProtocol {
    */
   handleTextMessageChunkEvent(event: ITextMessageChunkEvent) {
     if (event.role === MessageRole.User) {
-      const existing = event.messageId ? this.messageModule.getMessageByMessageId(event.messageId) : undefined;
-      if (existing && existing.role === MessageRole.User && typeof existing.content === 'string') {
-        existing.content += event.delta || '';
-      } else {
-        this.messageModule.plusMessage({
-          role: MessageRole.User,
-          content: event.delta || '',
-          status: MessageStatus.Complete,
-          messageId: event.messageId,
-        });
+      const existing = this.findMessageByEventId(event.messageId);
+      if (existing && existing.role === MessageRole.User) {
+        if (this.isSseUserProjection(existing) && typeof existing.content === 'string') {
+          existing.content += event.delta || '';
+        }
+        return;
       }
+      const created: IMessage = {
+        role: MessageRole.User,
+        content: event.delta || '',
+        status: MessageStatus.Complete,
+        messageId: event.messageId,
+      };
+      this.sseUserProjections.add(toRaw(created));
+      this.messageModule.plusMessage(created);
       return;
     }
     const message = this.messageModule.getCurrentLoadingMessage();
@@ -531,39 +603,61 @@ export class AGUIProtocol implements ISSEProtocol {
    * 处理文本消息内容事件（流式输出）
    */
   handleTextMessageContentEvent(event: ITextMessageContentEvent) {
-    const message = this.messageModule.getMessageByMessageId(event.messageId);
-    if (message) {
-      message.content += event.delta;
+    const message = this.findMessageByEventId(event.messageId);
+    if (!message) {
+      return;
     }
+    if (message.role === MessageRole.User) {
+      if (this.isSseUserProjection(message) && typeof message.content === 'string') {
+        message.content += event.delta;
+      }
+      return;
+    }
+    message.content += event.delta;
   }
 
   /**
    * 处理文本消息结束事件
    */
   handleTextMessageEndEvent(event: ITextMessageEndEvent) {
-    const message = this.messageModule.getMessageByMessageId(event.messageId);
-    if (message) {
-      message.status = MessageStatus.Complete;
+    const message = this.findMessageByEventId(event.messageId);
+    if (!message) {
+      return;
     }
+    if (message.role === MessageRole.User && !this.isSseUserProjection(message)) {
+      return;
+    }
+    message.status = MessageStatus.Complete;
   }
 
   /**
    * 处理文本消息开始事件
-   * 断线续传时会重放缓存事件：同 messageId 已存在则重置内容，避免重复气泡/文本翻倍
+   * 断线续传时会重放缓存事件：同 messageId 已存在且为规范用户消息时忽略，避免覆盖附件与属性；
+   * 助手消息或进行中的文本流占位则重置内容，避免重复气泡/文本翻倍
    */
   handleTextMessageStartEvent(event: ITextMessageStartEvent) {
-    const existing = this.messageModule.getMessageByMessageId(event.messageId);
+    const existing =
+      event.role === MessageRole.User
+        ? this.findMessageByEventId(event.messageId)
+        : this.messageModule.getMessageByMessageId(event.messageId);
     if (existing) {
+      if (existing.role === MessageRole.User && !this.isSseUserProjection(existing)) {
+        return;
+      }
       existing.content = '';
       existing.status = MessageStatus.Streaming;
       return;
     }
-    this.messageModule.plusMessage({
+    const created: IMessage = {
       role: event.role === MessageRole.User ? MessageRole.User : MessageRole.Assistant,
       content: '',
       status: MessageStatus.Streaming,
       messageId: event.messageId,
-    });
+    };
+    if (created.role === MessageRole.User) {
+      this.sseUserProjections.add(toRaw(created));
+    }
+    this.messageModule.plusMessage(created);
   }
 
   /**

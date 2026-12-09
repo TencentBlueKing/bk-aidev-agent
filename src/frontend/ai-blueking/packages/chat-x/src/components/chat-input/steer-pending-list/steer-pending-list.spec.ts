@@ -8,7 +8,7 @@
  */
 
 import { mount } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { MessageContentType } from '../../../ag-ui/types';
 import SteerPendingList, { type SteerPendingItem } from './steer-pending-list.vue';
@@ -28,6 +28,28 @@ describe('SteerPendingList', () => {
     expect(wrapper.find('.ai-steer-pending-list__file-icon').exists()).toBe(false);
     expect(wrapper.find('.ai-steer-pending-list__text').text()).toBe('ToB 改成 ToC');
     expect(wrapper.findAll('button')).toHaveLength(0);
+  });
+
+  it('仅发送失败的条目提供重试和移除操作', async () => {
+    const retry = vi.fn();
+    const dismiss = vi.fn();
+    const wrapper = mount(SteerPendingList, {
+      props: {
+        items: [
+          { messageId: 'pending', content: '正在提交' },
+          { messageId: 'failed', content: '提交失败的指令', retry, dismiss },
+        ],
+      },
+    });
+
+    const [pending, failed] = wrapper.findAll('.ai-steer-pending-list__row');
+    expect(pending.findAll('button')).toHaveLength(0);
+    expect(failed.text()).toContain('发送失败');
+    const [retryButton, dismissButton] = failed.findAll('button');
+    await retryButton.trigger('click');
+    await dismissButton.trigger('click');
+    expect(retry).toHaveBeenCalledOnce();
+    expect(dismiss).toHaveBeenCalledOnce();
   });
 
   it('超过 5 条时标记可滚动', () => {

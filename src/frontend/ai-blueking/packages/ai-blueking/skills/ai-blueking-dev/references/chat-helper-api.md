@@ -108,7 +108,7 @@ chatHelper.onError(
 | isChatting | `Ref<boolean>` | 是否正在聊天 |
 | models | `Ref<ILlmItem[]>` | 可用模型列表（`getLlms` 成功后写入） |
 | isModelsLoading | `Ref<boolean>` | 是否正在加载模型列表 |
-| pendingSteers | `Ref<ISteerItem[]>` | 已通过 `steer` 提交、尚未收到 `steer_accepted` 的待插入改道指令列表 |
+| pendingSteers | `Ref<ISteerItem[]>` | 已通过 `steer` 提交、尚未被 SSE 回执吸收的待插入改道指令列表 |
 
 ### 方法
 
@@ -185,8 +185,8 @@ const item = await agent.steer({
 ```
 
 - 请求体与 `chat_completion/` 共用字段组装，并在顶层携带前端生成的 UUID `message_id`（复用 AG-UI 消息标识，不额外引入 `steer_id`）。
-- 提交前将条目加入 `agent.pendingSteers`（若本轮 `chat_completion` 尚未收到 `RUN_STARTED`，先留在 UI 待插入列表展示，等收到 `RUN_STARTED` 后再按顺序发出 `POST chat_steer/`，期间停止或切会话则取消）；若 `chat_steer/` 返回 `409` 且业务码为 `STEER_RUN_ENDED`（后端旧 run 已结束但前端旧 SSE 尚未接收完），自动跳过全局错误提示，保留待插入展示直至上一条 `chat_completion` 流自然收尾，再降级为新一轮 `chat()`（`POST chat_completion/`）；等待期间若用户停止或切会话则取消降级；其它请求失败则立即移除并 reject；原 SSE 收到 `role: 'user'` 的 `TEXT_MESSAGE_START` / `TEXT_MESSAGE_CHUNK`（匹配 `messageId`、`rawEvent.data.input_id` 或 `CUSTOM run_input_status` 映射的 `message_id`）后移除对应条目（同时兼容 `CUSTOM steer_accepted` 及重连首帧 `MESSAGES_SNAPSHOT` 兜底消重），`AGUIProtocol` 将用户消息追加到 `message.list`。
-- 本轮结束（`RUN_FINISHED` / `RUN_ERROR`）、`stopChat` 封口或 `abortChat` 时自动清空 `pendingSteers`。
+- 提交前将条目加入 `agent.pendingSteers`（若本轮 `chat_completion` 尚未收到 `RUN_STARTED`，先留在 UI 待插入列表展示，等收到 `RUN_STARTED` 后再按顺序发出 `POST chat_steer/`，期间停止、切会话或 `abortChat` 均立即取消结算）；若 `chat_steer/` 返回 `409` 且业务码为 `STEER_RUN_ENDED`（后端旧 run 已结束但前端旧 SSE 尚未接收完），自动跳过全局错误提示，保留待插入展示直至上一条 `chat_completion` 流自然收尾，再按 FIFO 提交顺序降级为新一轮 `chat()`（`POST chat_completion/`）。若旧轮进入 HITL 中断/待审批门控则禁止自动降级并 reject；降级首条保存失败时同批未发出的后续改道也会 reject（不静默丢弃）；降级启动期间新提交的改道与迟到 409 一并按提交顺序排入交接队列；等待期间若用户停止、切会话或 `abortChat` 则立即取消并结算等待中的 Promise。其它请求失败立即移除并 reject；原 SSE 收到 `role: 'user'` 的 `TEXT_MESSAGE_START` / `TEXT_MESSAGE_CHUNK`（匹配 `messageId`、`rawEvent.data.input_id` 或 `CUSTOM run_input_status` 映射的 `message_id`）后移除对应条目（同时兼容 `CUSTOM steer_accepted` 及重连首帧 `MESSAGES_SNAPSHOT` 兜底消重），`AGUIProtocol` 将用户消息追加到 `message.list` 且不会用重复 SSE 回放覆写已落库消息。
+- 收到本轮终态事件（`RUN_FINISHED` / `RUN_ERROR`，在流 EOF 前即触发）、`stopChat` 封口、切会话或 `abortChat` 时自动清空 `pendingSteers`。
 
 #### stopChat
 
@@ -968,6 +968,7 @@ enum CustomEventName {
   KnowledgeRagResult = 'knowledge_rag_result',
   KnowledgeRagEnd = 'knowledge_rag_end',
   ReferenceDocument = 'reference_document',
+  RunInputStatus = 'run_input_status',
   SteerAccepted = 'steer_accepted',
   TempMessage = 'temp_message',
   ApprovalResult = 'approval_result',   // HITL：审批结果，原地更新中断消息

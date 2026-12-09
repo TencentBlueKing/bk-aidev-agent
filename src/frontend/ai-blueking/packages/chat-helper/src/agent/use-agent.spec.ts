@@ -10,15 +10,20 @@ import { ref } from 'vue';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { CustomEventName, EventType } from '../event';
+import { AGUIProtocol, CustomEventName, EventType, InterruptReason, RunFinishedOutcomeType, ApprovalInterruptTicketStatus } from '../event';
 import { useMessage } from '../message';
 import { MessageRole, MessageStatus, UserOperation } from '../message/type';
 import { SessionStatus } from '../session/type';
-import { STEER_RUN_ENDED_CODE, isSteerRunEndedError, useAgent } from './use-agent';
+import {
+  STEER_HITL_BLOCKED_MESSAGE,
+  STEER_RUN_ENDED_CODE,
+  isSteerRunEndedError,
+  useAgent,
+} from './use-agent';
 
 import type { IMediatorModule } from '../mediator';
 import type { IMessage } from '../message/type';
-import type { ILlmItem } from './type';
+import type { ILlmItem, IStreamRequestOptions } from './type';
 
 const sampleLlm: ILlmItem = {
   id: 1,
@@ -366,6 +371,59 @@ describe('useAgent stop seal', () => {
 
     expect(pushedUser?.id).toBe('real-1');
     expect(harness.getMessages).toHaveBeenCalledWith('s1');
+  });
+
+  it('streamRequest tickets snapshots through the live protocol callback and ignores a late A snapshot after switching to B', async () => {
+    const harness = createHarness();
+    const protocol = new AGUIProtocol();
+    protocol.injectMessageModule(harness.mediator.message!);
+    const agent = useAgent(harness.mediator, protocol);
+    await agent.streamRequest({ sessionCode: 's1' });
+    const onMessage = harness.streamRequest.mock.calls.at(-1)?.[0].onMessage as (event: unknown) => void;
+    onMessage({
+      type: EventType.MessagesSnapshot,
+      messages: [
+        { id: 'a-1', message_id: 'ma-1', role: MessageRole.User, content: 'A', status: MessageStatus.Complete },
+      ],
+    });
+    expect(harness.mediator.message!.list.value.map(item => item.id)).toEqual(['a-1']);
+
+    (harness.mediator.session!.current as { value: { sessionCode: string } }).value = {
+      sessionCode: 's2',
+      status: SessionStatus.Running,
+    } as { sessionCode: string; status: typeof SessionStatus.Running };
+    onMessage({
+      type: EventType.MessagesSnapshot,
+      messages: [
+        { id: 'stale', message_id: 'stale', role: MessageRole.User, content: 'stale', status: MessageStatus.Complete },
+      ],
+    });
+    expect(harness.mediator.message!.list.value.map(item => item.id)).toEqual(['a-1']);
+  });
+
+  it('does not backfill an A input id into a later B list or a newly appended A user', async () => {
+    const harness = createHarness();
+    harness.getMessages.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          setTimeout(() => {
+            resolve([{ role: MessageRole.User, content: 'hello', status: MessageStatus.Complete, id: 'real-a' }]);
+          }, 0);
+        }),
+    );
+    await harness.agent.streamRequest({ sessionCode: 's1', input: 'hello' });
+    const firstUser = harness.mediator.message!.list.value.find(item => item.role === MessageRole.User);
+    (harness.mediator.session!.current as { value: { sessionCode: string } }).value = {
+      sessionCode: 's2',
+      status: SessionStatus.Running,
+    } as { sessionCode: string; status: typeof SessionStatus.Running };
+    harness.mediator.message!.list.value = [
+      { role: MessageRole.User, content: 'B', status: MessageStatus.Complete, sessionCode: 's2' },
+    ];
+    await harness.agent.stopChat('s1');
+    await flush();
+    expect(harness.mediator.message!.list.value[0].id).toBeUndefined();
+    expect(firstUser?.id).toBeUndefined();
   });
 });
 
@@ -1010,6 +1068,82 @@ describe('agent.steer & pendingSteers', () => {
     expect(harness.streamRequest).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['继续', '停止'])('第二条 409 在第一条开启新轮后才返回：%s', async action => {
+    const harness = createHarness();
+    const oldCallbacks = await startRunningStream(harness);
+    const ended = Object.assign(new Error('run ended'), {
+      response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+    });
+    let rejectSecond!: (error: unknown) => void;
+    harness.steerHttp.mockRejectedValueOnce(ended).mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectSecond = reject; }),
+    );
+
+    const first = harness.agent.steer({ sessionCode: 's1', content: 'A' });
+    const second = harness.agent.steer({ sessionCode: 's1', content: 'B' });
+    oldCallbacks.onMessage({ type: EventType.RunFinished, runId: 1, threadId: 's1' });
+    oldCallbacks.onDone();
+    await first;
+    expect(harness.streamRequest).toHaveBeenCalledTimes(2);
+
+    if (action === '停止') {
+      await harness.agent.stopChat('s1');
+    }
+    rejectSecond(ended);
+    await flush();
+    expect(harness.steerHttp).toHaveBeenCalledTimes(2);
+    harness.lastStreamCallbacks().onMessage({ type: EventType.RunStarted, runId: 2, threadId: 's1' });
+    await second;
+    expect(harness.streamRequest).toHaveBeenCalledTimes(2);
+    expect(harness.steerHttp.mock.calls.map(([data]) => data.input)).toEqual(
+      action === '继续' ? ['A', 'B', 'B'] : ['A', 'B'],
+    );
+  });
+
+  it.each([false, true])('新轮保存期间迟到的 409 保持顺序（停止：%s）', async stop => {
+    const harness = createHarness();
+    const old = await startRunningStream(harness);
+    const ended = Object.assign(new Error('run ended'), {
+      response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+    });
+    let rejectC!: (error: Error) => void;
+    let finishSaving!: () => void;
+    harness.steerHttp.mockRejectedValueOnce(ended).mockRejectedValueOnce(ended).mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectC = reject; }),
+    );
+    harness.plusMessageHttp.mockImplementationOnce(
+      () => new Promise<void>(resolve => { finishSaving = resolve; }),
+    );
+
+    const settled: string[] = [];
+    const requests = ['A', 'B', 'C'].map(content =>
+      harness.agent.steer({ sessionCode: 's1', content }).then(() => settled.push(content)),
+    );
+    await flush();
+    old.onMessage({ type: EventType.RunFinished, runId: 1, threadId: 's1' });
+    old.onDone();
+    await flush();
+    expect(harness.plusMessageHttp).toHaveBeenCalledTimes(1);
+
+    rejectC(ended);
+    await flush();
+    if (stop) {
+      await harness.agent.stopChat('s1');
+      await flush();
+      expect(settled).toEqual(['B', 'C', 'A']);
+    }
+    finishSaving();
+    await requests[0];
+    expect(harness.streamRequest).toHaveBeenCalledTimes(stop ? 1 : 2);
+    if (!stop) {
+      harness.lastStreamCallbacks().onMessage({ type: EventType.RunStarted, runId: 2, threadId: 's1' });
+    }
+    await Promise.all(requests);
+    expect(harness.steerHttp.mock.calls.map(([data]) => data.input)).toEqual(
+      stop ? ['A', 'B', 'C'] : ['A', 'B', 'C', 'B', 'C'],
+    );
+  });
+
   it('非 409 状态码（如 500）即使携带 STEER_RUN_ENDED 也不降级且不跳过全局错误提示', async () => {
     const harness = createHarness();
     await startRunningStream(harness);
@@ -1122,5 +1256,450 @@ describe('agent.steer & pendingSteers', () => {
     expect(harness.agent.pendingSteers.value).toHaveLength(1);
     harness.agent.abortChat();
     expect(harness.agent.pendingSteers.value).toEqual([]);
+  });
+
+  it('P1-1: 公开 chat() 接受 reasoningEffort=null 并透传到 chat_completion 请求体', async () => {
+    const harness = createHarness();
+    await harness.agent.chat('你好', 's1', undefined, undefined, undefined, 'hy3-preview', null);
+    expect(harness.streamRequest).toHaveBeenCalledTimes(1);
+    expect(harness.streamRequest.mock.calls[0][0].data).toMatchObject({
+      session_code: 's1',
+      model: 'hy3-preview',
+      reasoning_effort: null,
+    });
+  });
+
+  it('Nit-3: 公开 streamRequest 类型不暴露内部 turnId 字段', async () => {
+    const harness = createHarness();
+    const opts: IStreamRequestOptions = { sessionCode: 's1' };
+    // @ts-expect-error turnId 为内部字段，不应暴露到公开 IStreamRequestOptions
+    const _forbidden: keyof IStreamRequestOptions = 'turnId';
+    void _forbidden;
+    await harness.agent.streamRequest(opts);
+    expect(harness.streamRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1-2: A 与 B 均返回 409 后降级保存 A 失败时，B 必须以同一错误 reject 而非静默 fulfilled 丢失', async () => {
+    const harness = createHarness();
+    const oldCallbacks = await startRunningStream(harness);
+    const ended = Object.assign(new Error('run ended'), {
+      response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+    });
+    harness.steerHttp.mockRejectedValueOnce(ended).mockRejectedValueOnce(ended);
+    const saveError = new Error('transient 500 save failed');
+    harness.plusMessageHttp.mockRejectedValueOnce(saveError);
+
+    const steerA = harness.agent.steer({ sessionCode: 's1', content: '消息A' });
+    const steerB = harness.agent.steer({ sessionCode: 's1', content: '消息B' });
+    await flush();
+
+    oldCallbacks.onMessage({ type: EventType.RunFinished, runId: 1, threadId: 's1' });
+    oldCallbacks.onDone();
+
+    const results = await Promise.allSettled([steerA, steerB]);
+    expect(results.map(item => item.status)).toEqual(['rejected', 'rejected']);
+    expect((results[0] as PromiseRejectedResult).reason).toBe(saveError);
+    expect((results[1] as PromiseRejectedResult).reason).toBe(saveError);
+    expect(harness.agent.pendingSteers.value).toEqual([]);
+    expect(harness.agent.isChatting.value).toBe(false);
+    expect(harness.streamRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('P2-1: 降级 A 保存期间提交的新改道 C 必须排在同轮 409 重放 B 之后（顺序 A, B, B, C），且保存期停止能干净结算全部条目', async () => {
+    for (const stopDuringSave of [false, true]) {
+      const harness = createHarness();
+      const oldCallbacks = await startRunningStream(harness);
+      const ended = Object.assign(new Error('run ended'), {
+        response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+      });
+      harness.steerHttp
+        .mockRejectedValueOnce(ended)
+        .mockRejectedValueOnce(ended)
+        .mockResolvedValue({});
+
+      let finishSaving!: () => void;
+      harness.plusMessageHttp.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishSaving = resolve;
+          }),
+      );
+
+      const steerA = harness.agent.steer({ sessionCode: 's1', content: 'A' });
+      const steerB = harness.agent.steer({ sessionCode: 's1', content: 'B' });
+      await flush();
+
+      oldCallbacks.onMessage({ type: EventType.RunFinished, runId: 1, threadId: 's1' });
+      oldCallbacks.onDone();
+      await flush();
+      expect(harness.plusMessageHttp).toHaveBeenCalledTimes(1);
+
+      // A 正在保存期间提交全新的 C
+      const steerC = harness.agent.steer({ sessionCode: 's1', content: 'C' });
+      await flush();
+
+      if (stopDuringSave) {
+        await harness.agent.stopChat('s1');
+        finishSaving();
+        await Promise.all([steerA, steerB, steerC]);
+        expect(harness.streamRequest).toHaveBeenCalledTimes(1);
+        expect(harness.steerHttp.mock.calls.map(([data]) => data.input)).toEqual(['A', 'B']);
+        expect(harness.agent.pendingSteers.value).toEqual([]);
+      } else {
+        finishSaving();
+        await steerA;
+        expect(harness.streamRequest).toHaveBeenCalledTimes(2);
+        harness.lastStreamCallbacks().onMessage({ type: EventType.RunStarted, runId: 2, threadId: 's1' });
+        await Promise.all([steerB, steerC]);
+        expect(harness.steerHttp.mock.calls.map(([data]) => data.input)).toEqual(['A', 'B', 'B', 'C']);
+      }
+    }
+  });
+
+  it('P2-3: A 的 steer HTTP 挂起、B 返回 409 等待 A 时，abortChat/stopChat/reset 立即结算 B 而不等待 A 返回', async () => {
+    for (const cancelMode of ['abort', 'stop', 'reset'] as const) {
+      const harness = createHarness();
+      await startRunningStream(harness);
+      const ended = Object.assign(new Error('run ended'), {
+        response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+      });
+      let resolveA!: (value: unknown) => void;
+      harness.steerHttp
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveA = resolve;
+            }),
+        )
+        .mockRejectedValueOnce(ended);
+
+      const steerA = harness.agent.steer({ sessionCode: 's1', content: 'A' });
+      const steerB = harness.agent.steer({ sessionCode: 's1', content: 'B' });
+      await flush();
+
+      let bSettled = false;
+      void steerB.then(() => {
+        bSettled = true;
+      });
+      await flush();
+      expect(bSettled).toBe(false);
+
+      if (cancelMode === 'abort') {
+        harness.agent.abortChat();
+      } else if (cancelMode === 'stop') {
+        await harness.agent.stopChat('s1');
+      } else {
+        harness.agent.reset(harness.protocol);
+      }
+
+      await flush();
+      expect(bSettled).toBe(true);
+      expect(harness.agent.pendingSteers.value).toEqual([]);
+
+      // 清理挂起的 A，避免泄漏
+      resolveA({});
+      await steerA;
+    }
+  });
+
+  it('P2-4: chat() 保存消息期间活跃会话被静默替换（未调 abortChat）时，释放 isChatting 并唤醒排队的 steer；若新轮已接管则不误伤新轮', async () => {
+    // 场景 1：仅替换 session ref，没有新轮接管
+    const harness = createHarness();
+    let finishSaving!: () => void;
+    harness.plusMessageHttp.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishSaving = resolve;
+        }),
+    );
+
+    const chatPromise = harness.agent.chat('首条问题', 's1');
+    const steerPromise = harness.agent.steer({ sessionCode: 's1', content: '排队改道' });
+    expect(harness.agent.isChatting.value).toBe(true);
+
+    // 模拟 getSession / 外部 ref 直接切换活跃会话，未调用 abortChat
+    harness.mediator.session!.current.value = { sessionCode: 's2', status: SessionStatus.Default };
+    finishSaving();
+    await chatPromise;
+    await steerPromise;
+
+    expect(harness.streamRequest).not.toHaveBeenCalled();
+    expect(harness.steerHttp).not.toHaveBeenCalled();
+    expect(harness.agent.isChatting.value).toBe(false);
+    expect(harness.agent.pendingSteers.value).toEqual([]);
+
+    // 场景 2：s1 保存期间已切换到 s2 且开启了新轮，s1 保存落定后绝不把 s2 的 isChatting 置回 false
+    const harness2 = createHarness();
+    let finishS1Save!: () => void;
+    harness2.plusMessageHttp
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishS1Save = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ id: 'u2', role: MessageRole.User, content: 's2 问题', status: MessageStatus.Complete });
+
+    const s1Chat = harness2.agent.chat('s1 问题', 's1');
+    harness2.mediator.session!.current.value = { sessionCode: 's2', status: SessionStatus.Default };
+    await harness2.agent.chat('s2 问题', 's2');
+    expect(harness2.agent.isChatting.value).toBe(true);
+    expect(harness2.streamRequest).toHaveBeenCalledTimes(1);
+
+    finishS1Save();
+    await s1Chat;
+
+    expect(harness2.agent.isChatting.value).toBe(true);
+    expect(harness2.streamRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('P2-5: 旧轮以活跃 UserQuestion 或待审批 HITL 中断结束时，409 自动降级不得绕过门控开新流，并应 reject 保持可恢复', async () => {
+    const scenarios = [
+      {
+        name: 'UserQuestion',
+        outcome: {
+          type: RunFinishedOutcomeType.Interrupt as const,
+          interrupts: [
+            {
+              id: 'uq-1',
+              reason: InterruptReason.UserQuestion,
+              metadata: { questions: [{ header: 'Q', question: '请选择' }] },
+            },
+          ],
+        },
+      },
+      {
+        name: 'PendingApproval',
+        outcome: {
+          type: RunFinishedOutcomeType.Interrupt as const,
+          interrupts: [
+            {
+              id: 'ap-1',
+              reason: InterruptReason.AIDevToolApproval,
+              metadata: {
+                ticket: {
+                  approvers: ['admin'],
+                  sn: 'SN-1',
+                  status: ApprovalInterruptTicketStatus.Pending,
+                  submit_time: '2026-12-09',
+                  title: '审批',
+                  url: 'https://example.com',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const harness = createHarness();
+      const oldCallbacks = await startRunningStream(harness);
+      const ended = Object.assign(new Error('run ended'), {
+        response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+      });
+      harness.steerHttp.mockRejectedValueOnce(ended).mockRejectedValueOnce(ended);
+
+      const steerA = harness.agent.steer({ sessionCode: 's1', content: `A-${scenario.name}` });
+      const steerB = harness.agent.steer({ sessionCode: 's1', content: `B-${scenario.name}` });
+      await flush();
+
+      oldCallbacks.onMessage({
+        type: EventType.RunFinished,
+        runId: 1,
+        threadId: 's1',
+        outcome: scenario.outcome,
+      });
+      oldCallbacks.onDone();
+
+      const results = await Promise.allSettled([steerA, steerB]);
+      expect(results.map(item => item.status)).toEqual(['rejected', 'rejected']);
+      expect((results[0] as PromiseRejectedResult).reason).toBeInstanceOf(Error);
+      expect(((results[0] as PromiseRejectedResult).reason as Error).message).toBe(STEER_HITL_BLOCKED_MESSAGE);
+      expect(((results[1] as PromiseRejectedResult).reason as Error).message).toBe(STEER_HITL_BLOCKED_MESSAGE);
+      expect(harness.plusMessageHttp).not.toHaveBeenCalled();
+      expect(harness.streamRequest).toHaveBeenCalledTimes(1);
+      expect(harness.agent.pendingSteers.value).toEqual([]);
+      expect(harness.agent.isChatting.value).toBe(false);
+    }
+  });
+
+  it('R2 P2-2: B 的旧轮 409 在 A 保存完成后、后继 RUN_STARTED 前到达时，C 必须等待 B 归类占座，保持 A, B, B, C 顺序；期间 abort 立即结算 C', async () => {
+    const harness = createHarness();
+    const oldCallbacks = await startRunningStream(harness);
+    const ended = Object.assign(new Error('run ended'), {
+      response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+    });
+
+    let rejectA!: (error: Error) => void;
+    let rejectB!: (error: Error) => void;
+    let resolveSaveA!: (value: unknown) => void;
+    const sentInputs: string[] = [];
+
+    harness.steerHttp
+      .mockImplementationOnce(data => {
+        sentInputs.push(String(data.input));
+        return new Promise((_, reject) => {
+          rejectA = reject;
+        });
+      })
+      .mockImplementationOnce(data => {
+        sentInputs.push(String(data.input));
+        return new Promise((_, reject) => {
+          rejectB = reject;
+        });
+      })
+      .mockImplementation(data => {
+        sentInputs.push(String(data.input));
+        return Promise.resolve({ message_id: data.message_id });
+      });
+
+    harness.plusMessageHttp.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSaveA = resolve;
+        }),
+    );
+
+    // 1. A 与 B 并发发往旧轮
+    const steerA = harness.agent.steer({ sessionCode: 's1', content: 'A' });
+    const steerB = harness.agent.steer({ sessionCode: 's1', content: 'B' });
+    await flush();
+    expect(sentInputs).toEqual(['A', 'B']);
+
+    // 2. A 先收到 409 且旧流结束 -> A 开始降级保存（此时 B 的首次 HTTP 仍在途）
+    rejectA(ended);
+    await flush();
+    oldCallbacks.onMessage({ type: EventType.RunFinished, runId: 1, threadId: 's1' });
+    oldCallbacks.onDone();
+    await flush();
+    expect(harness.plusMessageHttp).toHaveBeenCalledTimes(1);
+
+    // 3. A 保存期间用户提交新改道 C
+    const steerC = harness.agent.steer({ sessionCode: 's1', content: 'C' });
+    await flush();
+
+    // 4. A 保存完成打开后继流（尚未发 RUN_STARTED），此时 B 尚未返回 409
+    resolveSaveA({ id: 'saved-A', messageId: 'saved-A', role: MessageRole.User, content: 'A', status: MessageStatus.Complete });
+    await flush();
+    expect(harness.streamRequest).toHaveBeenCalledTimes(2);
+    const nextCallbacks = harness.lastStreamCallbacks();
+
+    // 5. B 在后继流 RUN_STARTED 前返回 409，归类并抢在 C 之前占座
+    rejectB(ended);
+    await flush();
+
+    // 6. 后继流收到 RUN_STARTED：必须严格按 B 先、C 后发送（总 HTTP 顺序 A, B, B, C）
+    nextCallbacks.onMessage({ type: EventType.RunStarted, runId: 2, threadId: 's1' });
+    await Promise.all([steerA, steerB, steerC]);
+    expect(sentInputs).toEqual(['A', 'B', 'B', 'C']);
+
+    // 子场景：C 在旧轮归类屏障中等待挂起的 B 时，abortChat 必须立即结算 C 而不卡死
+    const harness2 = createHarness();
+    const oldCallbacks2 = await startRunningStream(harness2);
+    let rejectA2!: (error: Error) => void;
+    let resolveSaveA2!: (value: unknown) => void;
+    harness2.steerHttp
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectA2 = reject;
+          }),
+      )
+      .mockImplementationOnce(() => new Promise(() => {})); // B 永久挂起
+    harness2.plusMessageHttp.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSaveA2 = resolve;
+        }),
+    );
+
+    const pA2 = harness2.agent.steer({ sessionCode: 's1', content: 'A2' });
+    void harness2.agent.steer({ sessionCode: 's1', content: 'B2' });
+    await flush();
+    rejectA2(ended);
+    await flush();
+    oldCallbacks2.onMessage({ type: EventType.RunFinished, runId: 1, threadId: 's1' });
+    oldCallbacks2.onDone();
+    await flush();
+
+    const pC2 = harness2.agent.steer({ sessionCode: 's1', content: 'C2' });
+    resolveSaveA2({ id: 'saved-A2', messageId: 'saved-A2', role: MessageRole.User, content: 'A2', status: MessageStatus.Complete });
+    await flush();
+    await pA2;
+
+    let c2Settled = false;
+    void pC2.then(() => {
+      c2Settled = true;
+    });
+    harness2.agent.abortChat();
+    await flush();
+    expect(c2Settled).toBe(true);
+  });
+
+  it('R2 P2-3: 会话 1 被取消的挂起降级保存不得阻塞会话 2 的后续 409 降级，且旧保存迟到完成/失败不得污染会话 2', async () => {
+    const harness = createHarness();
+    const s1Callbacks = await startRunningStream(harness, 's1');
+    const ended = Object.assign(new Error('run ended'), {
+      response: { status: 409, data: { message: { code: STEER_RUN_ENDED_CODE } } },
+    });
+
+    let resolveSaveA!: (value: unknown) => void;
+    let rejectSaveA!: (error: Error) => void;
+    harness.steerHttp.mockRejectedValueOnce(ended).mockRejectedValueOnce(ended);
+    harness.plusMessageHttp
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            resolveSaveA = resolve;
+            rejectSaveA = reject;
+          }),
+      )
+      .mockResolvedValueOnce({
+        id: 'saved-D',
+        messageId: 'saved-D',
+        role: MessageRole.User,
+        content: 'D',
+        status: MessageStatus.Complete,
+      });
+
+    // 1. 会话 1 触发 409 降级，A 的保存挂起
+    const steerA = harness.agent.steer({ sessionCode: 's1', content: 'A' });
+    await flush();
+    s1Callbacks.onMessage({ type: EventType.RunFinished, runId: 1, threadId: 's1' });
+    s1Callbacks.onDone();
+    await flush();
+    expect(harness.plusMessageHttp).toHaveBeenCalledTimes(1);
+
+    // 2. abortChat 取消会话 1 并切到会话 2（A 的保存仍未返回）
+    let aSettled = false;
+    void steerA.then(() => {
+      aSettled = true;
+    });
+    harness.agent.abortChat();
+    await flush();
+    expect(aSettled).toBe(true);
+
+    // 3. 会话 2 正常跑一轮后结束，D 收到 409 -> D 的降级保存必须立即启动，无需等待 A
+    harness.mediator.session!.current.value = { sessionCode: 's2', status: SessionStatus.Running } as never;
+    const s2Callbacks = await startRunningStream(harness, 's2');
+    const steerD = harness.agent.steer({ sessionCode: 's2', content: 'D' });
+    await flush();
+    s2Callbacks.onMessage({ type: EventType.RunFinished, runId: 2, threadId: 's2' });
+    s2Callbacks.onDone();
+    await flush();
+
+    await steerD;
+    expect(harness.plusMessageHttp).toHaveBeenCalledTimes(2);
+    expect(harness.plusMessageHttp.mock.calls[1][0]).toMatchObject({ sessionCode: 's2', content: 'D' });
+    expect(harness.streamRequest).toHaveBeenCalledTimes(3);
+    expect(harness.agent.isChatting.value).toBe(true);
+
+    // 4. 此时被取消的 A 保存迟到失败，不得污染会话 2 的 isChatting / pendingSteers / 活跃流
+    rejectSaveA(new Error('late cancelled save error'));
+    void resolveSaveA;
+    await flush();
+    expect(harness.agent.isChatting.value).toBe(true);
+    expect(harness.streamRequest).toHaveBeenCalledTimes(3);
   });
 });

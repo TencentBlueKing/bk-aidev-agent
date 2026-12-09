@@ -270,6 +270,7 @@
               @reasoning-effort-change="handleReasoningEffortChange"
               @select-shortcut="handleSelectShortcut"
               @update:model-value="handleUpdateModelValue"
+              @upload-files-change="emits('uploadFilesChange', $event)"
             >
               <template
                 v-if="$slots['menu-item']"
@@ -300,6 +301,7 @@
                 <SteerPendingList
                   v-if="pendingSteers?.length"
                   :items="pendingSteers"
+                  :retry-disabled="steerRetryDisabled"
                 />
               </template>
             </ChatInput>
@@ -347,6 +349,7 @@
   import ContentRender from '../chat-content/content-render/content-render.vue';
   import ChatInput, { type ChatInputEmits, type ChatInputProps } from '../chat-input/chat-input.vue';
   import InputInfoAlert from '../chat-input/input-info-alert.vue';
+  import { isComposerSendBlocked } from '../chat-input/send-status';
   import { type SteerPendingItem, SteerPendingList } from '../chat-input/steer-pending-list';
   import FileArtifactPanel from '../chat-message/assistant-message/message-artifacts/file-artifact-panel.vue';
   import { buildSkipResumePayload, UserQuestionCard } from '../chat-message/interrupt-message/user-question';
@@ -713,6 +716,14 @@
     }
     return props.messageStatus;
   });
+  const steerRetryDisabled = computed(
+    () =>
+      Boolean(pendingApprovalTipText.value || activeUserQuestionInterrupt.value) ||
+      isComposerSendBlocked({
+        messageStatus: inputStatus.value,
+        sendWhileStreaming: props.sendWhileStreaming,
+      }),
+  );
   const handleShortcutRenderClose = () => {
     selectedShortcut.value = null;
     emits('shortcutClose');

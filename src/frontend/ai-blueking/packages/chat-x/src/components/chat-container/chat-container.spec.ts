@@ -1354,6 +1354,93 @@ describe('ChatContainer', () => {
       expect(wrapper.find('.ai-steer-pending-list__text').text()).toBe('ToB 改成 ToC');
     });
 
+    it('待审批期间失败条目可保留，但不可重试；审批解除后恢复重试', async () => {
+      const retry = vi.fn();
+      wrapper = mount(ChatContainer, {
+        props: {
+          ...defaultProps,
+          messages: [createApprovalInterruptMessage('pending-1', APPROVAL_STATUS.PENDING)],
+          pendingSteers: [{ messageId: 'failed-1', content: '失败指令', retry }],
+        },
+      });
+
+      const button = () => wrapper.get('.ai-steer-pending-list button');
+      expect(button().attributes('disabled')).toBeDefined();
+      await button().trigger('click');
+      expect(retry).not.toHaveBeenCalled();
+
+      await wrapper.setProps({ messages: [] });
+      expect(button().attributes('disabled')).toBeUndefined();
+      await button().trigger('click');
+      expect(retry).toHaveBeenCalledOnce();
+    });
+
+    it('P2-6: 失败条目重试门控矩阵（Disabled / 活跃 UserQuestion / StopLoading / Streaming 关闭改道均禁用，解除后恢复）', async () => {
+      const retry = vi.fn();
+      wrapper = mount(ChatContainer, {
+        props: {
+          ...defaultProps,
+          messageStatus: MessageStatus.Disabled,
+          pendingSteers: [{ messageId: 'failed-1', content: '失败指令', retry }],
+        },
+      });
+
+      const button = () => wrapper.get('.ai-steer-pending-list button');
+
+      // 1. Disabled 状态禁止重试
+      expect(button().attributes('disabled')).toBeDefined();
+      await button().trigger('click');
+      expect(retry).not.toHaveBeenCalled();
+
+      // 2. 活跃 UserQuestion 中断禁止重试
+      await wrapper.setProps({
+        messageStatus: MessageStatus.Complete,
+        messages: [createUserQuestionInterruptMessage('uq-1')],
+      });
+      expect(button().attributes('disabled')).toBeDefined();
+      await button().trigger('click');
+      expect(retry).not.toHaveBeenCalled();
+
+      // 3. StopLoading 状态禁止重试（即使开启 sendWhileStreaming）
+      await wrapper.setProps({
+        messages: [],
+        messageStatus: MessageStatus.StopLoading,
+        sendWhileStreaming: true,
+      });
+      expect(button().attributes('disabled')).toBeDefined();
+      await button().trigger('click');
+      expect(retry).not.toHaveBeenCalled();
+
+      // 4. Streaming / Pending / Fetching 且 sendWhileStreaming=false 禁止重试
+      for (const status of [MessageStatus.Streaming, MessageStatus.Pending, MessageStatus.Fetching]) {
+        await wrapper.setProps({
+          messageStatus: status,
+          sendWhileStreaming: false,
+        });
+        expect(button().attributes('disabled')).toBeDefined();
+        await button().trigger('click');
+        expect(retry).not.toHaveBeenCalled();
+      }
+
+      // 5. 生成中开启 sendWhileStreaming=true 允许重试
+      await wrapper.setProps({
+        messageStatus: MessageStatus.Streaming,
+        sendWhileStreaming: true,
+      });
+      expect(button().attributes('disabled')).toBeUndefined();
+      await button().trigger('click');
+      expect(retry).toHaveBeenCalledTimes(1);
+
+      // 6. Complete 且无中断门控允许重试
+      await wrapper.setProps({
+        messageStatus: MessageStatus.Complete,
+        sendWhileStreaming: false,
+      });
+      expect(button().attributes('disabled')).toBeUndefined();
+      await button().trigger('click');
+      expect(retry).toHaveBeenCalledTimes(2);
+    });
+
     it('pendingSteers 为空时不渲染改道待插入列表', () => {
       wrapper = mount(ChatContainer, { props: defaultProps });
       expect(wrapper.find('.ai-steer-pending-list').exists()).toBe(false);

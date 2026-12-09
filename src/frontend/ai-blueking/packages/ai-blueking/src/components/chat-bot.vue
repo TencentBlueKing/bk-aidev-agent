@@ -38,7 +38,7 @@
       :on-user-input-confirm="handleUserInputConfirm"
       :on-user-shortcut-confirm="handleUserShortcutConfirm"
       :opening-remark="openingRemark"
-      :pending-steers="props.enableSteer ? pendingSteers : []"
+      :pending-steers="visibleSteers"
       :placeholder="props.placeholder"
       :resize-props="effectiveResizeProps"
       :send-while-streaming="props.enableSteer"
@@ -61,6 +61,7 @@
       @shortcut-submit="handleShortcutSubmit"
       @stop-streaming="handleStopStreaming"
       @update:model-value="handleUpdateModelValue"
+      @upload-files-change="handleUploadFilesChange"
     >
       <template
         v-if="$slots.welcome"
@@ -230,12 +231,14 @@
 
   // 2. 消息发送（先于 shortcuts，解决循环依赖）
   const {
+    failedSteers,
     userInput,
     cite,
     handleUpdateModelValue,
     doSendMessage,
     handleSendMessage,
     handleUpload,
+    handleUploadFilesChange,
     handleDeleteFile,
     handleArtifactClick,
     handleStopSending,
@@ -290,6 +293,8 @@
     isStandaloneMode,
     isInitialized,
   });
+
+  const visibleSteers = computed(() => [...(props.enableSteer ? pendingSteers.value : []), ...failedSteers.value]);
 
   // 5. 分支会话（须在工具栏动作之前，fork 作为内置 tool 处理）
   const { forkFromMessages, handleForkSourceClick } = useForkSession({

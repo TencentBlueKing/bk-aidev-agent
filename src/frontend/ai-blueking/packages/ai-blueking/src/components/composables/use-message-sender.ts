@@ -7,8 +7,10 @@
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
  */
 
-import { shallowRef, watch } from 'vue';
-import type { Ref, ShallowRef } from 'vue';
+import { computed, shallowRef, watch } from 'vue';
+import type { ComputedRef, Ref, ShallowRef } from 'vue';
+
+import { hasPendingHitlInterrupt } from '@blueking/chat-helper';
 
 import { applyRequestOptionsContext, buildDocSchemaPayload } from '../../utils';
 import type { ChatBusinessManager } from '../../manager/business/chat-business-manager';
@@ -33,7 +35,15 @@ export interface UseMessageSenderParams {
   selectedShortcut: Ref<null | { id?: string }>;
 }
 
+interface FailedSteer {
+  content: UserMessage['content'];
+  messageId: string;
+  retry: () => Promise<void>;
+  dismiss: () => void;
+}
+
 export interface UseMessageSenderReturn {
+  failedSteers: ComputedRef<FailedSteer[]>;
   cite: Ref<string>;
   userInput: ShallowRef<string | TagSchema>;
   doSendMessage: (message: IUserMessage['content'], options?: { property?: Record<string, unknown> }) => Promise<void>;
@@ -47,6 +57,7 @@ export interface UseMessageSenderReturn {
   handleStopSending: () => Promise<void>;
   handleUpdateModelValue: (value: string | TagSchema) => void;
   handleUpload: (files: File[]) => Promise<IUploadFileResult[]>;
+  handleUploadFilesChange: (files: Partial<UploadFile>[]) => void;
   /** 替换整个输入框。结构化文档会克隆后再写入，避免 shallowRef 吃掉同一引用上的后续修改。 */
   setInputContent: (value: string | TagSchema) => void;
   stopGeneration: () => Promise<void>;
@@ -66,6 +77,177 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
 
   const userInput = shallowRef<string | TagSchema>([[]]);
   const cite = shallowRef('');
+  const getSessionCode = () => chatHelper.value?.session.current?.value?.sessionCode;
+  const failedSteerEntries = shallowRef<Array<FailedSteer & { helper: IChatHelper; sessionCode: string }>>([]);
+  const failedSteers = computed(() =>
+    failedSteerEntries.value.filter(entry => entry.helper === chatHelper.value && entry.sessionCode === getSessionCode()),
+  );
+  let failedSteerSeq = 0;
+  let draftVersion = 0;
+  let helperLifecycleVersion = 0;
+  const sessionLifecycleVersions = new Map<string, number>();
+
+  const getSessionLifecycleKey = (sessionCode: string) => `${helperLifecycleVersion}:${sessionCode}`;
+  const getSessionRevision = (sessionCode: string): number =>
+    sessionLifecycleVersions.get(getSessionLifecycleKey(sessionCode)) ?? 0;
+
+  const invalidateSessionFailedSteers = (sessionCode?: string) => {
+    if (!sessionCode) {
+      return;
+    }
+    const key = getSessionLifecycleKey(sessionCode);
+    sessionLifecycleVersions.set(key, (sessionLifecycleVersions.get(key) ?? 0) + 1);
+    if (failedSteerEntries.value.some(entry => entry.sessionCode === sessionCode)) {
+      failedSteerEntries.value = failedSteerEntries.value.filter(entry => entry.sessionCode !== sessionCode);
+    }
+  };
+
+  const invalidateAllFailedSteers = () => {
+    helperLifecycleVersion += 1;
+    sessionLifecycleVersions.clear();
+    if (failedSteerEntries.value.length > 0) {
+      failedSteerEntries.value = [];
+    }
+  };
+
+  const bumpDraftVersion = () => {
+    draftVersion += 1;
+  };
+
+  watch(
+    [userInput, cite, chatHelper, getSessionCode],
+    () => {
+      bumpDraftVersion();
+    },
+    { flush: 'sync' },
+  );
+
+  // 替换 chatHelper 实例：立即清理旧 helper 残留失败条目并递增代次，阻断在途迟到失败回写
+  watch(
+    chatHelper,
+    (nextHelper, prevHelper) => {
+      if (nextHelper !== prevHelper) {
+        invalidateAllFailedSteers();
+      }
+    },
+    { flush: 'sync' },
+  );
+
+  // 同一 helper 原地 reset（session.reset()）：立即清空全部失败条目并递增代次
+  watch(
+    () => chatHelper.value?.session?.resetRevision?.value,
+    (nextRev, prevRev) => {
+      if (prevRev !== undefined && nextRev !== prevRev) {
+        invalidateAllFailedSteers();
+      }
+    },
+    { flush: 'sync' },
+  );
+
+  // 清空会话历史（message.clearMessages() 带明确目标 sessionCode；message.reset() 为 null 代表全局）
+  watch(
+    () => chatHelper.value?.message?.clearedMessagesEvent?.value?.seq,
+    (nextSeq, prevSeq) => {
+      if (prevSeq === undefined || nextSeq === prevSeq) {
+        return;
+      }
+      const event = chatHelper.value?.message?.clearedMessagesEvent?.value;
+      if (event?.sessionCode) {
+        invalidateSessionFailedSteers(event.sessionCode);
+      } else {
+        invalidateAllFailedSteers();
+      }
+    },
+    { flush: 'sync' },
+  );
+
+  // 兼容仅暴露旧版 clearRevision（未提供 clearedMessagesEvent）的外部/测试 helper
+  watch(
+    () => chatHelper.value?.message?.clearRevision?.value,
+    (nextRev, prevRev) => {
+      if (chatHelper.value?.message?.clearedMessagesEvent) {
+        return;
+      }
+      if (prevRev !== undefined && nextRev !== prevRev) {
+        const code = getSessionCode();
+        if (code) {
+          invalidateSessionFailedSteers(code);
+        } else {
+          invalidateAllFailedSteers();
+        }
+      }
+    },
+    { flush: 'sync' },
+  );
+
+  // 显式删除会话（deleteSession / batchDeleteSessions）：仅依据显式删除事件清理，不靠分页列表子集推测
+  watch(
+    () => chatHelper.value?.session?.deletedSessionsEvent?.value?.seq,
+    (nextSeq, prevSeq) => {
+      if (prevSeq === undefined || nextSeq === prevSeq) {
+        return;
+      }
+      const deletedCodes = chatHelper.value?.session?.deletedSessionsEvent?.value?.sessionCodes ?? [];
+      deletedCodes.forEach(code => invalidateSessionFailedSteers(code));
+    },
+    { flush: 'sync' },
+  );
+
+  // 兜底感知当前会话原地清空历史（同一 session 内 message.list 由非空变空），不误伤活会话切换
+  let lastObservedHelper: IChatHelper | null = chatHelper.value;
+  let lastObservedSessionCode: string | undefined = getSessionCode();
+  let lastObservedListRef: unknown = chatHelper.value?.message?.list?.value;
+  let sessionHadMessagesInVisit = (chatHelper.value?.message?.list?.value?.length ?? 0) > 0;
+  watch(
+    () => [
+      chatHelper.value,
+      getSessionCode(),
+      chatHelper.value?.message?.list?.value,
+      chatHelper.value?.message?.list?.value?.length ?? 0,
+    ] as const,
+    ([helper, sessionCode, listRef, messageCount]) => {
+      const sameHelper = helper === lastObservedHelper;
+      const sameSession = Boolean(sessionCode) && sessionCode === lastObservedSessionCode;
+      if (!sameHelper) {
+        lastObservedHelper = helper;
+        lastObservedSessionCode = sessionCode;
+        lastObservedListRef = listRef;
+        sessionHadMessagesInVisit = messageCount > 0;
+        return;
+      }
+      if (!sameSession) {
+        // 离开会话或切换到新会话（含清空 current.value = null）
+        if (!sessionCode && lastObservedSessionCode) {
+          const listEmpty = (helper?.session?.list?.value?.length ?? 0) === 0;
+          if (listEmpty) {
+            invalidateAllFailedSteers();
+          } else {
+            invalidateSessionFailedSteers(lastObservedSessionCode);
+          }
+        }
+        lastObservedSessionCode = sessionCode;
+        lastObservedListRef = listRef;
+        // 切会话瞬间 list 可能尚未刷新，等本会话实际加载/写入非空列表后再标记
+        sessionHadMessagesInVisit = false;
+        return;
+      }
+      if (messageCount > 0) {
+        // 仅当列表确实属于当前会话或已变化时标记本访问周期存在消息
+        if (listRef !== lastObservedListRef || sessionHadMessagesInVisit || messageCount > 0) {
+          sessionHadMessagesInVisit = true;
+        }
+      } else if (sessionHadMessagesInVisit) {
+        // 仅当 helper 未提供权威 clearedMessagesEvent（旧版/自定义 mock helper）时，才启用列表变空启发式兜底；
+        // 有权威事件时由 clearedMessagesEvent 驱动，避免乐观清空后接口失败回滚却误丢失败改道条目。
+        if (!helper?.message?.clearedMessagesEvent) {
+          invalidateSessionFailedSteers(sessionCode);
+        }
+        sessionHadMessagesInVisit = false;
+      }
+      lastObservedListRef = listRef;
+    },
+    { flush: 'sync' },
+  );
 
   // 引用绑定当前会话：切换/新建会话后不应把旧会话的引用带到新对话
   watch(
@@ -79,6 +261,10 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
 
   const handleUpdateModelValue = (value: string | TagSchema) => {
     userInput.value = value;
+  };
+
+  const handleUploadFilesChange = (_files: Partial<UploadFile>[]) => {
+    bumpDraftVersion();
   };
 
   const cloneInputContent = (value: string | TagSchema): string | TagSchema => {
@@ -179,6 +365,9 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
    * 单条失败不抛错，交给 ChatInput 按项标记 Error。
    */
   const handleUpload = async (files: File[]): Promise<IUploadFileResult[]> => {
+    if (files.length > 0) {
+      bumpDraftVersion();
+    }
     const sessionCode = chatHelper.value?.session.current?.value?.sessionCode;
     if (!sessionCode) {
       throw new Error('[ChatBot] Cannot upload: no active session');
@@ -215,6 +404,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
    * 已有 PV path 立即 DELETE；上传中尚无 path 则记下 File，等 upload 回包再删。
    */
   const handleDeleteFile = async (file: Partial<UploadFile>): Promise<void> => {
+    bumpDraftVersion();
     const path = file.outputId || file.id;
     if (file.file && !path) {
       pendingDeleteFiles.add(file.file);
@@ -237,6 +427,62 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
       return value.trim() === '';
     }
     return value.every(line => line.length === 0 || line.every(node => node.type === 'text' && node.text.trim() === ''));
+  };
+
+  const keepFailedSteer = (
+    helper: IChatHelper,
+    sessionCode: string,
+    capturedHelperVersion: number,
+    capturedSessionRevision: number,
+    content: UserMessage['content'],
+    property?: IUserMessage['property'],
+  ) => {
+    if (
+      chatHelper.value !== helper ||
+      capturedHelperVersion !== helperLifecycleVersion ||
+      capturedSessionRevision !== getSessionRevision(sessionCode)
+    ) {
+      return;
+    }
+    const messageId = `failed-steer-${++failedSteerSeq}`;
+    let retrying = false;
+    const dismiss = () => {
+      failedSteerEntries.value = failedSteerEntries.value.filter(entry => entry.messageId !== messageId);
+    };
+    const retry = async () => {
+      const manager = chatBusinessManager.value;
+      const isStale =
+        chatHelper.value !== helper ||
+        capturedHelperVersion !== helperLifecycleVersion ||
+        capturedSessionRevision !== getSessionRevision(sessionCode);
+      if (isStale) {
+        dismiss();
+        return;
+      }
+      if (retrying || !manager || sessionCode !== getSessionCode()) {
+        return;
+      }
+      if (helper.agent.isChatting.value && enableSteer?.() === false) {
+        return;
+      }
+      retrying = true;
+      try {
+        const message = content as IUserMessage['content'];
+        const options = property ? { property } : {};
+        if (helper.agent.isChatting.value) {
+          await manager.steerMessage(message, sessionCode, options);
+        } else {
+          emit('send-message', typeof content === 'string' ? content : '');
+          await manager.sendMessage(message, sessionCode, options);
+        }
+        dismiss();
+      } catch (error) {
+        reportError(error, 'Failed to retry steer message');
+      } finally {
+        retrying = false;
+      }
+    };
+    failedSteerEntries.value = [...failedSteerEntries.value, { helper, sessionCode, messageId, content, retry, dismiss }];
   };
 
   /**
@@ -270,11 +516,12 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
       // 生成中（含「请求中」尚未首包返回阶段）且开启 steer 时，改为提交改道指令（chat_steer/）；失败回填输入框
       // agent.isChatting 已覆盖 chat() 保存消息 → streamRequest → 流式收尾/停止的全程，避免误读未复位的 manager 状态
       const isSteerEnabled = enableSteer ? enableSteer() : true;
-      if (isSteerEnabled && chatHelper.value?.agent?.isChatting?.value) {
+      const helper = chatHelper.value;
+      if (isSteerEnabled && helper?.agent?.isChatting?.value) {
         if (!chatBusinessManager.value) {
           throw new Error('[ChatBot] Cannot steer message: chatBusinessManager not initialized');
         }
-        const sessionCode = chatHelper.value.session.current?.value?.sessionCode;
+        const sessionCode = getSessionCode();
         if (!sessionCode) {
           throw new Error('[ChatBot] Cannot steer message: no active session');
         }
@@ -291,6 +538,9 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
 
         userInput.value = [[]];
         cite.value = '';
+        const submittedDraftVersion = draftVersion;
+        const submittedHelperVersion = helperLifecycleVersion;
+        const submittedSessionRevision = getSessionRevision(sessionCode);
 
         const mergedProperty = applyRequestOptionsContext(
           Object.keys(property).length ? property : undefined,
@@ -303,9 +553,26 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
             mergedProperty ? { property: mergedProperty } : {},
           );
         } catch (error) {
-          setInputContent(fallbackRestoreInput);
-          if (prevCite) {
-            cite.value = prevCite;
+          const isStillLiveSession =
+            chatHelper.value === helper &&
+            submittedHelperVersion === helperLifecycleVersion &&
+            submittedSessionRevision === getSessionRevision(sessionCode);
+          if (isStillLiveSession) {
+            const hitlGateActive = hasPendingHitlInterrupt(helper.message?.list?.value);
+            if (submittedDraftVersion === draftVersion && typeof content === 'string' && !hitlGateActive) {
+              setInputContent(fallbackRestoreInput);
+              cite.value = prevCite;
+            } else {
+              // 附件不在编辑器文档中，或草稿已变/存在活跃 HITL 门控，保留完整请求，重试时不触碰当前草稿。
+              keepFailedSteer(
+                helper,
+                sessionCode,
+                submittedHelperVersion,
+                submittedSessionRevision,
+                content,
+                mergedProperty,
+              );
+            }
           }
           reportError(error, 'Failed to steer message');
         }
@@ -339,6 +606,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
   };
 
   return {
+    failedSteers,
     userInput,
     cite,
     handleUpdateModelValue,
@@ -348,6 +616,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
     handleArtifactClick,
     handleDeleteFile,
     handleUpload,
+    handleUploadFilesChange,
     handleStopSending,
     stopGeneration,
   };

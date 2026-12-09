@@ -28,6 +28,7 @@ import { computed, ref } from 'vue';
 
 import type { ReasoningEffort } from '../agent/type';
 import type { IMediatorModule } from '../mediator';
+import { lookupTranscriptController } from '../message/transcript-internal';
 import { isPvFileUploadSupported } from './pv-file-upload';
 import type {
   GetPvFileDownloadUrlOptions,
@@ -62,8 +63,39 @@ export const useSession = (mediator: IMediatorModule) => {
   const isBatchDeleteLoading = ref(false);
   const isRenameLoading = ref(false);
   const isForkLoading = ref(false);
+  /** 会话模块整体重置时递增 */
+  const resetRevision = ref(0);
+  /** 会话被删除后推送被删 sessionCode 列表，供上层清理会话级暂存状态 */
+  const deletedSessionsEvent = ref<{ seq: number; sessionCodes: string[] }>({ seq: 0, sessionCodes: [] });
+  /** chooseSession 入口递增，用于丢弃过期的详情/消息加载 */
+  let selectionIntent = 0;
+  const pendingChoiceIntents = new Map<number, string>();
+  const invalidatedChoiceIntents = new Set<number>();
+
+  const isStaleChoice = (intent: number): boolean =>
+    intent !== selectionIntent || invalidatedChoiceIntents.has(intent);
 
   const hasMore = computed(() => page.value > 0 && page.value < numPages.value);
+
+  const installTranscriptEmpty = (code: string | null) => {
+    const controller = lookupTranscriptController(mediator.message?.list);
+    if (controller) {
+      controller.installEmpty(code);
+      return;
+    }
+    if (mediator.message) {
+      mediator.message.list.value = [];
+    }
+  };
+
+  const invalidateTranscriptOwner = (code: string) => {
+    lookupTranscriptController(mediator.message?.list)?.invalidateSession(code);
+    for (const [intent, pendingCode] of pendingChoiceIntents) {
+      if (pendingCode === code) {
+        invalidatedChoiceIntents.add(intent);
+      }
+    }
+  };
 
   /**
    * 更新 list 中的 session，并同步更新 current
@@ -131,44 +163,72 @@ export const useSession = (mediator: IMediatorModule) => {
    * @param options - 选项
    * @param options.loadMessages - 是否加载消息列表，默认 true。新创建的会话可设为 false 跳过加载
    */
-  const chooseSession = async (sessionCode: string, options?: { loadMessages?: boolean }) => {
-    // 中止当前聊天
-    mediator.agent?.abortChat();
-    const shouldLoadMessages = options?.loadMessages !== false;
-    const localSession = list.value.find(item => item.sessionCode === sessionCode);
-    // 新会话或明确空会话已在本地列表中，无需额外 GET 会话详情。
-    if (!shouldLoadMessages && localSession) {
-      current.value = localSession;
-    } else {
-      // 从接口更新当前会话信息
-      await getSession(sessionCode);
-    }
-
-    // 默认加载消息，但允许跳过（新会话消息必定为空，无需加载）
-    if (shouldLoadMessages) {
-      // 获取会话内容
-      await mediator.message?.getMessages(sessionCode);
-      // 继续聊天
-      mediator.agent?.resumeStreamingChat(sessionCode);
-      // 轮询接口，判断是否可以继续聊天
-      mediator.agent?.pollResumeSession(sessionCode);
-    } else {
-      // 新会话，清空消息列表
-      if (mediator.message) {
-        mediator.message.list.value = [];
+  const loadSessionDetail = async (sessionCode: string, intent: number): Promise<ISession | undefined> => {
+    isCurrentLoading.value = true;
+    try {
+      const res = await mediator.http?.session.getSession(sessionCode);
+      if (isStaleChoice(intent)) {
+        return undefined;
+      }
+      if (res) {
+        current.value = res;
+      }
+      return res;
+    } finally {
+      if (intent === selectionIntent) {
+        isCurrentLoading.value = false;
       }
     }
   };
 
+  const chooseSession = async (sessionCode: string, options?: { loadMessages?: boolean }) => {
+    const intent = ++selectionIntent;
+    pendingChoiceIntents.set(intent, sessionCode);
+    try {
+      mediator.agent?.abortChat();
+      const shouldLoadMessages = options?.loadMessages !== false;
+      const localSession = list.value.find(item => item.sessionCode === sessionCode);
+      if (!shouldLoadMessages && localSession) {
+        current.value = localSession;
+      } else {
+        await loadSessionDetail(sessionCode, intent);
+      }
+
+      if (isStaleChoice(intent)) {
+        return;
+      }
+
+      if (shouldLoadMessages) {
+        await mediator.message?.getMessages(sessionCode);
+        if (isStaleChoice(intent)) {
+          return;
+        }
+        mediator.agent?.resumeStreamingChat(sessionCode);
+        mediator.agent?.pollResumeSession(sessionCode);
+      } else {
+        installTranscriptEmpty(sessionCode);
+      }
+    } finally {
+      pendingChoiceIntents.delete(intent);
+      invalidatedChoiceIntents.delete(intent);
+    }
+  };
+
   const getSession = (sessionCode: string) => {
+    const intentAtDispatch = selectionIntent;
     isCurrentLoading.value = true;
     return mediator.http?.session
       .getSession(sessionCode)
       .then((res: ISession) => {
+        if (selectionIntent !== intentAtDispatch) {
+          return;
+        }
         current.value = res;
       })
       .finally(() => {
-        isCurrentLoading.value = false;
+        if (selectionIntent === intentAtDispatch) {
+          isCurrentLoading.value = false;
+        }
       });
   };
 
@@ -245,9 +305,19 @@ export const useSession = (mediator: IMediatorModule) => {
       await mediator.http?.session.deleteSession(sessionCode);
       list.value = list.value.filter(item => item.sessionCode !== sessionCode);
       count.value = Math.max(0, count.value - 1);
-      // 如果当前会话被删除，选择第一个会话
-      if (current.value?.sessionCode === sessionCode && list.value[0]?.sessionCode) {
-        await chooseSession(list.value[0].sessionCode);
+      deletedSessionsEvent.value = {
+        seq: deletedSessionsEvent.value.seq + 1,
+        sessionCodes: [sessionCode],
+      };
+      invalidateTranscriptOwner(sessionCode);
+      if (current.value?.sessionCode === sessionCode) {
+        mediator.agent?.abortChat();
+        if (list.value[0]?.sessionCode) {
+          await chooseSession(list.value[0].sessionCode);
+        } else {
+          current.value = null;
+          installTranscriptEmpty(null);
+        }
       }
     } finally {
       isDeleteLoading.value = false;
@@ -270,15 +340,19 @@ export const useSession = (mediator: IMediatorModule) => {
       list.value = list.value.filter(item => !deletedSet.has(item.sessionCode));
       const removedCount = beforeLength - list.value.length;
       count.value = Math.max(0, count.value - removedCount);
+      deletedSessionsEvent.value = {
+        seq: deletedSessionsEvent.value.seq + 1,
+        sessionCodes: [...sessionCodes],
+      };
+      sessionCodes.forEach(code => invalidateTranscriptOwner(code));
 
       if (current.value && deletedSet.has(current.value.sessionCode)) {
+        mediator.agent?.abortChat();
         if (list.value.length > 0) {
           await chooseSession(list.value[0].sessionCode);
         } else {
           current.value = null;
-          if (mediator.message) {
-            mediator.message.list.value = [];
-          }
+          installTranscriptEmpty(null);
         }
       }
     } finally {
@@ -360,6 +434,10 @@ export const useSession = (mediator: IMediatorModule) => {
    * 重置 session 模块状态
    */
   const reset = () => {
+    selectionIntent += 1;
+    pendingChoiceIntents.clear();
+    invalidatedChoiceIntents.clear();
+    lookupTranscriptController(mediator.message?.list)?.unbindForSessionReset();
     list.value = [];
     current.value = null;
     page.value = 0;
@@ -374,6 +452,7 @@ export const useSession = (mediator: IMediatorModule) => {
     isBatchDeleteLoading.value = false;
     isRenameLoading.value = false;
     isForkLoading.value = false;
+    resetRevision.value += 1;
   };
 
   return {
@@ -383,6 +462,8 @@ export const useSession = (mediator: IMediatorModule) => {
     numPages,
     count,
     hasMore,
+    resetRevision,
+    deletedSessionsEvent,
     isCurrentLoading,
     isListLoading,
     isLoadingMore,

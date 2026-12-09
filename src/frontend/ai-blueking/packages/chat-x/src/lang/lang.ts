@@ -96,6 +96,8 @@ export const lang = {
   待执行: 'To Be Executed',
   详情: 'Details',
   重试: 'Retry',
+  发送失败: 'Send failed',
+  移除: 'Remove',
   重试中: 'Retrying',
   跳过中: 'Skipping',
   '任务正在重试中，不可跳过': 'The task is retrying and cannot be skipped',
