@@ -221,19 +221,44 @@ def test_update_repo_versions_updates_only_selected_template(tmp_path):
     ) == "2.0.0rc12"
 
 
-@pytest.mark.parametrize("raw_templates", [None, "", "   ", "builtin,", ",remote", "unknown"])
+def test_parse_templates_defaults_to_builtin():
+    module = load_update_versions_module()
+    assert module.parse_templates(None) == ("builtin",)
+
+
+@pytest.mark.parametrize("raw_templates", ["", "   ", "builtin,", ",remote", "unknown"])
 def test_parse_templates_rejects_empty_or_unknown(raw_templates):
     module = load_update_versions_module()
     with pytest.raises(ValueError):
         module.parse_templates(raw_templates)
 
 
-def test_main_fails_when_templates_missing_or_empty(tmp_path, monkeypatch, capsys):
+def test_main_defaults_to_builtin_when_templates_omitted(tmp_path, monkeypatch, capsys):
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
     create_repo_fixture(repo_root)
 
-    for extra_args in ([], ["--templates", ""], ["--templates", "   "]):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["update_versions.py", "2.0.0b1", "--repo-root", str(repo_root)],
+    )
+    assert module.main() == 0
+    assert (repo_root / "template/builtin/{{cookiecutter.project_name}}/VERSION").read_text(
+        encoding="utf-8"
+    ) == "2.0.0b1"
+    assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
+        encoding="utf-8"
+    ) == "2.0.0rc12"
+    assert "Error:" not in capsys.readouterr().out
+
+
+def test_main_fails_when_templates_empty(tmp_path, monkeypatch, capsys):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+
+    for extra_args in (["--templates", ""], ["--templates", "   "]):
         monkeypatch.setattr(
             sys,
             "argv",
