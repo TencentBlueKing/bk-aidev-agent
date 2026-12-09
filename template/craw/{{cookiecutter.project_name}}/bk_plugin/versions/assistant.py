@@ -6,6 +6,7 @@ from typing import Any
 
 from bk_plugin_framework.kit import Context, ContextRequire, Field, FormModel, InputsModel, OutputsModel, Plugin
 from bkoauth.client import oauth_client
+from django.conf import settings
 
 from bk_plugin.services.channel_gateway import ChannelGatewayServingClient
 
@@ -68,6 +69,8 @@ class Assistant(Plugin):
         execute_kwargs = inputs.execute_kwargs or {}
         version = str(execute_kwargs.get("version") or "").strip()
 
+        tenant_id = str(context.get("tenant_id") or getattr(settings, "DEFAULT_TENANT_ID", "") or "").strip()
+
         client = ChannelGatewayServingClient()
         result = client.invoke_serving(
             session_code=session_code,
@@ -75,6 +78,7 @@ class Assistant(Plugin):
             text=text,
             access_token=access_token,
             version=version,
+            tenant_id=tenant_id,
             username=executor,
         )
         context.outputs["output"] = result["output"]

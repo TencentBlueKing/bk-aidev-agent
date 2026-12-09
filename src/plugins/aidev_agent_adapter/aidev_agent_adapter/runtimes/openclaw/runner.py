@@ -200,6 +200,7 @@ async def run(config: Path, prompt: str | None) -> None:
     )
     if prompt is None:
         os.environ.pop("AIDEV_ACCESS_TOKEN", None)
+        os.environ.pop("AIDEV_APP_SECRET", None)
 
     # Both processes share the same user-private state, token and immutable config.
     if settings.mounted_storage and not settings.ephemeral_state:

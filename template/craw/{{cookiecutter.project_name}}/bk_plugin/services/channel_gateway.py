@@ -132,13 +132,14 @@ class ChannelGatewayServingClient:
                 json=payload,
                 headers=headers,
                 stream=True,
+                allow_redirects=False,
                 timeout=(10, self.timeout),
             )
         except requests.RequestException as exc:
             raise ChannelGatewayError(f"调用 Channel Gateway 失败: {exc}", status_code=502) from exc
 
-        try:
-            if not 200 <= response.status_code < 300:
+        if not 200 <= response.status_code < 300:
+            try:
                 detail = ""
                 try:
                     err = response.json()
@@ -150,6 +151,15 @@ class ChannelGatewayServingClient:
                     detail or f"Channel Gateway 返回异常 HTTP {response.status_code}",
                     status_code=response.status_code,
                 )
+            finally:
+                response.close()
+
+        return self._iter_serving_events(response, session_code=session_code, run_id=run_id)
+
+    def _iter_serving_events(
+        self, response: Any, *, session_code: str = "", run_id: str = ""
+    ) -> Generator[dict[str, Any], None, None]:
+        try:
             for raw_line in response.iter_lines(decode_unicode=True):
                 if not raw_line or not raw_line.strip():
                     # 忽略冷启动保活空行
@@ -160,9 +170,15 @@ class ChannelGatewayServingClient:
                     continue
                 if not isinstance(frame, dict):
                     continue
+                if run_id and frame.get("runId") and frame.get("runId") != run_id:
+                    continue
+                if session_code and frame.get("threadId") and frame.get("threadId") != session_code:
+                    continue
                 event = frame.get("event", frame)
                 if isinstance(event, dict) and event.get("type"):
                     yield event
+        except requests.RequestException as exc:
+            raise ChannelGatewayError(f"Channel Gateway 流式连接中断: {exc}", status_code=502) from exc
         finally:
             response.close()
 

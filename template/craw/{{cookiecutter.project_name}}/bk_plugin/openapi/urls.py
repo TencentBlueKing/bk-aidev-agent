@@ -4,12 +4,12 @@
 from django.urls import include, path, re_path
 from rest_framework.routers import DefaultRouter
 
-from bk_plugin.apis.chat import CrawChatCompletionViewSet
+from bk_plugin.apis.chat import OpenapiCrawChatCompletionViewSet
 
 _router = DefaultRouter()
-_router.register("chat_completion", CrawChatCompletionViewSet, "openapi_chat_completion")
+_router.register("chat_completion", OpenapiCrawChatCompletionViewSet, "openapi_chat_completion")
 
 urlpatterns = (
-    re_path("", include(_router.urls)),
+    re_path("agent/", include(_router.urls)),
     path("", include("aidev_bkplugin.openapi.urls")),
 )

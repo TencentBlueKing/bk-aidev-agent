@@ -185,6 +185,7 @@ async def run(config: Path, prompt: str | None) -> None:
     preview = json.loads(preview) if preview is not None and settings.config_source != "agent_info" else None
     if prompt is None:
         os.environ.pop("AIDEV_ACCESS_TOKEN", None)
+        os.environ.pop("AIDEV_APP_SECRET", None)
 
     settings.engine_env.update(
         {

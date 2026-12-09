@@ -35,8 +35,12 @@ def resolve_writable_directory(preferred: Path, fallback: Path) -> Path:
         not any(part.is_symlink() for part in (target, *target.parents))
         and target.is_dir()
         and target.stat().st_uid == os.getuid()
+        and os.access(target, os.W_OK)
     ):
-        return private_directory(target)
+        try:
+            return private_directory(target)
+        except OSError:
+            pass
     return private_directory(fallback)
 
 

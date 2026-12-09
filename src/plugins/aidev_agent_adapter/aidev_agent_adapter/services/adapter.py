@@ -54,10 +54,11 @@ class Adapter:
         self._sessions: dict[str, str] = {}
         self._active: dict[str, ActiveTurn] = {}
         self._tasks: dict[str, asyncio.Task] = {}
-        self._thread_locks: dict[str, asyncio.Lock] = {}
+        self._thread_locks: dict[str, list] = {}
         self._connect_lock = asyncio.Lock()
         self._prewarm_sessions = False
         self._standby_session: asyncio.Task[str | None] | None = None
+        self._standby_connection = None
         self._closed = False
         self._unrecoverable: set[str] = set()
         self._persist_sessions = bool(settings.source_revision) or (
@@ -143,8 +144,28 @@ class Adapter:
         self._start_standby(connection)
 
     def _start_standby(self, connection) -> None:
-        if self._prewarm_sessions and not self._closed and self._standby_session is None:
-            self._standby_session = asyncio.create_task(self._prepare_session(connection))
+        if not self._prewarm_sessions or self._closed or connection is None or connection is not self._connection:
+            return
+        if self._standby_session is not None:
+            standby_task = self._standby_session
+            if self._standby_connection is connection:
+                if not standby_task.done():
+                    return
+                if (
+                    not standby_task.cancelled()
+                    and standby_task.exception() is None
+                    and standby_task.result() is not None
+                ):
+                    return
+                self._standby_session = None
+                self._standby_connection = None
+            else:
+                self._standby_session = None
+                self._standby_connection = None
+                if not standby_task.done():
+                    standby_task.cancel()
+        self._standby_connection = connection
+        self._standby_session = asyncio.create_task(self._prepare_session(connection))
 
     async def _prepare_session(self, connection) -> str | None:
         try:
@@ -157,6 +178,7 @@ class Adapter:
 
     async def _discard_standby(self) -> None:
         standby, self._standby_session = self._standby_session, None
+        self._standby_connection = None
         if standby is not None:
             standby.cancel()
             await asyncio.gather(standby, return_exceptions=True)
@@ -164,10 +186,21 @@ class Adapter:
     async def _new_session_id(self, connection) -> str:
         # 只向全新会话分配一次。恢复已有会话仍走 load_session。
         standby, self._standby_session = self._standby_session, None
+        standby_conn, self._standby_connection = self._standby_connection, None
         if standby is not None:
-            session_id = await standby
-            if session_id is not None:
-                return session_id
+            if standby_conn is not connection:
+                standby.cancel()
+                await asyncio.gather(standby, return_exceptions=True)
+            else:
+                try:
+                    session_id = await standby
+                except BaseException:
+                    if not standby.done():
+                        standby.cancel()
+                    await asyncio.gather(standby, return_exceptions=True)
+                    raise
+                if session_id is not None:
+                    return session_id
         session = await connection.new_session(cwd=str(self.working_directory), mcp_servers=[])
         return session.session_id
 
@@ -206,7 +239,7 @@ class Adapter:
     ) -> None:
         if self._closed:
             raise RuntimeError("adapter closed")
-        if not text or len(text.encode("utf-8")) > 1024 * 1024:
+        if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 1024 * 1024:
             raise ValueError("prompt must be nonempty and at most 1 MiB")
         # 幂等指纹仅绑定稳定业务请求语义，不含每次重启随机生成的 engine_env。
         request = {
@@ -253,7 +286,12 @@ class Adapter:
         attributes = {**runtime_attributes(), "aidev.run.id": run_id, "aidev.session.code": thread_id}
         queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes=attributes)
         ended = False
-        lock = self._thread_locks.setdefault(thread_id, asyncio.Lock())
+        entry = self._thread_locks.get(thread_id)
+        if entry is None:
+            entry = [asyncio.Lock(), 0]
+            self._thread_locks[thread_id] = entry
+        lock = entry[0]
+        entry[1] += 1
         try:
             async with lock:
                 queue_span.end()
@@ -267,7 +305,8 @@ class Adapter:
         finally:
             if not ended:
                 queue_span.end()
-            if not lock.locked() and not getattr(lock, "_waiters", None):
+            entry[1] -= 1
+            if entry[1] <= 0 and self._thread_locks.get(thread_id) is entry:
                 self._thread_locks.pop(thread_id, None)
 
     async def _run_locked(self, run_id: str, thread_id: str, text: str) -> None:
@@ -323,10 +362,12 @@ class Adapter:
                 self._start_standby(connection)
         except asyncio.CancelledError:
             outcome = "cancelled"
+            span.set_status(trace.StatusCode.ERROR)
             if dispatched:
                 self._unrecoverable.add(thread_id)
-            span.set_status(trace.StatusCode.ERROR)
-            self.journal.abort(run_id, "EXECUTION_UNKNOWN", "ACP execution cancelled; outcome unknown")
+                self.journal.abort(run_id, "EXECUTION_UNKNOWN", "ACP execution cancelled; outcome unknown")
+            else:
+                self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
             raise
         except Exception as exc:
             if dispatched:

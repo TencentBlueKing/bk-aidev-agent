@@ -106,6 +106,7 @@ async def _serve_multiplexed_runner(adapter: Adapter, socket, epoch: int, *, rel
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
     senders: dict[str, asyncio.Task] = {}
+    cancellations: set[asyncio.Task] = set()
 
     def finish_sender(session: str, done: asyncio.Task) -> None:
         if senders.get(session) is done:
@@ -188,13 +189,25 @@ async def _serve_multiplexed_runner(adapter: Adapter, socket, epoch: int, *, rel
                 continue
             if kind == "chat.cancel":
                 if adapter.journal.belongs_to(run_id, session):
-                    await adapter.cancel(run_id)
+                    cancel_task = asyncio.create_task(adapter.cancel(run_id))
+                    cancellations.add(cancel_task)
+                    cancel_task.add_done_callback(cancellations.discard)
                 continue
             if kind not in {"chat.submit", "chat.resume"}:
                 continue
             active = senders.get(session)
             if active and not active.done():
                 await writer.send_control("session.busy", epoch=epoch, session_code=session, run_id=run_id)
+                continue
+            after = frame.get("after", 0)
+            if type(after) is not int or after < 0:
+                await writer.send_control(
+                    "session.error",
+                    epoch=epoch,
+                    session_code=session,
+                    run_id=run_id,
+                    error="ValueError",
+                )
                 continue
             if kind == "chat.submit":
                 parent = _PROPAGATOR.extract(frame)
@@ -222,21 +235,15 @@ async def _serve_multiplexed_runner(adapter: Adapter, socket, epoch: int, *, rel
             if not adapter.journal.belongs_to(run_id, session):
                 await writer.send_control("session.unknown", epoch=epoch, session_code=session, run_id=run_id)
                 continue
-            after = frame.get("after", 0)
-            if type(after) is not int or after < 0:
-                await writer.send_control(
-                    "session.error",
-                    epoch=epoch,
-                    session_code=session,
-                    run_id=run_id,
-                    error="ValueError",
-                )
-                continue
             task = asyncio.create_task(stream_session(session, run_id, after))
             senders[session] = task
             task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
     finally:
-        tasks = [task for task in (recv_task, heartbeat_task, writer_task, *senders.values()) if task is not None]
+        tasks = [
+            task
+            for task in (recv_task, heartbeat_task, writer_task, *senders.values(), *cancellations)
+            if task is not None
+        ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -270,7 +277,12 @@ async def serve_runner(
                         attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
                     ):
                         socket = await stack.enter_async_context(
-                            DirectConnection(url, max_size=2**21, additional_headers=adapter.settings.gateway_headers())
+                            DirectConnection(
+                                url,
+                                max_size=2**21,
+                                additional_headers=adapter.settings.gateway_headers(),
+                                proxy=None,
+                            )
                         )
                         grant = receipt if send_receipt else {}
                         if receipt:

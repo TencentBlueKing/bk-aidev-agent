@@ -46,11 +46,12 @@ def test_serving_client_streams_ndjson_and_skips_keepalive_lines(monkeypatch, wr
     def frame(event):
         return json.dumps({"threadId": "s1", "runId": "r1", "event": event} if wrapped else event)
 
-    def fake_post(url, json=None, headers=None, stream=False, timeout=None):
+    def fake_post(url, json=None, headers=None, stream=False, allow_redirects=True, timeout=None):
         captured["url"] = url
         captured["json"] = json
         captured["headers"] = headers
         captured["stream"] = stream
+        captured["allow_redirects"] = allow_redirects
         return _FakeResponse(
             200,
             [
@@ -78,6 +79,7 @@ def test_serving_client_streams_ndjson_and_skips_keepalive_lines(monkeypatch, wr
 
     assert captured["url"] == "https://bkaidev.apigw.example.com/stag/api/aidev/channel-gateway/runtime/serving/"
     assert captured["stream"] is True
+    assert captured["allow_redirects"] is False
     assert captured["json"] == {
         "session_code": "s1",
         "run_id": "r1",

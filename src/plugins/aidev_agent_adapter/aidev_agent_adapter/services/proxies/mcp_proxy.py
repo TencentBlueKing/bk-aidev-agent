@@ -20,6 +20,7 @@ async def serve_mcp_routes(routes, client):
     destinations = {}
     paths = {}
     for name, server in routes.items():
+        origin(server["url"])
         key = secrets.token_urlsafe(24)
         paths[name] = "/" + key
         destinations[key] = (server["url"], server["headers"], server.get("transport") == "sse")
@@ -36,8 +37,13 @@ async def serve_mcp_routes(routes, client):
         headers["Accept-Encoding"] = "identity"
         body = await request.read()
         response = None
+        stream_timeout = (
+            httpx.Timeout(None, connect=5) if (legacy and request.method == "GET") else httpx.Timeout(120, connect=5)
+        )
         try:
-            async with client.stream(request.method, url, headers=headers, content=body) as upstream:
+            async with client.stream(
+                request.method, url, headers=headers, content=body, timeout=stream_timeout
+            ) as upstream:
                 if upstream.is_redirect:
                     raise web.HTTPBadGateway()
                 response = web.StreamResponse(

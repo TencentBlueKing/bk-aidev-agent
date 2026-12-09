@@ -179,11 +179,16 @@ async def test_cancel_cannot_overlap_the_next_turn(adapter, controlled_connectio
 
 async def test_event_mapping_failure_interrupts_prompt(adapter, monkeypatch):
     original = adapter.journal.append
+    content_seen = 0
 
-    def append(run_id, event, **kwargs):
-        if event.type == "TEXT_MESSAGE_CONTENT":
-            raise ValueError("synthetic conversion failure")
-        original(run_id, event, **kwargs)
+    def append(run_id, event, *following, **kwargs):
+        nonlocal content_seen
+        all_events = (event, *following)
+        if any(item.type == "TEXT_MESSAGE_CONTENT" for item in all_events):
+            content_seen += 1
+            if content_seen >= 2:
+                raise ValueError("synthetic conversion failure")
+        original(run_id, event, *following, **kwargs)
 
     monkeypatch.setattr(adapter.journal, "append", append)
     adapter.settings.prompt_timeout = 20
@@ -192,7 +197,53 @@ async def test_event_mapping_failure_interrupts_prompt(adapter, monkeypatch):
         events = [item async for item in adapter.events("r")]
     assert events[-1]["event"]["code"] == "EVENT_MAPPING_FAILED"
     types = [item["event"]["type"] for item in events]
+    assert types.count("TEXT_MESSAGE_START") >= 1
     assert types.count("TEXT_MESSAGE_START") == types.count("TEXT_MESSAGE_END")
+
+
+async def test_standby_session_recovers_after_failure_and_cancels_on_turn_cancel(adapter):
+    calls = 0
+    gate = asyncio.Event()
+    standby_started = asyncio.Event()
+    standby_cancelled = asyncio.Event()
+
+    class _FakeSession:
+        def __init__(self, sid: str):
+            self.session_id = sid
+
+    class _FakeConn:
+        async def new_session(self, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("transient prewarm failure")
+            if calls == 2:
+                standby_started.set()
+                try:
+                    await gate.wait()
+                except asyncio.CancelledError:
+                    standby_cancelled.set()
+                    raise
+                return _FakeSession("s-2")
+            return _FakeSession(f"s-{calls}")
+
+    conn = _FakeConn()
+    adapter._connection = conn
+    adapter._prewarm_sessions = True
+    adapter._start_standby(conn)
+    assert adapter._standby_session is not None
+    assert await adapter._standby_session is None
+
+    # 失败返回 None 后再次触发预热应能自愈重建
+    adapter._start_standby(conn)
+    await asyncio.wait_for(standby_started.wait(), 1)
+    consumer = asyncio.create_task(adapter._new_session_id(conn))
+    await asyncio.sleep(0.02)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    await asyncio.wait_for(standby_cancelled.wait(), 1)
+    assert adapter._standby_session is None
 
 
 @pytest.mark.parametrize("after", [-1, True, 0.5, "1"])

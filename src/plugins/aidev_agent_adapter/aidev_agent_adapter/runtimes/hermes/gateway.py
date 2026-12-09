@@ -84,6 +84,12 @@ async def _watch_gateway(gateway: asyncio.subprocess.Process, acp: asyncio.subpr
     if acp.returncode is None:
         with suppress(ProcessLookupError):
             acp.terminate()
+        try:
+            await asyncio.wait_for(acp.wait(), 5)
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                acp.kill()
+            await acp.wait()
 
 
 @asynccontextmanager
