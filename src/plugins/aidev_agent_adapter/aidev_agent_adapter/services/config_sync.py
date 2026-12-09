@@ -1,0 +1,511 @@
+"""配置先完整构建，再发布版本快照。消费端固定快照路径，更新不扰动运行。"""
+
+import asyncio
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import tempfile
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+from .platform import PlatformConfigService
+from ..enums import EngineType
+from ..exceptions import PlatformError
+from ..packages.storage import directory_fd, private_directory, write_private
+from ..protocols.models import Bundle, Settings
+from ..runtimes.base import NAME
+from ..runtimes.hermes.spec import observer_revision
+from ..runtimes.specs import get_runtime_spec
+
+AGENT_VOLUME = Path("/app/.storage/agent")
+_SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_READ_CHUNK_SIZE = 65536
+
+
+def _read_bounded_entry(archive: zipfile.ZipFile, item: zipfile.ZipInfo, remaining: int) -> bytes:
+    buf = bytearray()
+    with archive.open(item) as source:
+        while chunk := source.read(_READ_CHUNK_SIZE):
+            if len(buf) + len(chunk) > remaining:
+                raise ValueError("Skill archive exceeds extraction limits")
+            buf.extend(chunk)
+    return bytes(buf)
+
+
+def unpack_skill(data: bytes, destination: Path, limit: int) -> None:
+    """只支持平台 ZIP 包；拒绝链接、路径穿越、重复项与展开炸弹（按实际解压字节限额）。"""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        files = [item for item in archive.infolist() if not item.is_dir()]
+        if len(files) > 4096 or sum(item.file_size for item in files) > limit:
+            raise ValueError("Skill archive exceeds extraction limits")
+        paths = [PurePosixPath(item.filename) for item in files]
+        for item, path in zip(files, paths, strict=True):
+            mode = item.external_attr >> 16
+            if (
+                "\x00" in item.filename
+                or path.is_absolute()
+                or ".." in path.parts
+                or "\\" in item.filename
+                or ":" in item.filename
+                or not path.parts
+                or stat.S_ISLNK(mode)
+                or stat.S_IFMT(mode) not in (0, stat.S_IFREG)
+            ):
+                raise ValueError("unsafe Skill archive entry")
+        prefix = None
+        if PurePosixPath("SKILL.md") not in paths:
+            roots = {path.parts[0] for path in paths}
+            if len(roots) != 1 or PurePosixPath(next(iter(roots)), "SKILL.md") not in paths:
+                raise ValueError("Skill archive must contain a single SKILL.md root")
+            prefix = next(iter(roots))
+        seen: set[str] = set()
+        remaining = limit
+        for item, path in zip(files, paths, strict=True):
+            relative = path.relative_to(prefix) if prefix else path
+            key = str(relative).casefold()
+            if key in seen:
+                raise ValueError("duplicate Skill archive entry")
+            seen.add(key)
+            content = _read_bounded_entry(archive, item, remaining)
+            remaining -= len(content)
+            target = destination / relative
+            write_private(target, content)
+            if (item.external_attr >> 16) & 0o100:
+                target.chmod(0o700)  # retain owner execute only, never group/world/setuid bits
+        if not (destination / "SKILL.md").read_text(encoding="utf-8").strip():
+            raise ValueError("empty SKILL.md")
+
+
+def render_mcp(servers: dict[str, dict[str, Any]], engine: str) -> dict[str, dict[str, Any]]:
+    return get_runtime_spec(engine).render_mcp(servers)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    path: Path
+    revision: str
+    engine: str
+    engine_config: Path | None = None
+    model_code: str | None = None
+    mcp_routes: dict = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def workspace(self) -> Path:
+        return self.path / "workspace"
+
+    @property
+    def environment(self) -> dict[str, str]:
+        return get_runtime_spec(self.engine).snapshot_environment(self.path, self.engine_config)
+
+
+class ConfigSynchronizer:
+    def __init__(self, settings: Settings, platform: PlatformConfigService):
+        self.settings = settings
+        self.platform = platform
+        self.spec = get_runtime_spec(settings.engine)
+        self.mounted_layout = settings.mounted_storage and self.spec.agent_dir is not None
+        root = settings.root
+        if self.mounted_layout:
+            agent_dir = self.spec.agent_dir
+            if agent_dir.is_symlink():
+                root = agent_dir.parent / ".agent-config"
+                if settings.ephemeral_state or not root.is_dir() or agent_dir.readlink() != root / "current":
+                    raise ValueError("unsupported agent workspace layout for this sandbox")
+            else:
+                # Keep the workspace inode stable; the Runner drains a generation before reconfiguring it.
+                root = agent_dir
+        self.direct_layout = self.mounted_layout and root == self.spec.agent_dir
+        self.root = private_directory(root)
+        self._lock = asyncio.Lock()
+
+    async def sync(self) -> Snapshot:
+        async with self._lock:
+            # flock serializes publishers across processes, acquired without blocking the event loop.
+            lock_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+            lock_fd = os.open(self.root / ".sync.lock", lock_flags, 0o600)
+            with os.fdopen(lock_fd, "a", encoding="utf-8") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise RuntimeError("configuration sync already in progress") from None
+                owner = self.root / "owner.json"
+                if owner.is_symlink():
+                    raise ValueError("invalid configuration owner file")
+                if owner.exists():
+                    if json.loads(owner.read_text(encoding="utf-8")).get("identity") != self.settings.identity:
+                        raise ValueError("configuration identity mismatch; use a separate instance directory")
+                else:
+                    write_private(owner, json.dumps({"identity": self.settings.identity}))
+                shared = None if self.settings.config_source == "agent_info" else self._shared_workspace()
+                if self.settings.source_revision and self.settings.config_source != "agent_info":
+                    manifest = yaml.safe_load((shared / "agent.yaml").read_text(encoding="utf-8"))
+                    private = (self.platform.preview_config or {}).get("mcp_server_config") or {}
+                    public = json.loads((shared / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+                    servers = private.get("mcpServers") or {}
+                    if public.keys() != servers.keys() or any(
+                        public[name]["url"] != servers[name].get("url") for name in public
+                    ):
+                        raise PlatformError("MCP configuration does not match resource revision")
+                    self.platform.preview_config = {
+                        "allowed_access": True,
+                        "agent_code": self.settings.agent_app_code,
+                        "prompt_setting": {**manifest["model"], "content": []},
+                        "mcp_server_config": private,
+                    }
+                bundle = await self.platform.fetch()
+                packages: list[tuple[dict, bytes]] = []
+                volume_skills: list[tuple[dict, Path, str]] = []
+                if self.settings.config_source == "agent_info":
+                    volume_skills = self._resolve_volume_skills(bundle.skills)
+                elif not self.mounted_layout or shared is None:
+                    packages = [(skill, await self.platform.download(skill)) for skill in bundle.skills]
+                return self._publish(bundle, packages, shared, volume_skills)
+
+    def _resolve_volume_skills(self, skills: list[dict[str, Any]]) -> list[tuple[dict, Path, str]]:
+        """按 agent.info 绑定的精确 Skill 标识与版本读取 agent PV，不下载、不回退。"""
+        skills_root = AGENT_VOLUME / "skills"
+        seen: set[str] = set()
+        resolved: list[tuple[dict, Path, str]] = []
+        for skill in skills:
+            code = skill.get("skill_code", "")
+            version = skill.get("version", "")
+            if not NAME.fullmatch(code) or code in seen:
+                raise PlatformError("invalid or duplicate Skill code")
+            if not _SKILL_VERSION.fullmatch(version) or version in {".", ".."}:
+                raise PlatformError(f"invalid Skill version for {code}")
+            seen.add(code)
+            skill_dir = skills_root / code / version
+            for candidate in (skills_root, skills_root / code, skill_dir):
+                if candidate.is_symlink():
+                    raise PlatformError("unexpected symlink in agent volume skills")
+            skill_md = skill_dir / "SKILL.md"
+            if (
+                not skill_dir.is_dir()
+                or skill_md.is_symlink()
+                or not skill_md.is_file()
+                or not skill_md.read_text(encoding="utf-8").strip()
+            ):
+                raise PlatformError(f"agent volume missing Skill {code} version {version}")
+            digest = hashlib.sha256()
+            for entry in sorted(skill_dir.rglob("*")):
+                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                    raise PlatformError("invalid entry in agent volume skill")
+                checksum = None
+                if entry.is_file():
+                    with entry.open("rb") as stream:
+                        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest.update(
+                    json.dumps(
+                        [entry.relative_to(skill_dir).as_posix(), checksum, entry.stat().st_mode & 0o777]
+                    ).encode()
+                )
+            resolved.append((skill, skill_dir, digest.hexdigest()))
+        return resolved
+
+    def _shared_workspace(self) -> Path | None:
+        root = AGENT_VOLUME
+        if self.settings.source_revision:
+            root = root / "preview"
+            shared = (root / "revisions" / self.settings.source_revision).resolve(strict=True)
+            if shared.name != self.settings.source_revision:
+                raise PlatformError("unexpected preview resource revision")
+        elif self.settings.mounted_storage and self.platform.preview_config is None:
+            shared = (root / "current").resolve(strict=True)
+        else:
+            return None
+        if shared.parent != root / "revisions" or not re.fullmatch(r"[a-f0-9]{64}", shared.name):
+            raise PlatformError("invalid platform resource revision")
+        if self.settings.source_revision:
+            digest = hashlib.sha256()
+            for entry in sorted(shared.rglob("*")):
+                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                    raise PlatformError("invalid entry in pinned agent revision")
+                checksum = None
+                if entry.is_file():
+                    with entry.open("rb") as stream:
+                        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest.update(
+                    json.dumps([entry.relative_to(shared).as_posix(), checksum, entry.stat().st_mode & 0o777]).encode()
+                )
+            if digest.hexdigest() != self.settings.source_revision:
+                raise PlatformError("agent revision checksum mismatch")
+        manifest = yaml.safe_load((shared / "agent.yaml").read_text(encoding="utf-8"))
+        if (manifest["tenant_id"], manifest["agent_code"], manifest["version"]) != (
+            self.settings.tenant_id,
+            self.settings.agent_code,
+            self.settings.version,
+        ):
+            raise PlatformError("platform resource revision belongs to a different agent or version")
+        return shared
+
+    def _compute_revision(
+        self,
+        bundle: Bundle,
+        packages: list[tuple[dict, bytes]],
+        shared: Path | None,
+        volume_skills: list[tuple[dict, Path, str]] | None = None,
+    ) -> str:
+        # Avoid storing signed artifact URLs in metadata or fingerprint; archive digest suffices.
+        identity: dict[str, Any] = {
+            "renderer_version": 3 if self.mounted_layout else 2,
+            "agent_code": bundle.agent_code,
+            "version": bundle.version,
+            "tenant": self.settings.tenant_id,
+            "engine": self.settings.engine,
+            "prompt": bundle.prompt,
+            "mcp": bundle.mcp_servers,
+            "native": self.settings.native_config,
+            "skills": [
+                (s["id"], s["version"], s.get("skill_code"), hashlib.sha256(b).hexdigest()) for s, b in packages
+            ],
+        }
+        if self.settings.engine == EngineType.HERMES:
+            identity["hermes_observer"] = observer_revision()
+            identity["hermes_mcp_schema"] = 2
+        if volume_skills:
+            identity["volume_skills"] = [
+                (s.get("id"), s["version"], s["skill_code"], digest) for s, _path, digest in volume_skills
+            ]
+        if shared:
+            identity["resource_revision"] = shared.name
+        if bundle.model_code:
+            identity["model"] = [self.settings.openclaw_model_provider, bundle.model_code]
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def _publish(
+        self,
+        bundle: Bundle,
+        packages: list[tuple[dict, bytes]],
+        shared: Path | None,
+        volume_skills: list[tuple[dict, Path, str]] | None = None,
+    ) -> Snapshot:
+        stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
+        try:
+            revision = self._compute_revision(bundle, packages, shared, volume_skills)
+            final = self.root if self.direct_layout else self.root / revision
+            self._render(stage, final, bundle, packages, shared, volume_skills or [])
+            write_private(
+                stage / "manifest.json",
+                json.dumps(
+                    {
+                        "revision": revision,
+                        "version": bundle.version,
+                        "agent_code": bundle.agent_code,
+                        "engine": self.settings.engine,
+                    }
+                ),
+            )
+            if self.direct_layout:
+                self._install_agent_files(stage)
+                return Snapshot(
+                    final, revision, self.settings.engine, final / self.spec.mounted_config_name, bundle.model_code
+                )
+            if final.exists():
+                if final.is_symlink():
+                    raise ValueError("invalid snapshot path")
+                self._verify_managed_files(stage, final)
+            else:
+                stage.rename(final)
+            self._activate_revision(final)
+            engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
+            routes = {}
+            if self.settings.engine == EngineType.HERMES:
+                routes = {name: server for name, server in bundle.mcp_servers.items() if server.get("headers")}
+            return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code, routes)
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+
+    def _install_agent_files(self, stage: Path) -> None:
+        """Replace just the managed entries under the sync lock. Keep the old files until commit."""
+        names = self._mounted_names()
+        revisions = self.root / ".revisions"
+        if revisions.exists() or revisions.is_symlink():
+            # Only retire the layout installed by the previous adapter image.
+            if (
+                revisions.is_symlink()
+                or not revisions.is_dir()
+                or not any(
+                    (self.root / name).is_symlink()
+                    and (self.root / name).readlink() == Path(".revisions/current") / name
+                    for name in names
+                )
+            ):
+                raise ValueError("unexpected legacy agent configuration directory")
+            names.append(".revisions")
+        for name in names:
+            target = self.root / name
+            if target.is_symlink() and target.readlink() != Path(".revisions/current") / name:
+                raise ValueError("unexpected symlink in managed agent configuration")
+        with tempfile.TemporaryDirectory(prefix=".previous-", dir=self.root) as tmp:
+            backup = Path(tmp)
+            moved, installed = [], []
+            try:
+                for name in names:
+                    target = self.root / name
+                    if target.exists() or target.is_symlink():
+                        target.rename(backup / name)
+                        moved.append(name)
+                    source = stage / name
+                    if source.exists():
+                        source.rename(target)
+                        installed.append(name)
+                with directory_fd(self.root) as descriptor:
+                    os.fsync(descriptor)
+            except OSError:
+                for name in reversed(installed):
+                    (self.root / name).rename(stage / name)
+                for name in reversed(moved):
+                    (backup / name).rename(self.root / name)
+                raise
+
+    def capture_applied(self, snapshot: Snapshot, checkpoint: Path) -> Path | None:
+        """Copy only rendered assets of the applied direct layout before its engine starts."""
+        if not self.direct_layout:
+            return None
+        if snapshot.path != self.root:
+            raise ValueError("rollback snapshot belongs to another configuration")
+        checkpoint.mkdir(mode=0o700)
+        for name in self._mounted_names():
+            source = snapshot.path / name
+            if source.exists() or source.is_symlink():
+                self._copy_published_resource(source, checkpoint / name)
+        return checkpoint
+
+    def restore_applied(self, snapshot: Snapshot, checkpoint: Path | None) -> Snapshot:
+        """Restore an already rendered generation; never re-resolve the draft or Skills."""
+        lock_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(self.root / ".sync.lock", lock_flags, 0o600)
+        with os.fdopen(lock_fd, "a", encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("configuration sync already in progress") from None
+            if self.direct_layout:
+                if checkpoint is None or snapshot.path != self.root:
+                    raise ValueError("applied rollback snapshot unavailable")
+                manifest = checkpoint / "manifest.json"
+                if (
+                    manifest.is_symlink()
+                    or not manifest.is_file()
+                    or json.loads(manifest.read_bytes())["revision"] != snapshot.revision
+                ):
+                    raise ValueError("applied rollback snapshot unavailable")
+                with tempfile.TemporaryDirectory(prefix=".rollback-", dir=self.root) as directory:
+                    stage = Path(directory)
+                    for name in self._mounted_names():
+                        source = checkpoint / name
+                        if source.exists() or source.is_symlink():
+                            self._copy_published_resource(source, stage / name)
+                    self._install_agent_files(stage)
+            else:
+                if (
+                    snapshot.path != self.root / snapshot.revision
+                    or snapshot.path.is_symlink()
+                    or not snapshot.path.is_dir()
+                ):
+                    raise ValueError("applied rollback snapshot unavailable")
+                self._activate_revision(snapshot.path)
+        return snapshot
+
+    def _mounted_names(self) -> list[str]:
+        return [*self.spec.mounted_resources, self.spec.mounted_config_name, "mcp.json", "manifest.json", "AGENTS.md"]
+
+    def _activate_revision(self, final: Path) -> None:
+        temporary_link = self.root / ".next"
+        temporary_link.unlink(missing_ok=True)
+        temporary_link.symlink_to(final.name, target_is_directory=True)
+        os.replace(temporary_link, self.root / "current")
+        with directory_fd(self.root) as descriptor:
+            os.fsync(descriptor)
+
+    def _verify_managed_files(self, stage: Path, final: Path) -> None:
+        managed = [*self.spec.managed_files(), "manifest.json"]
+        if self.mounted_layout:
+            managed = ["manifest.json", self.spec.mounted_config_name, "mcp.json", *self.spec.mounted_resources]
+        for name in managed:
+            expected, actual = stage / name, final / name
+            if any(part.is_symlink() for part in (actual, *actual.parents)):
+                raise ValueError("managed snapshot was modified: symlink")
+            if expected.exists() != actual.exists():
+                raise ValueError("managed snapshot was modified")
+            if not expected.exists():
+                continue
+            expected_paths = {Path("."): expected, **{p.relative_to(expected): p for p in expected.rglob("*")}}
+            actual_paths = {Path("."): actual, **{p.relative_to(actual): p for p in actual.rglob("*")}}
+            if expected_paths.keys() != actual_paths.keys():
+                raise ValueError("managed snapshot was modified")
+            for relative, source in expected_paths.items():
+                target = actual_paths[relative]
+                if target.is_symlink() or source.is_dir() != target.is_dir() or source.is_file() != target.is_file():
+                    raise ValueError("managed snapshot was modified")
+                if source.is_file() and (
+                    source.read_bytes() != target.read_bytes()
+                    or stat.S_IMODE(source.stat().st_mode) != stat.S_IMODE(target.stat().st_mode)
+                ):
+                    raise ValueError("managed snapshot was modified")
+
+    def _render(
+        self,
+        stage: Path,
+        final: Path,
+        bundle: Bundle,
+        packages: list[tuple[dict, bytes]],
+        shared: Path | None,
+        volume_skills: list[tuple[dict, Path, str]] | None = None,
+    ) -> None:
+        if self.mounted_layout:
+            if shared is not None:
+                for name in self.spec.mounted_resources:
+                    self._copy_published_resource(shared / name, stage / name)
+                if not (stage / "SOUL.md").exists():
+                    self._copy_published_resource(shared / "AGENTS.md", stage / "SOUL.md")
+            else:
+                if bundle.prompt and bundle.prompt.strip():
+                    write_private(stage / "SOUL.md", bundle.prompt)
+                (stage / "skills").mkdir(mode=0o700, exist_ok=True)
+                (stage / "plugins").mkdir(mode=0o700, exist_ok=True)
+            skills_dir = stage / "skills"
+        else:
+            (stage / "workspace").mkdir(mode=0o700)
+            if bundle.prompt and bundle.prompt.strip():
+                write_private(self.spec.prompt_path(stage), bundle.prompt)
+            skills_dir = self.spec.skills_dir(stage)
+            skills_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for skill, skill_dir, _digest in volume_skills or []:
+            name = skill.get("skill_code", "")
+            if not NAME.fullmatch(name) or (skills_dir / name).exists():
+                raise PlatformError("invalid or duplicate Skill code")
+            self._copy_published_resource(skill_dir, skills_dir / name)
+        for skill, data in packages:
+            name = skill.get("skill_code", "")
+            if not NAME.fullmatch(name) or (skills_dir / name).exists():
+                raise PlatformError("invalid or duplicate Skill code")
+            unpack_skill(data, skills_dir / name, self.settings.max_download_bytes)
+        servers = self.spec.render_mcp(bundle.mcp_servers)
+        self.spec.render_config(stage, final, self.settings, bundle, servers, shared)
+
+    @classmethod
+    def _copy_published_resource(cls, source: Path, target: Path) -> None:
+        """从固定的已发布资源版本复制文件，拒绝越出卷中快照的链接。"""
+        if source.is_symlink():
+            raise PlatformError("unexpected symlink in published agent resource")
+        if source.is_dir():
+            target.mkdir(mode=0o700)
+            for item in source.iterdir():
+                cls._copy_published_resource(item, target / item.name)
+        elif source.is_file():
+            write_private(target, source.read_bytes())
+            if source.stat().st_mode & stat.S_IXUSR:
+                target.chmod(0o700)
+        elif source.exists():
+            raise PlatformError("unexpected file type in published agent resource")

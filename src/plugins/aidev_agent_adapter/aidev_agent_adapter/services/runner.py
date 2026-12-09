@@ -1,0 +1,331 @@
+"""由用户沙箱发起管控连接；支持单 Socket 多路复用并向下兼容旧版独立会话 WSS。"""
+
+import asyncio
+import json
+import logging
+from contextlib import AsyncExitStack
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from opentelemetry import context, trace
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from pydantic import ValidationError
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+
+from .adapter import Adapter
+from ..protocols.models import ReloadConfiguration
+from ..telemetry import progress
+from ..telemetry.otel import drain_relay_spans, relay_enabled, restore_relay_spans
+from ..telemetry.startup import startup_span
+
+logger = logging.getLogger(__name__)
+HEARTBEAT_INTERVAL = 15.0
+FIRST_REGISTRATION_TIMEOUT = 60.0
+RUNNER_SPAN_BATCH_SIZE = 32
+MULTIPLEX_EVENT_QUEUE_SIZE = 64
+_PROPAGATOR = TraceContextTextMapPropagator()
+
+
+class DirectConnection(connect):
+    def process_redirect(self, exc):
+        # Registration credentials are valid only for the configured Channel origin.
+        return exc
+
+
+async def send_frame(socket, kind: str, **fields: Any) -> None:
+    await socket.send(json.dumps({"type": kind, **fields}, ensure_ascii=False))
+
+
+class _MultiplexWriter:
+    """Dual-priority outbound writer: control frames always jump ahead of session events."""
+
+    def __init__(self, socket, *, event_queue_size: int = MULTIPLEX_EVENT_QUEUE_SIZE):
+        self._socket = socket
+        self._control: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+        self._events: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=event_queue_size)
+        self._wakeup = asyncio.Event()
+
+    async def send_control(self, kind: str, **fields: Any) -> None:
+        self._control.put_nowait((kind, fields))
+        self._wakeup.set()
+
+    async def send_event(self, kind: str, **fields: Any) -> None:
+        await self._events.put((kind, fields))
+        self._wakeup.set()
+
+    def restore_unsent_spans(self, pending: tuple[str, dict[str, Any]] | None = None) -> None:
+        batches: list[list[dict[str, Any]]] = []
+        if pending is not None and pending[0] == "runner.spans":
+            batches.append(pending[1]["spans"])
+        while not self._control.empty():
+            kind, fields = self._control.get_nowait()
+            if kind == "runner.spans":
+                batches.append(fields["spans"])
+        for spans in reversed(batches):
+            restore_relay_spans(spans)
+
+    async def run(self) -> None:
+        current_control: tuple[str, dict[str, Any]] | None = None
+        try:
+            while True:
+                while not self._control.empty():
+                    current_control = self._control.get_nowait()
+                    await send_frame(self._socket, current_control[0], **current_control[1])
+                    current_control = None
+                if not self._events.empty():
+                    kind, fields = self._events.get_nowait()
+                    await send_frame(self._socket, kind, **fields)
+                    continue
+                self._wakeup.clear()
+                if self._control.empty() and self._events.empty():
+                    await self._wakeup.wait()
+        except BaseException:
+            self.restore_unsent_spans(current_control)
+            raise
+
+
+async def _send_relay_spans_multiplex(writer: _MultiplexWriter, epoch: int) -> None:
+    while spans := drain_relay_spans(RUNNER_SPAN_BATCH_SIZE):
+        try:
+            await writer.send_control("runner.spans", epoch=epoch, spans=spans)
+        except BaseException:
+            restore_relay_spans(spans)
+            raise
+
+
+def origin(url: str) -> tuple[str, int]:
+    target = urlsplit(url)
+    if target.scheme != "wss" or not target.hostname or target.username or target.password or target.fragment:
+        raise ValueError("expected a secure Channel URL")
+    return target.hostname, target.port or 443
+
+
+async def _serve_multiplexed_runner(adapter: Adapter, socket, epoch: int, *, relay: bool) -> dict[str, Any] | None:
+    writer = _MultiplexWriter(socket)
+    writer_task = asyncio.create_task(writer.run())
+    senders: dict[str, asyncio.Task] = {}
+
+    def finish_sender(session: str, done: asyncio.Task) -> None:
+        if senders.get(session) is done:
+            senders.pop(session)
+
+    async def stream_session(session: str, run_id: str, after: int) -> None:
+        try:
+            async for envelope in adapter.events(run_id, after):
+                await writer.send_event("session.event", epoch=epoch, session_code=session, **envelope)
+            if relay:
+                await _send_relay_spans_multiplex(writer, epoch)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Multiplexed session stream failed: error=%s", type(exc).__name__)
+            await writer.send_control(
+                "session.error",
+                epoch=epoch,
+                session_code=session,
+                run_id=run_id,
+                error=type(exc).__name__,
+            )
+
+    async def heartbeat_loop() -> None:
+        if relay:
+            await _send_relay_spans_multiplex(writer, epoch)
+        while True:
+            await asyncio.sleep(HEARTBEAT_INTERVAL)
+            await writer.send_control("runner.heartbeat", epoch=epoch)
+            if relay:
+                await _send_relay_spans_multiplex(writer, epoch)
+
+    heartbeat_task = asyncio.create_task(heartbeat_loop())
+    recv_task: asyncio.Task | None = None
+    try:
+        while True:
+            recv_task = asyncio.create_task(socket.recv())
+            done, _ = await asyncio.wait(
+                {recv_task, writer_task, heartbeat_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if writer_task in done:
+                writer_task.result()
+                return None
+            if heartbeat_task in done:
+                heartbeat_task.result()
+                return None
+            raw = recv_task.result()
+            recv_task = None
+            try:
+                frame = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                logger.warning("Ignoring malformed Runner control frame")
+                continue
+            if not isinstance(frame, dict):
+                logger.warning("Ignoring non-object Runner control frame")
+                continue
+            kind = frame.get("type")
+            if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
+                try:
+                    change = ReloadConfiguration.model_validate(frame).model_dump()
+                    carrier: dict[str, str] = {}
+                    _PROPAGATOR.inject(carrier, context=_PROPAGATOR.extract(frame))
+                    return {**change, **carrier}
+                except ValidationError:
+                    logger.warning("Invalid configuration reload frame")
+                    continue
+            if frame.get("epoch") != epoch or kind in {"event.ack", None}:
+                continue
+            session = frame.get("session_code")
+            if not isinstance(session, str) or not session:
+                continue
+            if kind == "session.close":
+                active = senders.pop(session, None)
+                if active and not active.done():
+                    active.cancel()
+                continue
+            run_id = frame.get("run_id")
+            if not isinstance(run_id, str) or not run_id:
+                continue
+            if kind == "chat.cancel":
+                if adapter.journal.belongs_to(run_id, session):
+                    await adapter.cancel(run_id)
+                continue
+            if kind not in {"chat.submit", "chat.resume"}:
+                continue
+            active = senders.get(session)
+            if active and not active.done():
+                await writer.send_control("session.busy", epoch=epoch, session_code=session, run_id=run_id)
+                continue
+            if kind == "chat.submit":
+                parent = _PROPAGATOR.extract(frame)
+                token = context.attach(parent)
+                try:
+                    await adapter.submit(
+                        run_id,
+                        session,
+                        frame["text"],
+                        queued_ns=frame.get("queued_ns"),
+                        **({"require_existing": True} if frame.get("require_existing") is True else {}),
+                    )
+                except Exception as exc:
+                    logger.warning("Multiplexed session submit failed: error=%s", type(exc).__name__)
+                    await writer.send_control(
+                        "session.error",
+                        epoch=epoch,
+                        session_code=session,
+                        run_id=run_id,
+                        error=type(exc).__name__,
+                    )
+                    continue
+                finally:
+                    context.detach(token)
+            if not adapter.journal.belongs_to(run_id, session):
+                await writer.send_control("session.unknown", epoch=epoch, session_code=session, run_id=run_id)
+                continue
+            after = frame.get("after", 0)
+            if type(after) is not int or after < 0:
+                await writer.send_control(
+                    "session.error",
+                    epoch=epoch,
+                    session_code=session,
+                    run_id=run_id,
+                    error="ValueError",
+                )
+                continue
+            task = asyncio.create_task(stream_session(session, run_id, after))
+            senders[session] = task
+            task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
+    finally:
+        tasks = [task for task in (recv_task, heartbeat_task, writer_task, *senders.values()) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        writer.restore_unsent_spans()
+
+
+async def serve_runner(
+    adapter: Adapter,
+    url: str,
+    ticket_file: Path,
+    sandbox_id: str,
+    *,
+    receipt=None,
+    gateway_ready_ms: int | None = None,
+    startup_trace: dict[str, str] | None = None,
+) -> dict | None:
+    receipt = receipt if receipt is not None else {}
+    send_receipt = True
+    origin(url)
+    delay = 1
+    async with asyncio.timeout(FIRST_REGISTRATION_TIMEOUT) as registration:
+        while True:
+            connected = False
+            try:
+                async with AsyncExitStack() as stack:
+                    with startup_span(
+                        trace.get_tracer(__name__),
+                        "runner.connect",
+                        context=_PROPAGATOR.extract(startup_trace or {}),
+                        include_runtime_identity=False,
+                        attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
+                    ):
+                        socket = await stack.enter_async_context(
+                            DirectConnection(url, max_size=2**21, additional_headers=adapter.settings.gateway_headers())
+                        )
+                        grant = receipt if send_receipt else {}
+                        if receipt:
+                            send_receipt = not send_receipt
+                        carrier = {}
+                        _PROPAGATOR.inject(carrier)
+                        await send_frame(
+                            socket,
+                            "runner.register",
+                            sandbox_id=sandbox_id,
+                            session_multiplex=True,
+                            **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
+                            ticket=ticket_file.read_text(encoding="utf-8").strip(),
+                            **(
+                                {
+                                    "applied_revision": adapter.settings.source_revision,
+                                    "generation": adapter.settings.generation,
+                                }
+                                if adapter.settings.source_revision
+                                else {}
+                            ),
+                            **grant,
+                            **({"gateway_ready_ms": gateway_ready_ms} if gateway_ready_ms is not None else {}),
+                            **carrier,
+                        )
+                        ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
+                        if ready.get("type") != "runner.ready":
+                            raise ValueError("runner registration rejected")
+                    registration.reschedule(None)
+                    progress.registered()
+                    connected = True
+                    gateway_ready_ms = None
+                    receipt.clear()
+                    startup_trace = None
+                    epoch = ready["epoch"]
+                    relay = relay_enabled() and ready.get("span_relay") is True
+                    delay = 1
+                    change = await _serve_multiplexed_runner(adapter, socket, epoch, relay=relay)
+                    if change is not None:
+                        return change
+            except InvalidStatus as exc:
+                status_code = getattr(getattr(exc, "response", None), "status_code", 0)
+                if status_code >= 500 or status_code == 429:
+                    logger.warning("Runner handshake transient HTTP %s; retrying in %ss", status_code, delay)
+                    await asyncio.sleep(delay)
+                    delay = min(30, delay * 2)
+                    continue
+                logger.warning("Runner handshake rejected: HTTP %s", status_code)
+                raise
+            except (ConnectionClosed, InvalidHandshake, OSError, TimeoutError) as exc:
+                policy_rejected = isinstance(exc, ConnectionClosed) and exc.rcvd and exc.rcvd.code == 1008
+                # A lost reload acknowledgement may require replaying registration without its receipt.
+                if policy_rejected and not connected and not receipt:
+                    logger.warning("Channel rejected Runner registration (1008)")
+                    raise ValueError("Channel rejected Runner registration (1008)") from exc
+                logger.warning("Runner connection interrupted (%s); retrying in %ss", type(exc).__name__, delay)
+                await asyncio.sleep(delay)
+                delay = min(30, delay * 2)

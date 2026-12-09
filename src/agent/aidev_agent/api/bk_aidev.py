@@ -208,6 +208,13 @@ class OpenApiGroup(OperationGroup):
         path="/openapi/aidev/resource/v1/chat/chat_group/",
     )
 
+    retrieve_agent_info = bind_property(
+        Operation,
+        name="retrieve_agent_info",
+        method="GET",
+        path="/openapi/aidev/agents/v1/agents/{agent_code}/",
+    )
+
     retrieve_agent_config = bind_property(
         Operation,
         name="retrieve_agent_config",

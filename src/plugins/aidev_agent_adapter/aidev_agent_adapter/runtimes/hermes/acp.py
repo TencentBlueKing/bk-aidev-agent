@@ -1,0 +1,105 @@
+"""管理一次 Hermes ACP 连接依赖的资源，并关联并发会话的引擎观测事件。"""
+
+import logging
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
+from dataclasses import dataclass
+
+from opentelemetry import context
+
+from .gateway import managed_gateway, watch_gateway
+from .home import prepare_runtime_home
+from .mcp_proxy import runtime_mcp_config
+from .otel_plugin import SOCKET_ENV
+from ..acp import ACPRuntime
+from ...telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
+from ...telemetry.hermes_tools import HermesToolSpans
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class HermesTurn:
+    parent: context.Context
+    tools: HermesToolSpans
+    model: HermesModelSpans
+    affinity: str | None = None
+
+
+class HermesACP(ACPRuntime):
+    def __init__(self):
+        self.receiver: HermesModelReceiver | None = None
+        self.turns: dict[str, HermesTurn] = {}
+
+    @asynccontextmanager
+    async def connect(self, settings, snapshot, cwd, env, start_acp):
+        async with AsyncExitStack() as stack:
+            urls = await stack.enter_async_context(
+                runtime_mcp_config(snapshot.mcp_routes, settings.access_token.get_secret_value())
+            )
+            home = prepare_runtime_home(settings.state_root, snapshot.path, urls)
+            env["HERMES_HOME"] = str(home)
+            try:
+                receiver = stack.enter_context(hermes_model_receiver(self._observe_model, self._associate_affinity))
+            except (OSError, NotImplementedError) as exc:
+                logger.warning("Hermes model telemetry unavailable: error=%s", type(exc).__name__)
+            else:
+                self.receiver = receiver
+                stack.callback(setattr, self, "receiver", None)
+                env[SOCKET_ENV] = str(receiver.pathname)
+                env["PYTHONDONTWRITEBYTECODE"] = "1"
+            gateway = None
+            if settings.hermes_gateway_command:
+                env.pop("HERMES_TUI_GATEWAY_URL", None)
+                gateway = await stack.enter_async_context(
+                    managed_gateway(settings.hermes_gateway_command, home=home, cwd=cwd, environment=env)
+                )
+            connection, process = await stack.enter_async_context(start_acp(env))
+            if gateway is not None:
+                if gateway.returncode is not None:
+                    raise RuntimeError("Hermes gateway exited before ACP registration")
+                await stack.enter_async_context(watch_gateway(gateway, process))
+            yield connection, process
+
+    @contextmanager
+    def turn(self, session):
+        parent = context.get_current()
+        active = HermesTurn(parent, HermesToolSpans(parent), HermesModelSpans(parent))
+        self.turns[session] = active
+        try:
+            yield
+        finally:
+            if self.receiver is not None:
+                self.receiver.drain()
+            with suppress(Exception):
+                active.tools.close()
+            if self.turns.get(session) is active:
+                self.turns.pop(session)
+
+    def observe_update(self, session, update):
+        if active := self.turns.get(session):
+            try:
+                active.tools.observe(update)
+            except Exception as exc:
+                logger.warning("Hermes tool telemetry failed: error=%s", type(exc).__name__)
+
+    def _observe_model(self, session, attempt, start_ns, end_ns, failed):
+        if active := self.turns.get(session):
+            try:
+                active.model.observe(attempt, start_ns, end_ns, failed)
+            except Exception as exc:
+                logger.warning("Hermes model telemetry failed: error=%s", type(exc).__name__)
+
+    def _associate_affinity(self, session, affinity, started):
+        active = self.turns.get(session)
+        if active is not None and active.model.is_current(started):
+            active.affinity = affinity
+
+    def trace_parent(self, session: str) -> context.Context | None:
+        if turn := self.turns.get(session):
+            return turn.parent
+        if not AFFINITY_SCOPE.fullmatch(session):
+            return None
+        if self.receiver is not None:
+            self.receiver.drain()
+        candidates = [turn for turn in self.turns.values() if turn.affinity == session]
+        return candidates[0].parent if len(candidates) == 1 else None

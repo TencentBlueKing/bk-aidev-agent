@@ -1,0 +1,82 @@
+# -*- coding: utf-8 -*-
+"""第三方框架智能体蓝鲸插件入口：同步调用 Channel Gateway APIGW 正式会话接口。"""
+
+import uuid
+from typing import Any
+
+from bk_plugin_framework.kit import Context, ContextRequire, Field, FormModel, InputsModel, OutputsModel, Plugin
+from bkoauth.client import oauth_client
+
+from bk_plugin.services.channel_gateway import ChannelGatewayServingClient
+
+
+class AssistantInputs(InputsModel):
+    input: str | None = Field(default=None, title="input")
+    session_code: str | None = Field(default=None, title="session_code")
+    execute_kwargs: dict[str, Any] | None = Field(default=None, title="execute_kwargs")
+
+
+class AssistantOutputs(OutputsModel):
+    output: str = Field(default="", title="output")
+    input: str = Field(default="", title="input")
+    session_code: str = Field(default="", title="session_code")
+
+
+class AssistantContextInputs(ContextRequire):
+    executor: str = Field(title="任务执行人")
+
+
+class Assistant(Plugin):
+    class Meta:
+        version = "1.0.0assistant"
+        desc = "第三方框架智能体薄壳插件入口（直连 Channel Gateway）"
+
+    class Inputs(AssistantInputs):
+        pass
+
+    class ContextInputs(AssistantContextInputs):
+        pass
+
+    class InputsForm(FormModel):
+        input = {
+            "ui:component": {
+                "name": "bk-input",
+                "props": {"type": "string", "placeholder": "本轮提问内容"},
+            }
+        }
+        session_code = {
+            "ui:component": {
+                "name": "bk-input",
+                "props": {"type": "string", "placeholder": "会话 ID，多轮续聊时填写"},
+            }
+        }
+
+    class Outputs(AssistantOutputs):
+        pass
+
+    def execute(self, inputs: Inputs, context: Context):
+        text = (inputs.input or "").strip()
+        if not text:
+            raise ValueError("input 不能为空")
+        executor = context.get("executor") or ""
+        token_obj = oauth_client.get_access_token_by_user(executor)
+        access_token = getattr(token_obj, "access_token", "") if token_obj else ""
+        if not access_token:
+            raise PermissionError(f"无法获取执行人 {executor} 的 access_token")
+
+        session_code = (inputs.session_code or "").strip() or f"session_{uuid.uuid4().hex}"
+        execute_kwargs = inputs.execute_kwargs or {}
+        version = str(execute_kwargs.get("version") or "").strip()
+
+        client = ChannelGatewayServingClient()
+        result = client.invoke_serving(
+            session_code=session_code,
+            run_id=uuid.uuid4().hex,
+            text=text,
+            access_token=access_token,
+            version=version,
+            username=executor,
+        )
+        context.outputs["output"] = result["output"]
+        context.outputs["input"] = text
+        context.outputs["session_code"] = session_code

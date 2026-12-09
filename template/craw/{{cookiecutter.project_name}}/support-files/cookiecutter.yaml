@@ -1,0 +1,17 @@
+default_context:
+  project_name: {{ cookiecutter.project_name | tojson }}
+  plugin_desc: {{ cookiecutter.plugin_desc | tojson }}
+  init_admin: {{ cookiecutter.init_admin | tojson }}
+  init_apigw_maintainer: {{ cookiecutter.init_apigw_maintainer | tojson }}
+  app_code: {{ cookiecutter.app_code | tojson }}
+  extra_fields: {{ cookiecutter.extra_fields | tojson }}
+  aidev_gateway_name: {{ cookiecutter.aidev_gateway_name | tojson }}
+  bk_apigw_stage: {{ cookiecutter.bk_apigw_stage | tojson }}
+  bk_apigw_default_timeout: {{ cookiecutter.bk_apigw_default_timeout | tojson }}
+  apigw_manager_url_tmpl: {{ cookiecutter.apigw_manager_url_tmpl | tojson }}
+  bkpaas_apigw_oauth_api_url: {{ cookiecutter.bkpaas_apigw_oauth_api_url | tojson }}
+  bkpaas_bk_domain: {{ cookiecutter.bkpaas_bk_domain | tojson }}
+  bkpaas_engine_region: {{ cookiecutter.bkpaas_engine_region | tojson }}
+  bkpaas_login_url: {{ cookiecutter.bkpaas_login_url | tojson }}
+  bkpaas_url: {{ cookiecutter.bkpaas_url | tojson }}
+  bkpaas_grant_apps: {{ cookiecutter.bkpaas_grant_apps | tojson }}

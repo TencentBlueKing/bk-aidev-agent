@@ -1,0 +1,131 @@
+"""引擎无关的本地回环模型代理：持有蓝鲸平台凭据、透传 W3C Trace，不将密钥暴露给引擎子进程。"""
+
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import httpx
+from aiohttp import web
+from opentelemetry import trace
+from opentelemetry.context import Context
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+from ...protocols.models import Settings, gateway_headers
+
+DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
+_PROPAGATOR = TraceContextTextMapPropagator()
+_REQUEST_MAX_BYTES = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class ModelRoute:
+    settings: Settings
+    model: str
+    trace_parent: Callable[[str], Context | None]
+
+
+def upstream_chat_url(settings: Settings) -> str:
+    model = settings.native_config.get("model")
+    value = model.get("base_url") if isinstance(model, dict) else None
+    parsed = urlsplit(value) if isinstance(value, str) else None
+    if (
+        parsed is None
+        or parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Platform model proxy requires a trusted HTTPS model gateway")
+    return value.rstrip("/") + "/chat/completions"
+
+
+class PlatformModelProxy:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        endpoint: str,
+        *,
+        session_header: str = DEFAULT_SESSION_HEADER,
+    ):
+        self.client = client
+        self.endpoint = endpoint
+        self.session_header = session_header
+        self.route: ModelRoute | None = None
+
+    async def models(self, _request):
+        return web.json_response(
+            {"object": "list", "data": ([{"id": self.route.model, "object": "model"}] if self.route else [])}
+        )
+
+    async def chat(self, request: web.Request) -> web.StreamResponse:
+        route = self.route
+        if route is None:
+            raise web.HTTPServiceUnavailable()
+        try:
+            body = await request.json()
+        except (ValueError, RecursionError):
+            raise web.HTTPBadRequest() from None
+        if not isinstance(body, dict) or body.get("model") != route.model:
+            raise web.HTTPForbidden()
+        parent = route.trace_parent(request.headers.get(self.session_header, ""))
+        if parent is None or not trace.get_current_span(parent).get_span_context().is_valid:
+            raise web.HTTPForbidden()
+        settings = route.settings
+        token = settings.access_token.get_secret_value()
+        headers = gateway_headers(settings.agent_app_code, settings.tenant_id, token)
+        headers["Authorization"] = "Bearer " + token
+        headers["Accept-Encoding"] = "identity"
+        _PROPAGATOR.inject(headers, context=parent)
+        response = None
+        try:
+            async with self.client.stream("POST", self.endpoint, json=body, headers=headers) as upstream:
+                if upstream.is_redirect:
+                    raise web.HTTPBadGateway()
+                resp_headers = {"Cache-Control": "no-store"}
+                for name in ("Content-Type", "Retry-After"):
+                    if value := upstream.headers.get(name):
+                        resp_headers[name] = value
+                response = web.StreamResponse(status=upstream.status_code, headers=resp_headers)
+                await response.prepare(request)
+                async for chunk in upstream.aiter_bytes():
+                    await response.write(chunk)
+                await response.write_eof()
+                return response
+        except (httpx.HTTPError, ConnectionError):
+            if response is not None and response.prepared:
+                # A partial SSE stream must close, not be replaced by a misleading success/error envelope.
+                if request.transport is not None:
+                    request.transport.close()
+                return response
+            raise web.HTTPBadGateway() from None
+
+
+def proxy_application(proxy: PlatformModelProxy) -> web.Application:
+    app = web.Application(client_max_size=_REQUEST_MAX_BYTES)
+    app.router.add_get("/v1/models", proxy.models)
+    app.router.add_post("/v1/chat/completions", proxy.chat)
+    return app
+
+
+@asynccontextmanager
+async def serve_model_proxy(
+    endpoint: str,
+    port: int = 0,
+    *,
+    session_header: str = DEFAULT_SESSION_HEADER,
+) -> AsyncIterator[tuple[PlatformModelProxy, str]]:
+    timeout = httpx.Timeout(300, connect=5)
+    async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+        proxy = PlatformModelProxy(client, endpoint, session_header=session_header)
+        runner = web.AppRunner(proxy_application(proxy), access_log=None, shutdown_timeout=2)
+        try:
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", port)
+            await site.start()
+            host, bound_port = runner.addresses[0]
+            yield proxy, f"http://{host}:{bound_port}/v1"
+        finally:
+            await runner.cleanup()
