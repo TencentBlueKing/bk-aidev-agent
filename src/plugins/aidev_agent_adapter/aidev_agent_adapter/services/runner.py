@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import random
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -24,9 +25,14 @@ from ..telemetry.startup import startup_span
 logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 15.0
 FIRST_REGISTRATION_TIMEOUT = 60.0
+RECONNECT_JITTER_RATIO = 0.25
 RUNNER_SPAN_BATCH_SIZE = 32
 MULTIPLEX_EVENT_QUEUE_SIZE = 64
 _PROPAGATOR = TraceContextTextMapPropagator()
+
+
+def _reconnect_sleep_seconds(delay: float) -> float:
+    return delay * random.uniform(1 - RECONNECT_JITTER_RATIO, 1 + RECONNECT_JITTER_RATIO)
 
 
 class DirectConnection(connect):
@@ -350,8 +356,9 @@ async def serve_runner(
             except InvalidStatus as exc:
                 status_code = getattr(getattr(exc, "response", None), "status_code", 0)
                 if status_code >= 500 or status_code == 429:
-                    logger.warning("Runner handshake transient HTTP %s; retrying in %ss", status_code, delay)
-                    await asyncio.sleep(delay)
+                    wait = _reconnect_sleep_seconds(delay)
+                    logger.warning("Runner handshake transient HTTP %s; retrying in %.2fs", status_code, wait)
+                    await asyncio.sleep(wait)
                     delay = min(30, delay * 2)
                     continue
                 logger.warning("Runner handshake rejected: HTTP %s", status_code)
@@ -362,6 +369,7 @@ async def serve_runner(
                 if policy_rejected and not connected and not receipt:
                     logger.warning("Channel rejected Runner registration (1008)")
                     raise ValueError("Channel rejected Runner registration (1008)") from exc
-                logger.warning("Runner connection interrupted (%s); retrying in %ss", type(exc).__name__, delay)
-                await asyncio.sleep(delay)
+                wait = _reconnect_sleep_seconds(delay)
+                logger.warning("Runner connection interrupted (%s); retrying in %.2fs", type(exc).__name__, wait)
+                await asyncio.sleep(wait)
                 delay = min(30, delay * 2)

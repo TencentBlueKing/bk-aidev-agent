@@ -494,3 +494,37 @@ async def test_runner_exits_immediately_on_401_handshake(adapter, tmp_path, monk
     with pytest.raises(InvalidStatus):
         await asyncio.wait_for(serve_runner(adapter, "wss://channel.example/runner", ticket, "12"), 1)
     assert attempts == 1
+
+
+async def test_runner_reconnect_applies_jittered_exponential_backoff(adapter, tmp_path, monkeypatch):
+    sleeps: list[float] = []
+    attempts = 0
+
+    class FlakyThenStop:
+        async def __aenter__(self):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 6:
+                raise InvalidStatus(SimpleNamespace(status_code=503)) if attempts % 2 == 1 else OSError("reset")
+            raise InvalidStatus(SimpleNamespace(status_code=401))
+
+        async def __aexit__(self, *args):
+            return False
+
+    factors = iter([0.8, 1.2, 0.75, 1.25, 0.9, 1.1])
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(runner_module, "DirectConnection", lambda *a, **kw: FlakyThenStop())
+    monkeypatch.setattr(runner_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(runner_module.random, "uniform", lambda low, high: next(factors))
+    ticket = tmp_path / "ticket"
+    ticket.write_text("signed-ticket")
+
+    with pytest.raises(InvalidStatus):
+        await asyncio.wait_for(serve_runner(adapter, "wss://channel.example/runner", ticket, "13"), 1)
+
+    assert sleeps == pytest.approx([0.8, 2.4, 3.0, 10.0, 14.4, 33.0])
+    monkeypatch.undo()
+    assert all(0.75 * 10 <= runner_module._reconnect_sleep_seconds(10) <= 1.25 * 10 for _ in range(10))
