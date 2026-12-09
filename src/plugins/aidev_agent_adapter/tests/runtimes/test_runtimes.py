@@ -18,6 +18,7 @@ from aidev_agent_adapter.runtimes.opencode.runner import OpenCodeLauncher
 from aidev_agent_adapter.runtimes.opencode.spec import OpenCodeSpec
 from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
 from aidev_agent_adapter.runtimes.pi.spec import PiSpec
+from aidev_agent_adapter.runtimes.runner_base import BaseRuntimeRunner
 from aidev_agent_adapter.runtimes.specs import get_runtime_spec
 from aidev_agent_adapter.services import openclaw as compat_openclaw
 from aidev_agent_adapter.telemetry import trace_bridge as compat_trace_bridge
@@ -32,6 +33,16 @@ def test_runtime_spec_and_launcher_registry():
     assert isinstance(registry.get_runtime_launcher(EngineType.HERMES), HermesLauncher)
     assert isinstance(registry.get_runtime_launcher(EngineType.OPENCODE), OpenCodeLauncher)
     assert isinstance(registry.get_runtime_launcher(EngineType.PI), PiLauncher)
+    for engine_type, expected_binary, expected_args in (
+        (EngineType.OPENCLAW, "openclaw", ("acp",)),
+        (EngineType.HERMES, "hermes", ("acp",)),
+        (EngineType.OPENCODE, "opencode", ("acp",)),
+        (EngineType.PI, "pi", ("--mode", "rpc")),
+    ):
+        launcher = registry.get_runtime_launcher(engine_type)
+        assert isinstance(launcher, BaseRuntimeRunner)
+        assert launcher.binary_name == expected_binary
+        assert launcher.default_command_args == expected_args
 
     with pytest.raises(ValueError, match="unsupported runtime engine"):
         get_runtime_spec("unknown")

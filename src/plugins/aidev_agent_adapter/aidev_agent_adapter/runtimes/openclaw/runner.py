@@ -11,9 +11,8 @@ import shutil
 import stat
 import sys
 import tempfile
-import uuid
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -21,7 +20,7 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
-from ..base import RuntimeLauncher
+from ..runner_base import BaseRuntimeRunner, Prepared
 from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
 from ...packages.process import run_until_terminated
@@ -32,7 +31,7 @@ from ...packages.storage import (
     resolve_writable_directory,
     write_private,
 )
-from ...protocols.models import Settings, load_settings
+from ...protocols.models import Settings
 from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
 from ...services.proxies import (
@@ -40,14 +39,11 @@ from ...services.proxies import (
     ModelRoute,
     PlatformModelProxy,
     runtime_mcp_config,
-    serve_model_proxy,
-    upstream_chat_url,
 )
 from ...services.runner import serve_runner
 from ...telemetry import progress
 from ...telemetry.engine_relay import engine_trace_receiver
 from ...telemetry.otel import configure_otel, configure_relay_otel, platform_engine_export
-from ...telemetry.platform_otlp import PlatformTraceTarget
 from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -64,6 +60,7 @@ _SANDBOX_DEFAULT_ENV = {
     "OPENCLAW_NO_AUTO_UPDATE": "1",
     "OPENCLAW_SKIP_BROWSER_CONTROL_SERVER": "1",
 }
+AppliedGeneration = Prepared
 
 
 def _configure_proxy_profile(settings: Settings, address: str) -> None:
@@ -242,11 +239,7 @@ async def _run_lock_recover(binary: str, env: dict[str, str], *extra_args: str) 
 
 
 async def recover_stale_gateway_lock(binary: str, env: dict[str, str]) -> str:
-    """启动前在持久用户卷上清理前代已停止沙箱遗留的 OpenClaw Gateway 锁。
-
-    Channel 侧 reserve_user_volume 在创建本容器前已通过 PaaS strict 核验确认前代 owner 为 STOPPED，
-    因此 Adapter 在启动本地 Gateway 前可直接对检出的锁指纹执行 --confirm 恢复。
-    """
+    """启动前在持久用户卷上清理前代已停止沙箱遗留的 OpenClaw Gateway 锁。"""
     inspection = await _run_lock_recover(binary, env)
     present = inspection.get("present")
     if present is False:
@@ -293,179 +286,164 @@ async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
                 await gateway.wait()
 
 
-async def run(config: Path, prompt: str | None) -> None:
-    if sys.platform != "linux" or Path.cwd().resolve() not in {Path("/opt/adapter"), Path("/app/workspace")}:
-        raise RuntimeError("use the OpenClaw sandbox image entrypoint")
-    settings = load_settings(config)
-    if settings.engine != EngineType.OPENCLAW or (prompt is not None and not prompt.strip()):
-        raise ValueError("expected an OpenClaw profile and a nonempty prompt")
-    binary = shutil.which("openclaw")
-    if not binary:
-        raise RuntimeError("install openclaw in the sandbox first")
-    configure_gateway(settings)
+class OpenClawLauncher(BaseRuntimeRunner):
+    engine = EngineType.OPENCLAW
+    binary_name = "openclaw"
+    display_name = "OpenClaw"
+    ready_timeout = GATEWAY_READY_TIMEOUT
+    use_reload_checkpoints = True
+    require_agent_info_for_proxy = False
 
-    otel_providers = None
-    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
-    if endpoint:
-        otel_providers = configure_otel(settings, endpoint)
-    elif prompt is None:
-        # Runner 模式没有 OTLP 出口时，阶段 Span 经 Channel 转交，保持与平台同一条 Trace。
-        otel_providers = configure_relay_otel()
+    def get_tracer(self):
+        return tracer
 
-    raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
-    preview = (
-        None if settings.config_source == "agent_info" else json.loads(raw_preview) if raw_preview is not None else None
-    )
-    if prompt is None:
-        os.environ.pop("AIDEV_ACCESS_TOKEN", None)
-        os.environ.pop("AIDEV_APP_SECRET", None)
+    def validate_runtime_environment(self) -> None:
+        if sys.platform != "linux" or Path.cwd().resolve() not in {Path("/opt/adapter"), Path("/app/workspace")}:
+            raise RuntimeError("use the OpenClaw sandbox image entrypoint")
 
-    # Both processes share the same user-private state, token and immutable config.
-    if settings.mounted_storage and not settings.ephemeral_state:
-        user_root = Path("/app/.storage/user")
-        with suppress(OSError):
-            info = user_root.stat()
-            if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) != 0o700:
-                os.chmod(user_root, 0o700)
-        state_dir = private_directory(user_root / "state")
-    elif settings.mounted_storage and settings.ephemeral_state:
-        user_local = resolve_writable_directory(Path("/app/.storage/user"), settings.root / "openclaw-user")
-        state_dir = private_directory(user_local / "state")
-    else:
-        state_dir = private_directory(settings.root / "openclaw-state")
-    settings.engine_env.update(
-        {
-            "PATH": os.environ["PATH"],
-            "HOME": str(private_directory(settings.root / "engine-home")),
-            "OPENCLAW_STATE_DIR": str(state_dir),
-            "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
-        }
-    )
-    for name in ("OPENCLAW_MODEL_KEY", "OPENCLAW_APP_AUTH"):
-        os.environ.pop(name, None)
-    for name in (
-        "NODE_EXTRA_CA_CERTS",
-        "SSL_CERT_FILE",
-        "REQUESTS_CA_BUNDLE",
-    ):
-        if name in os.environ:
-            settings.engine_env[name] = os.environ[name]
-    settings.command = [binary, "acp"]
-    credential_store = CredentialStore(settings.access_token.get_secret_value())
-    try:
-        async with AsyncExitStack() as stack:
-            proxy: PlatformModelProxy | None = None
-            if settings.openclaw_model_provider:
-                proxy, address = await stack.enter_async_context(
-                    serve_model_proxy(upstream_chat_url(settings), session_header=None)
-                )
-                _configure_proxy_profile(settings, address)
-            if not endpoint and prompt is None:
-                await stack.enter_async_context(engine_trace_receiver(settings))
-            await supervise(
-                settings,
-                preview,
-                binary,
-                prompt,
-                model_proxy=proxy,
-                credential_store=credential_store,
-            )
-    finally:
-        for provider in otel_providers or ():
-            provider.shutdown()
+    def resolve_binary(self) -> str:
+        binary = shutil.which("openclaw")
+        if not binary:
+            raise RuntimeError("install openclaw in the sandbox first")
+        return binary
 
+    def configure_settings(self, settings: Settings) -> None:
+        configure_gateway(settings)
 
-@dataclass(frozen=True)
-class AppliedGeneration:
-    snapshot: Snapshot
-    trace_target: PlatformTraceTarget | None
-    checkpoint: Path | None
+    def uses_platform_model(self, settings: Settings) -> bool:
+        return bool(settings.openclaw_model_provider)
 
+    def configure_telemetry(self, settings: Settings, prompt: str | None):
+        endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+        if endpoint:
+            return configure_otel(settings, endpoint)
+        if prompt is None:
+            return configure_relay_otel()
+        return None
 
-async def supervise(
-    settings,
-    preview,
-    binary,
-    prompt,
-    *,
-    model_proxy: PlatformModelProxy | None = None,
-    credential_store: CredentialStore | None = None,
-):
-    store = credential_store or CredentialStore(settings.access_token.get_secret_value())
-    receipt = {}
-    previous = None
-    applied = None
-    carrier = {
-        field: os.environ[name]
-        for field, name in (("traceparent", "AIDEV_STARTUP_TRACEPARENT"), ("tracestate", "AIDEV_STARTUP_TRACESTATE"))
-        if name in os.environ
-    }
-    with tempfile.TemporaryDirectory(prefix="aidev-applied-config-") as directory:
-        root = Path(directory)
-        while True:
-            checkpoint = root / "a"
-            if applied and applied.checkpoint == checkpoint:
-                checkpoint = root / "b"
-            if checkpoint.is_dir():
-                shutil.rmtree(checkpoint)
-            extra_kwargs = {}
-            if model_proxy is not None:
-                extra_kwargs["model_proxy"] = model_proxy
-            if credential_store is not None:
-                extra_kwargs["credential_store"] = store
-            try:
-                change, applied = await run_generation(
-                    settings,
-                    preview,
-                    binary,
-                    prompt,
-                    receipt,
-                    carrier,
-                    checkpoint=checkpoint,
-                    restore=applied if receipt.get("reload_failed") else None,
-                    **extra_kwargs,
-                )
-            except Exception as exc:
-                if (
-                    previous is None
-                    or applied is None
-                    or not receipt.get("reload_proof")
-                    or receipt.get("reload_failed")
-                ):
-                    raise
-                logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
-                settings, preview = previous
-                previous = None
-                receipt["reload_failed"] = True
-                continue
-            if change is None:
-                return
-            carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
-            # Credential rotation also applies if the new configuration fails.
-            token = change["access_token"]
-            store.update(token)
-            settings = settings.model_copy(deep=True)
-            settings.access_token = SecretStr(token)
-            if model_proxy is None:
-                if "OPENCLAW_MODEL_KEY" in settings.engine_env:
-                    settings.engine_env["OPENCLAW_MODEL_KEY"] = token
-                if "OPENCLAW_APP_AUTH" in settings.engine_env:
-                    settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
-                        {"bk_app_code": settings.agent_app_code, "access_token": token}
-                    )
-            if "AIDEV_ACCESS_TOKEN" in settings.engine_env:
-                settings.engine_env["AIDEV_ACCESS_TOKEN"] = token
-            previous = settings, preview
-            settings = settings.model_copy(deep=True)
-            settings.source_revision = change["revision"]
-            settings.generation = change["generation"]
-            settings.engine_env = {
-                key: value
-                for key, value in settings.engine_env.items()
-                if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
+    def prepare_environment(self, settings: Settings, binary: str) -> None:
+        if settings.mounted_storage and not settings.ephemeral_state:
+            user_root = Path("/app/.storage/user")
+            with suppress(OSError):
+                info = user_root.stat()
+                if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) != 0o700:
+                    os.chmod(user_root, 0o700)
+            state_dir = private_directory(user_root / "state")
+        elif settings.mounted_storage and settings.ephemeral_state:
+            user_local = resolve_writable_directory(Path("/app/.storage/user"), settings.root / "openclaw-user")
+            state_dir = private_directory(user_local / "state")
+        else:
+            state_dir = private_directory(settings.root / "openclaw-state")
+        settings.engine_env.update(
+            {
+                "OPENCLAW_STATE_DIR": str(state_dir),
+                "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
             }
-            preview = None if settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
-            receipt = {"reload_proof": change["proof"]}
+        )
+        for name in ("OPENCLAW_MODEL_KEY", "OPENCLAW_APP_AUTH"):
+            os.environ.pop(name, None)
+        settings.command = [binary, "acp"]
+
+    def configure_proxy_profile(self, settings: Settings, address: str) -> None:
+        _configure_proxy_profile(settings, address)
+
+    async def setup_runtime_services(self, stack: AsyncExitStack, settings: Settings, prompt: str | None) -> None:
+        if not os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") and prompt is None:
+            await stack.enter_async_context(engine_trace_receiver(settings))
+
+    def create_platform_client(self, settings: Settings):
+        return PlatformClient(settings)
+
+    def create_synchronizer(self, settings: Settings, client):
+        return ConfigSynchronizer(settings, client)
+
+    def create_adapter(self, settings: Settings, snapshot: Snapshot):
+        return Adapter(settings, snapshot)
+
+    def before_config_sync(self, settings: Settings, span) -> None:
+        if settings.mounted_storage:
+            try:
+                read_only = bool(os.statvfs(AGENT_VOLUME).f_flag & os.ST_RDONLY)
+            except OSError:
+                logger.warning("Could not read mount flags for %s", AGENT_VOLUME)
+            else:
+                span.set_attribute("aidev.sandbox.agent_volume.read_only", read_only)
+                logger.info("Agent volume %s read_only=%s", AGENT_VOLUME, read_only)
+
+    def apply_reload_change(
+        self,
+        settings: Settings,
+        preview: dict | None,
+        change: dict,
+        store: CredentialStore | None,
+        model_proxy: PlatformModelProxy | None,
+    ) -> tuple[Settings, dict | None, Settings, dict | None]:
+        token = change["access_token"]
+        if store is not None:
+            store.update(token)
+        updated = settings.model_copy(deep=True)
+        updated.access_token = SecretStr(token)
+        if model_proxy is None:
+            if "OPENCLAW_MODEL_KEY" in updated.engine_env:
+                updated.engine_env["OPENCLAW_MODEL_KEY"] = token
+            if "OPENCLAW_APP_AUTH" in updated.engine_env:
+                updated.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
+                    {"bk_app_code": updated.agent_app_code, "access_token": token}
+                )
+        if "AIDEV_ACCESS_TOKEN" in updated.engine_env:
+            updated.engine_env["AIDEV_ACCESS_TOKEN"] = token
+        next_settings = updated.model_copy(deep=True)
+        next_settings.source_revision = change["revision"]
+        next_settings.generation = change["generation"]
+        next_settings.engine_env = {
+            key: value
+            for key, value in next_settings.engine_env.items()
+            if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
+        }
+        next_preview = None if next_settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
+        return updated, preview, next_settings, next_preview
+
+    async def serve_resident(
+        self,
+        adapter,
+        *,
+        receipt: dict,
+        gateway_ready_ms: int | None,
+        startup_trace: dict[str, str],
+        on_credential_refresh,
+    ) -> dict | None:
+        return await serve_runner(
+            adapter,
+            os.environ["CHANNEL_RUNNER_URL"],
+            Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
+            os.environ["SANDBOX_ID"],
+            receipt=receipt,
+            gateway_ready_ms=gateway_ready_ms,
+            startup_trace=startup_trace,
+            on_credential_refresh=on_credential_refresh,
+        )
+
+    async def run_supervisor(
+        self,
+        settings: Settings,
+        preview: dict | None,
+        binary: str,
+        prompt: str | None,
+        *,
+        model_proxy: PlatformModelProxy | None = None,
+        credential_store: CredentialStore | None = None,
+    ) -> None:
+        await supervise(
+            settings,
+            preview,
+            binary,
+            prompt,
+            model_proxy=model_proxy,
+            credential_store=credential_store,
+        )
+
+
+_LAUNCHER = OpenClawLauncher()
 
 
 async def prepare_generation(
@@ -482,33 +460,8 @@ async def prepare_generation(
     store = credential_store or CredentialStore(settings.access_token.get_secret_value())
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
-    with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync") as span:
-        if settings.mounted_storage:
-            try:
-                read_only = bool(os.statvfs(AGENT_VOLUME).f_flag & os.ST_RDONLY)
-            except OSError:
-                logger.warning("Could not read mount flags for %s", AGENT_VOLUME)
-            else:
-                span.set_attribute("aidev.sandbox.agent_volume.read_only", read_only)
-                logger.info("Agent volume %s read_only=%s", AGENT_VOLUME, read_only)
-        client = PlatformClient(settings)
-        client.preview_config = preview
-        try:
-            synchronizer = ConfigSynchronizer(settings, client)
-            if restore is None:
-                snapshot = await synchronizer.sync()
-                applied = AppliedGeneration(
-                    snapshot,
-                    getattr(client, "trace_target", None),
-                    synchronizer.capture_applied(snapshot, checkpoint)
-                    if checkpoint is not None and settings.source_revision
-                    else None,
-                )
-            else:
-                snapshot = synchronizer.restore_applied(restore.snapshot, restore.checkpoint)
-                applied = restore
-        finally:
-            await client.close()
+    applied = await _LAUNCHER.sync_snapshot(settings, preview, checkpoint=checkpoint, restore=restore)
+    snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
     if model_proxy is not None and snapshot.model_code:
         model_proxy.route = ModelRoute(
@@ -578,22 +531,14 @@ async def run_generation(
                     await adapter.ready(prewarm_sessions=settings.persistent_sessions)
             _PROPAGATOR.inject(registration_trace)
         logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
-
-        def refresh_credential(token: str, version: int) -> bool:
-            updated = store.update(token, version=version)
-            if updated:
-                adapter.settings.access_token = SecretStr(token)
-            return updated
+        refresh_credential = _LAUNCHER.make_credential_refresher(store, adapter)
 
         if prompt is None:
             with progress.phase("runner.connect"):
                 change = await run_runner_with_gateway(
                     gateway,
-                    serve_runner(
+                    _LAUNCHER.serve_resident(
                         adapter,
-                        os.environ["CHANNEL_RUNNER_URL"],
-                        Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
-                        os.environ["SANDBOX_ID"],
                         receipt=receipt,
                         gateway_ready_ms=gateway_ready_ms,
                         startup_trace=registration_trace,
@@ -601,20 +546,32 @@ async def run_generation(
                     ),
                 )
                 return change, applied
-        run_id = uuid.uuid4().hex
-        await adapter.submit(run_id, uuid.uuid4().hex, prompt)
-        async for item in adapter.events(run_id):
-            print(json.dumps(item["event"], ensure_ascii=False), flush=True)
-            if item["event"]["type"] == "RUN_ERROR":
-                raise RuntimeError("OpenClaw run failed")
+        await _LAUNCHER.run_single_prompt(adapter, prompt)
         return None, applied
 
 
-class OpenClawLauncher(RuntimeLauncher):
-    engine = EngineType.OPENCLAW
+async def supervise(
+    settings,
+    preview,
+    binary,
+    prompt,
+    *,
+    model_proxy: PlatformModelProxy | None = None,
+    credential_store: CredentialStore | None = None,
+):
+    await _LAUNCHER.supervise_with_checkpoints(
+        settings,
+        preview,
+        binary,
+        prompt,
+        model_proxy=model_proxy,
+        credential_store=credential_store,
+        generation_fn=run_generation,
+    )
 
-    async def run(self, config: Path, prompt: str | None) -> None:
-        await run(config, prompt)
+
+async def run(config: Path, prompt: str | None) -> None:
+    await _LAUNCHER.run(config, prompt)
 
 
 async def run_bootstrap():
