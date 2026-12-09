@@ -1,6 +1,9 @@
 import json
+import stat
 
 import httpx
+from aidev_agent_adapter.runtimes.openclaw.runner import _rewrite_openclaw_mcp_urls
+from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import (
     DEFAULT_SESSION_HEADER,
     CredentialStore,
@@ -127,3 +130,27 @@ async def test_credential_store_and_proxies_hot_rotate_without_restart(settings)
     assert json.loads(model_seen[1]["headers"]["x-bkapi-authorization"])["access_token"] == "tok-v2"
     assert json.loads(mcp_seen[0]["x-bkapi-authorization"]) == {"access_token": "tok-v1"}
     assert json.loads(mcp_seen[1]["x-bkapi-authorization"]) == {"access_token": "tok-v2"}
+
+
+def test_rewrite_openclaw_mcp_urls_atomically_replaces_existing_configs(tmp_path):
+    openclaw_json = tmp_path / "openclaw.json"
+    mcp_json = tmp_path / "mcp.json"
+    openclaw_json.write_text(
+        json.dumps(
+            {"mcp": {"servers": {"docs": {"url": "https://mcp.example/sse", "headers": {"Authorization": "x"}}}}}
+        ),
+        encoding="utf-8",
+    )
+    mcp_json.write_text(
+        json.dumps({"mcpServers": {"docs": {"url": "https://mcp.example/sse", "headers": {"Authorization": "x"}}}}),
+        encoding="utf-8",
+    )
+    snapshot = Snapshot(path=tmp_path, revision="rev-1", engine="openclaw")
+    _rewrite_openclaw_mcp_urls(snapshot, {"docs": "http://127.0.0.1:41234/secret-path"})
+
+    rewritten_openclaw = json.loads(openclaw_json.read_text(encoding="utf-8"))
+    rewritten_mcp = json.loads(mcp_json.read_text(encoding="utf-8"))
+    assert rewritten_openclaw["mcp"]["servers"]["docs"] == {"url": "http://127.0.0.1:41234/secret-path"}
+    assert rewritten_mcp["mcpServers"]["docs"] == {"url": "http://127.0.0.1:41234/secret-path"}
+    assert stat.S_IMODE(openclaw_json.stat().st_mode) == 0o600
+    assert stat.S_IMODE(mcp_json.stat().st_mode) == 0o600
