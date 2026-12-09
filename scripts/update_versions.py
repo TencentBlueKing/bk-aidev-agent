@@ -139,14 +139,17 @@ TEMPLATE_VERSION_TARGETS: dict[str, set[Path]] = {
 EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
 
 
+DEFAULT_TEMPLATES: tuple[str, ...] = ("builtin",)
+
+
 def parse_templates(templates: str | Sequence[str] | None) -> tuple[str, ...]:
     available = ", ".join(AVAILABLE_TEMPLATES)
     if templates is None:
-        raise ValueError(f"TEMPLATES is required and cannot be empty (available: {available})")
+        return DEFAULT_TEMPLATES
 
     raw_items = templates.split(",") if isinstance(templates, str) else list(templates)
     if not raw_items or (isinstance(templates, str) and not templates.strip()):
-        raise ValueError(f"TEMPLATES is required and cannot be empty (available: {available})")
+        raise ValueError(f"TEMPLATES cannot be empty (available: {available})")
 
     resolved: list[str] = []
     for item in raw_items:
@@ -307,7 +310,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--templates",
         default=None,
-        help=f"Comma-separated template names to update (available: {', '.join(AVAILABLE_TEMPLATES)}). Required unless --sync-template-sdk-versions is set.",
+        help=f"Comma-separated template names to update (available: {', '.join(AVAILABLE_TEMPLATES)}; default: builtin unless --sync-template-sdk-versions is set).",
     )
     parser.add_argument(
         "--repo-root",
