@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -102,7 +103,14 @@ def origin(url: str) -> tuple[str, int]:
     return target.hostname, target.port or 443
 
 
-async def _serve_multiplexed_runner(adapter: Adapter, socket, epoch: int, *, relay: bool) -> dict[str, Any] | None:
+async def _serve_multiplexed_runner(
+    adapter: Adapter,
+    socket,
+    epoch: int,
+    *,
+    relay: bool,
+    on_credential_refresh: Callable[[str, int], bool] | None = None,
+) -> dict[str, Any] | None:
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
     senders: dict[str, asyncio.Task] = {}
@@ -174,6 +182,14 @@ async def _serve_multiplexed_runner(adapter: Adapter, socket, epoch: int, *, rel
                 except ValidationError:
                     logger.warning("Invalid configuration reload frame")
                     continue
+            if kind == "credential.refresh" and frame.get("epoch") == epoch and on_credential_refresh is not None:
+                token = frame.get("access_token")
+                version = frame.get("version")
+                if isinstance(token, str) and token.strip() and type(version) is int and version > 0:
+                    on_credential_refresh(token, version)
+                else:
+                    logger.warning("Ignoring invalid credential refresh frame")
+                continue
             if frame.get("epoch") != epoch or kind in {"event.ack", None}:
                 continue
             session = frame.get("session_code")
@@ -259,6 +275,7 @@ async def serve_runner(
     receipt=None,
     gateway_ready_ms: int | None = None,
     startup_trace: dict[str, str] | None = None,
+    on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict | None:
     receipt = receipt if receipt is not None else {}
     send_receipt = True
@@ -294,6 +311,7 @@ async def serve_runner(
                             "runner.register",
                             sandbox_id=sandbox_id,
                             session_multiplex=True,
+                            **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                             **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
                             ticket=ticket_file.read_text(encoding="utf-8").strip(),
                             **(
@@ -320,7 +338,13 @@ async def serve_runner(
                     epoch = ready["epoch"]
                     relay = relay_enabled() and ready.get("span_relay") is True
                     delay = 1
-                    change = await _serve_multiplexed_runner(adapter, socket, epoch, relay=relay)
+                    change = await _serve_multiplexed_runner(
+                        adapter,
+                        socket,
+                        epoch,
+                        relay=relay,
+                        on_credential_refresh=on_credential_refresh,
+                    )
                     if change is not None:
                         return change
             except InvalidStatus as exc:

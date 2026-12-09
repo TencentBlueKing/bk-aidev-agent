@@ -109,19 +109,21 @@ async def test_openclaw_configuration_is_separate_from_project_and_user_state(
     await platform.close()
 
 
-async def test_mounted_blueapps_mcp_reads_token_from_engine_environment(settings, api_data, platform, sandbox_layout):
+async def test_mounted_blueapps_mcp_keeps_credentials_off_disk_and_engine_env(
+    settings, api_data, platform, sandbox_layout
+):
     server = api_data["agent"]["mcps"][0]
     server.update(url=settings.endpoint + "/mcp/", credential_type="blueapps")
-    await ConfigSynchronizer(settings, platform).sync()
+    snapshot = await ConfigSynchronizer(settings, platform).sync()
     token = settings.access_token.get_secret_value()
-    assert settings.engine_env["AIDEV_ACCESS_TOKEN"] == token
+    assert "AIDEV_ACCESS_TOKEN" not in settings.engine_env
+    assert "docs" in snapshot.mcp_routes
     for filename in ("mcp.json", "openclaw.json"):
         text = (sandbox_layout / "agent" / filename).read_text()
         assert token not in text
         config = json.loads(text)
         servers = config["mcpServers"] if filename == "mcp.json" else config["mcp"]["servers"]
-        auth = {key.lower(): value for key, value in servers["docs"]["headers"].items()}["x-bkapi-authorization"]
-        assert json.loads(auth) == {"access_token": "${AIDEV_ACCESS_TOKEN}"}
+        assert "headers" not in servers["docs"]
     await platform.close()
 
 

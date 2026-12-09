@@ -1,0 +1,48 @@
+"""沙箱进程内共享的可热刷新凭据容器（纯内存，不落盘、不进引擎子进程）。"""
+
+from threading import Lock
+
+
+class CredentialStore:
+    """线程/协程安全的内存 access_token 容器，支持按单调版本号原子热刷新。"""
+
+    def __init__(self, access_token: str = "", *, version: int = 0) -> None:
+        self._lock = Lock()
+        self._token = access_token
+        self._version = version
+
+    def __call__(self) -> str:
+        with self._lock:
+            return self._token
+
+    @property
+    def token(self) -> str:
+        with self._lock:
+            return self._token
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version
+
+    def update(self, access_token: str, *, version: int | None = None) -> bool:
+        """原子更新内存凭据；传入 version 时仅接受严格递增版本，防乱序旧帧覆盖新 token。"""
+        if not isinstance(access_token, str):
+            return False
+        cleaned = access_token.strip()
+        if not cleaned or any(ch in cleaned for ch in "\r\n\x00"):
+            return False
+        with self._lock:
+            if version is not None:
+                if type(version) is not int or version <= self._version:
+                    return False
+                self._version = version
+            else:
+                if cleaned == self._token:
+                    return False
+                self._version += 1
+            self._token = cleaned
+            return True
+
+    def __repr__(self) -> str:
+        return f"CredentialStore(version={self.version}, has_token={bool(self.token)})"

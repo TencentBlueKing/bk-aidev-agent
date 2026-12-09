@@ -29,6 +29,7 @@ from ...packages.storage import private_directory
 from ...protocols.models import Settings, load_settings
 from ...services.adapter import Adapter
 from ...services.config_sync import ConfigSynchronizer, Snapshot
+from ...services.proxies import CredentialStore
 from ...services.runner import serve_runner
 from ...telemetry import progress
 from ...telemetry.otel import configure_adapter_otel, configure_relay_otel, platform_engine_export
@@ -79,16 +80,25 @@ async def _generation(
     carrier: dict[str, str],
     receipt: dict,
     prompt: str | None,
+    credential_store: CredentialStore | None = None,
 ) -> dict | None:
     snapshot = prepared.snapshot
+    store = credential_store or CredentialStore(settings.access_token.get_secret_value())
     async with AsyncExitStack() as stack:
         await stack.enter_async_context(platform_engine_export(prepared.trace_target))
         adapter = await stack.enter_async_context(Adapter(settings, snapshot))
         if proxy is not None:
             if not snapshot.model_code:
                 raise ValueError("Hermes requires a bound platform model")
-            proxy.route = ModelRoute(settings, snapshot.model_code, adapter.runtime.trace_parent)
+            proxy.route = ModelRoute(settings, snapshot.model_code, adapter.runtime.trace_parent, token_provider=store)
             stack.callback(setattr, proxy, "route", None)
+
+        def refresh_credential(token: str, version: int) -> bool:
+            updated = store.update(token, version=version)
+            if updated:
+                adapter.settings.access_token = SecretStr(token)
+            return updated
+
         if prompt is None:
             with progress.phase("runner.connect"):
                 started = asyncio.get_running_loop().time()
@@ -103,6 +113,7 @@ async def _generation(
                     receipt=receipt,
                     gateway_ready_ms=ready_ms,
                     startup_trace=carrier,
+                    on_credential_refresh=refresh_credential,
                 )
         run_id = uuid.uuid4().hex
         await adapter.submit(run_id, uuid.uuid4().hex, prompt)
@@ -113,7 +124,14 @@ async def _generation(
     return None
 
 
-async def supervise(settings: Settings, preview: dict | None, proxy: HermesModelProxy | None, prompt: str | None):
+async def supervise(
+    settings: Settings,
+    preview: dict | None,
+    proxy: HermesModelProxy | None,
+    prompt: str | None,
+    *,
+    credential_store: CredentialStore | None = None,
+):
     carrier = {
         field: os.environ[name]
         for field, name in (("traceparent", "AIDEV_STARTUP_TRACEPARENT"), ("tracestate", "AIDEV_STARTUP_TRACESTATE"))
@@ -135,7 +153,8 @@ async def supervise(settings: Settings, preview: dict | None, proxy: HermesModel
                 if prepared is None:
                     prepared = await _prepare(settings, preview)
                 _PROPAGATOR.inject(registration_trace)
-            change = await _generation(settings, prepared, proxy, registration_trace, receipt, prompt)
+            extra_kwargs = {"credential_store": credential_store} if credential_store is not None else {}
+            change = await _generation(settings, prepared, proxy, registration_trace, receipt, prompt, **extra_kwargs)
         except Exception as exc:
             if previous is None or not receipt.get("reload_proof") or receipt.get("reload_failed"):
                 raise
@@ -153,6 +172,8 @@ async def supervise(settings: Settings, preview: dict | None, proxy: HermesModel
             continue
         if change is None:
             return
+        if credential_store is not None:
+            credential_store.update(change["access_token"])
         settings = settings.model_copy(update={"access_token": SecretStr(change["access_token"])})
         previous = settings, prepared
         prepared = None
@@ -215,7 +236,8 @@ async def run(config: Path, prompt: str | None) -> None:
                 serve_model_proxy(upstream_chat_url(settings), model_proxy_port(settings))
             )
             _configure_proxy_profile(settings, address)
-        await supervise(settings, preview, proxy, prompt)
+        credential_store = CredentialStore(settings.access_token.get_secret_value())
+        await supervise(settings, preview, proxy, prompt, credential_store=credential_store)
 
 
 class HermesLauncher(RuntimeLauncher):

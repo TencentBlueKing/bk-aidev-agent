@@ -27,6 +27,14 @@ from ...packages.storage import open_private_log, private_directory, resolve_wri
 from ...protocols.models import Settings, load_settings
 from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
+from ...services.proxies import (
+    CredentialStore,
+    ModelRoute,
+    PlatformModelProxy,
+    runtime_mcp_config,
+    serve_model_proxy,
+    upstream_chat_url,
+)
 from ...services.runner import serve_runner
 from ...telemetry import progress
 from ...telemetry.engine_relay import engine_trace_receiver
@@ -46,6 +54,48 @@ _SANDBOX_DEFAULT_ENV = {
     "OPENCLAW_NO_AUTO_UPDATE": "1",
     "OPENCLAW_SKIP_BROWSER_CONTROL_SERVER": "1",
 }
+
+
+def _configure_proxy_profile(settings: Settings, address: str) -> None:
+    """将 OpenClaw 平台模型入口改写为本地回环 model_proxy，彻底移除引擎子进程凭据。"""
+    name = settings.openclaw_model_provider
+    models_cfg = settings.native_config.get("models")
+    providers_cfg = models_cfg.get("providers") if isinstance(models_cfg, dict) else None
+    provider = providers_cfg.get(name) if isinstance(providers_cfg, dict) and name else None
+    if not isinstance(provider, dict):
+        raise ValueError("OpenClaw platform model proxy requires configured provider")
+    provider["baseUrl"] = address
+    provider["apiKey"] = "local-proxy"
+    headers = provider.get("headers")
+    if isinstance(headers, dict):
+        for key in list(headers):
+            if key.lower() in {"x-bkapi-authorization", "x-bk-tenant-id", "authorization"}:
+                headers.pop(key, None)
+    settings.engine_env.pop("OPENCLAW_MODEL_KEY", None)
+    settings.engine_env.pop("OPENCLAW_APP_AUTH", None)
+
+
+def _rewrite_openclaw_mcp_urls(snapshot: Snapshot, urls: dict[str, str]) -> None:
+    """将 OpenClaw 快照中的鉴权 MCP 地址改写为当前代次的本地回环 mcp_proxy 地址。"""
+    if not urls:
+        return
+    for filename, root_key in (("openclaw.json", "mcp"), ("mcp.json", "mcpServers")):
+        target = snapshot.path / filename
+        if not target.is_file():
+            continue
+        data = json.loads(target.read_text(encoding="utf-8"))
+        servers = data.get("mcp", {}).get("servers") if root_key == "mcp" else data.get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        changed = False
+        for name, proxy_url in urls.items():
+            entry = servers.get(name)
+            if isinstance(entry, dict):
+                entry["url"] = proxy_url
+                entry.pop("headers", None)
+                changed = True
+        if changed:
+            write_private(target, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def configure_gateway(settings: Settings) -> None:
@@ -219,16 +269,7 @@ async def run(config: Path, prompt: str | None) -> None:
         }
     )
     for name in ("OPENCLAW_MODEL_KEY", "OPENCLAW_APP_AUTH"):
-        if name in os.environ:
-            settings.engine_env[name] = os.environ.pop(name)
-    token = settings.access_token.get_secret_value()
-    if token:
-        settings.engine_env.setdefault("OPENCLAW_MODEL_KEY", token)
-        if settings.agent_app_code:
-            settings.engine_env.setdefault(
-                "OPENCLAW_APP_AUTH",
-                json.dumps({"bk_app_code": settings.agent_app_code, "access_token": token}),
-            )
+        os.environ.pop(name, None)
     for name in (
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
@@ -237,11 +278,25 @@ async def run(config: Path, prompt: str | None) -> None:
         if name in os.environ:
             settings.engine_env[name] = os.environ[name]
     settings.command = [binary, "acp"]
+    credential_store = CredentialStore(settings.access_token.get_secret_value())
     try:
         async with AsyncExitStack() as stack:
+            proxy: PlatformModelProxy | None = None
+            if settings.openclaw_model_provider:
+                proxy, address = await stack.enter_async_context(
+                    serve_model_proxy(upstream_chat_url(settings), session_header=None)
+                )
+                _configure_proxy_profile(settings, address)
             if not endpoint and prompt is None:
                 await stack.enter_async_context(engine_trace_receiver(settings))
-            await supervise(settings, preview, binary, prompt)
+            await supervise(
+                settings,
+                preview,
+                binary,
+                prompt,
+                model_proxy=proxy,
+                credential_store=credential_store,
+            )
     finally:
         for provider in otel_providers or ():
             provider.shutdown()
@@ -254,7 +309,16 @@ class AppliedGeneration:
     checkpoint: Path | None
 
 
-async def supervise(settings, preview, binary, prompt):
+async def supervise(
+    settings,
+    preview,
+    binary,
+    prompt,
+    *,
+    model_proxy: PlatformModelProxy | None = None,
+    credential_store: CredentialStore | None = None,
+):
+    store = credential_store or CredentialStore(settings.access_token.get_secret_value())
     receipt = {}
     previous = None
     applied = None
@@ -271,6 +335,11 @@ async def supervise(settings, preview, binary, prompt):
                 checkpoint = root / "b"
             if checkpoint.is_dir():
                 shutil.rmtree(checkpoint)
+            extra_kwargs = {}
+            if model_proxy is not None:
+                extra_kwargs["model_proxy"] = model_proxy
+            if credential_store is not None:
+                extra_kwargs["credential_store"] = store
             try:
                 change, applied = await run_generation(
                     settings,
@@ -281,6 +350,7 @@ async def supervise(settings, preview, binary, prompt):
                     carrier,
                     checkpoint=checkpoint,
                     restore=applied if receipt.get("reload_failed") else None,
+                    **extra_kwargs,
                 )
             except Exception as exc:
                 if (
@@ -300,12 +370,16 @@ async def supervise(settings, preview, binary, prompt):
             carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
             # Credential rotation also applies if the new configuration fails.
             token = change["access_token"]
+            store.update(token)
             settings = settings.model_copy(deep=True)
             settings.access_token = SecretStr(token)
-            settings.engine_env["OPENCLAW_MODEL_KEY"] = token
-            settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
-                {"bk_app_code": settings.agent_app_code, "access_token": token}
-            )
+            if model_proxy is None:
+                if "OPENCLAW_MODEL_KEY" in settings.engine_env:
+                    settings.engine_env["OPENCLAW_MODEL_KEY"] = token
+                if "OPENCLAW_APP_AUTH" in settings.engine_env:
+                    settings.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
+                        {"bk_app_code": settings.agent_app_code, "access_token": token}
+                    )
             if "AIDEV_ACCESS_TOKEN" in settings.engine_env:
                 settings.engine_env["AIDEV_ACCESS_TOKEN"] = token
             previous = settings, preview
@@ -321,7 +395,18 @@ async def supervise(settings, preview, binary, prompt):
             receipt = {"reload_proof": change["proof"]}
 
 
-async def prepare_generation(stack, settings, preview, binary, *, checkpoint=None, restore=None):
+async def prepare_generation(
+    stack,
+    settings,
+    preview,
+    binary,
+    *,
+    checkpoint=None,
+    restore=None,
+    model_proxy: PlatformModelProxy | None = None,
+    credential_store: CredentialStore | None = None,
+):
+    store = credential_store or CredentialStore(settings.access_token.get_secret_value())
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
     with progress.phase("adapter.config.sync"), startup_span(tracer, "adapter.config.sync") as span:
@@ -352,6 +437,18 @@ async def prepare_generation(stack, settings, preview, binary, *, checkpoint=Non
         finally:
             await client.close()
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
+    if model_proxy is not None and snapshot.model_code:
+        model_proxy.route = ModelRoute(
+            settings=settings,
+            model=snapshot.model_code,
+            token_provider=store,
+            extra_headers={"X-Model-Name": snapshot.model_code},
+        )
+        stack.callback(setattr, model_proxy, "route", None)
+    mcp_routes = getattr(snapshot, "mcp_routes", None)
+    if mcp_routes:
+        mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store))
+        _rewrite_openclaw_mcp_urls(snapshot, mcp_urls)
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
@@ -366,7 +463,20 @@ async def prepare_generation(stack, settings, preview, binary, *, checkpoint=Non
     return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
 
 
-async def run_generation(settings, preview, binary, prompt, receipt, carrier, *, checkpoint=None, restore=None):
+async def run_generation(
+    settings,
+    preview,
+    binary,
+    prompt,
+    receipt,
+    carrier,
+    *,
+    checkpoint=None,
+    restore=None,
+    model_proxy: PlatformModelProxy | None = None,
+    credential_store: CredentialStore | None = None,
+):
+    store = credential_store or CredentialStore(settings.access_token.get_secret_value())
     registration_trace = {}
     mode = "rollback" if receipt.get("reload_failed") else "reload" if receipt else "startup"
     async with AsyncExitStack() as stack:
@@ -377,13 +487,27 @@ async def run_generation(settings, preview, binary, prompt, receipt, carrier, *,
             attributes={"aidev.config.mode": mode, "aidev.config.generation": settings.generation},
         ):
             adapter, gateway, gateway_ready_ms, applied = await prepare_generation(
-                stack, settings, preview, binary, checkpoint=checkpoint, restore=restore
+                stack,
+                settings,
+                preview,
+                binary,
+                checkpoint=checkpoint,
+                restore=restore,
+                model_proxy=model_proxy,
+                credential_store=store,
             )
             if prompt is None:
                 async with asyncio.timeout(GATEWAY_READY_TIMEOUT):
                     await adapter.ready(prewarm_sessions=settings.persistent_sessions)
             _PROPAGATOR.inject(registration_trace)
         logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
+
+        def refresh_credential(token: str, version: int) -> bool:
+            updated = store.update(token, version=version)
+            if updated:
+                adapter.settings.access_token = SecretStr(token)
+            return updated
+
         if prompt is None:
             with progress.phase("runner.connect"):
                 change = await run_runner_with_gateway(
@@ -396,6 +520,7 @@ async def run_generation(settings, preview, binary, prompt, receipt, carrier, *,
                         receipt=receipt,
                         gateway_ready_ms=gateway_ready_ms,
                         startup_trace=registration_trace,
+                        on_credential_refresh=refresh_credential,
                     ),
                 )
                 return change, applied

@@ -12,7 +12,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from websockets.asyncio.server import serve
-from websockets.exceptions import ConnectionClosedError
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.frames import Close
 
 
@@ -398,3 +398,99 @@ async def test_failed_span_batch_retried_before_new_spans(monkeypatch):
     await asyncio.gather(task, return_exceptions=True)
     assert [s["name"] for s in delivered] == ["agent.run", "turn.queue"]
     assert delivered[0]["span_id"] == format(first.get_span_context().span_id, "016x")
+
+
+async def test_runner_declares_credential_refresh_and_applies_before_submit(settings, tmp_path, monkeypatch):
+    order: list[tuple[str, object]] = []
+    sent: list[dict] = []
+    submitted = asyncio.Event()
+
+    class FakeSocket:
+        def __init__(self):
+            self.incoming = asyncio.Queue()
+            self.incoming.put_nowait(json.dumps({"type": "runner.ready", "epoch": 3, "session_multiplex": True}))
+            self.incoming.put_nowait(
+                json.dumps({"type": "credential.refresh", "epoch": 3, "version": 2, "access_token": "tok-fresh"})
+            )
+            self.incoming.put_nowait(
+                json.dumps(
+                    {
+                        "type": "chat.submit",
+                        "epoch": 3,
+                        "session_code": "s1",
+                        "run_id": "r1",
+                        "text": "hello",
+                        "after": 0,
+                    }
+                )
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def recv(self):
+            return await self.incoming.get()
+
+    class FakeAdapter:
+        def __init__(self):
+            self.settings = settings
+            self.journal = SimpleNamespace(belongs_to=lambda _run, _session: True)
+
+        async def submit(self, run_id, session, text, **_kwargs):
+            order.append(("submit", (run_id, session, text)))
+            submitted.set()
+
+        async def events(self, _run_id, _after):
+            yield {"event": {"type": "RUN_FINISHED"}}
+
+    def on_refresh(token: str, version: int) -> bool:
+        order.append(("refresh", (token, version)))
+        return True
+
+    monkeypatch.setattr(runner_module, "DirectConnection", lambda *a, **kw: FakeSocket())
+    ticket = tmp_path / "ticket"
+    ticket.write_text("signed-ticket")
+    task = asyncio.create_task(
+        serve_runner(
+            FakeAdapter(),
+            "wss://channel.example/runner",
+            ticket,
+            "11",
+            on_credential_refresh=on_refresh,
+        )
+    )
+    try:
+        await asyncio.wait_for(submitted.wait(), 1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert sent[0]["type"] == "runner.register"
+    assert sent[0]["credential_refresh"] is True
+    assert order == [("refresh", ("tok-fresh", 2)), ("submit", ("r1", "s1", "hello"))]
+
+
+async def test_runner_exits_immediately_on_401_handshake(adapter, tmp_path, monkeypatch):
+    attempts = 0
+
+    class Unauthorized:
+        async def __aenter__(self):
+            nonlocal attempts
+            attempts += 1
+            raise InvalidStatus(SimpleNamespace(status_code=401))
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(runner_module, "DirectConnection", lambda *a, **kw: Unauthorized())
+    ticket = tmp_path / "ticket"
+    ticket.write_text("signed-ticket")
+    with pytest.raises(InvalidStatus):
+        await asyncio.wait_for(serve_runner(adapter, "wss://channel.example/runner", ticket, "12"), 1)
+    assert attempts == 1

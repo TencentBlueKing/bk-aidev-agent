@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 import httpx
@@ -22,12 +22,22 @@ _REQUEST_MAX_BYTES = 16 * 1024 * 1024
 class ModelRoute:
     settings: Settings
     model: str
-    trace_parent: Callable[[str], Context | None]
+    trace_parent: Callable[[str], Context | None] | None = None
+    token_provider: Callable[[], str] | None = None
+    extra_headers: dict[str, str] = field(default_factory=dict)
 
 
 def upstream_chat_url(settings: Settings) -> str:
-    model = settings.native_config.get("model")
-    value = model.get("base_url") if isinstance(model, dict) else None
+    value: object = None
+    if settings.openclaw_model_provider:
+        models_cfg = settings.native_config.get("models")
+        providers = models_cfg.get("providers") if isinstance(models_cfg, dict) else None
+        provider = providers.get(settings.openclaw_model_provider) if isinstance(providers, dict) else None
+        if isinstance(provider, dict):
+            value = provider.get("baseUrl")
+    if value is None:
+        model = settings.native_config.get("model")
+        value = model.get("base_url") if isinstance(model, dict) else None
     parsed = urlsplit(value) if isinstance(value, str) else None
     if (
         parsed is None
@@ -48,7 +58,7 @@ class PlatformModelProxy:
         client: httpx.AsyncClient,
         endpoint: str,
         *,
-        session_header: str = DEFAULT_SESSION_HEADER,
+        session_header: str | None = DEFAULT_SESSION_HEADER,
     ):
         self.client = client
         self.endpoint = endpoint
@@ -68,17 +78,37 @@ class PlatformModelProxy:
             body = await request.json()
         except (ValueError, RecursionError):
             raise web.HTTPBadRequest() from None
-        if not isinstance(body, dict) or body.get("model") != route.model:
-            raise web.HTTPForbidden()
-        parent = route.trace_parent(request.headers.get(self.session_header, ""))
-        if parent is None or not trace.get_current_span(parent).get_span_context().is_valid:
+        if not isinstance(body, dict):
             raise web.HTTPForbidden()
         settings = route.settings
-        token = settings.access_token.get_secret_value()
+        allowed_models = {route.model}
+        if settings.openclaw_model_provider:
+            allowed_models.add(f"{settings.openclaw_model_provider}/{route.model}")
+        requested_model = body.get("model")
+        if requested_model not in allowed_models:
+            raise web.HTTPForbidden()
+        if requested_model != route.model:
+            body = {**body, "model": route.model}
+
+        if self.session_header:
+            if route.trace_parent is None:
+                raise web.HTTPForbidden()
+            parent = route.trace_parent(request.headers.get(self.session_header, ""))
+            if parent is None or not trace.get_current_span(parent).get_span_context().is_valid:
+                raise web.HTTPForbidden()
+        else:
+            incoming = {key: request.headers[key] for key in ("traceparent", "tracestate") if key in request.headers}
+            parent = _PROPAGATOR.extract(incoming) if incoming else None
+
+        token = route.token_provider() if route.token_provider is not None else settings.access_token.get_secret_value()
         headers = gateway_headers(settings.agent_app_code, settings.tenant_id, token)
         headers["Authorization"] = "Bearer " + token
         headers["Accept-Encoding"] = "identity"
-        _PROPAGATOR.inject(headers, context=parent)
+        for key, value in route.extra_headers.items():
+            headers[key] = value
+        if parent is not None and trace.get_current_span(parent).get_span_context().is_valid:
+            _PROPAGATOR.inject(headers, context=parent)
+
         response = None
         try:
             async with self.client.stream("POST", self.endpoint, json=body, headers=headers) as upstream:
@@ -115,7 +145,7 @@ async def serve_model_proxy(
     endpoint: str,
     port: int = 0,
     *,
-    session_header: str = DEFAULT_SESSION_HEADER,
+    session_header: str | None = DEFAULT_SESSION_HEADER,
 ) -> AsyncIterator[tuple[PlatformModelProxy, str]]:
     timeout = httpx.Timeout(300, connect=5)
     async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=timeout) as client:

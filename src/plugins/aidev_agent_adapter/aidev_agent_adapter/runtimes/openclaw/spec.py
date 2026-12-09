@@ -63,6 +63,11 @@ class OpenClawSpec(RuntimeSpec):
         config["agents"] = agents_cfg
         defaults = agents_cfg.get("defaults") if isinstance(agents_cfg.get("defaults"), dict) else {}
         agents_cfg["defaults"] = defaults
+        # 含鉴权头的 MCP 均经 Adapter 本地回环 mcp_proxy 转发，不把凭据写入引擎配置或子进程环境变量。
+        sanitized_mcp = {
+            name: {key: value for key, value in server.items() if key != "headers"}
+            for name, server in mcp_servers.items()
+        }
         if settings.mounted_storage:
             directories = {"workspace": str(self.agent_dir), "cwd": str(PROJECT_WORKSPACE)}
             defaults.update(directories)
@@ -75,17 +80,7 @@ class OpenClawSpec(RuntimeSpec):
                 if not isinstance(entry, dict):
                     raise PlatformError("invalid OpenClaw agent entry")
                 entry.update(directories)
-            for index, name in enumerate(sorted(mcp_servers)):
-                server = mcp_servers[name]
-                for position, (key, value) in enumerate(sorted(server["headers"].items())):
-                    if key.lower() == "x-bkapi-authorization":
-                        settings.engine_env["AIDEV_ACCESS_TOKEN"] = settings.access_token.get_secret_value()
-                        server["headers"][key] = json.dumps({"access_token": "${AIDEV_ACCESS_TOKEN}"})
-                        continue
-                    variable = f"AIDEV_MCP_{index}_HEADER_{position}"
-                    settings.engine_env[variable] = value
-                    server["headers"][key] = "${" + variable + "}"
-            write_private(stage / "mcp.json", json.dumps({"mcpServers": mcp_servers}, ensure_ascii=False, indent=2))
+            write_private(stage / "mcp.json", json.dumps({"mcpServers": sanitized_mcp}, ensure_ascii=False, indent=2))
         else:
             defaults["workspace"] = str(final / "workspace")
         defaults["skipBootstrap"] = True
@@ -99,5 +94,5 @@ class OpenClawSpec(RuntimeSpec):
             provider.setdefault("headers", {})["X-Model-Name"] = bundle.model_code
             provider["models"] = [{"id": bundle.model_code, "name": bundle.model_code}]
             defaults["model"] = f"{name}/{bundle.model_code}"
-        config.setdefault("mcp", {})["servers"] = mcp_servers
+        config.setdefault("mcp", {})["servers"] = sanitized_mcp
         write_private(stage / "openclaw.json", json.dumps(config, ensure_ascii=False, indent=2))

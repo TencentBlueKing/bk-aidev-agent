@@ -304,10 +304,18 @@ class ConfigSynchronizer:
                     }
                 ),
             )
+            routes = {}
+            if self.settings.engine in (EngineType.HERMES, EngineType.OPENCLAW):
+                routes = {name: server for name, server in bundle.mcp_servers.items() if server.get("headers")}
             if self.direct_layout:
                 self._install_agent_files(stage)
                 return Snapshot(
-                    final, revision, self.settings.engine, final / self.spec.mounted_config_name, bundle.model_code
+                    final,
+                    revision,
+                    self.settings.engine,
+                    final / self.spec.mounted_config_name,
+                    bundle.model_code,
+                    routes,
                 )
             if final.exists():
                 if final.is_symlink():
@@ -317,9 +325,6 @@ class ConfigSynchronizer:
                 stage.rename(final)
             self._activate_revision(final)
             engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
-            routes = {}
-            if self.settings.engine == EngineType.HERMES:
-                routes = {name: server for name, server in bundle.mcp_servers.items() if server.get("headers")}
             return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code, routes)
         finally:
             if stage.exists():

@@ -20,6 +20,7 @@ from aidev_agent_adapter.services import adapter as adapter_module
 from aidev_agent_adapter.services import config_sync
 from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
+from aidev_agent_adapter.services.proxies import CredentialStore
 from aidev_agent_adapter.telemetry import otel
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -342,7 +343,19 @@ async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(t
     profile.engine_env.update(AIDEV_ACCESS_TOKEN="before", AIDEV_MCP_0_HEADER_0="original-mcp")
     calls = []
 
-    async def generation(settings, preview, binary, prompt, receipt, carrier, *, checkpoint, restore):
+    async def generation(
+        settings,
+        preview,
+        binary,
+        prompt,
+        receipt,
+        carrier,
+        *,
+        checkpoint,
+        restore,
+        model_proxy=None,
+        credential_store=None,
+    ):
         calls.append(settings.generation)
         if len(calls) == 1:
             return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}, SimpleNamespace(
@@ -354,17 +367,21 @@ async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(t
         assert receipt["reload_failed"]
         assert restore is not None
         assert settings.access_token.get_secret_value() == "fresh"
-        assert settings.engine_env["OPENCLAW_MODEL_KEY"] == settings.engine_env["AIDEV_ACCESS_TOKEN"] == "fresh"
-        assert json.loads(settings.engine_env["OPENCLAW_APP_AUTH"])["access_token"] == "fresh"
+        assert credential_store is not None and credential_store.token == "fresh"
+        assert settings.engine_env["AIDEV_ACCESS_TOKEN"] == "fresh"
+        assert "OPENCLAW_MODEL_KEY" not in settings.engine_env
+        assert "OPENCLAW_APP_AUTH" not in settings.engine_env
         assert settings.engine_env["AIDEV_MCP_0_HEADER_0"] == "original-mcp"
         return None, restore
 
     monkeypatch.setattr(runner, "run_generation", generation)
-    await runner.supervise(profile, None, "openclaw", None)
+    store = CredentialStore("before")
+    await runner.supervise(profile, None, "openclaw", None, credential_store=store)
     assert calls == [1, 2, 1]
+    assert store.token == "fresh"
 
 
-async def test_openclaw_run_derives_model_auth_env_from_access_token(tmp_path, monkeypatch):
+async def test_openclaw_run_routes_model_through_local_proxy_without_engine_credentials(tmp_path, monkeypatch):
     config_file = tmp_path / "profile.json"
     config_file.write_text(
         json.dumps(
@@ -410,17 +427,23 @@ async def test_openclaw_run_derives_model_auth_env_from_access_token(tmp_path, m
 
     captured = {}
 
-    async def fake_supervise(settings, preview, binary, prompt):
+    async def fake_supervise(settings, preview, binary, prompt, *, model_proxy=None, credential_store=None):
         captured["engine_env"] = dict(settings.engine_env)
+        captured["provider"] = dict(settings.native_config["models"]["providers"]["bkaidev"])
+        captured["proxy"] = model_proxy
+        captured["store"] = credential_store
 
     monkeypatch.setattr(runner, "supervise", fake_supervise)
     await runner.run(config_file, None)
 
-    assert captured["engine_env"]["OPENCLAW_MODEL_KEY"] == "derived-tok"
-    assert json.loads(captured["engine_env"]["OPENCLAW_APP_AUTH"]) == {
-        "bk_app_code": "demo-app",
-        "access_token": "derived-tok",
-    }
+    assert captured["proxy"] is not None
+    assert captured["store"].token == "derived-tok"
+    assert captured["provider"]["baseUrl"].startswith("http://127.0.0.1:")
+    assert captured["provider"]["apiKey"] == "local-proxy"
+    assert "X-Bkapi-Authorization" not in captured["provider"].get("headers", {})
+    assert "OPENCLAW_MODEL_KEY" not in captured["engine_env"]
+    assert "OPENCLAW_APP_AUTH" not in captured["engine_env"]
+    assert "AIDEV_ACCESS_TOKEN" not in captured["engine_env"]
     assert "AIDEV_ACCESS_TOKEN" not in os.environ
     assert "OPENCLAW_MODEL_KEY" not in os.environ
     assert "OPENCLAW_APP_AUTH" not in os.environ

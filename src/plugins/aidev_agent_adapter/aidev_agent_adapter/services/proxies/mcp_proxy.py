@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from urllib.parse import urljoin
 
@@ -15,8 +16,20 @@ _REQUEST_HEADERS = ("Accept", "Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Ve
 _RESPONSE_HEADERS = ("Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Retry-After")
 
 
+def _resolve_headers(configured_headers: dict[str, str], token_provider: Callable[[], str] | None) -> dict[str, str]:
+    resolved: dict[str, str] = {}
+    for key, value in configured_headers.items():
+        if key.lower() == "accept-encoding":
+            continue
+        if token_provider is not None and key.lower() == "x-bkapi-authorization":
+            resolved[key] = json.dumps({"access_token": token_provider()})
+            continue
+        resolved[key] = value
+    return resolved
+
+
 @asynccontextmanager
-async def serve_mcp_routes(routes, client):
+async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] | None = None):
     destinations = {}
     paths = {}
     for name, server in routes.items():
@@ -30,10 +43,11 @@ async def serve_mcp_routes(routes, client):
         if entry is None or request.query_string or request.method not in ("GET", "POST", "DELETE"):
             raise web.HTTPNotFound()
         url, configured_headers, legacy = entry
+        dynamic_headers = _resolve_headers(configured_headers, token_provider)
         headers = {k: request.headers[k] for k in _REQUEST_HEADERS if k in request.headers}
-        override_keys = {k.lower() for k in configured_headers} | {"accept-encoding"}
+        override_keys = {k.lower() for k in dynamic_headers} | {"accept-encoding"}
         headers = {k: v for k, v in headers.items() if k.lower() not in override_keys}
-        headers.update({k: v for k, v in configured_headers.items() if k.lower() != "accept-encoding"})
+        headers.update(dynamic_headers)
         headers["Accept-Encoding"] = "identity"
         body = await request.read()
         response = None
@@ -96,20 +110,25 @@ async def serve_mcp_routes(routes, client):
 
 
 @asynccontextmanager
-async def runtime_mcp_config(routes, access_token, *, serve_routes=None):
+async def runtime_mcp_config(routes, access_token: str | Callable[[], str], *, serve_routes=None):
     if not routes:
         yield {}
         return
+    token_provider = access_token if callable(access_token) else None
+    initial_token = access_token() if callable(access_token) else access_token
     authorized = {}
     for name, server in routes.items():
         headers = dict(server["headers"])
         for key in headers:
             if key.lower() == "x-bkapi-authorization":
-                headers[key] = json.dumps({"access_token": access_token})
+                headers[key] = json.dumps({"access_token": initial_token})
         authorized[name] = {**server, "headers": headers}
-    serve = serve_routes or serve_mcp_routes
-    async with (
-        httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=httpx.Timeout(None, connect=5)) as client,
-        serve(authorized, client) as urls,
-    ):
-        yield urls
+    async with httpx.AsyncClient(
+        trust_env=False, follow_redirects=False, timeout=httpx.Timeout(None, connect=5)
+    ) as client:
+        if serve_routes is not None:
+            async with serve_routes(authorized, client) as urls:
+                yield urls
+        else:
+            async with serve_mcp_routes(authorized, client, token_provider=token_provider) as urls:
+                yield urls

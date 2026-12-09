@@ -34,7 +34,7 @@ class HermesACP(ACPRuntime):
     async def connect(self, settings, snapshot, cwd, env, start_acp):
         async with AsyncExitStack() as stack:
             urls = await stack.enter_async_context(
-                runtime_mcp_config(snapshot.mcp_routes, settings.access_token.get_secret_value())
+                runtime_mcp_config(snapshot.mcp_routes, lambda: settings.access_token.get_secret_value())
             )
             home = prepare_runtime_home(settings.state_root, snapshot.path, urls)
             env["HERMES_HOME"] = str(home)
