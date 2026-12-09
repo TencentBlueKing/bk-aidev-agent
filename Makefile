@@ -100,14 +100,15 @@ release_versions:
 	@if [ -n "$(VERSION)" ]; then \
 		echo "Updating all package versions to $(VERSION)..."; \
 		uv run python scripts/update_versions.py "$(VERSION)"; \
-	elif [ -n "$(aidev_agent_version)$(aidev_bkplugin_version)$(aidev_wxbot_version)$(aidev_template_version)$(aidev_ai_blueking_version)" ]; then \
+	elif [ -n "$(aidev_agent_version)$(aidev_bkplugin_version)$(aidev_wxbot_version)$(aidev_template_version)$(aidev_ai_blueking_version)$(aidev_memory_version)" ]; then \
 		echo "Updating package versions (specified components only)..."; \
 		uv run python scripts/update_versions.py \
 			$(if $(aidev_agent_version),--aidev-agent-version "$(aidev_agent_version)") \
 			$(if $(aidev_bkplugin_version),--aidev-bkplugin-version "$(aidev_bkplugin_version)") \
 			$(if $(aidev_wxbot_version),--aidev-wxbot-version "$(aidev_wxbot_version)") \
 			$(if $(aidev_template_version),--aidev-template-version "$(aidev_template_version)") \
-			$(if $(aidev_ai_blueking_version),--aidev-ai-blueking-version "$(aidev_ai_blueking_version)"); \
+			$(if $(aidev_ai_blueking_version),--aidev-ai-blueking-version "$(aidev_ai_blueking_version)") \
+			$(if $(aidev_memory_version),--aidev-memory-version "$(aidev_memory_version)"); \
 	else \
 		echo "Error: set VERSION=2.0.0b1 or pass at least one per-component version"; \
 		echo "Example: make release_versions aidev_ai_blueking_version=2.0.0rc1"; \

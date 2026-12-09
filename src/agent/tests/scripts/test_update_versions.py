@@ -67,6 +67,19 @@ def create_repo_fixture(repo_root: Path) -> None:
         """,
     )
     write_file(
+        repo_root / "src/plugins/aidev_memory/pyproject.toml",
+        """
+        [project]
+        version = "0.1.0"
+        """,
+    )
+    write_file(
+        repo_root / "src/plugins/aidev_memory/aidev_memory/__init__.py",
+        """
+        __version__ = "0.1.0"
+        """,
+    )
+    write_file(
         repo_root / "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
         """
         [project]
@@ -150,6 +163,7 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
     # assert "aidev-ai-blueking==2.0.0b1" in requirements_text
     assert "aidev-bkplugin==2.0.0b1" in requirements_text
     assert "aidev-wxbot==2.0.0b1" in requirements_text
+    assert 'version = "0.1.0"' in (repo_root / "src/plugins/aidev_memory/pyproject.toml").read_text(encoding="utf-8")
     assistant_text = (
         repo_root / "template/builtin/{{cookiecutter.project_name}}/bk_plugin/versions/assistant.py"
     ).read_text(encoding="utf-8")
@@ -192,4 +206,25 @@ def test_main_updates_only_specified_component_versions(tmp_path, monkeypatch, c
     )
     assert "aidev-agent[opentelemetry]==1.1.0b13" in requirements_text
     assert "aidev-ai-blueking==3.0.0rc1" in requirements_text
+    assert 'version = "0.1.0"' in (repo_root / "src/plugins/aidev_memory/pyproject.toml").read_text(encoding="utf-8")
+    assert "Error:" not in capsys.readouterr().out
+
+
+def test_main_updates_only_aidev_memory_version(tmp_path, monkeypatch, capsys):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["update_versions.py", "--aidev-memory-version", "0.2.0rc5", "--repo-root", str(repo_root)],
+    )
+
+    assert module.main() == 0
+    assert 'version = "0.2.0rc5"' in (repo_root / "src/plugins/aidev_memory/pyproject.toml").read_text(encoding="utf-8")
+    assert '__version__ = "0.2.0rc5"' in (
+        repo_root / "src/plugins/aidev_memory/aidev_memory/__init__.py"
+    ).read_text(encoding="utf-8")
+    assert 'version = "1.1.0b13"' in (repo_root / "src/agent/pyproject.toml").read_text(encoding="utf-8")
     assert "Error:" not in capsys.readouterr().out

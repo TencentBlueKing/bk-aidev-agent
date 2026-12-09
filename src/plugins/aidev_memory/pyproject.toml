@@ -1,0 +1,64 @@
+[project]
+name = "aidev-memory"
+version = "0.0.1"
+description = "Storage-independent AIDev memory algorithm SDK"
+authors = [
+    {name = "tencentblueking"}
+]
+license = {text = "MIT"}
+readme = "readme.md"
+requires-python = ">=3.11,<4"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "pydantic>=2.11.7,<3",
+    "PyYAML>=6.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.4.4,<9",
+    "ruff>=0.9.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+prerelease = "allow"
+
+[tool.hatch.build.targets.wheel]
+packages = ["aidev_memory"]
+
+[tool.ruff]
+force-exclude = true
+line-length = 120
+indent-width = 4
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "PIE", "PERF", "SIM"]
+ignore = ["PERF401", "E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.ruff.lint.isort]
+section-order = [
+    "future",
+    "standard-library",
+    "third-party",
+    "first-party",
+    "local-folder",
+]
+relative-imports-order = "closest-to-furthest"
+
+[tool.pytest.ini_options]
+addopts = "-vv --maxfail=2 --disable-pytest-warnings"
+testpaths = ["tests"]

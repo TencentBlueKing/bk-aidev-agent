@@ -27,6 +27,8 @@ VERSION_RULES: list[tuple[str, str, str]] = [
         r'"aidev-agent>=[^"]*"',
         "agent",
     ),
+    ("src/plugins/aidev_memory/pyproject.toml", r'^version = "[^"]*"$', "memory"),
+    ("src/plugins/aidev_memory/aidev_memory/__init__.py", r'^__version__ = "[^"]*"$', "memory"),
     ("template/builtin/{{cookiecutter.project_name}}/pyproject.toml", r'^version = "[^"]*"$', "template"),
     (
         "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
@@ -88,8 +90,8 @@ TEMPLATE_VERSION_TARGETS = {
 }
 
 # `make release_versions VERSION=...` 统一版本时不会触达的组件；
-# 这些组件需通过 per-component 参数（如 `aidev_ai_blueking_version=...`）单独发布。
-EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
+# 这些组件需通过 per-component 参数（如 `aidev_ai_blueking_version=...`、`aidev_memory_version=...`）单独发布。
+EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking", "memory"}
 
 
 def replacement_for(pattern: str, version: str) -> str:
@@ -216,6 +218,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="aidev-ai-blueking version (defaults to aidev-agent version if not set)",
     )
+    parser.add_argument(
+        "--aidev-memory-version",
+        dest="aidev_memory_version",
+        default=None,
+        help="aidev-memory version (independent release cadence)",
+    )
     parser.add_argument("--aidev-template-version", dest="aidev_template_version", help="Template project version")
     parser.add_argument(
         "--repo-root",
@@ -245,6 +253,7 @@ def main() -> int:
             "bkplugin": args.aidev_bkplugin_version,
             "wxbot": args.aidev_wxbot_version,
             "ai_blueking": args.aidev_ai_blueking_version,
+            "memory": args.aidev_memory_version,
             "template": args.aidev_template_version,
         }
         versions = {component: version for component, version in partial_versions.items() if version}
