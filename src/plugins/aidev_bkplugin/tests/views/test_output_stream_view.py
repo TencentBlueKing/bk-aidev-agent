@@ -4,14 +4,17 @@ from threading import BoundedSemaphore
 from types import SimpleNamespace
 
 import pytest
-from aidev_agent.services.messages_handler.config import MessageHandlerConfig
 from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory
 from django.urls import Resolver404, resolve
 
 execution_sdk = pytest.importorskip("bk_plugin_framework.kit.execution")
 
-from aidev_bkplugin.services.execution_preview import output_stream_capability  # noqa: E402
+from aidev_bkplugin.services.execution_preview import (  # noqa: E402
+    END_EVENT,
+    OutputStreamObserver,
+    output_stream_capability,
+)
 from aidev_bkplugin.views import output_stream as views  # noqa: E402
 
 OPENAPI_URLCONF = "aidev_bkplugin.openapi.urls"
@@ -35,11 +38,9 @@ def record(mocker):
     return execution
 
 
-def test_output_stream_capability_requires_redis_config(mocker):
-    has_redis_config = mocker.patch.object(MessageHandlerConfig, "has_redis_config", return_value=False)
-    assert output_stream_capability() is None
-
-    has_redis_config.return_value = True
+def test_output_stream_capability_without_redis(monkeypatch):
+    monkeypatch.setenv("MESSAGE_HANDLER_TYPE", "rabbitmq")
+    monkeypatch.delenv("MESSAGE_REDIS_URL", raising=False)
     assert output_stream_capability() == {"protocol": "agui-sse-v1", "output_key": "output"}
 
 
@@ -127,16 +128,19 @@ def test_reasoning_renders_http_method_error(reasoning_route):
     assert json.loads(response.content)["error"]["code"] == "405"
 
 
+@pytest.mark.django_db(transaction=True)
 def test_preview_connection_limit_releases_slot_on_disconnect(record, mocker):
     mocker.patch.object(views, "_stream_slots", BoundedSemaphore(1))
-    mocker.patch.object(views, "replay_handler")
-    mocker.patch.object(views, "iter_output_stream", side_effect=lambda *args: iter(["event: ready\n\n"]))
+    observer = OutputStreamObserver(record.trace_id)
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "你好"}, {"type": END_EVENT, "reason": "completed"}])
 
     first = views.output_stream(_request(), record)
-    assert next(iter(first.streaming_content)) == b"event: ready\n\n"
+    assert next(iter(first.streaming_content)).startswith(b"event: ready\n")
     overflow = views.output_stream(_request(), record)
     assert b'"reason": "busy"' in b"".join(overflow.streaming_content)
     first.close()
 
     next_response = views.output_stream(_request(), record)
-    assert b"".join(next_response.streaming_content) == b"event: ready\n\n"
+    body = b"".join(next_response.streaming_content).decode()
+    assert 'event: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "你好"}' in body
+    assert 'event: end\ndata: {"reason": "completed"}' in body

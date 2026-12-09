@@ -1,87 +1,101 @@
 import json
+from datetime import timedelta
 from threading import Event
 
 import pytest
+from aidev_bkplugin.models import OutputStreamEvent
 from aidev_bkplugin.services import execution_preview
 from aidev_bkplugin.services.execution_preview import (
     OutputStreamObserver,
     get_turn_reasoning_messages,
     iter_output_stream,
-    replay_handler,
 )
+from django.db import OperationalError
+from django.utils import timezone
 
 
-class ReplayHandler:
-    def __init__(self):
-        self.data = {}
-
-    def has_replay_stream(self, key):
-        return bool(self.data.get(key))
-
-    def append_replay_batch(self, key, frames, *, completed=False):
-        self.data.setdefault(key, []).extend(frames)
-
-    def get_messages_since(self, key, offset, timeout):
-        return self.data[key][offset:], len(self.data[key])
-
-
-def collect(trace_id, backend):
-    return list(iter_output_stream(trace_id, backend, lambda: False, lambda name, data: (name, data)))
+def stream(trace_id, is_finished=lambda: False, **kwargs):
+    return iter_output_stream(trace_id, is_finished, lambda name, data: (name, data), **kwargs)
 
 
 @pytest.fixture
 def publisher(mocker):
+    mocker.patch.object(execution_preview, "_delete_expired_events", return_value=0)
     publisher = execution_preview._PreviewPublisher(max_pending=8)
     mocker.patch.object(execution_preview, "_get_publisher", return_value=publisher)
     yield publisher
     publisher.pending.join()
 
 
+@pytest.mark.django_db(transaction=True)
 def test_two_watchers_and_distinct_executions(mocker, publisher):
-    backend = ReplayHandler()
-    mocker.patch("aidev_bkplugin.services.execution_preview.replay_handler", return_value=backend)
+    mocker.patch.object(execution_preview, "PREVIEW_PAGE_SIZE", 1)
     for trace_id in ("first", "second"):
         observer = OutputStreamObserver(trace_id)
         observer.on_chunk('data: {"type": "TOOL_CALL_RESULT", "delta": "hidden"}')
         observer.on_chunk(f"data: {json.dumps({'type': 'TEXT_MESSAGE_CONTENT', 'delta': trace_id})}")
+        observer.on_chunk('data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "续"}')
         observer.on_complete(None)
     publisher.pending.join()
 
     expected = [
         ("ready", {"output_key": "output"}),
         ("agui", {"type": "TEXT_MESSAGE_CONTENT", "delta": "second"}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "delta": "续"}),
         ("end", {"reason": "completed"}),
     ]
-    assert collect("second", backend) == expected
-    assert collect("second", backend) == expected
-    assert collect("first", backend)[1][1]["delta"] == "first"
+    first_watcher, second_watcher = stream("second"), stream("second")
+    assert list(zip(first_watcher, second_watcher, strict=True)) == list(zip(expected, expected, strict=True))
+    assert list(stream("second")) == expected
+    assert list(stream("first"))[1][1]["delta"] == "first"
+    assert list(
+        OutputStreamEvent.objects.filter(trace_id="second").order_by("sequence").values_list("sequence", flat=True)
+    ) == [1, 2, 3]
 
 
-def test_preview_backend_failure_isolated_from_agent(mocker, publisher):
-    backend = mocker.Mock()
-    backend.has_replay_stream.side_effect = RuntimeError("backend unavailable")
-    mocker.patch("aidev_bkplugin.services.execution_preview.replay_handler", return_value=backend)
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("existing_preview_detected", [True, False])
+def test_duplicate_producer_cannot_append_to_first_attempt(mocker, existing_preview_detected):
+    first = OutputStreamObserver("trace")
+    first._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "first"}])
+    if not existing_preview_detected:
+        # Simulate two workers checking for the stream before the first batch commits.
+        mocker.patch("django.db.models.QuerySet.exists", return_value=False)
+    duplicate = OutputStreamObserver("trace")
+    duplicate._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "duplicate"}])
+    first._publish([{"type": execution_preview.END_EVENT, "reason": "completed"}])
+
+    assert duplicate.disabled
+    assert list(stream("trace"))[1:] == [
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "delta": "first"}),
+        ("end", {"reason": "completed"}),
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_preview_database_failure_isolated_from_agent(mocker, publisher):
+    write = mocker.patch.object(OutputStreamEvent.objects, "bulk_create", side_effect=OperationalError("database down"))
     observer = OutputStreamObserver("execution")
     observer.on_chunk('data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hello"}')
-    observer.on_complete(None)
     publisher.pending.join()
+    observer.on_complete(None)
     assert observer.disabled
-    backend.append_replay_batch.assert_not_called()
+    write.assert_called_once()
+    assert not OutputStreamEvent.objects.exists()
 
 
-def test_blocked_redis_drops_preview_when_queue_is_full(mocker):
+def test_blocked_database_drops_preview_when_queue_is_full(mocker):
     publisher = execution_preview._PreviewPublisher(max_pending=1)
     mocker.patch.object(execution_preview, "_get_publisher", return_value=publisher)
+    mocker.patch.object(execution_preview, "_delete_expired_events", return_value=0)
+    mocker.patch("django.db.models.QuerySet.exists", return_value=False)
     entered, unblock = Event(), Event()
-    backend = mocker.Mock()
-    backend.has_replay_stream.return_value = False
 
     def slow_write(*args, **kwargs):
         entered.set()
         assert unblock.wait(5)
 
-    backend.append_replay_batch.side_effect = slow_write
-    mocker.patch.object(execution_preview, "replay_handler", return_value=backend)
+    write = mocker.patch.object(OutputStreamEvent.objects, "bulk_create", side_effect=slow_write)
     observer = OutputStreamObserver("blocked")
     chunk = 'data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hello"}'
     try:
@@ -93,35 +107,69 @@ def test_blocked_redis_drops_preview_when_queue_is_full(mocker):
     finally:
         unblock.set()
         publisher.pending.join()
-    backend.append_replay_batch.assert_called_once()
+    write.assert_called_once()
 
 
+@pytest.mark.django_db
 def test_stream_drains_events_written_after_formal_completion():
-    backend = ReplayHandler()
+    observer = OutputStreamObserver("trace")
+    observer._publish([{"type": "THINKING_TEXT_MESSAGE_CONTENT", "delta": "thinking"}])
     now = 0
 
     def sleep(seconds):
         nonlocal now
         now += seconds
-        backend.append_replay_batch(
-            "bkplugin-answer-trace", [{"type": execution_preview.END_EVENT, "reason": "completed"}]
-        )
+        observer._publish([{"type": execution_preview.END_EVENT, "reason": "completed"}])
 
-    events = iter_output_stream(
-        "trace", backend, lambda: True, lambda event, data: (event, data), clock=lambda: now, sleep=sleep
-    )
-    assert list(events)[-1] == ("end", {"reason": "completed"})
+    assert list(stream("trace", lambda: True, clock=lambda: now, sleep=sleep))[1:] == [
+        ("agui", {"type": "THINKING_TEXT_MESSAGE_CONTENT", "delta": "thinking"}),
+        ("end", {"reason": "completed"}),
+    ]
 
 
-def test_preview_uses_redis_independently_of_the_chat_backend(mocker, monkeypatch):
-    backend = mocker.patch("aidev_agent.services.messages_handler.redis.RedisMessageHandler")
-    monkeypatch.setenv("MESSAGE_HANDLER_TYPE", "rabbitmq")
-    monkeypatch.delenv("MESSAGE_REDIS_URL", raising=False)
-    assert replay_handler() is None
-    backend.assert_not_called()
+@pytest.mark.django_db
+@pytest.mark.parametrize(("is_finished", "reason"), [(True, "finished"), (False, "not_ready")])
+def test_stream_closes_when_no_events_arrive(is_finished, reason):
+    now = 0
 
-    monkeypatch.setenv("MESSAGE_REDIS_URL", "redis://unit-test")
-    assert replay_handler() is backend.return_value
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    events = stream("missing", lambda: is_finished, clock=lambda: now, sleep=sleep)
+    assert list(events)[-1] == ("end", {"reason": reason})
+
+
+@pytest.mark.django_db
+def test_expired_preview_is_hidden_even_during_batched_cleanup(mocker):
+    old = OutputStreamObserver("old")
+    old._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "expired"}])
+    old._publish([{"type": execution_preview.END_EVENT, "reason": "completed"}])
+    fresh = OutputStreamObserver("fresh")
+    fresh._publish([{"type": execution_preview.END_EVENT, "reason": "completed"}])
+    assert OutputStreamEvent.objects.filter(trace_id="old", expires_at=old.expires_at).count() == 2
+    old.expires_at = timezone.now() - timedelta(seconds=1)
+    OutputStreamEvent.objects.filter(trace_id="old").update(expires_at=old.expires_at)
+
+    mocker.patch.object(execution_preview, "PREVIEW_CLEANUP_BATCH_SIZE", 1)
+    assert execution_preview._delete_expired_events() == 1
+    assert OutputStreamEvent.objects.filter(trace_id="old").count() == 1
+    old._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "too late"}])
+    assert old.disabled
+
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    assert list(stream("old", lambda: True, clock=lambda: now, sleep=sleep)) == [
+        ("ready", {"output_key": "output"}),
+        ("end", {"reason": "finished"}),
+    ]
+    assert execution_preview._delete_expired_events() == 1
+    assert execution_preview._delete_expired_events() == 0
+    assert list(stream("fresh"))[-1] == ("end", {"reason": "completed"})
 
 
 def test_reasoning_is_limited_to_current_turn_and_display_fields():

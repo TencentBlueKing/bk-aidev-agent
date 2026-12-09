@@ -9,12 +9,17 @@ import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
+from datetime import timedelta
 from importlib.util import find_spec
 from queue import Empty, Full, Queue
 from threading import Lock, Thread
 from typing import TYPE_CHECKING
 
 from aidev_agent.enums import AgentType
+from django.db import DatabaseError, InterfaceError, OperationalError, connections
+from django.utils import timezone
+
+from aidev_bkplugin.models import OutputStreamEvent
 
 if TYPE_CHECKING:
     from bk_plugin_framework.kit.execution import Execution
@@ -40,6 +45,12 @@ PROTOCOL = "agui-sse-v1"
 FINISHED_DRAIN_SECONDS = 3
 PREVIEW_QUEUE_SIZE = 256
 PREVIEW_BATCH_SIZE = 32
+PREVIEW_BATCH_WAIT_SECONDS = 0.1
+PREVIEW_POLL_SECONDS = 1
+EXECUTION_STATE_POLL_SECONDS = 2
+PREVIEW_PAGE_SIZE = 100
+PREVIEW_RETENTION = timedelta(hours=1)
+PREVIEW_CLEANUP_BATCH_SIZE = 1000
 PREVIEW_ERROR_MESSAGES = {
     "not_found": "未找到插件执行记录",
     "unsupported": "本次插件执行不支持回答预览",
@@ -58,27 +69,55 @@ def get_preview_execution_error(execution: Execution, node_execution_id: str | N
 
 
 class _PreviewPublisher:
-    """Move Redis I/O off the agent worker thread with a bounded pending queue."""
+    """Batch database writes off the agent worker thread with a bounded queue."""
 
     def __init__(self, max_pending: int = PREVIEW_QUEUE_SIZE):
         self.pending: Queue[tuple[OutputStreamObserver, dict]] = Queue(maxsize=max_pending)
         Thread(target=self._run, name="plugin-output-preview", daemon=True).start()
 
     def _run(self) -> None:
+        next_cleanup = 0.0
         while True:
-            batch = [self.pending.get()]
-            with suppress(Empty):
-                for _ in range(PREVIEW_BATCH_SIZE - 1):
-                    batch.append(self.pending.get_nowait())
-            by_observer: dict[OutputStreamObserver, list[dict]] = {}
-            for observer, frame in batch:
-                by_observer.setdefault(observer, []).append(frame)
             try:
-                for observer, frames in by_observer.items():
-                    observer._publish(frames)
-            finally:
-                for _ in batch:
-                    self.pending.task_done()
+                first = self.pending.get(timeout=5)
+            except Empty:
+                connections.close_all()
+            else:
+                self._publish_batch(first)
+
+            if time.monotonic() >= next_cleanup:
+                next_cleanup = time.monotonic() + 60
+                try:
+                    if _delete_expired_events() == PREVIEW_CLEANUP_BATCH_SIZE:
+                        next_cleanup = time.monotonic() + 5
+                except DatabaseError:
+                    connections.close_all()
+                    logger.exception("Unable to delete expired plugin output events")
+
+    def _publish_batch(self, first: tuple[OutputStreamObserver, dict]) -> None:
+        batch = [first]
+        deadline = time.monotonic() + PREVIEW_BATCH_WAIT_SECONDS
+        with suppress(Empty):
+            for _ in range(PREVIEW_BATCH_SIZE - 1):
+                batch.append(self.pending.get(timeout=max(0, deadline - time.monotonic())))
+        by_observer: dict[OutputStreamObserver, list[dict]] = {}
+        for observer, frame in batch:
+            by_observer.setdefault(observer, []).append(frame)
+        try:
+            for observer, frames in by_observer.items():
+                observer._publish(frames)
+        finally:
+            for _ in batch:
+                self.pending.task_done()
+
+
+def _delete_expired_events() -> int:
+    expired = OutputStreamEvent.objects.filter(expires_at__lte=timezone.now())
+    ids = list(expired.order_by("expires_at", "pk").values_list("pk", flat=True)[:PREVIEW_CLEANUP_BATCH_SIZE])
+    if not ids:
+        return 0
+    deleted, _ = expired.filter(pk__in=ids).delete()
+    return deleted
 
 
 _publisher = None
@@ -104,15 +143,9 @@ def _get_publisher() -> _PreviewPublisher:
 
 
 def output_stream_capability() -> dict | None:
-    from aidev_agent.services.messages_handler.config import MessageHandlerConfig
     from aidev_agent.services.messages_handler.producer import ProducerOnlyRunner
-    from aidev_agent.services.messages_handler.redis import RedisMessageHandler
 
-    if not (
-        MessageHandlerConfig.has_redis_config()
-        and hasattr(ProducerOnlyRunner, "observer")
-        and hasattr(RedisMessageHandler, "append_replay_batch")
-    ):
+    if not hasattr(ProducerOnlyRunner, "observer"):
         return None
     try:
         from bk_plugin_framework.kit import Plugin
@@ -123,18 +156,6 @@ def output_stream_capability() -> dict | None:
     if not installed or not hasattr(Plugin, "stream_output"):
         return None
     return {"protocol": PROTOCOL, "output_key": OUTPUT_KEY}
-
-
-def replay_key(trace_id: str) -> str:
-    return f"bkplugin-answer-{trace_id}"
-
-
-def replay_handler():
-    from aidev_agent.services.messages_handler.config import MessageHandlerConfig
-    from aidev_agent.services.messages_handler.redis import RedisMessageHandler
-
-    # Preview requires an incremental cursor. Keep the regular chat backend independent.
-    return RedisMessageHandler() if MessageHandlerConfig.has_redis_config() else None
 
 
 def parse_frame(chunk: object) -> dict | None:
@@ -151,8 +172,9 @@ class OutputStreamObserver:
     """Mirror allowlisted frames without consuming or retaining the session queue."""
 
     def __init__(self, trace_id: str):
-        self.key = replay_key(trace_id)
-        self.handler = None
+        self.trace_id = trace_id
+        self.sequence = 0
+        self.expires_at = None
         self.publisher: _PreviewPublisher | None = None
         self.disabled = False
         self.failed = False
@@ -166,7 +188,7 @@ class OutputStreamObserver:
             self.publisher.pending.put_nowait((self, frame))
         except Full:
             self.disabled = True
-            logger.warning("Plugin output preview queue is full (key=%s)", self.key)
+            logger.warning("Plugin output preview queue is full (trace_id=%s)", self.trace_id)
         except RuntimeError:
             self.disabled = True
             logger.exception("Unable to start plugin output preview publisher")
@@ -175,15 +197,31 @@ class OutputStreamObserver:
         if self.disabled:
             return
         try:
-            if self.handler is None:
-                self.handler = replay_handler()
-                if self.handler is None or self.handler.has_replay_stream(self.key):
+            now = timezone.now()
+            if self.expires_at is None:
+                # A redelivered task must not append to an earlier attempt's preview.
+                # The unique first sequence also protects concurrent first batches.
+                if OutputStreamEvent.objects.filter(trace_id=self.trace_id).exists():
                     self.disabled = True
                     return
-            self.handler.append_replay_batch(self.key, frames, completed=frames[-1]["type"] == END_EVENT)
-        except Exception:
+                self.expires_at = now + PREVIEW_RETENTION
+            elif now >= self.expires_at:
+                self.disabled = True
+                return
+            OutputStreamEvent.objects.bulk_create(
+                [
+                    OutputStreamEvent(
+                        trace_id=self.trace_id, sequence=sequence, payload=frame, expires_at=self.expires_at
+                    )
+                    for sequence, frame in enumerate(frames, start=self.sequence + 1)
+                ]
+            )
+            self.sequence += len(frames)
+        except Exception as error:
             self.disabled = True
-            logger.exception("Unable to publish plugin output events")
+            if isinstance(error, (InterfaceError, OperationalError)):
+                connections.close_all()
+            logger.exception("Unable to publish plugin output events (trace_id=%s)", self.trace_id)
 
     def on_chunk(self, chunk: object) -> None:
         frame = parse_frame(chunk)
@@ -201,42 +239,43 @@ class OutputStreamObserver:
 
 def iter_output_stream(
     trace_id: str,
-    handler,
     is_finished: Callable[[], bool],
     encode: Callable[[str, dict], str],
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Iterator[str]:
-    key = replay_key(trace_id)
-    started = last_ping = clock()
+    started = last_ping = next_state_check = clock()
     yield encode("ready", {"output_key": OUTPUT_KEY})
-    offset = 0
+    sequence = 0
+    expires_at = None
     finish_deadline = None
     while clock() - started < 30 * 60:
-        frames = []
-        has_stream = handler.has_replay_stream(key)
-        if has_stream:
-            with suppress(TimeoutError):
-                frames, offset = handler.get_messages_since(key, offset, timeout=2)
-        for frame in frames:
-            event_type = frame.get("type") if isinstance(frame, dict) else None
-            if event_type == END_EVENT:
+        now = timezone.now()
+        if expires_at is not None and now >= expires_at:
+            yield encode("end", {"reason": "timeout"})
+            return
+        events = OutputStreamEvent.objects.filter(trace_id=trace_id, sequence__gt=sequence, expires_at__gt=now)
+        if expires_at is not None:
+            events = events.filter(expires_at=expires_at)
+        page = list(events.order_by("sequence").values_list("sequence", "payload", "expires_at")[:PREVIEW_PAGE_SIZE])
+        for sequence, frame, expires_at in page:
+            if frame["type"] == END_EVENT:
                 yield encode("end", {"reason": frame["reason"]})
                 return
-            if isinstance(event_type, str) and event_type in EVENT_TYPES:
-                yield encode("agui", frame)
-        if not frames:
-            if is_finished():
-                if finish_deadline is None:
-                    finish_deadline = clock() + FINISHED_DRAIN_SECONDS
-                elif clock() >= finish_deadline:
-                    yield encode("end", {"reason": "finished"})
-                    return
-            elif not has_stream and clock() - started >= 30:
+            yield encode("agui", frame)
+        if not page:
+            now = clock()
+            if finish_deadline is None and now >= next_state_check:
+                next_state_check = now + EXECUTION_STATE_POLL_SECONDS
+                if is_finished():
+                    finish_deadline = now + FINISHED_DRAIN_SECONDS
+            if finish_deadline is not None and now >= finish_deadline:
+                yield encode("end", {"reason": "finished"})
+                return
+            if sequence == 0 and finish_deadline is None and now - started >= 30:
                 yield encode("end", {"reason": "not_ready"})
                 return
-            if not has_stream:
-                sleep(1)
+            sleep(PREVIEW_POLL_SECONDS)
         if clock() - last_ping >= 15:
             last_ping = clock()
             yield ": ping\n\n"

@@ -11,7 +11,6 @@ from aidev_bkplugin.services.execution_preview import (
     PREVIEW_ERROR_MESSAGES,
     get_preview_execution_error,
     iter_output_stream,
-    replay_handler,
 )
 
 _stream_slots = BoundedSemaphore(8)
@@ -39,18 +38,18 @@ def output_stream(request, execution):
     trace_id = execution.trace_id
 
     def is_finished() -> bool:
-        return get_execution_state(trace_id) in {None, State.SUCCESS, State.FAIL}
+        return execution.state in {State.SUCCESS, State.FAIL} or get_execution_state(trace_id) in {
+            None,
+            State.SUCCESS,
+            State.FAIL,
+        }
 
     def events():
         if not _stream_slots.acquire(blocking=False):
             yield encode_sse("end", {"reason": "busy"})
             return
         try:
-            handler = replay_handler()
-            if handler is None:
-                yield encode_sse("end", {"reason": "unsupported"})
-                return
-            yield from iter_output_stream(trace_id, handler, is_finished, encode_sse)
+            yield from iter_output_stream(trace_id, is_finished, encode_sse)
         finally:
             _stream_slots.release()
 
