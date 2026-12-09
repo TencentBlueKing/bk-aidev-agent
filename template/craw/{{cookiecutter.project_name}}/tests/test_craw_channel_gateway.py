@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from django.conf import settings
 
 if not settings.configured:
@@ -16,6 +18,7 @@ if not settings.configured:
         CHANNEL_GATEWAY_SERVING_TIMEOUT=180,
     )
 
+from bk_plugin.services.agui_persistence import encode_agui_sse as _encode_agui_sse
 from bk_plugin.services.channel_gateway import ChannelGatewayError, ChannelGatewayServingClient
 
 
@@ -138,3 +141,124 @@ def test_template_excludes_wxbot_celery_and_local_runtime():
         assert forbidden not in app_desc.lower()
         assert forbidden not in settings_src.lower()
         assert forbidden not in urls_src.lower()
+
+
+def _make_fake_platform_client():
+    created: list[dict] = []
+    updated: list[tuple[int, dict]] = []
+    session_updates: list[dict] = []
+    next_id = [100]
+
+    def create_chat_session_content(*, json, headers=None):
+        next_id[0] += 1
+        created.append({"payload": json, "headers": headers or {}})
+        return {"data": {"id": next_id[0], "property": json.get("property", {})}}
+
+    def update_chat_session_content(*, path_params, json, headers=None, **kwargs):
+        updated.append((path_params["id"], json))
+        return {"data": {"id": path_params["id"]}}
+
+    def retrieve_chat_session(*, path_params, headers=None):
+        return {"data": {"session_property": {}}}
+
+    def update_chat_session(*, path_params, json, headers=None):
+        session_updates.append({"path_params": path_params, "json": json, "headers": headers or {}})
+        return {"data": json}
+
+    api = SimpleNamespace(
+        create_chat_session_content=create_chat_session_content,
+        update_chat_session_content=update_chat_session_content,
+        retrieve_chat_session=retrieve_chat_session,
+        update_chat_session=update_chat_session,
+    )
+    return SimpleNamespace(api=api), created, updated, session_updates
+
+
+def test_encode_agui_sse_persists_tool_calls_results_and_final_text():
+    client, created, updated, session_updates = _make_fake_platform_client()
+    writer = AGUISessionWriter(session_code="sess-tool-1", client=client, username="alice", turn_id="turn-1")
+
+    events = [
+        {"type": "RAW", "event": {"type": "heartbeat"}},
+        {"type": "RUN_STARTED", "threadId": "sess-tool-1", "runId": "turn-1"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "msg-pre", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-pre", "delta": "先检查目录"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "msg-pre"},
+        {"type": "TOOL_CALL_START", "toolCallId": "tc-1", "toolCallName": "exec", "parentMessageId": "msg-tool"},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "tc-1", "delta": '{"cmd":'},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "tc-1", "delta": '"pwd"}'},
+        {"type": "TOOL_CALL_END", "toolCallId": "tc-1"},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "tc-1", "content": "/app/workspace", "role": "tool"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "msg-final", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-final", "delta": "当前路径是 /app/workspace"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "msg-final"},
+        {"type": "RUN_FINISHED", "threadId": "sess-tool-1", "runId": "turn-1"},
+    ]
+
+    sse_frames = list(_encode_agui_sse(iter(events), run_id="turn-1", session_code="sess-tool-1", writer=writer))
+    assert len(sse_frames) == len(events)
+    assert updated == []
+
+    roles_and_contents = [(item["payload"]["role"], item["payload"]["content"]) for item in created]
+    assert roles_and_contents == [
+        ("assistant", "先检查目录"),
+        ("assistant", "正在调用工具..."),
+        ("tool", "/app/workspace"),
+        ("assistant", "当前路径是 /app/workspace"),
+    ]
+    tool_calls = created[1]["payload"]["property"]["builtin_property"]["tool_calls"]
+    assert tool_calls == [
+        {"id": "tc-1", "type": "function", "function": {"name": "exec", "arguments": '{"cmd":"pwd"}'}}
+    ]
+    assert created[2]["payload"]["property"]["builtin_property"]["tool_call_id"] == "tc-1"
+    assert created[2]["payload"]["status"] == "complete"
+    assert session_updates[-1]["json"] == {"status": "finished"}
+
+
+def test_encode_agui_sse_persists_run_error_and_marks_session_failed():
+    client, created, _, session_updates = _make_fake_platform_client()
+    writer = AGUISessionWriter(session_code="sess-err-1", client=client, username="alice", turn_id="turn-err")
+
+    events = [
+        {"type": "RAW", "event": {"type": "heartbeat"}},
+        {"type": "RUN_ERROR", "message": "沙箱未能就绪，请查看沙箱管理中的实例状态"},
+    ]
+    sse_frames = list(_encode_agui_sse(iter(events), run_id="turn-err", session_code="sess-err-1", writer=writer))
+    assert any("沙箱未能就绪" in frame.decode("utf-8") for frame in sse_frames)
+
+    assert len(created) == 1
+    assert created[0]["payload"]["role"] == "assistant"
+    assert created[0]["payload"]["status"] == "error"
+    assert created[0]["payload"]["content"] == "沙箱未能就绪，请查看沙箱管理中的实例状态"
+    assert session_updates[-1]["json"] == {"status": "failed"}
+
+
+def test_encode_agui_sse_persists_error_on_premature_eof_and_gateway_exception():
+    client_eof, created_eof, _, updates_eof = _make_fake_platform_client()
+    writer_eof = AGUISessionWriter(session_code="sess-eof", client=client_eof, username="alice", turn_id="turn-eof")
+    eof_frames = list(
+        _encode_agui_sse(
+            iter([{"type": "RUN_STARTED", "threadId": "sess-eof", "runId": "turn-eof"}]),
+            run_id="turn-eof",
+            session_code="sess-eof",
+            writer=writer_eof,
+        )
+    )
+    assert '"RUN_ERROR"' in eof_frames[-1].decode("utf-8")
+    assert created_eof[-1]["payload"]["status"] == "error"
+    assert updates_eof[-1]["json"] == {"status": "failed"}
+
+    client_exc, created_exc, _, updates_exc = _make_fake_platform_client()
+    writer_exc = AGUISessionWriter(session_code="sess-exc", client=client_exc, username="alice", turn_id="turn-exc")
+
+    def _failing_stream():
+        yield {"type": "RUN_STARTED", "threadId": "sess-exc", "runId": "turn-exc"}
+        raise ChannelGatewayError("gateway timeout", status_code=504)
+
+    exc_frames = list(
+        _encode_agui_sse(_failing_stream(), run_id="turn-exc", session_code="sess-exc", writer=writer_exc)
+    )
+    assert "gateway timeout" in exc_frames[-1].decode("utf-8")
+    assert created_exc[-1]["payload"]["status"] == "error"
+    assert created_exc[-1]["payload"]["content"] == "gateway timeout"
+    assert updates_exc[-1]["json"] == {"status": "failed"}

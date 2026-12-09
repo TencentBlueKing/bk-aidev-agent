@@ -6,9 +6,9 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
+from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_bkplugin.openapi.views import OpenapiPluginViewSet
 from aidev_bkplugin.packages.drf.renderers import get_response_trace_id
 from aidev_bkplugin.services.agent_session import SessionManager
@@ -18,6 +18,12 @@ from django.conf import settings
 from django.http import StreamingHttpResponse
 from rest_framework.response import Response
 
+from bk_plugin.services.agui_persistence import (
+    encode_agui_sse,
+    finish_writer,
+    persist_agui_event,
+    persist_run_error,
+)
 from bk_plugin.services.channel_gateway import (
     ChannelGatewayError,
     ChannelGatewayServingClient,
@@ -25,6 +31,10 @@ from bk_plugin.services.channel_gateway import (
 )
 
 logger = logging.getLogger(__name__)
+_encode_agui_sse = encode_agui_sse
+_persist_agui_event = persist_agui_event
+_persist_run_error = persist_run_error
+_finish_writer = finish_writer
 
 
 def _extract_input_text(data: dict[str, Any]) -> str:
@@ -71,58 +81,30 @@ def _resolve_user_access_token(request: Any, username: str, *, allow_header_toke
     return ""
 
 
-def _encode_agui_sse(
-    events: Iterator[dict[str, Any]],
-    *,
-    run_id: str = "",
-    session_code: str = "",
-    on_complete=None,
-) -> Iterator[bytes]:
-    chunks: list[str] = []
-    saw_run_error = False
-    saw_terminal = False
-    try:
-        for event in events:
-            event_type = event.get("type")
-            if event_type == "TEXT_MESSAGE_CONTENT" and isinstance(event.get("delta"), str):
-                chunks.append(event["delta"])
-            elif event_type == "RUN_ERROR":
-                saw_run_error = True
-                saw_terminal = True
-            elif event_type == "RUN_FINISHED":
-                saw_terminal = True
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
-    except ChannelGatewayError as exc:
-        error_event = {
-            "type": "RUN_ERROR",
-            "threadId": session_code,
-            "runId": run_id,
-            "message": str(exc),
-        }
-        yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n".encode("utf-8")
-        return
-    if not saw_terminal:
-        error_event = {
-            "type": "RUN_ERROR",
-            "threadId": session_code,
-            "runId": run_id,
-            "message": "对话流意外中断，请重试",
-        }
-        yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n".encode("utf-8")
-        return
-    if on_complete and chunks and not saw_run_error:
-        try:
-            on_complete("".join(chunks))
-        except Exception:
-            logger.warning("Failed to persist assistant response for craw session", exc_info=True)
-
-
 class CrawChatCompletionViewSet(PluginViewSet):
     """第三方框架智能体薄壳对话入口：直接对接 Channel Gateway 正式沙箱接口。"""
 
     content_negotiation_class = IgnoreClientContentNegotiation
     client_cls = ChannelGatewayServingClient
+    writer_cls = AGUISessionWriter
     allow_header_access_token = False
+
+    def _build_session_writer(self, rm: Any, session_code: str, username: str, run_id: str) -> Any:
+        if not session_code or rm is None:
+            return None
+        try:
+            client = rm.get_client()
+        except Exception:
+            logger.warning("Failed to initialize platform client for craw session writer", exc_info=True)
+            return None
+        if client is None:
+            return None
+        return self.writer_cls(
+            session_code=session_code,
+            client=client,
+            username=username,
+            turn_id=run_id,
+        )
 
     def _resolve_latest_session_user_turn(self, manager: SessionManager, session_code: str) -> tuple[str, str]:
         try:
@@ -175,11 +157,18 @@ class CrawChatCompletionViewSet(PluginViewSet):
         if not access_token:
             return Response({"error": "用户凭据不可用，请重新登录"}, status=403)
 
+        writer = self._build_session_writer(rm, provided_session_code, username, run_id)
+
         def _persist_reply(reply_text: str) -> None:
             manager.save_content(session_code=session_code, role="assistant", content=reply_text, turn_id=run_id)
 
         client = self.client_cls()
         if stream:
+            if writer is not None:
+                try:
+                    writer.set_streaming_started()
+                except Exception:
+                    logger.warning("Failed to mark craw session running", exc_info=True)
             try:
                 event_iter = client.stream_serving(
                     session_code=session_code,
@@ -192,12 +181,15 @@ class CrawChatCompletionViewSet(PluginViewSet):
                     username=username,
                 )
             except ChannelGatewayError as exc:
+                _persist_run_error(writer, str(exc))
+                _finish_writer(writer)
                 return Response({"error": str(exc)}, status=exc.status_code)
             response = StreamingHttpResponse(
                 _encode_agui_sse(
                     with_first_chunk_heartbeat(event_iter),
                     run_id=run_id,
                     session_code=session_code,
+                    writer=writer,
                     on_complete=_persist_reply,
                 ),
                 content_type="text/event-stream",
@@ -207,6 +199,11 @@ class CrawChatCompletionViewSet(PluginViewSet):
             response["Otel-Trace-Id"] = get_response_trace_id(request._request) or ""
             return response
 
+        if writer is not None:
+            try:
+                writer.set_streaming_started()
+            except Exception:
+                logger.warning("Failed to mark craw session running", exc_info=True)
         try:
             result = client.invoke_serving(
                 session_code=session_code,
@@ -219,9 +216,19 @@ class CrawChatCompletionViewSet(PluginViewSet):
                 username=username,
             )
         except ChannelGatewayError as exc:
+            _persist_run_error(writer, str(exc))
+            _finish_writer(writer)
             return Response({"error": str(exc)}, status=exc.status_code)
 
-        if result["output"]:
+        if writer is not None:
+            pending_tools: dict[str, dict[str, Any]] = {}
+            for event in result.get("events") or []:
+                try:
+                    _persist_agui_event(writer, event, pending_tools)
+                except Exception:
+                    logger.warning("Failed to persist non-stream AG-UI event for craw session", exc_info=True)
+            _finish_writer(writer)
+        elif result["output"]:
             try:
                 _persist_reply(result["output"])
             except Exception:
