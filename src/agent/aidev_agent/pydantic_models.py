@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 from enum import Enum
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
@@ -74,6 +75,18 @@ class ExecuteKwargs(BaseModel):
         "executor",
     )
 
+    CHILD_INHERITED_FIELDS: ClassVar[tuple[str, ...]] = (
+        *CALLER_CONTEXT_FIELDS,
+        "caller_trace_context",
+        "stream_timeout",
+        "invoke_timeout",
+        "max_spawn_depth",
+        "tool_deny",
+        "tool_allow",
+        "mode",
+        "sandbox_pv_id",
+    )
+
     _running_session: dict | None = PrivateAttr(default=None)
 
     _running_pv: tuple[str, str] | None = PrivateAttr(default=None)
@@ -138,6 +151,38 @@ class ExecuteKwargs(BaseModel):
             self.executor = self.executor or resolved
             self.caller_executor = self.caller_executor or resolved
         return self
+
+    def for_child(
+        self,
+        *,
+        session_code: str = "",
+        stream: bool = True,
+        caller_bk_app_code: str = "",
+        invoke_timeout: int | None = None,
+        sandbox_pv_id: str | None = None,
+    ) -> ExecuteKwargs:
+        """按白名单派生子智能体执行参数，隔离父轮次私有状态。
+
+        仅传播 ``CHILD_INHERITED_FIELDS`` 中的跨调用边界字段（身份、嵌套策略、
+        时限、模式与 PV）；父单轮状态（如 ``resume``、``input``、``thread_id``、
+        ``turn_id``、``agent_code``、``version``、``background_only`` 与私有缓存）
+        均回落默认值，避免新增字段时静默串扰子智能体。
+        """
+        inherited = {name: copy.deepcopy(getattr(self, name)) for name in self.CHILD_INHERITED_FIELDS}
+        inherited.update(
+            stream=stream,
+            persist_input=True,
+            session_code=session_code,
+            spawn_depth=self.spawn_depth + 1,
+            spawned_by=self.session_code,
+        )
+        if caller_bk_app_code:
+            inherited["caller_bk_app_code"] = caller_bk_app_code
+        if invoke_timeout is not None:
+            inherited["invoke_timeout"] = invoke_timeout
+        if sandbox_pv_id:
+            inherited["sandbox_pv_id"] = sandbox_pv_id
+        return ExecuteKwargs(**inherited)
 
 
 class SessionTool(BaseModel):

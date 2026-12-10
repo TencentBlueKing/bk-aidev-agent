@@ -215,3 +215,44 @@ class TestChildExecuteKwargsModeInheritance:
         )
         payload = {"execute_kwargs": child.model_dump()}
         assert payload["execute_kwargs"]["mode"] == mode
+
+
+class TestChildExecuteKwargsParentTurnIsolation:
+    """父单轮状态（ask_user resume / input / version / agent_code 等）不得泄漏到子智能体。"""
+
+    @pytest.mark.parametrize(
+        "resume",
+        [
+            [{"interruptId": "intr-1", "payload": {"answers": [{"question": "业务", "answer": "业务1"}]}}],
+            {"interruptId": "intr-2", "payload": {"approved": True}},
+        ],
+    )
+    def test_strips_parent_resume_and_turn_fields(self, resume) -> None:
+        parent = ExecuteKwargs(
+            session_code="parent-sess",
+            executor="alice",
+            resume=resume,
+            input="can not find ip 10.0.0.1",
+            thread_id="parent-thread",
+            turn_id="turn-parent",
+            agent_code="ai-zdh-agent",
+            version="draft-1",
+            stream_mode="attach",
+            legacy_streaming=True,
+            background_only=True,
+        )
+        child = extract_child_execute_kwargs(
+            {"configurable": {"execute_kwargs": parent}},
+            state=None,
+            session_code="child-sess",
+            caller_bk_app_code="ai-zdh-agent",
+        )
+        assert child.resume is None and child.input == ""
+        assert child.thread_id is None and child.turn_id == ""
+        assert child.agent_code == "" and child.version is None
+        assert child.stream_mode == "start" and child.legacy_streaming is False and child.background_only is False
+        assert child.executor == "alice" and child.spawn_depth == 1 and child.spawned_by == "parent-sess"
+
+    def test_handles_none_configurable_gracefully(self) -> None:
+        child = extract_child_execute_kwargs({"configurable": None}, session_code="child-sess")
+        assert child.session_code == "child-sess" and child.resume is None and child.persist_input is True

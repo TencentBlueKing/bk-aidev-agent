@@ -1064,3 +1064,32 @@ class TestExecuteInjectsCallerBkAppCodeFromSpecParams:
         assert child_ek is not None
         # kwargs 中的值不被使用，spec.params 无该字段 → 保持 None
         assert child_ek.caller_bk_app_code is None
+
+
+class TestLocalBackendIsolatesParentResumeAndInput:
+    """父智能体在 ask_user resume 轮调用本地子智能体时，不得把父 resume/input 传给子。"""
+
+    def test_execute_strips_parent_ask_user_resume_and_turn_fields(self) -> None:
+        backend = LocalBackend()
+        mock_child = _make_mock_child("result")
+        spec = _make_spec(params={"agent_cls": _make_mock_agent_cls(mock_child), "ctx": _FakeCtx()})
+        parent_ek = ExecuteKwargs(
+            session_code="parent-sess",
+            executor="alice",
+            resume=[{"interruptId": "intr-1", "payload": {"answers": [{"answer": "业务1"}]}}],
+            input="父原始输入",
+            turn_id="turn-parent",
+            agent_code="parent-agent",
+            version="v2",
+            background_only=True,
+        )
+        backend.execute(
+            spec,
+            "检查IP在业务1下是否存在",
+            session_code="child-sess",
+            config={"configurable": {"execute_kwargs": parent_ek}},
+        )
+        child_ek = mock_child.execute.call_args.args[0]
+        assert child_ek.resume is None and child_ek.input == ""
+        assert child_ek.turn_id == "" and child_ek.agent_code == "" and child_ek.version is None
+        assert child_ek.background_only is False and child_ek.executor == "alice"

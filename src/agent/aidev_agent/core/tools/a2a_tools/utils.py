@@ -91,8 +91,9 @@ def extract_child_execute_kwargs(
 
     LocalBackend / BkAiBackend 共用的子 Agent execute_kwargs 构造逻辑：
     - D-08: 返回类型为 ExecuteKwargs 对象；调用方在构造远程 payload 时再 model_dump()。
-    - D-04: 显式重置 thread_id 避免父子串扰（APIGW 会话字段，非身份字段）。
-    - D-03: 身份字段（executor/caller_*）由 model_copy() 全量继承，不重置。
+    - 白名单派生：经 ``ExecuteKwargs.for_child()`` 只传播跨边界字段（身份、嵌套策略、
+      时限、模式与 PV），自动隔离 ``resume`` / ``input`` / ``thread_id`` / ``turn_id`` /
+      ``agent_code`` / ``version`` 等父单轮私有状态。
     - D-09/D-10/D-11/D-12: 从 state 读 session 级 PV 注入 sandbox_pv_id。
 
     Args:
@@ -107,32 +108,30 @@ def extract_child_execute_kwargs(
     Returns:
         构造好的 ExecuteKwargs 对象
     """
-    base = ExecuteKwargs()
-    if config and isinstance(config, dict):
-        ek = config.get("configurable", {}).get("execute_kwargs")
-        if ek and isinstance(ek, ExecuteKwargs):
-            base = ek.model_copy()
-            # D-04/D-08: 深度递增 — 子 = 父 + 1，spawned_by 记录父会话
-            base.spawn_depth = ek.spawn_depth + 1
-            base.spawned_by = ek.session_code
-
-    base.stream = stream
-    base.persist_input = True
-    base.session_code = session_code
-    if caller_bk_app_code:
-        base.caller_bk_app_code = caller_bk_app_code
-    if invoke_timeout is not None:
-        base.invoke_timeout = invoke_timeout
-
-    # D-04: 显式重置 thread_id，避免子 Agent APIGW 调用误用父 thread_id（会话串扰）
-    base.thread_id = None
-
-    # D-09/D-10/D-11/D-12: 从 state 读 session 级 PV，注入 sandbox_pv_id
     volume_id = extract_session_pv_volume_id(state)
-    if volume_id:
-        base.sandbox_pv_id = volume_id
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    ek = configurable.get("execute_kwargs") if isinstance(configurable, dict) else None
+    if isinstance(ek, ExecuteKwargs):
+        return ek.for_child(
+            session_code=session_code,
+            stream=stream,
+            caller_bk_app_code=caller_bk_app_code,
+            invoke_timeout=invoke_timeout,
+            sandbox_pv_id=volume_id,
+        )
 
-    return base
+    child = ExecuteKwargs(
+        stream=stream,
+        persist_input=True,
+        session_code=session_code,
+    )
+    if caller_bk_app_code:
+        child.caller_bk_app_code = caller_bk_app_code
+    if invoke_timeout is not None:
+        child.invoke_timeout = invoke_timeout
+    if volume_id:
+        child.sandbox_pv_id = volume_id
+    return child
 
 
 def consume_sse_stream(

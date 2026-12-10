@@ -362,3 +362,75 @@ class TestExecuteKwargsMode:
         mode_schema = ExecuteKwargs.model_json_schema()["properties"]["mode"]
         assert mode_schema["enum"] == ["default", "dontInterrupt", "dontAsk"]
         assert mode_schema["default"] == "default"
+
+
+class TestExecuteKwargsForChild:
+    """白名单派生子智能体执行参数：只传播跨边界字段，隔离父单轮私有状态。"""
+
+    @pytest.mark.parametrize(
+        "field, parent_value, expected_default",
+        [
+            ("resume", [{"interruptId": "intr-1", "payload": {"answers": [{"answer": "业务1"}]}}], None),
+            ("input", "父轮次用户输入", ""),
+            ("thread_id", "parent-thread", None),
+            ("turn_id", "turn-parent", ""),
+            ("agent_code", "parent-agent", ""),
+            ("version", "v2", None),
+            ("stream_mode", "attach", "start"),
+            ("legacy_streaming", True, False),
+            ("background_only", True, False),
+            ("passthrough_input", True, False),
+            ("run_agent", True, False),
+        ],
+    )
+    def test_strips_parent_turn_fields(self, field, parent_value, expected_default):
+        parent = ExecuteKwargs(**{field: parent_value, "session_code": "parent-sess"})
+        child = parent.for_child(session_code="child-sess")
+        assert getattr(child, field) == expected_default
+
+    def test_inherits_allowed_fields_and_increments_depth(self):
+        parent = ExecuteKwargs(
+            executor="alice",
+            session_code="parent-sess",
+            caller_bk_app_code="parent-app",
+            caller_bk_biz_env="prod",
+            caller_bk_biz_id=42,
+            caller_executor="alice",
+            caller_order_type="incident",
+            caller_trace_context={"traceparent": "00-abc"},
+            stream_timeout=60,
+            invoke_timeout=90,
+            spawn_depth=1,
+            max_spawn_depth=3,
+            tool_deny=["bash"],
+            tool_allow=["search"],
+            mode="dontAsk",
+            sandbox_pv_id="vol-parent",
+        )
+        child = parent.for_child(session_code="child-sess", caller_bk_app_code="child-caller", invoke_timeout=120)
+        assert child.executor == "alice"
+        assert child.caller_bk_app_code == "child-caller"
+        assert child.caller_bk_biz_id == 42
+        assert child.caller_trace_context == {"traceparent": "00-abc"}
+        assert child.stream_timeout == 60 and child.invoke_timeout == 120
+        assert child.spawn_depth == 2 and child.spawned_by == "parent-sess" and child.max_spawn_depth == 3
+        assert child.tool_deny == ["bash"] and child.tool_allow == ["search"]
+        assert child.mode == "dontAsk" and child.sandbox_pv_id == "vol-parent"
+        assert child.stream is True and child.persist_input is True and child.session_code == "child-sess"
+
+    def test_isolates_mutable_fields_and_private_cache(self):
+        parent = ExecuteKwargs(
+            session_code="parent-sess",
+            tool_deny=["bash"],
+            tool_allow=["search"],
+            caller_trace_context={"traceparent": "00-abc"},
+        )
+        parent.remember_running_session({"session_code": "parent-sess", "session_property": {"sandbox_pv_id": "v1"}})
+        child = parent.for_child(session_code="child-sess")
+        child.tool_deny.append("write")
+        child.tool_allow.append("read")
+        child.caller_trace_context["extra"] = "1"
+        assert parent.tool_deny == ["bash"] and parent.tool_allow == ["search"]
+        assert parent.caller_trace_context == {"traceparent": "00-abc"}
+        assert child.take_running_caller_context("parent-sess") is None
+        assert child.running_pv_id("parent-sess") is None

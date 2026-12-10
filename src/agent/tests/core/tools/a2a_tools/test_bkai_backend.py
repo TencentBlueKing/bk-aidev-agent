@@ -1119,3 +1119,35 @@ class TestBkAiBackendExecuteAcceptsConfigExplicitly:
         request_call_kwargs = mock_client.private_chat_completion.request.call_args
         payload = request_call_kwargs.kwargs.get("json", {})
         assert payload.get("execute_kwargs", {}).get("executor") == "user2"
+
+
+class TestBkAiBackendIsolatesParentResumeAndTurnFields:
+    """父智能体在 resume 轮调用远端子智能体时，HTTP payload 只传业务 message，不带父 resume/turn 字段。"""
+
+    def test_execute_payload_strips_parent_resume_and_turn_fields(self) -> None:
+        backend = BkAiBackend()
+        mock_client = _make_mock_client()
+        _setup_stream_response(mock_client, ['data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "ok"}', "data: [DONE]"])
+        spec = _make_bkai_spec(client=mock_client)
+        parent_ek = ExecuteKwargs(
+            session_code="parent-sess",
+            executor="alice",
+            resume=[{"interruptId": "intr-1", "payload": {"answers": [{"answer": "业务1"}]}}],
+            input="父原始输入",
+            turn_id="turn-parent",
+            agent_code="parent-agent",
+            version="v2",
+            background_only=True,
+        )
+        backend.execute(
+            spec,
+            "检查IP在业务1下是否存在",
+            session_code="child-sess",
+            config={"configurable": {"execute_kwargs": parent_ek}},
+        )
+        payload = mock_client.private_chat_completion.request.call_args.kwargs.get("json", {})
+        child_ek = payload.get("execute_kwargs", {})
+        assert payload.get("input") == "检查IP在业务1下是否存在"
+        assert child_ek.get("resume") is None and child_ek.get("input") == ""
+        assert child_ek.get("turn_id") == "" and child_ek.get("agent_code") == "" and child_ek.get("version") is None
+        assert child_ek.get("background_only") is False and child_ek.get("executor") == "alice"
