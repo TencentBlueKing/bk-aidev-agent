@@ -20,6 +20,8 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceS
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from ..api.base import _is_blocked_local_host
+
 logger = logging.getLogger(__name__)
 _RETRY_SECONDS = 30
 _EXPORT_TIMEOUT_SECONDS = 3
@@ -75,6 +77,7 @@ def parse_platform_trace_target(raw: object) -> PlatformTraceTarget | None:
             or "#" in endpoint
             or parsed.scheme not in ({"http", "https"} if protocol == "http" else {"", "http", "https"})
             or (protocol == "grpc" and parsed.path not in ("", "/"))
+            or _is_blocked_local_host(parsed.hostname, allow_loopback=True)
         ):
             return None
     except (ValueError, UnicodeError, binascii.Error, RecursionError):

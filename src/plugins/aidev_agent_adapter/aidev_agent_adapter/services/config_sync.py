@@ -20,7 +20,7 @@ import yaml
 from .platform import PlatformConfigService
 from ..enums import EngineType
 from ..exceptions import PlatformError
-from ..packages.isolation import reclaim_adapter_directory
+from ..packages.isolation import engine_identity, reclaim_adapter_directory
 from ..packages.storage import directory_fd, private_directory, write_private
 from ..protocols.models import Bundle, Settings
 from ..runtimes.base import NAME
@@ -324,7 +324,11 @@ class ConfigSynchronizer:
                 EngineType.OPENCODE,
                 EngineType.PI,
             ):
-                routes = {name: server for name, server in bundle.mcp_servers.items() if server.get("headers")}
+                routes = {
+                    name: server
+                    for name, server in bundle.mcp_servers.items()
+                    if server.get("headers") or server.get("selected_tools") is not None
+                }
             if self.direct_layout:
                 self._install_agent_files(stage)
                 return Snapshot(
@@ -471,11 +475,16 @@ class ConfigSynchronizer:
                 target = actual_paths[relative]
                 if target.is_symlink() or source.is_dir() != target.is_dir() or source.is_file() != target.is_file():
                     raise ValueError("managed snapshot was modified")
-                if source.is_file() and (
-                    source.read_bytes() != target.read_bytes()
-                    or stat.S_IMODE(source.stat().st_mode) != stat.S_IMODE(target.stat().st_mode)
-                ):
-                    raise ValueError("managed snapshot was modified")
+                if source.is_file():
+                    expected_mode = stat.S_IMODE(source.stat().st_mode)
+                    actual_mode = stat.S_IMODE(target.stat().st_mode)
+                    allowed_modes = {expected_mode}
+                    # 双 UID 模式下 grant_engine_readonly_access 将只读快照文件从 0o600/0o700 开放为 0o644/0o755，
+                    # 保持组与其他用户不可写；再次同版本同步必须接受该合法只读模式。
+                    if engine_identity() is not None:
+                        allowed_modes.add(0o755 if (expected_mode & stat.S_IXUSR) else 0o644)
+                    if source.read_bytes() != target.read_bytes() or actual_mode not in allowed_modes:
+                        raise ValueError("managed snapshot was modified")
 
     def _render(
         self,

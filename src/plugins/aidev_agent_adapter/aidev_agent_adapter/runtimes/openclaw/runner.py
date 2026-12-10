@@ -474,13 +474,25 @@ async def prepare_generation(
     snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
     if model_proxy is not None and snapshot.model_code:
+        # 延迟绑定至 adapter._runtime.trace_parent：Gateway 启动期及空闲期无活跃 turn，拒绝旁路盗刷模型。
+        active_adapter: list[Adapter | None] = [None]
+
+        def _active_trace_parent(session: str = ""):
+            current = active_adapter[0]
+            runtime = getattr(current, "runtime", None) if current is not None else None
+            getter = getattr(runtime, "trace_parent", None) if runtime is not None else None
+            return getter(session) if callable(getter) else None
+
         model_proxy.route = ModelRoute(
             settings=settings,
             model=snapshot.model_code,
+            trace_parent=_active_trace_parent,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
         )
         stack.callback(setattr, model_proxy, "route", None)
+    else:
+        active_adapter = [None]
     mcp_routes = getattr(snapshot, "mcp_routes", None)
     if mcp_routes:
         mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store))
@@ -499,6 +511,7 @@ async def prepare_generation(
             lock_span.set_attribute("aidev.lock_recover.outcome", outcome)
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
         adapter = await stack.enter_async_context(Adapter(settings, snapshot))
+        active_adapter[0] = adapter
         gateway_log = stack.enter_context(
             open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
         )

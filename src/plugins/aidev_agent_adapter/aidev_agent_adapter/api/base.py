@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import socket
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 from urllib.parse import quote, urlsplit
@@ -18,17 +19,44 @@ _PROPAGATOR = TraceContextTextMapPropagator()
 _GroupT = TypeVar("_GroupT", bound="OperationGroup")
 
 
-def _is_blocked_local_host(hostname: str) -> bool:
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_loopback: bool = False) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if not allow_loopback and ip.is_loopback:
+        return True
+    return ip.is_link_local or ip.is_unspecified or ip.is_multicast
+
+
+def _is_blocked_local_host(hostname: str, *, resolve_dns: bool = True, allow_loopback: bool = False) -> bool:
     host = hostname.strip().lower().rstrip(".")
-    if not host or host == "localhost" or host.endswith(".localhost"):
+    if not host:
+        return True
+    if not allow_loopback and (host == "localhost" or host.endswith(".localhost")):
         return True
     try:
         ip = ipaddress.ip_address(host)
+        return _is_blocked_ip(ip, allow_loopback=allow_loopback)
     except ValueError:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast
+        pass
+    # 捕获 127.1 / 2130706433 / 0x7f000001 / 0177.0.0.1 等非标准 IPv4 字面量，防绕过 ipaddress 解析。
+    try:
+        packed = socket.inet_aton(host)
+        return _is_blocked_ip(ipaddress.IPv4Address(packed), allow_loopback=allow_loopback)
+    except OSError:
+        pass
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError:
+            return False
+        for info in infos:
+            addr = info[4][0]
+            try:
+                if _is_blocked_ip(ipaddress.ip_address(addr), allow_loopback=allow_loopback):
+                    return True
+            except ValueError:
+                continue
+    return False
 
 
 def origin(url: str, *, allow_http: bool = False, allow_local: bool = True) -> str:

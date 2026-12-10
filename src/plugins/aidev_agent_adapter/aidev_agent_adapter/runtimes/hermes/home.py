@@ -36,8 +36,8 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
         backup.mkdir()
         for name in names:
             _copy(snapshot / name, stage / name)
-        if mcp_urls:
-            config_path = stage / "config.yaml"
+        config_path = stage / "config.yaml"
+        if mcp_urls and config_path.exists():
             config = yaml.safe_load(config_path.read_text())
             for name, url in mcp_urls.items():
                 server = config["mcp_servers"][name]

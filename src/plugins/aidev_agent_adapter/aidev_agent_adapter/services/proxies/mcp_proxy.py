@@ -54,7 +54,11 @@ def _check_selected_tools(body: bytes, allowed_tools: frozenset[str] | None) -> 
     try:
         payload = json.loads(body)
     except (UnicodeDecodeError, ValueError):
-        return None
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32700, "message": "Invalid JSON payload for MCP tools/call policy"},
+        }
     items = payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else []
     for item in items:
         if not isinstance(item, dict) or item.get("method") != "tools/call":

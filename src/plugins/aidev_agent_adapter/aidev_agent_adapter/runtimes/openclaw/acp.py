@@ -39,6 +39,13 @@ class OpenClawACP(ACPRuntime):
             except Exception as exc:
                 logger.warning("OpenClaw tool telemetry failed: error=%s", type(exc).__name__)
 
+    def trace_parent(self, session: str = "") -> context.Context | None:
+        if session and (tools := self._turns.get(session)):
+            return tools._parent
+        if self._turns:
+            return next(reversed(self._turns.values()))._parent
+        return None
+
     def prompt_metadata(self) -> dict[str, str]:
         carrier = {}
         TraceContextTextMapPropagator().inject(carrier)

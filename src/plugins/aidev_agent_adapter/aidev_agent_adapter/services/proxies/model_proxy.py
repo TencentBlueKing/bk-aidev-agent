@@ -11,6 +11,7 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from ...api.base import _is_blocked_local_host
 from ...protocols.models import Settings, gateway_headers
 
 DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
@@ -56,6 +57,7 @@ def upstream_chat_url(settings: Settings) -> str:
         or parsed.query
         or parsed.fragment
         or (port is not None and not 1 <= port <= 65535)
+        or _is_blocked_local_host(parsed.hostname)
     ):
         raise ValueError("Platform model proxy requires a trusted HTTPS model gateway")
     return value.rstrip("/") + "/chat/completions"
