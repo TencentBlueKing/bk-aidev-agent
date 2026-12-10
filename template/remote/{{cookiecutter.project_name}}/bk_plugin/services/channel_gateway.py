@@ -26,6 +26,114 @@ _SERVING_PATH = "/api/aidev/channel-gateway/runtime/serving/"
 _MAX_NDJSON_LINE_BYTES = 1024 * 1024
 _MAX_SYNC_EVENTS = 10000
 _MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
+_MAX_OTEL_TARGETS = 4
+_MAX_OTEL_FIELD_LENGTH = 512
+_OTEL_PROTOCOLS = frozenset({"grpc", "http"})
+_GRPC_OTEL_SCHEMES = frozenset({"", "http", "https", "grpc", "grpcs"})
+_HTTP_OTEL_SCHEMES = frozenset({"http", "https"})
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"true", "1", "yes"}
+
+
+def _normalize_otel_target(endpoint: Any, token: Any, protocol: Any) -> dict[str, str] | None:
+    if not isinstance(endpoint, str) or not isinstance(token, str) or not isinstance(protocol, str):
+        return None
+    endpoint = endpoint.strip()
+    protocol_norm = protocol.strip().lower() or "grpc"
+    if (
+        protocol_norm not in _OTEL_PROTOCOLS
+        or not endpoint
+        or not token
+        or len(endpoint) > _MAX_OTEL_FIELD_LENGTH
+        or len(token) > _MAX_OTEL_FIELD_LENGTH
+        or not token.isascii()
+        or not token.isprintable()
+        or token.strip() != token
+        or any(not ch.isascii() or not ch.isprintable() or ch.isspace() for ch in endpoint)
+        or "?" in endpoint
+        or "#" in endpoint
+    ):
+        return None
+    parsed = urlsplit(endpoint if "://" in endpoint else f"//{endpoint}")
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname or "@" in parsed.netloc or (port is not None and not 0 < port <= 65535):
+        return None
+    if protocol_norm == "http":
+        if parsed.scheme not in _HTTP_OTEL_SCHEMES:
+            return None
+    elif parsed.scheme not in _GRPC_OTEL_SCHEMES or parsed.path not in ("", "/"):
+        return None
+    return {"endpoint": endpoint, "token": token, "protocol": protocol_norm}
+
+
+def _parse_otel_endpoints_env(raw: str) -> list[dict[str, str]]:
+    text = raw.strip()
+    if not text:
+        return []
+    default_token = os.getenv("BKAI_AGENT_OTEL_TOKEN", "")
+    default_protocol = os.getenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", "grpc")
+    candidates: list[tuple[Any, Any, Any]] = []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            logger.warning("Ignoring invalid BKAI_AGENT_OTEL_ENDPOINTS JSON")
+            return []
+        if not isinstance(parsed, list):
+            return []
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            candidates.append(
+                (
+                    item.get("url") or item.get("endpoint"),
+                    item.get("token", default_token),
+                    item.get("exporter_type") or item.get("protocol") or default_protocol,
+                )
+            )
+    else:
+        for url in text.split(","):
+            if url.strip():
+                candidates.append((url.strip(), default_token, default_protocol))
+    targets: list[dict[str, str]] = []
+    for endpoint, token, protocol in candidates:
+        normalized = _normalize_otel_target(endpoint, token, protocol)
+        if normalized is not None:
+            targets.append(normalized)
+    return targets
+
+
+def collect_caller_otel_targets() -> list[dict[str, str]]:
+    """采集当前薄壳 SaaS 应用自身的 OTEL 上报目标，供 Channel Gateway 转发给新建沙箱。"""
+    if not _env_bool("BKAI_AGENT_OTEL_ENABLED", True):
+        return []
+    raw_targets: list[dict[str, str]] = []
+    raw_targets.extend(_parse_otel_endpoints_env(os.getenv("BKAI_AGENT_OTEL_ENDPOINTS", "")))
+    if _env_bool("BKAI_AGENT_APM_OTEL_ENABLED", False):
+        apm_endpoint = os.getenv("OTEL_GRPC_URL") or os.getenv("BKAPP_OTEL_GRPC_HOST") or ""
+        apm_token = os.getenv("OTEL_BK_DATA_TOKEN") or os.getenv("BKAPP_OTEL_BK_DATA_TOKEN") or ""
+        apm_target = _normalize_otel_target(apm_endpoint, apm_token, "grpc")
+        if apm_target is not None:
+            raw_targets.append(apm_target)
+    deduplicated: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for target in raw_targets:
+        identity = (target["endpoint"].rstrip("/"), target["protocol"], target["token"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        deduplicated.append(target)
+        if len(deduplicated) >= _MAX_OTEL_TARGETS:
+            break
+    return deduplicated
 
 
 FIRST_CHUNK_HEARTBEAT_SECONDS = 5
@@ -278,6 +386,7 @@ class ChannelGatewayServingClient:
         version: str = "",
         tenant_id: str = "",
         username: str = "",
+        otel_targets: list[dict[str, str]] | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         payload: dict[str, Any] = {
             "session_code": session_code,
@@ -288,6 +397,9 @@ class ChannelGatewayServingClient:
             payload["agent_code"] = agent_code
         if version:
             payload["version"] = version
+        resolved_otel_targets = collect_caller_otel_targets() if otel_targets is None else otel_targets
+        if resolved_otel_targets:
+            payload["otel_targets"] = resolved_otel_targets
 
         headers = self.build_headers(access_token=access_token, tenant_id=tenant_id, username=username)
         try:

@@ -25,7 +25,11 @@ if not settings.configured:
 from bk_plugin.apis.abilities import GrantedApigwAppPermission, OpenapiCrawAbilitiesViewSet
 from bk_plugin.services import auth as auth_service
 from bk_plugin.services.agui_persistence import encode_agui_sse as _encode_agui_sse
-from bk_plugin.services.channel_gateway import ChannelGatewayError, ChannelGatewayServingClient
+from bk_plugin.services.channel_gateway import (
+    ChannelGatewayError,
+    ChannelGatewayServingClient,
+    collect_caller_otel_targets,
+)
 from rest_framework.routers import DefaultRouter
 from rest_framework.test import APIRequestFactory
 
@@ -523,3 +527,80 @@ def test_encode_agui_sse_persists_run_error_on_unexpected_exception():
     assert "智能体响应异常，请重试" in frames[-1].decode("utf-8")
     assert created[-1]["payload"]["status"] == "error"
     assert updates[-1]["json"] == {"status": "failed"}
+
+
+def test_collect_caller_otel_targets_from_apm_and_endpoints_env(monkeypatch):
+    for key in (
+        "BKAI_AGENT_OTEL_ENABLED",
+        "BKAI_AGENT_APM_OTEL_ENABLED",
+        "OTEL_GRPC_URL",
+        "OTEL_BK_DATA_TOKEN",
+        "BKAPP_OTEL_GRPC_HOST",
+        "BKAPP_OTEL_BK_DATA_TOKEN",
+        "BKAI_AGENT_OTEL_ENDPOINTS",
+        "BKAI_AGENT_OTEL_TOKEN",
+        "BKAI_AGENT_OTEL_EXPORTER_TYPE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    assert collect_caller_otel_targets() == []
+
+    monkeypatch.setenv("BKAI_AGENT_APM_OTEL_ENABLED", "True")
+    monkeypatch.setenv("OTEL_GRPC_URL", "http://apm-collector.example:4317")
+    monkeypatch.setenv("OTEL_BK_DATA_TOKEN", "apm-tok-1")
+    monkeypatch.setenv(
+        "BKAI_AGENT_OTEL_ENDPOINTS",
+        json.dumps(
+            [
+                {"url": "https://extra-otel.example:4318", "token": "extra-tok", "exporter_type": "http"},
+                {"url": "http://apm-collector.example:4317/", "token": "apm-tok-1", "exporter_type": "grpc"},
+                {"url": "https://bad:secret@invalid.example", "token": "tok"},
+            ]
+        ),
+    )
+
+    targets = collect_caller_otel_targets()
+    assert targets == [
+        {"endpoint": "https://extra-otel.example:4318", "token": "extra-tok", "protocol": "http"},
+        {"endpoint": "http://apm-collector.example:4317/", "token": "apm-tok-1", "protocol": "grpc"},
+    ]
+
+    monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "false")
+    assert collect_caller_otel_targets() == []
+
+
+def test_serving_client_forwards_caller_otel_targets(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, stream=False, allow_redirects=True, timeout=None):
+        captured["json"] = json
+        return _FakeResponse(
+            200,
+            [
+                '{"threadId":"s1","runId":"r1","event":{"type":"RUN_STARTED","runId":"r1"}}',
+                '{"threadId":"s1","runId":"r1","event":{"type":"RUN_FINISHED","runId":"r1"}}',
+            ],
+        )
+
+    monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "true")
+    monkeypatch.setenv("BKAI_AGENT_APM_OTEL_ENABLED", "true")
+    monkeypatch.setenv("OTEL_GRPC_URL", "http://saas-apm.example:4317")
+    monkeypatch.setenv("OTEL_BK_DATA_TOKEN", "saas-apm-token")
+    monkeypatch.delenv("BKAI_AGENT_OTEL_ENDPOINTS", raising=False)
+    monkeypatch.setattr("bk_plugin.services.channel_gateway.requests.post", fake_post)
+
+    client = ChannelGatewayServingClient()
+    client.invoke_serving(
+        session_code="s1",
+        run_id="r1",
+        text="ping",
+        access_token="user-tok",
+        agent_code="demo-craw-agent",
+        version="0.0.1",
+        tenant_id="system",
+        username="alice",
+    )
+
+    assert captured["json"]["otel_targets"] == [
+        {"endpoint": "http://saas-apm.example:4317", "token": "saas-apm-token", "protocol": "grpc"}
+    ]
