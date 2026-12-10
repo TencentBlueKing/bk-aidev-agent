@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from django.conf import settings
+from django.urls import URLResolver
 
 if not settings.configured:
     settings.configure(
@@ -16,11 +17,16 @@ if not settings.configured:
         BK_APIGW_STAGE="stag",
         BK_APIGW_MANAGER_URL_TMPL="https://{api_name}.apigw.example.com",
         CHANNEL_GATEWAY_SERVING_TIMEOUT=180,
+        USE_I18N=False,
+        REST_FRAMEWORK={"UNAUTHENTICATED_USER": None},
     )
 
+from bk_plugin.apis.abilities import GrantedApigwAppPermission, OpenapiCrawAbilitiesViewSet
 from bk_plugin.services import auth as auth_service
 from bk_plugin.services.agui_persistence import encode_agui_sse as _encode_agui_sse
 from bk_plugin.services.channel_gateway import ChannelGatewayError, ChannelGatewayServingClient
+from rest_framework.routers import DefaultRouter
+from rest_framework.test import APIRequestFactory
 
 
 class _FakeResponse:
@@ -300,7 +306,8 @@ def test_template_security_surface_routes_and_config():
 
     assert 'include("aidev_bkplugin.openapi.urls")' not in openapi_urls
     assert "OpenapiAgentAbilitiesViewSet" not in openapi_urls
-    assert '_router.register("abilities"' not in openapi_urls
+    assert "OpenapiCrawAbilitiesViewSet" in openapi_urls
+    assert '_router.register("abilities", OpenapiCrawAbilitiesViewSet, "abilities")' in openapi_urls
     assert 'include("aidev_bkplugin.private.urls")' not in private_urls
     assert "PrivatePingViewSet" not in private_urls
     assert "PrivateCrawPingViewSet" in private_urls
@@ -351,3 +358,99 @@ def test_app_mode_token_resolution_distinguishes_verified_app_and_unverified_cal
         auth_service.resolve_user_access_token(user_jwt_req, "alice", oauth_client=fake_oauth, allow_header_token=True)
         == "jwt-user-tok"
     )
+
+
+def test_granted_apigw_app_permission_enforces_verified_whitelist(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "prod", raising=False)
+    monkeypatch.setattr(settings, "BK_APIGW_GRANTED_APPS", ["bkaidev", "demo-craw-agent"], raising=False)
+    perm = GrantedApigwAppPermission()
+
+    # 1. 无 app 或未验签均拒绝
+    assert perm.has_permission(SimpleNamespace(), None) is False
+    unverified_app = SimpleNamespace(app=SimpleNamespace(verified=False, bk_app_code="bkaidev"))
+    assert perm.has_permission(unverified_app, None) is False
+
+    # 2. 验签通过但不在平台白名单内的应用拒绝
+    assert (
+        perm.has_permission(SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="other-app")), None) is False
+    )
+
+    # 3. 验签通过且位于白名单内的平台应用放行
+    assert perm.has_permission(SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="bkaidev")), None) is True
+
+    # 4. 逗号分隔字符串配置也正常识别，空白名单默认拒绝
+    monkeypatch.setattr(settings, "BK_APIGW_GRANTED_APPS", "bkaidev-dev, demo-craw-agent", raising=False)
+    assert (
+        perm.has_permission(SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="bkaidev-dev")), None)
+        is True
+    )
+    monkeypatch.setattr(settings, "BK_APIGW_GRANTED_APPS", [], raising=False)
+    granted_app = SimpleNamespace(app=SimpleNamespace(verified=True, bk_app_code="bkaidev"))
+    assert perm.has_permission(granted_app, None) is False
+
+
+def test_openapi_craw_abilities_viewset_returns_version_and_flushes_cache(monkeypatch, tmp_path):
+    assert OpenapiCrawAbilitiesViewSet.permission_classes == [GrantedApigwAppPermission]
+
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("3.2.0rc250\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "VERSION_PATH", str(version_file), raising=False)
+
+    view = OpenapiCrawAbilitiesViewSet()
+    resp = view.list(SimpleNamespace())
+    assert resp.data == {"version": "3.2.0rc250"}
+
+    monkeypatch.setattr(settings, "VERSION_PATH", str(tmp_path / "MISSING"), raising=False)
+    empty_resp = view.list(SimpleNamespace())
+    assert empty_resp.data == {}
+
+    clear_mock = Mock()
+    monkeypatch.setattr("bk_plugin.apis.abilities.cache.clear", clear_mock)
+    flush_resp = view.flush(SimpleNamespace())
+    clear_mock.assert_called_once_with()
+    assert flush_resp.data == {"message": "缓存已清除"}
+
+
+def test_openapi_craw_abilities_viewset_drf_dispatch_and_router(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "prod", raising=False)
+    monkeypatch.setattr(settings, "BK_APIGW_GRANTED_APPS", ["bkaidev"], raising=False)
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("3.2.0rc250\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "VERSION_PATH", str(version_file), raising=False)
+
+    router = DefaultRouter()
+    router.register("abilities", OpenapiCrawAbilitiesViewSet, "abilities")
+    route_names = {pattern.name for pattern in router.urls if not isinstance(pattern, URLResolver)}
+    assert "abilities-list" in route_names
+    assert "abilities-flush" in route_names
+
+    factory = APIRequestFactory()
+    list_view = OpenapiCrawAbilitiesViewSet.as_view({"get": "list"})
+    flush_view = OpenapiCrawAbilitiesViewSet.as_view({"get": "flush"})
+
+    # 未验签请求被 DRF 权限拦截返回 403
+    unverified_req = factory.get("/agent/abilities/")
+    assert list_view(unverified_req).status_code == 403
+    unverified_flush_req = factory.get("/agent/abilities/flush/")
+    assert flush_view(unverified_flush_req).status_code == 403
+
+    # 非白名单应用被拦截返回 403
+    other_app_req = factory.get("/agent/abilities/")
+    other_app_req.app = SimpleNamespace(verified=True, bk_app_code="other-app")
+    assert list_view(other_app_req).status_code == 403
+
+    # 白名单平台应用验签通过返回 200 及版本号 / 清缓存结果
+    granted_req = factory.get("/agent/abilities/")
+    granted_req.app = SimpleNamespace(verified=True, bk_app_code="bkaidev")
+    ok_resp = list_view(granted_req)
+    assert ok_resp.status_code == 200
+    assert ok_resp.data == {"version": "3.2.0rc250"}
+
+    clear_mock = Mock()
+    monkeypatch.setattr("bk_plugin.apis.abilities.cache.clear", clear_mock)
+    granted_flush_req = factory.get("/agent/abilities/flush/")
+    granted_flush_req.app = SimpleNamespace(verified=True, bk_app_code="bkaidev")
+    ok_flush_resp = flush_view(granted_flush_req)
+    assert ok_flush_resp.status_code == 200
+    assert ok_flush_resp.data == {"message": "缓存已清除"}
+    clear_mock.assert_called_once_with()
