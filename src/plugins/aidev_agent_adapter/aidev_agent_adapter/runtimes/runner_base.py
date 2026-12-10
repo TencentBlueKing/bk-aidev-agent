@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
@@ -26,8 +27,8 @@ from ..services.config_sync import ConfigSynchronizer, Snapshot
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.runner import serve_runner
 from ..telemetry import progress
-from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, platform_engine_export
-from ..telemetry.platform_otlp import PlatformTraceTarget
+from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export, platform_engine_export
+from ..telemetry.platform_otlp import PlatformTraceTarget, parse_extra_trace_targets
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -430,7 +431,13 @@ class BaseRuntimeRunner(RuntimeLauncher):
         binary = self.resolve_binary()
         self.configure_settings(settings)
 
+        raw_extra_otel = os.environ.pop("AIDEV_EXTRA_OTEL_TARGETS", None)
+        extra_otel_targets = parse_extra_trace_targets(raw_extra_otel) if prompt is None else ()
         otel_providers = self.configure_telemetry(settings, prompt)
+        tracer_provider = next(
+            (provider for provider in (otel_providers or ()) if isinstance(provider, TracerProvider)),
+            None,
+        )
         with progress.phase("adapter.init"):
             raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
             preview = (
@@ -453,6 +460,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         async with AsyncExitStack() as stack:
             for provider in otel_providers or ():
                 stack.callback(provider.shutdown)
+            await stack.enter_async_context(extra_otel_export(extra_otel_targets, provider=tracer_provider))
             proxy = await self.setup_model_proxy(stack, settings)
             await self.setup_runtime_services(stack, settings, prompt)
             credential_store = CredentialStore(settings.access_token.get_secret_value())

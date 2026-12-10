@@ -11,7 +11,10 @@ import pytest
 from aidev_agent_adapter.telemetry import otel
 from aidev_agent_adapter.telemetry.platform_otlp import (
     MirroringSpanExporter,
+    PlatformTraceTarget,
+    ResilientSpanExporter,
     create_platform_exporter,
+    parse_extra_trace_targets,
     parse_platform_trace_target,
 )
 from aiohttp import web
@@ -213,3 +216,135 @@ def test_remote_error_details_never_reach_adapter_log(caplog):
     assert "falling back to Channel span relay" in caplog.text
     wire_logger.error("unrelated other-exporter diagnostic")
     assert "unrelated other-exporter diagnostic" in caplog.text
+
+
+def test_parse_extra_trace_targets_validates_deduplicates_and_caps():
+    raw = json.dumps(
+        [
+            {"endpoint": "http://saas-apm.example:4317", "token": "tok-1", "protocol": "grpc"},
+            {"endpoint": "http://saas-apm.example:4317/", "token": "tok-1", "protocol": "grpc"},
+            {"endpoint": "grpc://saas-apm2.example:4317", "token": "tok-2", "protocol": "grpc"},
+            {"endpoint": "https://saas-http.example:4318", "token": "tok-3", "protocol": "http"},
+            {"endpoint": "https://user:secret@bad.example", "token": "tok-bad", "protocol": "http"},
+            {"endpoint": "grpcs://saas-apm4.example:443", "token": "tok-4", "protocol": "grpc"},
+            {"endpoint": "https://saas-apm5.example:443", "token": "tok-5", "protocol": "grpc"},
+        ]
+    )
+    targets = parse_extra_trace_targets(raw)
+    assert targets == (
+        PlatformTraceTarget("http://saas-apm.example:4317", "tok-1", "grpc"),
+        PlatformTraceTarget("grpc://saas-apm2.example:4317", "tok-2", "grpc"),
+        PlatformTraceTarget("https://saas-http.example:4318", "tok-3", "http"),
+        PlatformTraceTarget("grpcs://saas-apm4.example:443", "tok-4", "grpc"),
+    )
+    assert parse_extra_trace_targets(None) == ()
+    assert parse_extra_trace_targets("not-json") == ()
+
+
+async def test_extra_otel_export_forwards_sandbox_and_engine_spans_alongside_channel_and_platform(monkeypatch):
+    provider = TracerProvider()
+    relay = otel.RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(otel, "_relay", relay)
+
+    platform_spans = []
+    caller_spans = []
+
+    platform_exporter = Mock()
+    platform_exporter.export.side_effect = lambda spans: (platform_spans.extend(spans), SpanExportResult.SUCCESS)[1]
+    caller_exporter = Mock()
+    caller_exporter.export.side_effect = lambda spans: (caller_spans.extend(spans), SpanExportResult.SUCCESS)[1]
+
+    platform_target = _target("https://platform-otel.invalid:443", "platform-token")
+    caller_target = PlatformTraceTarget("https://saas-otel.invalid:443", "saas-token", "grpc")
+
+    def fake_create_exporter(target):
+        if target == platform_target:
+            return platform_exporter
+        if target == caller_target:
+            return caller_exporter
+        raise AssertionError(f"unexpected target: {target}")
+
+    monkeypatch.setattr(otel, "create_platform_exporter", fake_create_exporter)
+    tracer = provider.get_tracer(__name__)
+
+    async with otel.extra_otel_export((caller_target,)):
+        with tracer.start_as_current_span("adapter.prepare") as prep:
+            prep.set_attribute("aidev.agent.code", "demo-agent")
+            prep.set_attribute("private.secret", "must-not-leak")
+        with tracer.start_as_current_span("agent.run") as run_span:
+            run_span.set_attribute("aidev.agent.code", "demo-agent")
+            async with otel.platform_engine_export(platform_target):
+                with tracer.start_as_current_span("hermes.tool.execution") as tool_span:
+                    tool_span.set_attribute("gen_ai.tool.type", "read")
+                otel.append_engine_record(
+                    {
+                        "name": "openclaw.run",
+                        "trace_id": f"{run_span.context.trace_id:032x}",
+                        "span_id": "1234567890abcdef",
+                        "parent_span_id": f"{run_span.context.span_id:016x}",
+                        "start_ns": 100,
+                        "end_ns": 200,
+                        "kind": "INTERNAL",
+                        "status": "OK",
+                        "attributes": {"aidev.engine": "openclaw"},
+                    }
+                )
+
+    relayed_names = {item["name"] for item in relay.drain(20)}
+    assert {"adapter.prepare", "agent.run", "hermes.tool.execution", "openclaw.run"} <= relayed_names
+    assert {s.name for s in platform_spans} == {"hermes.tool.execution", "openclaw.run"}
+    assert {s.name for s in caller_spans} == {"adapter.prepare", "agent.run", "hermes.tool.execution", "openclaw.run"}
+    prep_exported = next(s for s in caller_spans if s.name == "adapter.prepare")
+    assert prep_exported.resource.attributes["service.name"] == "aidev-agent-adapter"
+    assert prep_exported.attributes == {"aidev.agent.code": "demo-agent"}
+
+
+async def test_extra_otel_export_deduplicates_engine_spans_when_target_matches_platform(monkeypatch):
+    provider = TracerProvider()
+    relay = otel.RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(otel, "_relay", relay)
+
+    platform_spans = []
+    caller_spans = []
+    platform_exporter = Mock()
+    platform_exporter.export.side_effect = lambda spans: (platform_spans.extend(spans), SpanExportResult.SUCCESS)[1]
+    caller_exporter = Mock()
+    caller_exporter.export.side_effect = lambda spans: (caller_spans.extend(spans), SpanExportResult.SUCCESS)[1]
+
+    exporters = iter([caller_exporter, platform_exporter])
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda _target: next(exporters))
+
+    shared_platform = _target("https://shared-otel.invalid:443", "shared-token")
+    shared_caller = PlatformTraceTarget("https://shared-otel.invalid:443/", "shared-token", "grpc")
+    tracer = provider.get_tracer(__name__)
+
+    async with otel.extra_otel_export((shared_caller,)):
+        with tracer.start_as_current_span("agent.run"):
+            async with otel.platform_engine_export(shared_platform):
+                with tracer.start_as_current_span("opencode.model.call"):
+                    pass
+
+    assert [s.name for s in platform_spans] == ["opencode.model.call"]
+    assert [s.name for s in caller_spans] == ["agent.run"]
+
+
+def test_resilient_span_exporter_suppresses_wire_logs_and_backs_off(caplog):
+    primary = Mock()
+    wire_logger = logging.getLogger("opentelemetry.exporter.otlp.proto.grpc.exporter")
+
+    def reject(_):
+        wire_logger.error("remote response might echo caller token")
+        return SpanExportResult.FAILURE
+
+    primary.export.side_effect = reject
+    completed = []
+    exporter = ResilientSpanExporter(primary, on_complete=completed.append)
+    for _ in range(2):
+        spans = [_span()]
+        assert exporter.export(spans) == SpanExportResult.SUCCESS
+    assert len(completed) == 2
+    primary.export.assert_called_once()
+    assert "might echo caller token" not in caplog.text
+    assert "Extra OTLP transport unavailable; backing off" in caplog.text

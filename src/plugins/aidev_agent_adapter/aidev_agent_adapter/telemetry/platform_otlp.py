@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 _RETRY_SECONDS = 30
 _EXPORT_TIMEOUT_SECONDS = 3
 _MAX_RESPONSE_BYTES = 64 * 1024
+_MAX_EXTRA_TARGETS = 4
+_MAX_TARGET_FIELD_LENGTH = 512
+_GRPC_SCHEMES = frozenset({"", "http", "https", "grpc", "grpcs"})
+_HTTP_SCHEMES = frozenset({"http", "https"})
 _SUPPRESS_WIRE_LOGS = ContextVar("platform_otlp_suppress_wire_logs", default=False)
 _WIRE_LOGGERS = (
     "opentelemetry.exporter.otlp.proto.grpc.exporter",
@@ -44,42 +48,89 @@ class PlatformTraceTarget:
     protocol: str
 
 
+def target_identity(target: PlatformTraceTarget) -> tuple[str, str, str]:
+    return (target.endpoint.rstrip("/"), target.protocol, target.token)
+
+
+def _validate_trace_target(endpoint: object, token: object, protocol: object) -> PlatformTraceTarget | None:
+    if not isinstance(endpoint, str) or not isinstance(token, str) or not isinstance(protocol, str):
+        return None
+    endpoint = endpoint.strip()
+    protocol_norm = protocol.strip().lower()
+    if (
+        protocol_norm not in {"grpc", "http"}
+        or not endpoint
+        or not token
+        or len(endpoint) > _MAX_TARGET_FIELD_LENGTH
+        or len(token) > _MAX_TARGET_FIELD_LENGTH
+        or not token.isascii()
+        or not token.isprintable()
+        or token.strip() != token
+        or any(not char.isascii() or not char.isprintable() or char.isspace() for char in endpoint)
+    ):
+        return None
+    try:
+        parsed = urlsplit(endpoint if "://" in endpoint else "//" + endpoint)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        not parsed.hostname
+        or (port is not None and not 0 < port <= 65535)
+        or "@" in parsed.netloc
+        or "?" in endpoint
+        or "#" in endpoint
+        or parsed.scheme not in (_HTTP_SCHEMES if protocol_norm == "http" else _GRPC_SCHEMES)
+        or (protocol_norm == "grpc" and parsed.path not in ("", "/"))
+    ):
+        return None
+    return PlatformTraceTarget(endpoint, token, protocol_norm)
+
+
 def parse_platform_trace_target(raw: object) -> PlatformTraceTarget | None:
     """The platform sends base64 JSON, not encrypted data. Ignore absent or invalid telemetry settings."""
     if not isinstance(raw, str) or not raw or len(raw) > 16384:
         return None
     try:
         info = json.loads(base64.b64decode(raw, validate=True))
-        if not isinstance(info, dict):
-            return None
-        endpoint, token = info.get("otel_url"), info.get("otel_token")
-        protocol = os.environ.get("BKAI_AGENT_OTEL_EXPORTER_TYPE", "grpc").lower()
-        if (
-            protocol not in {"grpc", "http"}
-            or not isinstance(endpoint, str)
-            or not endpoint
-            or not isinstance(token, str)
-            or not token
-            or not token.isascii()
-            or not token.isprintable()
-            or token.strip() != token
-            or any(not char.isascii() or not char.isprintable() or char.isspace() for char in endpoint)
-        ):
-            return None
-        parsed = urlsplit(endpoint if "://" in endpoint else "//" + endpoint)
-        if (
-            not parsed.hostname
-            or (parsed.port is not None and not 0 < parsed.port <= 65535)
-            or "@" in parsed.netloc
-            or "?" in endpoint
-            or "#" in endpoint
-            or parsed.scheme not in ({"http", "https"} if protocol == "http" else {"", "http", "https"})
-            or (protocol == "grpc" and parsed.path not in ("", "/"))
-        ):
-            return None
     except (ValueError, UnicodeError, binascii.Error, RecursionError):
         return None
-    return PlatformTraceTarget(endpoint, token, protocol)
+    if not isinstance(info, dict):
+        return None
+    protocol = os.environ.get("BKAI_AGENT_OTEL_EXPORTER_TYPE", "grpc")
+    return _validate_trace_target(info.get("otel_url"), info.get("otel_token"), protocol)
+
+
+def parse_extra_trace_targets(raw: object) -> tuple[PlatformTraceTarget, ...]:
+    """Parse JSON list of extra OTLP targets forwarded by Channel Gateway; ignore absent or invalid items."""
+    if not isinstance(raw, str) or not raw or len(raw) > 16384:
+        return ()
+    try:
+        items = json.loads(raw)
+    except (ValueError, RecursionError):
+        return ()
+    if not isinstance(items, list):
+        return ()
+    targets: list[PlatformTraceTarget] = []
+    seen: set[tuple[str, str, str]] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        target = _validate_trace_target(
+            item.get("endpoint") or item.get("url"),
+            item.get("token"),
+            item.get("protocol") or item.get("exporter_type") or "grpc",
+        )
+        if target is None:
+            continue
+        identity = target_identity(target)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        targets.append(target)
+        if len(targets) >= _MAX_EXTRA_TARGETS:
+            break
+    return tuple(targets)
 
 
 def _response_result(response: ExportTraceServiceResponse) -> SpanExportResult:
@@ -91,7 +142,7 @@ def _response_result(response: ExportTraceServiceResponse) -> SpanExportResult:
 class _PlatformGrpcExporter(SpanExporter):
     def __init__(self, target: PlatformTraceTarget):
         parsed = urlsplit(target.endpoint if "://" in target.endpoint else "//" + target.endpoint)
-        tls = parsed.scheme != "http"
+        tls = parsed.scheme not in {"http", "grpc"}
         address = parsed.netloc if parsed.port else f"{parsed.netloc}:{443 if tls else 80}"
         options = (("grpc.enable_http_proxy", 0), ("grpc.enable_retries", 0))
         self.channel = (
@@ -186,6 +237,49 @@ class MirroringSpanExporter(SpanExporter):
         # Platform Trace dataset. Preserve the Channel copy even on success.
         self.mirror(spans, status)
         return SpanExportResult.SUCCESS
+
+    def shutdown(self) -> None:
+        self.primary.shutdown()
+
+
+class ResilientSpanExporter(SpanExporter):
+    """Export spans to an extra caller OTLP target with backoff and wire-log suppression."""
+
+    def __init__(
+        self,
+        primary: SpanExporter,
+        *,
+        on_complete: Callable[[Sequence[ReadableSpan]], None] | None = None,
+    ):
+        self.primary = primary
+        self.on_complete = on_complete
+        self.retry_at = 0.0
+        self.reported_success = False
+        for name in _WIRE_LOGGERS:
+            logging.getLogger(name).addFilter(_filter_wire_logs)
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        try:
+            if time.monotonic() >= self.retry_at:
+                log_context = _SUPPRESS_WIRE_LOGS.set(True)
+                try:
+                    result = self.primary.export(spans)
+                except Exception:
+                    result = SpanExportResult.FAILURE
+                finally:
+                    _SUPPRESS_WIRE_LOGS.reset(log_context)
+                if result == SpanExportResult.SUCCESS:
+                    if not self.reported_success:
+                        logger.info("Extra OTLP transport reported success")
+                        self.reported_success = True
+                else:
+                    self.retry_at = time.monotonic() + _RETRY_SECONDS
+                    self.reported_success = False
+                    logger.warning("Extra OTLP transport unavailable; backing off")
+            return SpanExportResult.SUCCESS
+        finally:
+            if self.on_complete is not None:
+                self.on_complete(spans)
 
     def shutdown(self) -> None:
         self.primary.shutdown()
