@@ -9,7 +9,7 @@ import shutil
 import stat
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from pydantic import SecretStr
@@ -111,15 +111,16 @@ def _make_ancestors_traversable(path: Path, boundary: Path | None) -> None:
         pass
 
 
-def reclaim_adapter_directory(path: Path) -> None:
+def reclaim_adapter_directory(path: Path, *, exclude_names: Collection[str] = ()) -> None:
     """双 UID 升级迁移：当既有 Adapter 独占目录（如 /app/agent 或 journal）仍归引擎 UID 1000 时，安全收回为 root 独占。"""
     identity = engine_identity()
     if identity is None or not path.exists():
         return
     engine_uid = identity[0]
     adapter_uid, adapter_gid = os.geteuid(), os.getegid()
+    excluded = frozenset(exclude_names)
 
-    def _reclaim(target: Path) -> None:
+    def _reclaim(target: Path, *, is_root: bool = False) -> None:
         st = target.lstat()
         if stat.S_ISLNK(st.st_mode):
             raise ValueError("symlinked adapter state path is not allowed")
@@ -128,11 +129,14 @@ def reclaim_adapter_directory(path: Path) -> None:
         if stat.S_ISDIR(st.st_mode):
             os.chmod(target, 0o700)
             for child in target.iterdir():
+                if is_root and child.name in excluded:
+                    continue
                 _reclaim(child)
         elif stat.S_ISREG(st.st_mode):
-            os.chmod(target, 0o600)
+            mode = 0o700 if (st.st_mode & stat.S_IXUSR) else 0o600
+            os.chmod(target, mode)
 
-    _reclaim(path)
+    _reclaim(path, is_root=True)
 
 
 def grant_engine_access(path: Path, *, boundary: Path | None = None) -> None:

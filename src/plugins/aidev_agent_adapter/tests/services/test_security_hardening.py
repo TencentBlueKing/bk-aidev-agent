@@ -346,3 +346,30 @@ def test_credential_store_reload_does_not_desync_refresh_version():
     assert store.update("tok-6", version=6) is True
     assert store.token == "tok-6"
     assert store.version == 6
+
+
+def test_reclaim_adapter_directory_preserves_exec_bit_and_skips_engine_subdirs(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir(mode=0o700)
+    script = root / "skill-run.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o755)
+    cfg = root / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    cfg.chmod(0o644)
+
+    engine_home = root / "engine-home"
+    engine_home.mkdir(mode=0o700)
+    (engine_home / "cache-link").symlink_to("/tmp")
+
+    chown_calls: list[Path] = []
+    monkeypatch.setattr(isolation, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(isolation.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "getegid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "chown", lambda p, u, g, follow_symlinks=True: chown_calls.append(Path(p)))
+
+    isolation.reclaim_adapter_directory(root, exclude_names=("engine-home",))
+    assert (script.stat().st_mode & 0o777) == 0o700
+    assert (cfg.stat().st_mode & 0o777) == 0o600
+    assert engine_home not in chown_calls
+    assert (engine_home / "cache-link").is_symlink()

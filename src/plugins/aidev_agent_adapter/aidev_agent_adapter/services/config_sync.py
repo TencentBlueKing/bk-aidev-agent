@@ -28,6 +28,17 @@ from ..runtimes.hermes.spec import observer_revision
 from ..runtimes.specs import get_runtime_spec
 
 AGENT_VOLUME = Path("/app/.storage/agent")
+_ENGINE_RUNTIME_SUBDIRS = frozenset(
+    {
+        "engine-home",
+        "hermes-runtime",
+        "sessions",
+        "openclaw-user",
+        "openclaw-state",
+        "opencode-data",
+        "opencode-cache",
+    }
+)
 _SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK_SIZE = 65536
 
@@ -125,7 +136,7 @@ class ConfigSynchronizer:
                 # Keep the workspace inode stable; the Runner drains a generation before reconfiguring it.
                 root = agent_dir
         self.direct_layout = self.mounted_layout and root == self.spec.agent_dir
-        reclaim_adapter_directory(root)
+        reclaim_adapter_directory(root, exclude_names=_ENGINE_RUNTIME_SUBDIRS)
         self.root = private_directory(root)
         self._lock = asyncio.Lock()
 
