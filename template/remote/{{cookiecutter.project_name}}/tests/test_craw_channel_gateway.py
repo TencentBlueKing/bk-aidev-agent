@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import requests
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from django.conf import settings
 from django.urls import URLResolver
@@ -454,3 +455,40 @@ def test_openapi_craw_abilities_viewset_drf_dispatch_and_router(monkeypatch, tmp
     assert ok_flush_resp.status_code == 200
     assert ok_flush_resp.data == {"message": "缓存已清除"}
     clear_mock.assert_called_once_with()
+
+
+def test_serving_client_handles_real_requests_response_without_charset(monkeypatch):
+    payload = "\n".join(
+        [
+            "",
+            json.dumps({"threadId": "s1", "runId": "r1", "event": {"type": "RUN_STARTED", "runId": "r1"}}),
+            json.dumps(
+                {"threadId": "s1", "runId": "r1", "event": {"type": "TEXT_MESSAGE_CONTENT", "delta": "中文回复"}},
+                ensure_ascii=False,
+            ),
+            json.dumps({"threadId": "s1", "runId": "r1", "event": {"type": "RUN_FINISHED", "runId": "r1"}}),
+        ]
+    ).encode("utf-8")
+
+    real_response = requests.Response()
+    real_response.status_code = 200
+    real_response.headers["Content-Type"] = "application/x-ndjson"
+    real_response.encoding = requests.utils.get_encoding_from_headers(real_response.headers)
+    real_response._content = payload
+    real_response._content_consumed = True
+    assert real_response.encoding is None
+
+    monkeypatch.setattr("bk_plugin.services.channel_gateway.requests.post", Mock(return_value=real_response))
+    client = ChannelGatewayServingClient()
+    result = client.invoke_serving(
+        session_code="s1",
+        run_id="r1",
+        text="ping",
+        access_token="user-tok",
+        agent_code="demo-craw-agent",
+        tenant_id="system",
+        username="alice",
+    )
+
+    assert result["output"] == "中文回复"
+    assert [e["type"] for e in result["events"]] == ["RUN_STARTED", "TEXT_MESSAGE_CONTENT", "RUN_FINISHED"]

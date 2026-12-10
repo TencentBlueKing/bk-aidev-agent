@@ -254,16 +254,17 @@ class ChannelGatewayServingClient:
         self, response: Any, *, session_code: str = "", run_id: str = ""
     ) -> Generator[dict[str, Any], None, None]:
         try:
-            for raw_line in response.iter_lines(decode_unicode=True):
+            for raw_line in response.iter_lines(decode_unicode=False):
                 if not raw_line or not raw_line.strip():
                     # 忽略冷启动保活空行
                     continue
-                if len(raw_line.encode("utf-8")) > _MAX_NDJSON_LINE_BYTES:
+                raw_bytes = raw_line if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).encode("utf-8")
+                if len(raw_bytes) > _MAX_NDJSON_LINE_BYTES:
                     logger.warning("Channel Gateway NDJSON line exceeded size limit")
                     raise ChannelGatewayError("上游响应帧超过大小限制", status_code=502)
                 try:
-                    frame = json.loads(raw_line)
-                except ValueError:
+                    frame = json.loads(raw_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
                     continue
                 if not isinstance(frame, dict):
                     continue
