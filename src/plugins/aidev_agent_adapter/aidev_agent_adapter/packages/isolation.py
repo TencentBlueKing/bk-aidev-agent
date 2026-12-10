@@ -92,8 +92,51 @@ def wrap_engine_command(command: Sequence[str]) -> list[str]:
     ]
 
 
+def _make_ancestors_traversable(path: Path, boundary: Path | None) -> None:
+    if boundary is None:
+        return
+    try:
+        resolved_boundary = boundary.resolve()
+        current = path.resolve().parent
+        while current.is_relative_to(resolved_boundary):
+            st = current.lstat()
+            if not stat.S_ISLNK(st.st_mode) and st.st_uid == os.geteuid():
+                mode = stat.S_IMODE(st.st_mode)
+                if mode == 0o700:
+                    os.chmod(current, 0o711)
+            if current == resolved_boundary:
+                break
+            current = current.parent
+    except OSError:
+        pass
+
+
+def reclaim_adapter_directory(path: Path) -> None:
+    """双 UID 升级迁移：当既有 Adapter 独占目录（如 /app/agent 或 journal）仍归引擎 UID 1000 时，安全收回为 root 独占。"""
+    identity = engine_identity()
+    if identity is None or not path.exists():
+        return
+    engine_uid = identity[0]
+    adapter_uid, adapter_gid = os.geteuid(), os.getegid()
+
+    def _reclaim(target: Path) -> None:
+        st = target.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError("symlinked adapter state path is not allowed")
+        if st.st_uid == engine_uid:
+            os.chown(target, adapter_uid, adapter_gid, follow_symlinks=False)
+        if stat.S_ISDIR(st.st_mode):
+            os.chmod(target, 0o700)
+            for child in target.iterdir():
+                _reclaim(child)
+        elif stat.S_ISREG(st.st_mode):
+            os.chmod(target, 0o600)
+
+    _reclaim(path)
+
+
 def grant_engine_access(path: Path, *, boundary: Path | None = None) -> None:
-    """在双 UID 模式下将引擎工作目录/快照归属权移交给引擎 UID，并保持 Adapter 私有父目录仅可穿越（0o711）。"""
+    """在双 UID 模式下将引擎可写工作目录归属权移交给引擎 UID，并保持 Adapter 私有父目录仅可穿越（0o711）。"""
     identity = engine_identity()
     if identity is None or not path.exists():
         return
@@ -109,18 +152,37 @@ def grant_engine_access(path: Path, *, boundary: Path | None = None) -> None:
                 _chown_tree(child)
 
     _chown_tree(path)
-    if boundary is not None:
-        try:
-            resolved_boundary = boundary.resolve()
-            current = path.resolve().parent
-            while current.is_relative_to(resolved_boundary):
-                st = current.lstat()
-                if not stat.S_ISLNK(st.st_mode) and st.st_uid == os.geteuid():
-                    mode = stat.S_IMODE(st.st_mode)
-                    if mode == 0o700:
-                        os.chmod(current, 0o711)
-                if current == resolved_boundary:
-                    break
-                current = current.parent
-        except OSError:
-            pass
+    _make_ancestors_traversable(path, boundary)
+
+
+_ADAPTER_PRIVATE_NAMES = frozenset({".sync.lock", "owner.json", ".journal.lock"})
+
+
+def grant_engine_readonly_access(path: Path, *, boundary: Path | None = None) -> None:
+    """在双 UID 模式下保留只读快照为 root 属主，仅开放目录 0o755 与文件 0o644/0o755，防止引擎篡改自身配置。"""
+    identity = engine_identity()
+    if identity is None or not path.exists():
+        return
+    adapter_uid, adapter_gid = os.geteuid(), os.getegid()
+
+    def _chmod_readonly(target: Path) -> None:
+        st = target.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            return
+        if target.name in _ADAPTER_PRIVATE_NAMES:
+            if st.st_uid != adapter_uid:
+                os.chown(target, adapter_uid, adapter_gid, follow_symlinks=False)
+            os.chmod(target, 0o600)
+            return
+        if st.st_uid != adapter_uid:
+            os.chown(target, adapter_uid, adapter_gid, follow_symlinks=False)
+        if stat.S_ISDIR(st.st_mode):
+            os.chmod(target, 0o755)
+            for child in target.iterdir():
+                _chmod_readonly(child)
+        elif stat.S_ISREG(st.st_mode):
+            mode = 0o755 if (st.st_mode & stat.S_IXUSR) else 0o644
+            os.chmod(target, mode)
+
+    _chmod_readonly(path)
+    _make_ancestors_traversable(path, boundary)

@@ -15,8 +15,8 @@ from opentelemetry import metrics, trace
 
 from .config_sync import Snapshot
 from .journal import Journal
-from ..packages.isolation import grant_engine_access, wrap_engine_command
-from ..packages.storage import PROJECT_WORKSPACE, private_directory, resolve_writable_directory
+from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
+from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..runtimes.specs import create_acp_runtime
@@ -86,13 +86,11 @@ class Adapter:
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", thread_id):
             raise ValueError("invalid session code")
         root = (
-            resolve_writable_directory(SESSION_VOLUME, self.settings.root / "sessions")
+            resolve_writable_directory(SESSION_VOLUME, self.settings.root / "sessions", boundary=self.settings.root)
             if self.settings.ephemeral_state
-            else SESSION_VOLUME
+            else engine_writable_directory(SESSION_VOLUME)
         )
-        target = private_directory(root / thread_id)
-        grant_engine_access(target, boundary=self.settings.root)
-        return target
+        return engine_writable_directory(root / thread_id, boundary=self.settings.root)
 
     async def _reset_dead_connection(self) -> None:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
@@ -132,11 +130,10 @@ class Adapter:
         await self._reset_dead_connection()
         if self._connection is not None:
             return
-        engine_home = private_directory(self.settings.root / "engine-home")
-        grant_engine_access(engine_home, boundary=self.settings.root)
-        grant_engine_access(self.snapshot.path, boundary=self.settings.root)
+        engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
+        grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
         if not self.settings.mounted_storage:
-            grant_engine_access(self.working_directory, boundary=self.settings.root)
+            engine_writable_directory(self.working_directory, boundary=self.settings.root)
         environment = {
             "HOME": str(engine_home),
             **self.settings.engine_env,

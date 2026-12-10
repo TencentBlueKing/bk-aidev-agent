@@ -8,6 +8,7 @@ import pytest
 import yaml
 from aidev_agent_adapter.api.bk_aidev import PlatformClient
 from aidev_agent_adapter.protocols import models
+from aidev_agent_adapter.runtimes import runner_base
 from aidev_agent_adapter.runtimes.hermes import runner
 from aidev_agent_adapter.runtimes.hermes.home import prepare_runtime_home
 from aidev_agent_adapter.runtimes.hermes.model_proxy import (
@@ -199,7 +200,7 @@ async def test_resident_runner_checks_readiness_before_registering(settings, mon
         adapter.ready.assert_awaited_once()
         return {"registered": True}
 
-    monkeypatch.setattr(runner, "serve_runner", register)
+    monkeypatch.setattr(runner_base, "serve_runner", register)
     prepared = runner.Prepared(MagicMock(spec=Snapshot), None)
     assert await runner._generation(settings, prepared, None, {}, {}, None) == {"registered": True}
 

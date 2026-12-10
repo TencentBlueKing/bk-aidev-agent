@@ -55,4 +55,5 @@ async def run_from_env() -> None:
             try:
                 await launcher.run(profile, None)
             finally:
+                os.environ.pop("AIDEV_UNLINK_PROFILE", None)
                 clear_runner_ticket()

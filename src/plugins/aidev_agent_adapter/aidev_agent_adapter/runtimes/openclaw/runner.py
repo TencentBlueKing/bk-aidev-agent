@@ -8,7 +8,6 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import sys
 import tempfile
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -26,6 +25,7 @@ from ...enums import EngineType
 from ...packages.isolation import (
     clear_runner_ticket,
     grant_engine_access,
+    grant_engine_readonly_access,
     harden_process,
     load_runner_ticket,
     store_runner_ticket,
@@ -34,6 +34,7 @@ from ...packages.isolation import (
 from ...packages.process import run_until_terminated
 from ...packages.storage import (
     atomic_write_private,
+    engine_writable_directory,
     open_private_log,
     private_directory,
     resolve_writable_directory,
@@ -333,23 +334,15 @@ class OpenClawLauncher(BaseRuntimeRunner):
 
     def prepare_environment(self, settings: Settings, binary: str) -> None:
         if settings.mounted_storage and not settings.ephemeral_state:
-            user_root = Path("/app/.storage/user")
-            with suppress(OSError):
-                info = user_root.lstat()
-                if (
-                    stat.S_ISDIR(info.st_mode)
-                    and not stat.S_ISLNK(info.st_mode)
-                    and info.st_uid == os.geteuid()
-                    and stat.S_IMODE(info.st_mode) != 0o700
-                ):
-                    os.chmod(user_root, 0o700)
-            state_dir = private_directory(user_root / "state")
+            user_root = engine_writable_directory(Path("/app/.storage/user"))
+            state_dir = engine_writable_directory(user_root / "state")
         elif settings.mounted_storage and settings.ephemeral_state:
-            user_local = resolve_writable_directory(Path("/app/.storage/user"), settings.root / "openclaw-user")
-            state_dir = private_directory(user_local / "state")
+            user_local = resolve_writable_directory(
+                Path("/app/.storage/user"), settings.root / "openclaw-user", boundary=settings.root
+            )
+            state_dir = engine_writable_directory(user_local / "state", boundary=settings.root)
         else:
-            state_dir = private_directory(settings.root / "openclaw-state")
-        grant_engine_access(state_dir, boundary=settings.root)
+            state_dir = engine_writable_directory(settings.root / "openclaw-state", boundary=settings.root)
         settings.engine_env.update(
             {
                 "OPENCLAW_STATE_DIR": str(state_dir),
@@ -396,7 +389,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
     ) -> tuple[Settings, dict | None, Settings, dict | None]:
         token = change["access_token"]
         if store is not None:
-            store.update(token)
+            store.update(token, bump_version=False)
         updated = settings.model_copy(deep=True)
         updated.access_token = SecretStr(token)
         if model_proxy is None:
@@ -495,7 +488,7 @@ async def prepare_generation(
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
     if snapshot_path := getattr(snapshot, "path", None):
-        grant_engine_access(snapshot_path, boundary=settings.root)
+        grant_engine_readonly_access(snapshot_path, boundary=settings.root)
     if state_dir := env.get("OPENCLAW_STATE_DIR"):
         grant_engine_access(Path(state_dir), boundary=settings.root)
     if engine_home := env.get("HOME"):

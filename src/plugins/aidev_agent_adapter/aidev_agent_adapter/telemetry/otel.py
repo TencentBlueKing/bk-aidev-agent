@@ -32,8 +32,11 @@ RELAY_SPAN_NAMES = frozenset(
         "adapter.prepare",
         "adapter.config.sync",
         "agent.info",
+        "openclaw.lock_recover",
         "openclaw.gateway.start",
         "openclaw.gateway.wait_ready",
+        "engine.start",
+        "engine.wait_ready",
         "runner.connect",
         "turn.queue",
         "agent.run",
@@ -59,12 +62,24 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "http.response.status_code",
     }
 )
-FRAMEWORK_SPANS = frozenset({"hermes.model.call", "hermes.tool.execution", "openclaw.tool.execution"})
-FRAMEWORK_ATTRIBUTES = frozenset({"aidev.engine", "gen_ai.tool.type"})
+FRAMEWORK_SPANS = frozenset(
+    {
+        "hermes.model.call",
+        "hermes.tool.execution",
+        "openclaw.tool.execution",
+        "opencode.model.call",
+        "opencode.tool.execution",
+        "pi.model.call",
+        "pi.tool.execution",
+    }
+)
+FRAMEWORK_ATTRIBUTES = frozenset({"aidev.engine", "gen_ai.tool.type", "gen_ai.tool.name"})
 _FRAMEWORK_SCOPE = InstrumentationScope("aidev_agent_adapter.engine")
 _ENGINE_RESOURCES = {
     "openclaw": Resource.create({"service.name": "openclaw-gateway"}),
     "hermes": Resource.create({"service.name": "hermes-agent"}),
+    "opencode": Resource.create({"service.name": "opencode-agent"}),
+    "pi": Resource.create({"service.name": "pi-agent"}),
 }
 RELAY_BUFFER_SIZE = 256
 RELAY_STRING_LIMIT = 256
@@ -95,7 +110,8 @@ def _engine_span(record: dict) -> ReadableSpan:
     parent_id = int(record["parent_span_id"], 16) if record.get("parent_span_id") else 0
     sampled = TraceFlags(TraceFlags.SAMPLED)
     parent = SpanContext(trace_id, parent_id, is_remote=True, trace_flags=sampled) if parent_id else None
-    resource = _ENGINE_RESOURCES["hermes" if record["name"].startswith("hermes.") else "openclaw"]
+    engine_prefix = record["name"].split(".", 1)[0]
+    resource = _ENGINE_RESOURCES.get(engine_prefix, _ENGINE_RESOURCES["openclaw"])
     return ReadableSpan(
         name=record["name"],
         context=SpanContext(trace_id, span_id, is_remote=False, trace_flags=sampled),

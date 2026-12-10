@@ -18,7 +18,6 @@ from ...protocols.models import Settings
 from ...services.adapter import Adapter
 from ...services.config_sync import Snapshot
 from ...services.proxies import CredentialStore
-from ...services.runner import serve_runner
 
 
 def _configure_proxy_profile(settings: Settings, address: str) -> None:
@@ -80,26 +79,6 @@ class HermesLauncher(BaseRuntimeRunner):
             adapter.runtime.trace_parent,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
-        )
-
-    async def serve_resident(
-        self,
-        adapter,
-        *,
-        receipt: dict,
-        gateway_ready_ms: int | None,
-        startup_trace: dict[str, str],
-        on_credential_refresh,
-    ) -> dict | None:
-        return await serve_runner(
-            adapter,
-            os.environ["CHANNEL_RUNNER_URL"],
-            Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
-            os.environ["SANDBOX_ID"],
-            receipt=receipt,
-            gateway_ready_ms=gateway_ready_ms,
-            startup_trace=startup_trace,
-            on_credential_refresh=on_credential_refresh,
         )
 
     async def run_supervisor(

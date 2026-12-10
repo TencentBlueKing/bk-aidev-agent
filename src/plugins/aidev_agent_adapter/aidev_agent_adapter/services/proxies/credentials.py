@@ -25,7 +25,7 @@ class CredentialStore:
         with self._lock:
             return self._version
 
-    def update(self, access_token: str, *, version: int | None = None) -> bool:
+    def update(self, access_token: str, *, version: int | None = None, bump_version: bool = True) -> bool:
         """原子更新内存凭据；传入 version 时仅接受严格递增版本，防乱序旧帧覆盖新 token。"""
         if not isinstance(access_token, str):
             return False
@@ -40,7 +40,8 @@ class CredentialStore:
             else:
                 if cleaned == self._token:
                     return False
-                self._version += 1
+                if bump_version:
+                    self._version += 1
             self._token = cleaned
             return True
 

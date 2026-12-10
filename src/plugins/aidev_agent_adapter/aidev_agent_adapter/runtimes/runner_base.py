@@ -19,7 +19,7 @@ from pydantic import SecretStr
 from .base import RuntimeLauncher
 from ..api.bk_aidev import PlatformClient
 from ..packages.isolation import harden_process, load_runner_ticket
-from ..packages.storage import private_directory
+from ..packages.storage import engine_writable_directory
 from ..protocols.models import Settings, load_settings
 from ..services.adapter import Adapter
 from ..services.config_sync import ConfigSynchronizer, Snapshot
@@ -271,7 +271,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         """应用热重载帧并返回 (rolled_back_settings, rolled_back_preview, next_settings, next_preview)。"""
         token = change["access_token"]
         if store is not None:
-            store.update(token)
+            store.update(token, bump_version=False)
         updated = settings.model_copy(update={"access_token": SecretStr(token)})
         next_settings = updated.model_copy(
             deep=True,
@@ -441,7 +441,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
             settings.engine_env.update(
                 {
                     "PATH": os.environ["PATH"],
-                    "HOME": str(private_directory(settings.root / "engine-home")),
+                    "HOME": str(engine_writable_directory(settings.root / "engine-home", boundary=settings.root)),
                 }
             )
             if self.forward_tls_env:

@@ -30,7 +30,7 @@ from opentelemetry import metrics, trace
 from opentelemetry.trace import Status, StatusCode
 
 from ...packages.isolation import grant_engine_access, wrap_engine_command
-from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, private_directory, write_private
+from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, engine_writable_directory, write_private
 from ...protocols.models import Settings
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
@@ -72,7 +72,7 @@ def _copy_tree(source: Path, destination: Path) -> None:
 
 def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """将只读配置快照物化到可写的 PI_CODING_AGENT_DIR，保留 sessions/ 并改写鉴权 MCP 地址。"""
-    home = private_directory(root / "pi-runtime")
+    home = engine_writable_directory(root / "pi-runtime", boundary=root)
     for name in ("models.json", "settings.json", "AGENTS.md"):
         src = snapshot_path / name
         if src.is_file() and not src.is_symlink():
@@ -351,8 +351,7 @@ class PiAdapter:
             pi_home = materialize_pi_home(self.settings.state_root, self.snapshot.path, mcp_urls)
             self._pi_home = pi_home
             command = wrap_engine_command(self._build_command(pi_home))
-            engine_home = private_directory(self.settings.root / "engine-home")
-            grant_engine_access(engine_home, boundary=self.settings.root)
+            engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
             grant_engine_access(pi_home, boundary=self.settings.state_root)
             environment = {
                 "HOME": str(engine_home),
@@ -362,7 +361,7 @@ class PiAdapter:
             cwd = self.working_directory
             cwd.mkdir(parents=True, exist_ok=True)
             if not self.settings.mounted_storage:
-                grant_engine_access(cwd, boundary=self.settings.root)
+                engine_writable_directory(cwd, boundary=self.settings.root)
             process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=asyncio.subprocess.PIPE,
@@ -393,7 +392,7 @@ class PiAdapter:
         skills_dir = pi_home / "skills"
         if skills_dir.is_dir() and any(skills_dir.iterdir()):
             cmd.extend(["--skill", str(skills_dir)])
-        sessions_dir = private_directory(pi_home / "sessions")
+        sessions_dir = engine_writable_directory(pi_home / "sessions", boundary=pi_home)
         cmd.extend(["--session-dir", str(sessions_dir)])
         return cmd
 
@@ -570,43 +569,46 @@ class PiAdapter:
         started = time.monotonic()
         outcome = "ok"
         attrs = {**runtime_attributes(), "aidev.engine": "pi"}
+        span_attrs = {**attrs, "aidev.run.id": run_id, "aidev.session.code": thread_id}
         token = otel_context.attach(parent_ctx)
         try:
             async with self._turn_lock:
-                await self._ensure_connected()
-                await self._select_session(run_id, thread_id)
-                translator = _PiEventTranslator(self.journal, run_id, thread_id, otel_context.get_current())
-                done = asyncio.Event()
-                self._active_translator = translator
-                self._active_done = done
-                self._active_run_id = run_id
-                try:
-                    resp = await self._send_command("prompt", message=prompt)
-                    if not resp.get("success", False):
-                        outcome = "error"
-                        translator.finish(
-                            error="pi_prompt_rejected",
-                            error_message=str(resp.get("error") or "Pi prompt rejected"),
-                        )
-                        return
-                    disposition = (resp.get("data") or {}).get("disposition")
-                    if disposition == "handled":
-                        translator.finish(stop_reason="end_turn")
-                        return
-                    await asyncio.wait_for(done.wait(), timeout=self.settings.prompt_timeout)
-                    if not translator.done:
-                        translator.finish(stop_reason="end_turn")
-                except TimeoutError:
-                    outcome = "timeout"
-                    with suppress(Exception):
-                        await self._send_command("abort")
-                    translator.finish(error="timeout", error_message="Pi turn timed out")
-                finally:
-                    self._active_translator = None
-                    self._active_done = None
-                    self._active_run_id = None
+                with tracer.start_as_current_span("agent.run", attributes=span_attrs):
+                    await self._ensure_connected()
+                    await self._select_session(run_id, thread_id)
+                    translator = _PiEventTranslator(self.journal, run_id, thread_id, otel_context.get_current())
+                    done = asyncio.Event()
+                    self._active_translator = translator
+                    self._active_done = done
+                    self._active_run_id = run_id
+                    try:
+                        resp = await self._send_command("prompt", message=prompt)
+                        if not resp.get("success", False):
+                            outcome = "error"
+                            translator.finish(
+                                error="pi_prompt_rejected",
+                                error_message=str(resp.get("error") or "Pi prompt rejected"),
+                            )
+                            return
+                        disposition = (resp.get("data") or {}).get("disposition")
+                        if disposition == "handled":
+                            translator.finish(stop_reason="end_turn")
+                            return
+                        await asyncio.wait_for(done.wait(), timeout=self.settings.prompt_timeout)
+                        if not translator.done:
+                            translator.finish(stop_reason="end_turn")
+                    except TimeoutError:
+                        outcome = "timeout"
+                        with suppress(Exception):
+                            await self._send_command("abort")
+                        translator.finish(error="timeout", error_message="Pi turn timed out")
+                    finally:
+                        self._active_translator = None
+                        self._active_done = None
+                        self._active_run_id = None
         except asyncio.CancelledError:
             outcome = "cancelled"
+            self.journal.abort(run_id, "EXECUTION_UNKNOWN", "Pi execution cancelled; outcome unknown")
             raise
         except Exception as exc:
             outcome = "error"
@@ -639,9 +641,12 @@ class PiAdapter:
                 for row in batch:
                     cursor = row["sequence"]
                     yield row
+                if batch:
+                    continue
                 if self.journal.terminal(run_id):
                     break
-                await signal.wait()
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(signal.wait(), timeout=0.5)
         finally:
             waiters = self._run_signals.get(run_id)
             if waiters is not None:
@@ -651,11 +656,14 @@ class PiAdapter:
 
     async def close(self) -> None:
         self._closed = True
+        run_ids = list(self._tasks)
         for task in list(self._tasks.values()):
             if not task.done():
                 task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         self._tasks.clear()
+        for run_id in run_ids:
+            self.journal.abort(run_id, "EXECUTION_UNKNOWN", "Adapter stopped")
         await self._reset_process()
         self.journal.close()

@@ -9,7 +9,7 @@ from opentelemetry import context
 
 from ..acp import ACPRuntime
 from ...packages.isolation import grant_engine_access
-from ...packages.storage import atomic_write_private, private_directory
+from ...packages.storage import atomic_write_private, engine_writable_directory
 from ...services.proxies import runtime_mcp_config
 from ...telemetry.hermes_tools import ToolExecutionSpans
 
@@ -28,7 +28,7 @@ def _materialize_runtime_config(runtime_dir: Path, snapshot_path: Path, mcp_urls
                 if isinstance(entry, dict):
                     entry["url"] = proxy_url
                     entry.pop("headers", None)
-    target = private_directory(runtime_dir) / "opencode.json"
+    target = engine_writable_directory(runtime_dir) / "opencode.json"
     atomic_write_private(target, json.dumps(config, ensure_ascii=False, indent=2))
     return target
 
@@ -45,19 +45,17 @@ class OpenCodeACP(ACPRuntime):
             urls = await stack.enter_async_context(
                 runtime_mcp_config(mcp_routes, lambda: settings.access_token.get_secret_value())
             )
-            runtime_root = private_directory(settings.state_root / "opencode-runtime")
+            runtime_root = engine_writable_directory(
+                settings.state_root / "opencode-runtime", boundary=settings.state_root
+            )
             config_file = _materialize_runtime_config(runtime_root, snapshot.path, urls)
-            data_dir = (
-                private_directory(settings.state_root / "data")
-                if settings.persistent_sessions
-                else private_directory(settings.root / "opencode-data")
-            )
-            cache_dir = private_directory(settings.root / "opencode-cache")
             grant_engine_access(runtime_root, boundary=settings.state_root)
-            grant_engine_access(
-                data_dir, boundary=settings.state_root if settings.persistent_sessions else settings.root
+            data_boundary = settings.state_root if settings.persistent_sessions else settings.root
+            data_dir = engine_writable_directory(
+                settings.state_root / "data" if settings.persistent_sessions else settings.root / "opencode-data",
+                boundary=data_boundary,
             )
-            grant_engine_access(cache_dir, boundary=settings.root)
+            cache_dir = engine_writable_directory(settings.root / "opencode-cache", boundary=settings.root)
             env["OPENCODE_CONFIG"] = str(config_file)
             env["OPENCODE_CONFIG_DIR"] = str(snapshot.path)
             env["XDG_CONFIG_HOME"] = str(runtime_root)
@@ -81,8 +79,9 @@ class OpenCodeACP(ACPRuntime):
     def trace_parent(self, session: str = "") -> context.Context | None:
         if session and (active := self._turns.get(session)):
             return active._parent
-        if len(self._turns) == 1:
-            return next(iter(self._turns.values()))._parent
+        if self._turns:
+            # 并发会话下 OpenCode 不传 session header，回退至最新活跃回合避免模型代理 403。
+            return next(reversed(self._turns.values()))._parent
         return None
 
     def observe_update(self, session, update):

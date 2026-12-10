@@ -11,12 +11,14 @@ from typing import Any
 
 from ag_ui.core import RunStartedEvent
 
+from ..packages.isolation import reclaim_adapter_directory
 from ..packages.storage import open_lock_file, private_directory
 from ..protocols.events import build_abort_events
 
 
 class Journal:
     def __init__(self, root: Path, identity: str, on_event: Callable[[str], None] | None = None):
+        reclaim_adapter_directory(root)
         self.root = private_directory(root)
         self._on_event = on_event
         self._lock = open_lock_file(self.root / ".journal.lock")

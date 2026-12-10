@@ -10,8 +10,10 @@ import pytest
 from aidev_agent_adapter.api.base import PlatformError
 from aidev_agent_adapter.api.bk_aidev import PlatformClient
 from aidev_agent_adapter.enums import EngineType
-from aidev_agent_adapter.packages import isolation
+from aidev_agent_adapter.packages import isolation, storage
 from aidev_agent_adapter.protocols.models import Settings
+from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
+from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
 from aidev_agent_adapter.runtimes.pi.adapter import PiAdapter, _PiEventTranslator, materialize_pi_home
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
@@ -103,10 +105,10 @@ async def test_mcp_proxy_enforces_selected_tools_allowlist():
 
 def test_mcp_proxy_sse_endpoint_containment_blocks_sibling_path_and_traversal():
     base = "https://apigw.example/api/mcp-server-a/sse"
-    assert _sse_endpoint_within_base("https://apigw.example/api/mcp-server-a/messages?session=1", base)
-    assert not _sse_endpoint_within_base("https://apigw.example/api/mcp-server-b/messages", base)
-    assert not _sse_endpoint_within_base("https://apigw.example/api/mcp-server-a/../mcp-server-b/messages", base)
-    assert not _sse_endpoint_within_base("https://evil.example/api/mcp-server-a/messages", base)
+    assert _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-a/messages?session=1")
+    assert not _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-b/messages")
+    assert not _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-a/../mcp-server-b/messages")
+    assert not _sse_endpoint_within_base(base, "https://evil.example/api/mcp-server-a/messages")
 
 
 async def test_model_proxy_rejects_userinfo_url_and_idle_untracked_request(tmp_path):
@@ -258,3 +260,89 @@ async def test_progress_reporter_blocks_origin_mismatch(monkeypatch):
     monkeypatch.setenv("SANDBOX_ID", "42")
     async with progress.reporting():
         assert progress._active.get() is None
+
+
+async def test_progress_reporter_allows_platform_endpoint_origin_when_ws_host_differs(monkeypatch):
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://bkapi.example.com/api/bkaidev/prod/ws")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://bkaidev.apigw.example.com/prod/progress")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "secret-ticket")
+    monkeypatch.setenv(
+        "AIDEV_ADAPTER_CONFIG",
+        json.dumps({"endpoint": "https://bkaidev.apigw.example.com/prod", "agent_app_code": "demo", "tenant_id": "t"}),
+    )
+    monkeypatch.setenv("SANDBOX_ID", "42")
+    async with progress.reporting():
+        assert progress._active.get() is not None
+
+
+def test_engine_writable_directory_allows_repeated_calls_with_engine_uid(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir(mode=0o700)
+    target = root / "state"
+    target.mkdir(mode=0o700)
+    chown_calls: list[tuple[Path, int, int]] = []
+
+    monkeypatch.setattr(storage, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(isolation, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(storage.os, "getuid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(storage.os, "chown", lambda p, u, g, follow_symlinks=True: chown_calls.append((Path(p), u, g)))
+    monkeypatch.setattr(
+        isolation.os, "chown", lambda p, u, g, follow_symlinks=True: chown_calls.append((Path(p), u, g))
+    )
+
+    real_stat = Path.stat
+
+    class _FakeStat:
+        def __init__(self, st, uid):
+            self._st = st
+            self.st_uid = uid
+
+        def __getattr__(self, name):
+            return getattr(self._st, name)
+
+    # 模拟目录已由引擎 UID 1000 拥有（如已有 NFS user PV 或第 2 轮调用）
+    monkeypatch.setattr(Path, "stat", lambda self, *a, **kw: _FakeStat(real_stat(self, *a, **kw), 1000))
+    result = storage.engine_writable_directory(target, boundary=root)
+    assert result == target.absolute()
+
+
+def test_grant_engine_readonly_access_keeps_root_owner_and_private_locks(tmp_path, monkeypatch):
+    snap = tmp_path / "agent"
+    snap.mkdir(mode=0o700)
+    (snap / "openclaw.json").write_text("{}", encoding="utf-8")
+    (snap / ".sync.lock").write_text("", encoding="utf-8")
+    script = snap / "run.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o700)
+
+    monkeypatch.setattr(isolation, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(isolation.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "getegid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "chown", lambda *a, **kw: None)
+
+    isolation.grant_engine_readonly_access(snap)
+    assert (snap.stat().st_mode & 0o777) == 0o755
+    assert ((snap / "openclaw.json").stat().st_mode & 0o777) == 0o644
+    assert ((snap / ".sync.lock").stat().st_mode & 0o777) == 0o600
+    assert (script.stat().st_mode & 0o777) == 0o755
+
+
+def test_hermes_launcher_inherits_in_memory_ticket_serve_resident():
+    # HermesLauncher 不应覆写过时的 CHANNEL_RUNNER_TICKET_FILE 硬编码版本
+    assert "serve_resident" not in HermesLauncher.__dict__
+
+
+def test_opencode_acp_trace_parent_supports_concurrent_turns():
+    runtime = OpenCodeACP()
+    with runtime.turn("sess-1"), runtime.turn("sess-2"):
+        assert runtime.trace_parent("") is not None
+
+
+def test_credential_store_reload_does_not_desync_refresh_version():
+    store = CredentialStore("tok-1", version=5)
+    assert store.update("tok-reload", bump_version=False) is True
+    assert store.version == 5
+    assert store.update("tok-6", version=6) is True
+    assert store.token == "tok-6"
+    assert store.version == 6

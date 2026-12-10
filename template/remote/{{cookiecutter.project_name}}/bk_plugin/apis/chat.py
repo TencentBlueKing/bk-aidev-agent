@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import uuid
@@ -11,8 +10,9 @@ from typing import Any
 
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_bkplugin.openapi.views import OpenapiPluginViewSet
+from aidev_bkplugin.packages.apigw.permissions import ApigwPermission
 from aidev_bkplugin.packages.drf.renderers import get_response_trace_id
-from aidev_bkplugin.private.views import PrivatePluginViewSet
+from aidev_bkplugin.private.views import PrivatePingViewSet, PrivatePluginViewSet
 from aidev_bkplugin.services.agent_session import SessionManager
 from aidev_bkplugin.views.base import IgnoreClientContentNegotiation, PluginViewSet, resolve_tenant_id
 from bkoauth.client import oauth_client
@@ -26,6 +26,7 @@ from bk_plugin.services.agui_persistence import (
     persist_agui_event,
     persist_run_error,
 )
+from bk_plugin.services.auth import resolve_user_access_token as _resolve_user_access_token
 from bk_plugin.services.channel_gateway import (
     ChannelGatewayError,
     ChannelGatewayServingClient,
@@ -33,28 +34,20 @@ from bk_plugin.services.channel_gateway import (
 )
 
 logger = logging.getLogger(__name__)
-_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_SAFE_SESSION_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+_SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _encode_agui_sse = encode_agui_sse
 _persist_agui_event = persist_agui_event
 _persist_run_error = persist_run_error
 _finish_writer = finish_writer
 
 
-def _is_safe_identifier(value: str) -> bool:
-    return bool(value) and ".." not in value and bool(_SAFE_IDENTIFIER_RE.fullmatch(value))
+def _is_safe_session_code(value: str) -> bool:
+    return bool(value) and ".." not in value and bool(_SAFE_SESSION_CODE_RE.fullmatch(value))
 
 
-def _is_verified_jwt_user(request: Any, username: str) -> bool:
-    if not username:
-        return False
-    jwt_obj = getattr(request, "jwt", None)
-    payload = getattr(jwt_obj, "payload", None) if jwt_obj is not None else None
-    user_info = payload.get("user") if isinstance(payload, dict) else None
-    return (
-        isinstance(user_info, dict)
-        and user_info.get("verified") is True
-        and str(user_info.get("username") or "").strip() == username
-    )
+def _is_safe_run_id(value: str) -> bool:
+    return bool(value) and bool(_SAFE_RUN_ID_RE.fullmatch(value))
 
 
 def _client_error_message(exc: ChannelGatewayError) -> str:
@@ -74,39 +67,6 @@ def _extract_input_text(data: dict[str, Any]) -> str:
                 content = item.get("content")
                 if isinstance(content, str) and content.strip():
                     return content.strip()
-    return ""
-
-
-def _resolve_user_access_token(request: Any, username: str, *, allow_header_token: bool = False) -> str:
-    if allow_header_token:
-        if not _is_verified_jwt_user(request, username):
-            logger.warning("Refusing OpenAPI access_token delegation without verified APIGW JWT user")
-            return ""
-        raw_auth = (request.headers.get("X-Bkapi-Authorization") or "").strip() if hasattr(request, "headers") else ""
-        if raw_auth:
-            try:
-                parsed = json.loads(raw_auth)
-                if (
-                    isinstance(parsed, dict)
-                    and isinstance(parsed.get("access_token"), str)
-                    and parsed["access_token"].strip()
-                ):
-                    return parsed["access_token"].strip()
-            except ValueError:
-                pass
-    try:
-        token_obj = oauth_client.get_access_token(request)
-        if token_obj and getattr(token_obj, "access_token", ""):
-            return token_obj.access_token
-    except Exception:
-        logger.debug("oauth_client.get_access_token failed, falling back to username lookup", exc_info=True)
-    if username and (not allow_header_token or _is_verified_jwt_user(request, username)):
-        try:
-            token_obj = oauth_client.get_access_token_by_user(username)
-            if token_obj and getattr(token_obj, "access_token", ""):
-                return token_obj.access_token
-        except Exception:
-            logger.warning("oauth_client.get_access_token_by_user failed for user=%s", username, exc_info=True)
     return ""
 
 
@@ -158,11 +118,11 @@ class CrawChatCompletionViewSet(PluginViewSet):
         explicit_session_code = str(data.get("session_code") or execute_kwargs.get("session_code") or "").strip()
         raw_thread_id = str(data.get("thread_id") or "").strip()
         if explicit_session_code:
-            if not _is_safe_identifier(explicit_session_code):
+            if not _is_safe_session_code(explicit_session_code):
                 return Response({"error": "invalid session_code"}, status=400)
             provided_session_code = explicit_session_code
         elif raw_thread_id:
-            if not _is_safe_identifier(raw_thread_id):
+            if not _is_safe_session_code(raw_thread_id):
                 return Response({"error": "invalid thread_id"}, status=400)
             generator = getattr(SessionManager, "generate_session_code", None)
             provided_session_code = (
@@ -172,14 +132,14 @@ class CrawChatCompletionViewSet(PluginViewSet):
             provided_session_code = ""
         session_code = provided_session_code or f"session_{uuid.uuid4().hex}"
         run_id = str(execute_kwargs.get("turn_id") or data.get("run_id") or "").strip()
-        if run_id and not _is_safe_identifier(run_id):
+        if run_id and not _is_safe_run_id(run_id):
             return Response({"error": "invalid run_id"}, status=400)
         manager = SessionManager(username=username, agent_code=agent_code, resource_manager=rm)
 
         text = _extract_input_text(data)
         if not text and provided_session_code:
             text, session_turn_id = self._resolve_latest_session_user_turn(manager, provided_session_code)
-            if not run_id and session_turn_id and _is_safe_identifier(session_turn_id):
+            if not run_id and session_turn_id and _is_safe_run_id(session_turn_id):
                 run_id = session_turn_id
         if not text:
             return Response({"error": "input is required"}, status=400)
@@ -192,7 +152,12 @@ class CrawChatCompletionViewSet(PluginViewSet):
         stream = True if raw_stream is None else bool(raw_stream)
         tenant_id = resolve_tenant_id(request) or getattr(request, "TENANT_ID", "")
 
-        access_token = _resolve_user_access_token(request, username, allow_header_token=self.allow_header_access_token)
+        access_token = _resolve_user_access_token(
+            request,
+            username,
+            oauth_client=oauth_client,
+            allow_header_token=self.allow_header_access_token,
+        )
         if not access_token:
             return Response({"error": "用户凭据不可用，请重新登录"}, status=403)
 
@@ -293,6 +258,12 @@ class OpenapiCrawChatCompletionViewSet(OpenapiPluginViewSet, CrawChatCompletionV
 
 
 class PrivateCrawChatCompletionViewSet(PrivatePluginViewSet, CrawChatCompletionViewSet):
-    """被调方 private 薄壳对话入口：经 APIGW + AgentCallPermission 校验并要求已验证用户身份。"""
+    """被调方 private 薄壳对话入口：经 APIGW + AgentCallPermission 校验。"""
 
     allow_header_access_token = True
+
+
+class PrivateCrawPingViewSet(PrivatePingViewSet):
+    """被调方 private 探活入口：强制要求 APIGW 验签，供主调智能体校验调用权限。"""
+
+    permission_classes = [ApigwPermission]

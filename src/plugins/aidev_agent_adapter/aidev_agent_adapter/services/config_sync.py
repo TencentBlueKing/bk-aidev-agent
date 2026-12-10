@@ -20,6 +20,7 @@ import yaml
 from .platform import PlatformConfigService
 from ..enums import EngineType
 from ..exceptions import PlatformError
+from ..packages.isolation import reclaim_adapter_directory
 from ..packages.storage import directory_fd, private_directory, write_private
 from ..protocols.models import Bundle, Settings
 from ..runtimes.base import NAME
@@ -124,6 +125,7 @@ class ConfigSynchronizer:
                 # Keep the workspace inode stable; the Runner drains a generation before reconfiguring it.
                 root = agent_dir
         self.direct_layout = self.mounted_layout and root == self.spec.agent_dir
+        reclaim_adapter_directory(root)
         self.root = private_directory(root)
         self._lock = asyncio.Lock()
 

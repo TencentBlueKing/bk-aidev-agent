@@ -8,7 +8,8 @@ from pathlib import Path
 import yaml
 
 from .spec import HermesSpec
-from ...packages.storage import private_directory
+from ...packages.isolation import grant_engine_access
+from ...packages.storage import engine_writable_directory
 
 
 def _copy(source: Path, destination: Path) -> None:
@@ -27,7 +28,7 @@ def _copy(source: Path, destination: Path) -> None:
 
 def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """Keep state.db/session state across generations; never let Hermes write to the source."""
-    home = private_directory(root / "hermes-runtime")
+    home = engine_writable_directory(root / "hermes-runtime", boundary=root)
     names = HermesSpec().managed_files()
     with tempfile.TemporaryDirectory(prefix=".hermes-home-", dir=root) as directory:
         stage, backup = Path(directory) / "next", Path(directory) / "previous"
@@ -58,7 +59,7 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
         staged_skills.mkdir(exist_ok=True)
         current = sorted(child.name for child in staged_skills.iterdir())
         (stage / manifest).write_text(json.dumps(current))
-        skills = private_directory(home / "skills")
+        skills = engine_writable_directory(home / "skills", boundary=root)
         migrate_legacy = not ledger.exists() and any(skills.iterdir())
         legacy = home / ".aidev-pre-manifest-skills"
         # Retain the pre-manifest tree outside discovery because its ownership is unknown.
@@ -77,7 +78,7 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
             if migrate_legacy:
                 skills.rename(legacy)
                 legacy_moved = True
-                private_directory(skills)
+                engine_writable_directory(skills, boundary=root)
             for name in names:
                 destination = home / name
                 if destination.exists() or destination.is_symlink():
@@ -96,4 +97,5 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
                     skills.rmdir()
                 legacy.rename(skills)
             raise
+    grant_engine_access(home, boundary=root)
     return home

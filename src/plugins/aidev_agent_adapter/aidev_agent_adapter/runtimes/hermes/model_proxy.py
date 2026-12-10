@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 import httpx
 import yaml
 
-from ...packages.storage import private_directory
+from ...packages.storage import engine_writable_directory
 from ...protocols.models import Settings
 from ...services.proxies.model_proxy import (
     ModelRoute,
@@ -31,7 +31,9 @@ def model_proxy_port(settings: Settings) -> int:
     if not settings.persistent_sessions:
         return 0
     # Hermes saves the resolved provider URL with the session, including its loopback port.
-    config = private_directory(settings.state_root / "hermes-runtime") / "config.yaml"
+    config = (
+        engine_writable_directory(settings.state_root / "hermes-runtime", boundary=settings.state_root) / "config.yaml"
+    )
     if config.is_symlink():
         raise ValueError("unexpected Hermes config symlink")
     if config.exists():

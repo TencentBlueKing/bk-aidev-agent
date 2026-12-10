@@ -203,19 +203,35 @@ def registered():
         reporter.advance("")
 
 
-def _profile_identity() -> tuple[str, str]:
+def _profile_identity() -> tuple[str, str, str]:
     raw = os.environ.get("AIDEV_ADAPTER_CONFIG", "")
     if not raw:
-        return "", ""
+        return "", "", ""
     try:
         profile = json.loads(raw)
     except ValueError:
-        return "", ""
+        return "", "", ""
     if not isinstance(profile, dict):
-        return "", ""
+        return "", "", ""
     app_code = profile.get("agent_app_code")
     tenant = profile.get("tenant_id")
-    return (app_code if isinstance(app_code, str) else "", tenant if isinstance(tenant, str) else "")
+    endpoint = profile.get("endpoint")
+    return (
+        app_code if isinstance(app_code, str) else "",
+        tenant if isinstance(tenant, str) else "",
+        endpoint if isinstance(endpoint, str) else "",
+    )
+
+
+def _same_origin(left: str, right: str, *, expected_schemes: set[str]) -> bool:
+    if not left or not right:
+        return False
+    a, b = urlsplit(left), urlsplit(right)
+    if a.scheme not in expected_schemes or not a.hostname or not b.hostname:
+        return False
+    a_port = 443 if a.port is None else a.port
+    b_port = 443 if b.port is None else b.port
+    return a.hostname.lower() == b.hostname.lower() and a_port == b_port
 
 
 @asynccontextmanager
@@ -232,20 +248,17 @@ async def reporting():
         yield
         return
     # 兼容历史独立身份环境变量；默认从 AIDEV_ADAPTER_CONFIG 读取，格式损坏时退化为空以保证失败仍可上报。
-    profile_app_code, profile_tenant = _profile_identity()
+    profile_app_code, profile_tenant, profile_endpoint = _profile_identity()
     app_code = os.environ.pop("AIDEV_STARTUP_PROGRESS_APP_CODE", "") or profile_app_code
     tenant = os.environ.pop("AIDEV_STARTUP_PROGRESS_TENANT_ID", "") or profile_tenant
     runner_url = os.environ.get("CHANNEL_RUNNER_URL", "")
-    runner = urlsplit(runner_url)
-    target = urlsplit(url)
-    target_port = 443 if target.port is None else target.port
-    runner_port = 443 if runner.port is None else runner.port
-    same_channel = runner.scheme == "wss" and runner.hostname == target.hostname and runner_port == target_port
-    if runner_url and not same_channel:
+    same_channel = _same_origin(runner_url, url, expected_schemes={"wss"})
+    same_platform = _same_origin(profile_endpoint, url, expected_schemes={"https"})
+    if runner_url and not (same_channel or same_platform):
         yield
         return
     token = os.environ.get("AIDEV_ACCESS_TOKEN", "")
-    secret = os.environ.get("AIDEV_APP_SECRET", "") if same_channel else ""
+    secret = os.environ.get("AIDEV_APP_SECRET", "") if (same_channel or same_platform) else ""
     headers = gateway_headers(app_code, tenant, token, secret) if app_code and token else {}
     async with httpx.AsyncClient(follow_redirects=False, trust_env=False, headers=headers) as client:
         reporter = StartupReporter(url, ticket, client)

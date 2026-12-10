@@ -8,7 +8,7 @@ import logging
 import os
 from collections.abc import Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import suppress
+from contextlib import closing, suppress
 from contextvars import copy_context
 from typing import Any
 from urllib.parse import urlsplit
@@ -234,17 +234,18 @@ class ChannelGatewayServingClient:
         chunks: list[str] = []
         output_bytes = 0
         events: list[dict[str, Any]] = []
-        for event in self.stream_serving(**kwargs):
-            if len(events) >= _MAX_SYNC_EVENTS:
-                raise ChannelGatewayError("上游事件数量超过同步上限", status_code=502)
-            events.append(event)
-            event_type = event.get("type")
-            if event_type == "TEXT_MESSAGE_CONTENT" and isinstance(event.get("delta"), str):
-                delta = event["delta"]
-                output_bytes += len(delta.encode("utf-8"))
-                if output_bytes > _MAX_SYNC_OUTPUT_BYTES:
-                    raise ChannelGatewayError("上游输出内容超过同步上限", status_code=502)
-                chunks.append(delta)
-            elif event_type == "RUN_ERROR":
-                raise ChannelGatewayError(str(event.get("message") or "沙箱执行失败")[:256], status_code=500)
+        with closing(self.stream_serving(**kwargs)) as stream:
+            for event in stream:
+                if len(events) >= _MAX_SYNC_EVENTS:
+                    raise ChannelGatewayError("上游事件数量超过同步上限", status_code=502)
+                events.append(event)
+                event_type = event.get("type")
+                if event_type == "TEXT_MESSAGE_CONTENT" and isinstance(event.get("delta"), str):
+                    delta = event["delta"]
+                    output_bytes += len(delta.encode("utf-8"))
+                    if output_bytes > _MAX_SYNC_OUTPUT_BYTES:
+                        raise ChannelGatewayError("上游输出内容超过同步上限", status_code=502)
+                    chunks.append(delta)
+                elif event_type == "RUN_ERROR":
+                    raise ChannelGatewayError(str(event.get("message") or "沙箱执行失败")[:256], status_code=500)
         return {"output": "".join(chunks), "events": events}

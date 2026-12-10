@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import socket
 import tempfile
@@ -11,6 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from opentelemetry import context, trace
+
+from ..packages.isolation import engine_identity
 
 _MAX_PACKET = 4096
 _DRAIN_BUDGET = 64
@@ -113,6 +116,11 @@ def hermes_model_receiver(
         pathname = Path(directory) / "observer.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
             sock.bind(str(pathname))
+            if identity := engine_identity():
+                uid, gid = identity
+                os.chmod(directory, 0o711)
+                os.chown(pathname, uid, gid)
+                os.chmod(pathname, 0o600)
             sock.setblocking(False)
             receiver = HermesModelReceiver(sock, pathname, notify, associate)
             loop.add_reader(sock.fileno(), receiver.drain)
