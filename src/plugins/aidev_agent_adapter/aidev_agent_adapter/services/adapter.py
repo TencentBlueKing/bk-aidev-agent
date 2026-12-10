@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 import time
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from opentelemetry import metrics, trace
 from .config_sync import Snapshot
 from .journal import Journal
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
+from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
@@ -83,8 +83,7 @@ class Adapter:
     def session_directory(self, thread_id: str) -> Path:
         if not self.settings.mounted_storage:
             return self.snapshot.workspace
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", thread_id):
-            raise ValueError("invalid session code")
+        SessionCodeValidator.validate(thread_id)
         root = (
             resolve_writable_directory(SESSION_VOLUME, self.settings.root / "sessions", boundary=self.settings.root)
             if self.settings.ephemeral_state

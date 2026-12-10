@@ -271,7 +271,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         """应用热重载帧并返回 (rolled_back_settings, rolled_back_preview, next_settings, next_preview)。"""
         token = change["access_token"]
         if store is not None:
-            store.update(token, bump_version=False)
+            token = store.apply_reload_token(token, version=change.get("credential_version"))
         updated = settings.model_copy(update={"access_token": SecretStr(token)})
         next_settings = updated.model_copy(
             deep=True,
@@ -332,6 +332,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                     type(exc).__name__,
                 )
                 settings, prepared = previous
+                if credential_store is not None and credential_store.token:
+                    settings = settings.model_copy(update={"access_token": SecretStr(credential_store.token)})
                 client = self.create_platform_client(settings)
                 try:
                     self.create_synchronizer(settings, client).restore_applied(prepared.snapshot, None)
@@ -407,6 +409,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         raise
                     logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
                     settings, preview = previous
+                    if store.token:
+                        settings = settings.model_copy(update={"access_token": SecretStr(store.token)})
                     previous = None
                     receipt["reload_failed"] = True
                     continue

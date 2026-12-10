@@ -41,6 +41,31 @@ _ENGINE_RUNTIME_SUBDIRS = frozenset(
 )
 _SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK_SIZE = 65536
+_SECRET_HEADER_NAMES = frozenset({"x-bkapi-authorization", "authorization", "x-api-key", "x-agent-access-token"})
+
+
+def _sanitize_mcp_for_revision(mcp_servers: dict[str, dict[str, Any]], secret_token: str) -> dict[str, dict[str, Any]]:
+    """计算配置 revision 哈希前剥离明文凭据，避免 access_token 轮换引起伪配置变更或凭据熵进入快照目录名。"""
+    sanitized: dict[str, dict[str, Any]] = {}
+    for name, server in mcp_servers.items():
+        if not isinstance(server, dict):
+            sanitized[name] = server
+            continue
+        cleaned = dict(server)
+        headers = server.get("headers")
+        if isinstance(headers, dict):
+            cleaned_headers: dict[str, Any] = {}
+            for key, value in headers.items():
+                key_lower = key.lower() if isinstance(key, str) else ""
+                if key_lower in _SECRET_HEADER_NAMES or (
+                    secret_token and isinstance(value, str) and secret_token in value
+                ):
+                    cleaned_headers[key] = "<redacted>"
+                else:
+                    cleaned_headers[key] = value
+            cleaned["headers"] = cleaned_headers
+        sanitized[name] = cleaned
+    return sanitized
 
 
 def _read_bounded_entry(archive: zipfile.ZipFile, item: zipfile.ZipInfo, remaining: int) -> bytes:
@@ -267,7 +292,8 @@ class ConfigSynchronizer:
         shared: Path | None,
         volume_skills: list[tuple[dict, Path, str]] | None = None,
     ) -> str:
-        # Avoid storing signed artifact URLs in metadata or fingerprint; archive digest suffices.
+        # Avoid storing signed artifact URLs or plaintext tokens in metadata or fingerprint; archive digest suffices.
+        secret_token = self.settings.access_token.get_secret_value()
         identity: dict[str, Any] = {
             "renderer_version": 3 if self.mounted_layout else 2,
             "agent_code": bundle.agent_code,
@@ -275,7 +301,7 @@ class ConfigSynchronizer:
             "tenant": self.settings.tenant_id,
             "engine": self.settings.engine,
             "prompt": bundle.prompt,
-            "mcp": bundle.mcp_servers,
+            "mcp": _sanitize_mcp_for_revision(bundle.mcp_servers, secret_token),
             "native": self.settings.native_config,
             "skills": [
                 (s["id"], s["version"], s.get("skill_code"), hashlib.sha256(b).hexdigest()) for s, b in packages

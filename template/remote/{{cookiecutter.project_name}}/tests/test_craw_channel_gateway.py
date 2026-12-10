@@ -319,7 +319,8 @@ def test_template_security_surface_routes_and_config():
     assert "schema-json" in dev_block and "schema-redoc" in dev_block
 
 
-def test_app_mode_token_resolution_distinguishes_verified_app_and_unverified_caller():
+def test_app_mode_token_resolution_distinguishes_verified_app_and_unverified_caller(monkeypatch):
+    monkeypatch.setattr(settings, "BK_APIGW_GRANTED_APPS", ["bkaidev"], raising=False)
     fake_oauth = SimpleNamespace(
         get_access_token=lambda _req: None,
         get_access_token_by_user=lambda user: SimpleNamespace(access_token=f"tok-for-{user}"),
@@ -338,14 +339,29 @@ def test_app_mode_token_resolution_distinguishes_verified_app_and_unverified_cal
         == ""
     )
 
-    # 2. APIGW 应用态验签通过（无用户态 JWT）：不信任伪造 header token，但允许按用户名换票
-    app_mode_req = SimpleNamespace(
+    # 2a. APIGW 验签通过但不在平台白名单内的应用（无用户态 JWT）：禁止冒充任意用户换票
+    non_granted_app_req = SimpleNamespace(
         headers={"X-Bkapi-Authorization": json.dumps({"access_token": "spoofed-tok"})},
         app=SimpleNamespace(verified=True, bk_app_code="caller-app"),
         jwt=SimpleNamespace(payload={"user": {"verified": False, "username": ""}}),
     )
     assert (
-        auth_service.resolve_user_access_token(app_mode_req, "alice", oauth_client=fake_oauth, allow_header_token=True)
+        auth_service.resolve_user_access_token(
+            non_granted_app_req, "alice", oauth_client=fake_oauth, allow_header_token=True
+        )
+        == ""
+    )
+
+    # 2b. 白名单平台应用验签通过（无用户态 JWT）：不信任伪造 header token，但允许按用户名换票
+    granted_app_req = SimpleNamespace(
+        headers={"X-Bkapi-Authorization": json.dumps({"access_token": "spoofed-tok"})},
+        app=SimpleNamespace(verified=True, bk_app_code="bkaidev"),
+        jwt=SimpleNamespace(payload={"user": {"verified": False, "username": ""}}),
+    )
+    assert (
+        auth_service.resolve_user_access_token(
+            granted_app_req, "alice", oauth_client=fake_oauth, allow_header_token=True
+        )
         == "tok-for-alice"
     )
 

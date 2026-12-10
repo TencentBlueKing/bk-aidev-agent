@@ -389,7 +389,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
     ) -> tuple[Settings, dict | None, Settings, dict | None]:
         token = change["access_token"]
         if store is not None:
-            store.update(token, bump_version=False)
+            token = store.apply_reload_token(token, version=change.get("credential_version"))
         updated = settings.model_copy(deep=True)
         updated.access_token = SecretStr(token)
         if model_proxy is None:

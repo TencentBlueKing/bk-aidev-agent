@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket as socket_mod
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, suppress
@@ -22,7 +23,6 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 logger = logging.getLogger(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
 _SERVING_PATH = "/api/aidev/channel-gateway/runtime/serving/"
-_FIRST_CHUNK_EXECUTOR = ThreadPoolExecutor(max_workers=32, thread_name_prefix="craw-first-chunk")
 _MAX_NDJSON_LINE_BYTES = 1024 * 1024
 _MAX_SYNC_EVENTS = 10000
 _MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -46,81 +46,157 @@ def _heartbeat_event() -> dict[str, Any]:
 
 
 class _ServingEventStream:
-    """可即时中止底层 HTTP 响应的 NDJSON 事件流包装器，避免客户端断连后阻塞线程池。"""
+    """可安全中止底层 HTTP 响应的 NDJSON 事件流包装器，避免客户端断连后阻塞线程池或跨线程竞态关闭。"""
 
     def __init__(self, response: Any, iterator: Generator[dict[str, Any], None, None]) -> None:
         self._response = response
         self._iterator = iterator
+        self._aborted = ThreadEvent()
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         return self
 
     def __next__(self) -> dict[str, Any]:
+        if self._aborted.is_set():
+            raise StopIteration
         return next(self._iterator)
 
+    def _shutdown_underlying_socket(self) -> bool:
+        raw = getattr(self._response, "raw", None)
+        conn = getattr(raw, "_connection", None)
+        sock = getattr(conn, "sock", None)
+        if sock is None:
+            fp = getattr(raw, "_fp", None)
+            sock = getattr(getattr(fp, "fp", None), "raw", None)
+            sock = getattr(sock, "_sock", None)
+        if sock is not None and hasattr(sock, "shutdown"):
+            with suppress(OSError, AttributeError):
+                sock.shutdown(socket_mod.SHUT_RDWR)
+                return True
+        return False
+
     def abort(self) -> None:
+        """从非读线程请求中断阻塞读：优先仅 shutdown 底层 socket，交由读线程在 finally 释放响应连接。"""
+        if self._aborted.is_set():
+            return
+        self._aborted.set()
+        if not self._shutdown_underlying_socket():
+            with suppress(Exception):
+                self._response.close()
+
+    def close(self) -> None:
+        self._aborted.set()
+        with suppress(Exception):
+            self._iterator.close()
         with suppress(Exception):
             self._response.close()
 
-    def close(self) -> None:
-        self.abort()
-        self._iterator.close()
+
+class HeartbeatStreamBridge:
+    """首包保活流桥接器：在有界线程池中等待上游首事件，期间定时输出心跳并安全收口断连资源。"""
+
+    def __init__(
+        self,
+        *,
+        max_workers: int = 32,
+        thread_name_prefix: str = "craw-first-chunk",
+        heartbeat_interval: Callable[[], float] | float | None = None,
+    ) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+        self._heartbeat_interval = heartbeat_interval
+
+    def _interval(self) -> float:
+        if callable(self._heartbeat_interval):
+            return float(self._heartbeat_interval())
+        if self._heartbeat_interval is not None:
+            return float(self._heartbeat_interval)
+        return float(FIRST_CHUNK_HEARTBEAT_SECONDS)
+
+    def stream(
+        self,
+        events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
+    ) -> Iterator[dict[str, Any]]:
+        with_context = copy_context()
+        cancelled = ThreadEvent()
+        stream_lock = Lock()
+        opened_stream: list[Iterator[dict[str, Any]]] = []
+        handed_off = ThreadEvent()
+        if not callable(events):
+            opened_stream.append(events)
+
+        def _close_in_owner(target: Any) -> None:
+            if target is not None and hasattr(target, "close"):
+                with suppress(Exception):
+                    target.close()
+
+        def _read_first() -> tuple[Iterator[dict[str, Any]] | None, dict[str, Any] | None]:
+            stream: Iterator[dict[str, Any]] | None = None
+            try:
+                if callable(events):
+                    if cancelled.is_set():
+                        return None, None
+                    stream = events()
+                    with stream_lock:
+                        opened_stream.append(stream)
+                        already_cancelled = cancelled.is_set()
+                    if already_cancelled:
+                        _close_in_owner(stream)
+                        return None, None
+                else:
+                    stream = events
+                first_event = next(stream, None)
+                if cancelled.is_set() or first_event is None:
+                    _close_in_owner(stream)
+                    return None, None
+                return stream, first_event
+            except BaseException:
+                _close_in_owner(stream)
+                raise
+
+        first = self._executor.submit(with_context.run, _read_first)
+        try:
+            # 进流立即发送首个心跳包，确保 HTTP SSE 响应头即时刷出。
+            yield _heartbeat_event()
+            while not wait([first], timeout=self._interval()).done:
+                yield _heartbeat_event()
+            stream, event = first.result()
+            if stream is not None and event is not None:
+                handed_off.set()
+                try:
+                    yield event
+                    yield from stream
+                finally:
+                    _close_in_owner(stream)
+        finally:
+            with stream_lock:
+                cancelled.set()
+                active = opened_stream[0] if opened_stream else None
+            if not handed_off.is_set():
+                if not first.done() and active is not None and hasattr(active, "abort"):
+                    active.abort()
+
+                def _cleanup_after_cancel(_future: Any) -> None:
+                    # 仅在工作线程结束后收口，防止跨线程并发关闭同一 requests.Response。
+                    if not handed_off.is_set():
+                        with stream_lock:
+                            target = opened_stream[0] if opened_stream else None
+                        _close_in_owner(target)
+
+                first.add_done_callback(_cleanup_after_cancel)
+
+
+_DEFAULT_HEARTBEAT_BRIDGE = HeartbeatStreamBridge(
+    max_workers=32,
+    thread_name_prefix="craw-first-chunk",
+    heartbeat_interval=lambda: FIRST_CHUNK_HEARTBEAT_SECONDS,
+)
 
 
 def with_first_chunk_heartbeat(
     events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
 ) -> Iterator[dict[str, Any]]:
     """进流立即下发首心跳，收到上游首个事件前每 5 秒发送心跳；收到首事件后直接透传上游流。"""
-    with_context = copy_context()
-    cancelled = ThreadEvent()
-    stream_lock = Lock()
-    opened_stream: list[Iterator[dict[str, Any]]] = []
-    if not callable(events):
-        opened_stream.append(events)
-
-    def _read_first() -> tuple[Iterator[dict[str, Any]] | None, dict[str, Any] | None]:
-        if callable(events):
-            if cancelled.is_set():
-                return None, None
-            stream = events()
-            with stream_lock:
-                opened_stream.append(stream)
-                already_cancelled = cancelled.is_set()
-            if already_cancelled:
-                if hasattr(stream, "close"):
-                    with suppress(Exception):
-                        stream.close()
-                return stream, None
-        else:
-            stream = events
-        return stream, next(stream, None)
-
-    first = _FIRST_CHUNK_EXECUTOR.submit(with_context.run, _read_first)
-    try:
-        # 进流立即发送首个心跳包，确保 HTTP SSE 响应头即时刷出。
-        yield _heartbeat_event()
-        while not wait([first], timeout=FIRST_CHUNK_HEARTBEAT_SECONDS).done:
-            yield _heartbeat_event()
-        stream, event = first.result()
-        if stream is not None and event is not None:
-            yield event
-            yield from stream
-    finally:
-        # 客户端在首包前断开时先关闭底层响应 socket 立即唤醒阻塞读取，再在回调中安全关闭生成器。
-        with stream_lock:
-            cancelled.set()
-            active = opened_stream[0] if opened_stream else None
-        if not first.done() and active is not None and hasattr(active, "abort"):
-            active.abort()
-
-        def _close_stream(_future: Any) -> None:
-            with stream_lock:
-                stream_to_close = opened_stream[0] if opened_stream else None
-            if stream_to_close is not None and hasattr(stream_to_close, "close"):
-                with suppress(Exception):
-                    stream_to_close.close()
-
-        first.add_done_callback(_close_stream)
+    return _DEFAULT_HEARTBEAT_BRIDGE.stream(events)
 
 
 class ChannelGatewayError(RuntimeError):
