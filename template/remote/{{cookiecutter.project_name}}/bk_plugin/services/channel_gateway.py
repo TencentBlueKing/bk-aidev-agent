@@ -109,9 +109,7 @@ class ChannelGatewayServingClient:
         base = self.url_tmpl.format(api_name=self.gateway_name).rstrip("/")
         url = f"{base}/{self.stage}{_SERVING_PATH}"
         parsed = urlsplit(url)
-        env = str(getattr(settings, "ENVIRONMENT", "") or os.getenv("BKPAAS_ENVIRONMENT", "prod")).strip().lower()
-        allowed_schemes = {"https", "http"} if env == "dev" else {"https"}
-        if parsed.scheme not in allowed_schemes or not parsed.hostname or "@" in parsed.netloc:
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname or "@" in parsed.netloc:
             raise ChannelGatewayError("BK_APIGW_MANAGER_URL_TMPL 配置不安全或无效", status_code=500)
         return url
 

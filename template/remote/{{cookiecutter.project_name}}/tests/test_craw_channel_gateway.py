@@ -265,11 +265,16 @@ def test_encode_agui_sse_persists_error_on_premature_eof_and_gateway_exception()
     assert updates_exc[-1]["json"] == {"status": "failed"}
 
 
-def test_serving_client_enforces_https_and_sanitizes_5xx(monkeypatch):
+def test_serving_client_validates_url_and_sanitizes_5xx(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "prod", raising=False)
     http_client = ChannelGatewayServingClient(url_tmpl="http://{api_name}.apigw.example.com")
+    assert (
+        http_client.serving_url() == "http://bkaidev.apigw.example.com/stag/api/aidev/channel-gateway/runtime/serving/"
+    )
+
+    ftp_client = ChannelGatewayServingClient(url_tmpl="ftp://{api_name}.apigw.example.com")
     with pytest.raises(ChannelGatewayError, match="不安全或无效"):
-        http_client.serving_url()
+        ftp_client.serving_url()
 
     userinfo_client = ChannelGatewayServingClient(url_tmpl="https://user:pass@{api_name}.apigw.example.com")
     with pytest.raises(ChannelGatewayError, match="不安全或无效"):
