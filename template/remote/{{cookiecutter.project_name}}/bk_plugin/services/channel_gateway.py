@@ -1,0 +1,306 @@
+# -*- coding: utf-8 -*-
+"""薄壳 SaaS 直连平台 Channel Gateway APIGW 的正式会话客户端。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import Callable, Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing, suppress
+from contextvars import copy_context
+from threading import Event as ThreadEvent
+from threading import Lock
+from typing import Any
+from urllib.parse import urlsplit
+
+import requests
+from django.conf import settings
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+logger = logging.getLogger(__name__)
+_PROPAGATOR = TraceContextTextMapPropagator()
+_SERVING_PATH = "/api/aidev/channel-gateway/runtime/serving/"
+_FIRST_CHUNK_EXECUTOR = ThreadPoolExecutor(max_workers=32, thread_name_prefix="craw-first-chunk")
+_MAX_NDJSON_LINE_BYTES = 1024 * 1024
+_MAX_SYNC_EVENTS = 10000
+_MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
+
+
+FIRST_CHUNK_HEARTBEAT_SECONDS = 5
+HEARTBEAT_EVENT: dict[str, Any] = {"type": "RAW", "event": {"type": "heartbeat"}}
+
+
+def _is_heartbeat_event(event: Any) -> bool:
+    return (
+        isinstance(event, dict)
+        and event.get("type") == "RAW"
+        and isinstance(event.get("event"), dict)
+        and event["event"].get("type") == "heartbeat"
+    )
+
+
+def _heartbeat_event() -> dict[str, Any]:
+    return {"type": "RAW", "event": {"type": "heartbeat"}}
+
+
+class _ServingEventStream:
+    """可即时中止底层 HTTP 响应的 NDJSON 事件流包装器，避免客户端断连后阻塞线程池。"""
+
+    def __init__(self, response: Any, iterator: Generator[dict[str, Any], None, None]) -> None:
+        self._response = response
+        self._iterator = iterator
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        return self
+
+    def __next__(self) -> dict[str, Any]:
+        return next(self._iterator)
+
+    def abort(self) -> None:
+        with suppress(Exception):
+            self._response.close()
+
+    def close(self) -> None:
+        self.abort()
+        self._iterator.close()
+
+
+def with_first_chunk_heartbeat(
+    events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
+) -> Iterator[dict[str, Any]]:
+    """进流立即下发首心跳，收到上游首个事件前每 5 秒发送心跳；收到首事件后直接透传上游流。"""
+    with_context = copy_context()
+    cancelled = ThreadEvent()
+    stream_lock = Lock()
+    opened_stream: list[Iterator[dict[str, Any]]] = []
+    if not callable(events):
+        opened_stream.append(events)
+
+    def _read_first() -> tuple[Iterator[dict[str, Any]] | None, dict[str, Any] | None]:
+        if callable(events):
+            if cancelled.is_set():
+                return None, None
+            stream = events()
+            with stream_lock:
+                opened_stream.append(stream)
+                already_cancelled = cancelled.is_set()
+            if already_cancelled:
+                if hasattr(stream, "close"):
+                    with suppress(Exception):
+                        stream.close()
+                return stream, None
+        else:
+            stream = events
+        return stream, next(stream, None)
+
+    first = _FIRST_CHUNK_EXECUTOR.submit(with_context.run, _read_first)
+    try:
+        # 进流立即发送首个心跳包，确保 HTTP SSE 响应头即时刷出。
+        yield _heartbeat_event()
+        while not wait([first], timeout=FIRST_CHUNK_HEARTBEAT_SECONDS).done:
+            yield _heartbeat_event()
+        stream, event = first.result()
+        if stream is not None and event is not None:
+            yield event
+            yield from stream
+    finally:
+        # 客户端在首包前断开时先关闭底层响应 socket 立即唤醒阻塞读取，再在回调中安全关闭生成器。
+        with stream_lock:
+            cancelled.set()
+            active = opened_stream[0] if opened_stream else None
+        if not first.done() and active is not None and hasattr(active, "abort"):
+            active.abort()
+
+        def _close_stream(_future: Any) -> None:
+            with stream_lock:
+                stream_to_close = opened_stream[0] if opened_stream else None
+            if stream_to_close is not None and hasattr(stream_to_close, "close"):
+                with suppress(Exception):
+                    stream_to_close.close()
+
+        first.add_done_callback(_close_stream)
+
+
+class ChannelGatewayError(RuntimeError):
+    def __init__(self, message: str, *, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class ChannelGatewayServingClient:
+    """封装对 `POST /api/aidev/channel-gateway/runtime/serving/` 的 APIGW 流式调用。"""
+
+    def __init__(
+        self,
+        *,
+        app_code: str = "",
+        app_secret: str = "",
+        gateway_name: str = "",
+        stage: str = "",
+        url_tmpl: str = "",
+        timeout: int | None = None,
+    ) -> None:
+        self.app_code = app_code or getattr(settings, "APP_CODE", "") or os.getenv("BKPAAS_APP_CODE", "")
+        self.app_secret = app_secret or getattr(settings, "SECRET_KEY", "") or os.getenv("BKPAAS_APP_SECRET", "")
+        self.gateway_name = (
+            gateway_name or getattr(settings, "AIDEV_GATEWAY_NAME", "") or os.getenv("AIDEV_GATEWAY_NAME", "bk-aidev")
+        )
+        self.stage = stage or getattr(settings, "BK_APIGW_STAGE", "") or os.getenv("BK_APIGW_STAGE", "prod")
+        self.url_tmpl = (
+            url_tmpl
+            or getattr(settings, "BK_APIGW_MANAGER_URL_TMPL", "")
+            or os.getenv("BK_APIGW_MANAGER_URL_TMPL", "")
+            or os.getenv("BK_API_URL_TMPL", "")
+        )
+        self.timeout = timeout or int(getattr(settings, "CHANNEL_GATEWAY_SERVING_TIMEOUT", 300))
+
+    def serving_url(self) -> str:
+        if not self.url_tmpl:
+            raise ChannelGatewayError("BK_APIGW_MANAGER_URL_TMPL is not configured", status_code=500)
+        base = self.url_tmpl.format(api_name=self.gateway_name).rstrip("/")
+        url = f"{base}/{self.stage}{_SERVING_PATH}"
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname or "@" in parsed.netloc:
+            raise ChannelGatewayError("BK_APIGW_MANAGER_URL_TMPL 配置不安全或无效", status_code=500)
+        return url
+
+    def build_headers(
+        self,
+        *,
+        access_token: str,
+        tenant_id: str = "",
+        username: str = "",
+    ) -> dict[str, str]:
+        auth: dict[str, str] = {
+            "bk_app_code": self.app_code,
+            "bk_app_secret": self.app_secret,
+            "access_token": access_token,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/x-ndjson",
+            "X-Bkapi-Authorization": json.dumps(auth),
+            "X-Agent-Access-Token": access_token,
+        }
+        if tenant_id:
+            headers["X-Bk-Tenant-Id"] = tenant_id
+        if username:
+            headers["X-BKAIDEV-USER"] = username
+        _PROPAGATOR.inject(headers)
+        return headers
+
+    def stream_serving(
+        self,
+        *,
+        session_code: str,
+        run_id: str,
+        text: str,
+        access_token: str,
+        agent_code: str = "",
+        version: str = "",
+        tenant_id: str = "",
+        username: str = "",
+    ) -> Generator[dict[str, Any], None, None]:
+        payload: dict[str, Any] = {
+            "session_code": session_code,
+            "run_id": run_id,
+            "text": text,
+        }
+        if agent_code:
+            payload["agent_code"] = agent_code
+        if version:
+            payload["version"] = version
+
+        headers = self.build_headers(access_token=access_token, tenant_id=tenant_id, username=username)
+        try:
+            response = requests.post(
+                self.serving_url(),
+                json=payload,
+                headers=headers,
+                stream=True,
+                allow_redirects=False,
+                timeout=(10, self.timeout),
+            )
+        except requests.RequestException as exc:
+            logger.warning("Channel Gateway request failed: %s", type(exc).__name__)
+            raise ChannelGatewayError("调用 Channel Gateway 失败", status_code=502) from exc
+
+        if not 200 <= response.status_code < 300:
+            try:
+                detail = ""
+                if 400 <= response.status_code < 500:
+                    try:
+                        err = response.json()
+                        if isinstance(err, dict):
+                            detail = str(err.get("error") or err.get("message") or "")[:256]
+                    except ValueError:
+                        detail = ""
+                else:
+                    logger.warning("Channel Gateway returned HTTP %s", response.status_code)
+                raise ChannelGatewayError(
+                    detail or f"Channel Gateway 返回异常 HTTP {response.status_code}",
+                    status_code=response.status_code,
+                )
+            finally:
+                response.close()
+
+        return _ServingEventStream(
+            response, self._iter_serving_events(response, session_code=session_code, run_id=run_id)
+        )
+
+    def _iter_serving_events(
+        self, response: Any, *, session_code: str = "", run_id: str = ""
+    ) -> Generator[dict[str, Any], None, None]:
+        try:
+            for raw_line in response.iter_lines(decode_unicode=False):
+                if not raw_line or not raw_line.strip():
+                    # 忽略冷启动保活空行
+                    continue
+                raw_bytes = raw_line if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).encode("utf-8")
+                if len(raw_bytes) > _MAX_NDJSON_LINE_BYTES:
+                    logger.warning("Channel Gateway NDJSON line exceeded size limit")
+                    raise ChannelGatewayError("上游响应帧超过大小限制", status_code=502)
+                try:
+                    frame = json.loads(raw_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    logger.warning("Skipping malformed Channel Gateway NDJSON frame")
+                    continue
+                if not isinstance(frame, dict):
+                    continue
+                if run_id and frame.get("runId") and frame.get("runId") != run_id:
+                    continue
+                if session_code and frame.get("threadId") and frame.get("threadId") != session_code:
+                    continue
+                event = frame.get("event", frame)
+                if isinstance(event, dict) and event.get("type"):
+                    yield event
+        except requests.RequestException as exc:
+            logger.warning("Channel Gateway stream interrupted: %s", type(exc).__name__)
+            raise ChannelGatewayError("Channel Gateway 流式连接中断", status_code=502) from exc
+        finally:
+            response.close()
+
+    def invoke_serving(self, **kwargs: Any) -> dict[str, Any]:
+        """同步消费 NDJSON 事件流并聚合文本输出。"""
+        chunks: list[str] = []
+        output_bytes = 0
+        events: list[dict[str, Any]] = []
+        with closing(self.stream_serving(**kwargs)) as stream:
+            for event in stream:
+                if _is_heartbeat_event(event):
+                    continue
+                if len(events) >= _MAX_SYNC_EVENTS:
+                    raise ChannelGatewayError("上游事件数量超过同步上限", status_code=502)
+                events.append(event)
+                event_type = event.get("type")
+                if event_type == "TEXT_MESSAGE_CONTENT" and isinstance(event.get("delta"), str):
+                    delta = event["delta"]
+                    output_bytes += len(delta.encode("utf-8"))
+                    if output_bytes > _MAX_SYNC_OUTPUT_BYTES:
+                        raise ChannelGatewayError("上游输出内容超过同步上限", status_code=502)
+                    chunks.append(delta)
+                elif event_type == "RUN_ERROR":
+                    raise ChannelGatewayError(str(event.get("message") or "沙箱执行失败")[:256], status_code=500)
+        return {"output": "".join(chunks), "events": events}

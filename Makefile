@@ -96,13 +96,20 @@ release_ai_blueking:
 	echo "  - ${TEMPLATE_PROJECT_DIR}/pyproject.toml"
 
 .PHONY: release_versions
+TEMPLATES ?= builtin
 release_versions:
+	@if [ -z "$(strip $(TEMPLATES))" ]; then \
+		echo "Error: TEMPLATES cannot be empty (comma-separated, e.g. TEMPLATES=builtin,remote)"; \
+		echo "Example: make release_versions VERSION=2.0.0b1 TEMPLATES=builtin,remote"; \
+		exit 1; \
+	fi
 	@if [ -n "$(VERSION)" ]; then \
-		echo "Updating all package versions to $(VERSION)..."; \
-		uv run python scripts/update_versions.py "$(VERSION)"; \
+		echo "Updating package versions to $(VERSION) (templates: $(TEMPLATES))..."; \
+		uv run python scripts/update_versions.py "$(VERSION)" --templates "$(TEMPLATES)"; \
 	elif [ -n "$(aidev_agent_version)$(aidev_bkplugin_version)$(aidev_wxbot_version)$(aidev_template_version)$(aidev_ai_blueking_version)" ]; then \
-		echo "Updating package versions (specified components only)..."; \
+		echo "Updating package versions (specified components only, templates: $(TEMPLATES))..."; \
 		uv run python scripts/update_versions.py \
+			--templates "$(TEMPLATES)" \
 			$(if $(aidev_agent_version),--aidev-agent-version "$(aidev_agent_version)") \
 			$(if $(aidev_bkplugin_version),--aidev-bkplugin-version "$(aidev_bkplugin_version)") \
 			$(if $(aidev_wxbot_version),--aidev-wxbot-version "$(aidev_wxbot_version)") \
@@ -110,7 +117,7 @@ release_versions:
 			$(if $(aidev_ai_blueking_version),--aidev-ai-blueking-version "$(aidev_ai_blueking_version)"); \
 	else \
 		echo "Error: set VERSION=2.0.0b1 or pass at least one per-component version"; \
-		echo "Example: make release_versions aidev_ai_blueking_version=2.0.0rc1"; \
+		echo "Example: make release_versions aidev_ai_blueking_version=2.0.0rc1 TEMPLATES=builtin,remote"; \
 		exit 1; \
 	fi
 
@@ -118,13 +125,15 @@ ifneq ($(filter 1 true yes y,$(sync)),)
 	UV_PYTHON="$(ROOT_DIR)/.venv/bin/python" $(MAKE) -C "$(ROOT_DIR)/src/agent"
 	UV_PYTHON="$(ROOT_DIR)/.venv/bin/python" $(MAKE) -C "$(ROOT_DIR)/src/plugins/aidev_bkplugin"
 	UV_PYTHON="$(ROOT_DIR)/.venv/bin/python" $(MAKE) -C "$(ROOT_DIR)/src/plugins/aidev_wxbot"
-	UV_PYTHON="$(ROOT_DIR)/.venv/bin/python" $(MAKE) -C "$(ROOT_DIR)/$(TEMPLATE_PROJECT_DIR)" requirements
+	@case ",$(TEMPLATES)," in \
+		*,builtin,*) UV_PYTHON="$(ROOT_DIR)/.venv/bin/python" $(MAKE) -C "$(ROOT_DIR)/$(TEMPLATE_PROJECT_DIR)" requirements ;; \
+	esac
 endif
 
 .PHONY: sync_template_sdk_versions
 sync_template_sdk_versions:
 	@echo "Syncing template SDK versions from repository packages..."
-	@uv run python scripts/update_versions.py --sync-template-sdk-versions
+	@uv run python scripts/update_versions.py --sync-template-sdk-versions $(if $(TEMPLATES),--templates "$(TEMPLATES)")
 
 .PHONY: dev
 dev:

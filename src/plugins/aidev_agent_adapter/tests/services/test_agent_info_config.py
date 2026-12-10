@@ -1,0 +1,632 @@
+import base64
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from aidev_agent_adapter.api import bk_aidev as platform
+from aidev_agent_adapter.api.bk_aidev import PlatformClient
+from aidev_agent_adapter.enums import EngineType
+from aidev_agent_adapter.exceptions import PlatformError
+from aidev_agent_adapter.packages.storage import resolve_writable_directory
+from aidev_agent_adapter.protocols.models import Settings
+from aidev_agent_adapter.runtimes.openclaw import runner
+from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
+from aidev_agent_adapter.services import adapter as adapter_module
+from aidev_agent_adapter.services import config_sync
+from aidev_agent_adapter.services.adapter import Adapter
+from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
+from aidev_agent_adapter.services.proxies import CredentialStore
+from aidev_agent_adapter.telemetry import otel
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+
+def _setup_agent_dir(tmp_path: Path) -> Path:
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    return agent_dir
+
+
+def _write_skill(volume: Path, code: str, version: str, content: str) -> None:
+    target = volume / "skills" / code / version
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "SKILL.md").write_text(content, encoding="utf-8")
+
+
+def _build_settings(tmp_path: Path, *, version: str = "draft", ephemeral_state: bool = True) -> Settings:
+    return Settings(
+        endpoint="https://aidev.example",
+        agent_code="demo_agent",
+        agent_app_code="demo_app",
+        tenant_id="system",
+        access_token="token-secret",
+        version=version,
+        engine=EngineType.OPENCLAW,
+        config_source="agent_info",
+        mounted_storage=True,
+        ephemeral_state=ephemeral_state,
+        source_revision="a" * 64,
+        generation=100,
+        root=tmp_path / "adapter-root",
+        openclaw_model_provider="bkaidev",
+        native_config={
+            "models": {
+                "providers": {
+                    "bkaidev": {
+                        "api": "openai-completions",
+                        "baseUrl": "https://llm.example/v1",
+                        "apiKey": "${OPENCLAW_MODEL_KEY}",
+                    }
+                }
+            }
+        },
+    )
+
+
+def _agent_info(*, prompt_text: str = "P", skill_version: str = "0.0.1", **overrides) -> dict:
+    """按 develop 的 AgentInfoResponse 构造 agent.info 数据。"""
+    data = {
+        "code": "demo_agent",
+        "app_code": "demo_app",
+        "name": "Demo",
+        "allowed_access": True,
+        "config_generation": 100,
+        "model": {"llm_code": "deepseek-r1", "support_upload": {"vision": False}},
+        "prompt": {
+            "type": "inline",
+            "content": prompt_text,
+            "prompt_content": [{"role": "system", "content": prompt_text}],
+            "collection_content": [{"role": "system", "content": prompt_text}],
+            "collection_id": None,
+            "collection_variables": None,
+        },
+        "mcps": [
+            {
+                "id": 1,
+                "type": "resource",
+                "code": "ops_mcp",
+                "mcp_code": "ops_mcp",
+                "mcp_type": "resource",
+                "mcp_name": "Ops",
+                "description": "",
+                "status": "ready",
+                "url": "https://aidev.example/mcp/ops",
+                "transport": "streamable_http",
+                "is_selected_all": True,
+                "selected_tools": [],
+            }
+        ],
+        "skills": [
+            {
+                "code": "abc_skill",
+                "id": 10,
+                "skill_code": "abc_skill",
+                "skill_name": "ABC",
+                "version": skill_version,
+                "discovery": None,
+                "envs": [],
+            }
+        ],
+    }
+    data.update(overrides)
+    return data
+
+
+async def _fetch_bundle(tmp_path: Path, data: dict):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"result": True, "code": "success", "data": data})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        return await client.fetch_agent_info()
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize("version", ["draft", "v1.0.0"])
+async def test_agent_info_trace_credentials_stay_out_of_bundle(tmp_path, version, monkeypatch):
+    monkeypatch.delenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", raising=False)
+    raw = base64.b64encode(
+        json.dumps({"otel_url": "https://collector.invalid:443", "otel_token": "private-trace-token"}).encode()
+    ).decode()
+    data = _agent_info(otel_info=raw)
+
+    def handler(request):
+        assert request.url.params.get("version") == version
+        return httpx.Response(200, json={"result": True, "data": data})
+
+    client = PlatformClient(_build_settings(tmp_path, version=version), transport=httpx.MockTransport(handler))
+    try:
+        bundle = await client.fetch()
+        assert "otel_info" not in bundle.model_dump()
+        assert client.trace_target.protocol == "grpc"
+        assert "private-trace-token" not in repr(client.trace_target)
+        data["allowed_access"] = False
+        with pytest.raises(PlatformError, match="not authorized"):
+            await client.fetch()
+        assert client.trace_target is None
+    finally:
+        await client.close()
+
+
+async def test_agent_info_propagates_config_sync_trace_to_resource(tmp_path, monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(platform, "tracer", tracer)
+    propagator = TraceContextTextMapPropagator()
+    parent = propagator.extract({"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01", "tracestate": "bk=dev"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["tracestate"] == "bk=dev"
+        with tracer.start_as_current_span("Resource GET", context=propagator.extract(request.headers)):
+            return httpx.Response(503, json={"error": {"code": "INTERNAL", "message": "private detail"}})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        with (
+            tracer.start_as_current_span("adapter.config.sync", context=parent) as sync,
+            pytest.raises(PlatformError, match="AIDev request failed: HTTP 503"),
+        ):
+            await client.fetch_agent_info()
+    finally:
+        await client.close()
+        provider.shutdown()
+
+    resource, info, _ = exporter.get_finished_spans()
+    assert info.name == "agent.info"
+    assert info.kind == trace.SpanKind.CLIENT
+    assert info.status.status_code == trace.StatusCode.ERROR
+    assert info.attributes["http.response.status_code"] == 503
+    assert info.status.description == info.attributes["aidev.reason"] == "api_http_503"
+    assert info.attributes["aidev.api.error_code"] == "INTERNAL"
+    assert "private detail" not in str(info.attributes)
+    assert resource.context.trace_id == info.context.trace_id == sync.get_span_context().trace_id
+    assert info.parent.span_id == sync.get_span_context().span_id
+    assert resource.parent.is_remote and resource.parent.span_id == info.context.span_id
+
+
+async def test_mounted_startup_records_kernel_mount_flag_before_config_fetch(tmp_path, monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(runner, "tracer", provider.get_tracer(__name__))
+    monkeypatch.setattr(runner, "AGENT_VOLUME", tmp_path)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", tmp_path / "agent")
+    fetch = AsyncMock(side_effect=PlatformError("test config fetch"))
+    monkeypatch.setattr(PlatformClient, "fetch", fetch)
+    try:
+        with pytest.raises(PlatformError, match="test config fetch"):
+            await runner.prepare_generation(None, _build_settings(tmp_path), None, "openclaw")
+        fetch.assert_awaited_once()
+        (sync,) = exporter.get_finished_spans()
+        assert sync.name == "adapter.config.sync"
+        assert sync.attributes["aidev.sandbox.agent_volume.read_only"] == bool(
+            os.statvfs(tmp_path).f_flag & os.ST_RDONLY
+        )
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.parametrize(("result", "code"), [(False, "success"), (True, "failed")])
+async def test_openapi_rejects_unsuccessful_envelope_on_http_200(tmp_path, result, code):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"result": result, "code": code, "data": {}})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(PlatformError, match="AIDev API rejected the request"):
+            await client.fetch_agent_info()
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("version", "skill_version", "expected_marker"),
+    [
+        ("draft", "0.0.1", "SKILL-V1-CONTENT"),
+        ("1.0.0", "0.0.2", "SKILL-V2-CONTENT"),
+    ],
+)
+async def test_agent_info_sync_reads_exact_skill_version_without_download(
+    tmp_path, monkeypatch, version, skill_version, expected_marker
+):
+    agent_dir = _setup_agent_dir(tmp_path)
+    agent_volume = tmp_path / "storage" / "agent"
+    _write_skill(agent_volume, "abc_skill", "0.0.1", "# v1\nSKILL-V1-CONTENT\n")
+    _write_skill(agent_volume, "abc_skill", "0.0.2", "# v2\nSKILL-V2-CONTENT\n")
+    monkeypatch.setattr(config_sync, "AGENT_VOLUME", agent_volume)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+
+    requests_seen: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append((request.url.path, dict(request.url.params)))
+        assert request.url.path == "/openapi/aidev/agents/v1/agents/demo_app/"
+        assert request.url.params["version"] == version
+        return httpx.Response(
+            200,
+            json={
+                "result": True,
+                "code": "success",
+                "data": _agent_info(prompt_text=f"PROMPT-{version}", skill_version=skill_version),
+            },
+        )
+
+    settings = _build_settings(tmp_path, version=version, ephemeral_state=(version == "draft"))
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        snapshot = await ConfigSynchronizer(settings, client).sync()
+    finally:
+        await client.close()
+
+    assert requests_seen == [("/openapi/aidev/agents/v1/agents/demo_app/", {"version": version})]
+    assert snapshot.path == agent_dir
+    assert not any(entry.is_symlink() for entry in agent_dir.iterdir())
+    assert not (agent_dir / "AGENTS.md").exists()
+    assert not (agent_dir / ".revisions").exists()
+    assert (agent_dir / "SOUL.md").read_text(encoding="utf-8") == f"PROMPT-{version}"
+    assert expected_marker in (agent_dir / "skills" / "abc_skill" / "SKILL.md").read_text(encoding="utf-8")
+    rendered = json.loads((agent_dir / "openclaw.json").read_text(encoding="utf-8"))
+    assert rendered["agents"]["defaults"]["workspace"] == str(agent_dir)
+    assert rendered["agents"]["defaults"]["cwd"] == "/app/workspace"
+    assert rendered["agents"]["defaults"]["model"] == "bkaidev/deepseek-r1"
+    assert rendered["mcp"]["servers"]["ops_mcp"]["transport"] == "streamable-http"
+    assert snapshot.engine_config == agent_dir / "openclaw.json"
+
+
+async def test_agent_info_sync_rejects_missing_skill_version_without_fallback(tmp_path, monkeypatch):
+    agent_dir = _setup_agent_dir(tmp_path)
+    agent_volume = tmp_path / "storage" / "agent"
+    _write_skill(agent_volume, "abc_skill", "0.0.1", "# v1\n")
+    _write_skill(agent_volume, "abc_skill", "0.0.2", "# v2\n")
+    monkeypatch.setattr(config_sync, "AGENT_VOLUME", agent_volume)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+
+    skill_version = "0.0.1"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "result": True,
+                "code": 0,
+                "data": _agent_info(prompt_text="hello", skill_version=skill_version, mcps=[]),
+            },
+        )
+
+    settings = _build_settings(tmp_path)
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        synchronizer = ConfigSynchronizer(settings, client)
+        original = await synchronizer.sync()
+        skill_version = "0.0.3"
+        with pytest.raises(PlatformError, match="missing Skill abc_skill version 0.0.3"):
+            await synchronizer.sync()
+        assert json.loads((agent_dir / "manifest.json").read_text())["revision"] == original.revision
+        assert (agent_dir / "skills/abc_skill/SKILL.md").read_text() == "# v1\n"
+    finally:
+        await client.close()
+
+
+async def test_supervise_agent_info_reload_clears_preview_and_fetches_draft_again(tmp_path, monkeypatch):
+    settings = _build_settings(tmp_path, version="draft", ephemeral_state=True)
+    second = "b" * 64
+    seen_previews: list[dict | None] = []
+
+    async def fake_run_generation(profile, preview, binary, prompt, receipt, carrier, *, checkpoint, restore):
+        seen_previews.append(preview)
+        change = (
+            {"revision": second, "generation": 200, "mcp": {}, "proof": "reload-proof", "access_token": "fresh-token"}
+            if len(seen_previews) == 1
+            else None
+        )
+        return change, SimpleNamespace(checkpoint=checkpoint)
+
+    monkeypatch.setattr(runner, "run_generation", AsyncMock(side_effect=fake_run_generation))
+    await runner.supervise(settings, None, "openclaw", None)
+    assert seen_previews == [None, None]
+
+
+async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(tmp_path, monkeypatch):
+    profile = _build_settings(tmp_path, version="draft", ephemeral_state=True)
+    profile.generation = 1
+    profile.engine_env.update(AIDEV_ACCESS_TOKEN="before", AIDEV_MCP_0_HEADER_0="original-mcp")
+    calls = []
+
+    async def generation(
+        settings,
+        preview,
+        binary,
+        prompt,
+        receipt,
+        carrier,
+        *,
+        checkpoint,
+        restore,
+        model_proxy=None,
+        credential_store=None,
+    ):
+        calls.append(settings.generation)
+        if len(calls) == 1:
+            return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}, SimpleNamespace(
+                checkpoint=checkpoint
+            )
+        if settings.generation == 2:
+            assert "AIDEV_MCP_0_HEADER_0" not in settings.engine_env
+            raise ValueError("invalid new configuration")
+        assert receipt["reload_failed"]
+        assert restore is not None
+        assert settings.access_token.get_secret_value() == "fresh"
+        assert credential_store is not None and credential_store.token == "fresh"
+        assert settings.engine_env["AIDEV_ACCESS_TOKEN"] == "fresh"
+        assert "OPENCLAW_MODEL_KEY" not in settings.engine_env
+        assert "OPENCLAW_APP_AUTH" not in settings.engine_env
+        assert settings.engine_env["AIDEV_MCP_0_HEADER_0"] == "original-mcp"
+        return None, restore
+
+    monkeypatch.setattr(runner, "run_generation", generation)
+    store = CredentialStore("before")
+    await runner.supervise(profile, None, "openclaw", None, credential_store=store)
+    assert calls == [1, 2, 1]
+    assert store.token == "fresh"
+
+
+async def test_openclaw_run_routes_model_through_local_proxy_without_engine_credentials(tmp_path, monkeypatch):
+    config_file = tmp_path / "profile.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "engine": "openclaw",
+                "agent_code": "demo-agent",
+                "agent_app_code": "demo-app",
+                "tenant_id": "tenant-a",
+                "version": "draft",
+                "endpoint": "https://aidev.example",
+                "root": str(tmp_path / "runtime"),
+                "openclaw_model_provider": "bkaidev",
+                "native_config": {
+                    "models": {
+                        "providers": {
+                            "bkaidev": {
+                                "api": "openai-completions",
+                                "baseUrl": "https://llm.example",
+                                "apiKey": "${OPENCLAW_MODEL_KEY}",
+                                "headers": {"X-Bkapi-Authorization": "${OPENCLAW_APP_AUTH}"},
+                            }
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "derived-tok")
+    monkeypatch.delenv("OPENCLAW_MODEL_KEY", raising=False)
+    monkeypatch.delenv("OPENCLAW_APP_AUTH", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setattr(runner.sys, "platform", "linux")
+    monkeypatch.setattr(runner.Path, "cwd", staticmethod(lambda: Path("/app/workspace")))
+    monkeypatch.setattr(runner.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(runner, "configure_relay_otel", lambda: ())
+
+    @asynccontextmanager
+    async def noop_receiver(_settings):
+        yield
+
+    monkeypatch.setattr(runner, "engine_trace_receiver", noop_receiver)
+
+    captured = {}
+
+    async def fake_supervise(settings, preview, binary, prompt, *, model_proxy=None, credential_store=None):
+        captured["engine_env"] = dict(settings.engine_env)
+        captured["provider"] = dict(settings.native_config["models"]["providers"]["bkaidev"])
+        captured["proxy"] = model_proxy
+        captured["store"] = credential_store
+
+    monkeypatch.setattr(runner, "supervise", fake_supervise)
+    await runner.run(config_file, None)
+
+    assert captured["proxy"] is not None
+    assert captured["store"].token == "derived-tok"
+    assert captured["provider"]["baseUrl"].startswith("http://127.0.0.1:")
+    assert captured["provider"]["apiKey"] == "local-proxy"
+    assert "X-Bkapi-Authorization" not in captured["provider"].get("headers", {})
+    assert "OPENCLAW_MODEL_KEY" not in captured["engine_env"]
+    assert "OPENCLAW_APP_AUTH" not in captured["engine_env"]
+    assert "AIDEV_ACCESS_TOKEN" not in captured["engine_env"]
+    assert "AIDEV_ACCESS_TOKEN" not in os.environ
+    assert "OPENCLAW_MODEL_KEY" not in os.environ
+    assert "OPENCLAW_APP_AUTH" not in os.environ
+
+
+def test_ephemeral_debug_prefers_writable_local_storage_dirs(tmp_path, monkeypatch):
+    preferred_session = tmp_path / "local-session"
+    preferred_session.mkdir()
+    fallback_root = tmp_path / "adapter-root"
+    assert resolve_writable_directory(preferred_session, fallback_root / "sessions") == preferred_session
+
+    monkeypatch.setattr(adapter_module, "SESSION_VOLUME", preferred_session)
+    settings = _build_settings(tmp_path, ephemeral_state=True)
+    snapshot = config_sync.Snapshot(tmp_path / "snap", "a" * 64, EngineType.OPENCLAW)
+    adapter = Adapter(settings, snapshot)
+    assert adapter.session_directory("sess_1") == preferred_session / "sess_1"
+
+
+async def test_empty_prompt_removes_managed_soul_on_reload(tmp_path, monkeypatch):
+    agent_dir = _setup_agent_dir(tmp_path)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+    settings = _build_settings(tmp_path)
+    prompt = _agent_info()["prompt"]
+
+    def handler(request):
+        return httpx.Response(200, json={"data": _agent_info(prompt=prompt, skills=[])})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        sync = ConfigSynchronizer(settings, client)
+        for value in ("", "configured", "  \n"):
+            prompt.update(type="inline", content=value, collection_content=[])
+            await sync.sync()
+            if value.strip():
+                assert (agent_dir / "SOUL.md").read_text() == value
+            else:
+                assert not (agent_dir / "SOUL.md").exists()
+        assert json.loads((agent_dir / "openclaw.json").read_text())["agents"]["defaults"]["skipBootstrap"]
+    finally:
+        await client.close()
+
+
+async def test_agent_info_collection_prompt_uses_rendered_messages(tmp_path):
+    messages = [{"role": "system", "content": "ROLE"}, {"role": "developer", "content": "RULES"}]
+    prompt = {
+        "type": "collection",
+        "code": "ops_role",
+        "content": [{"role": "system", "content": "RAW ROLE TEMPLATE"}],
+        "prompt_content": None,
+        "collection_content": messages,
+        "collection_id": 7,
+        "collection_variables": [],
+    }
+    bundle = await _fetch_bundle(tmp_path, _agent_info(prompt=prompt))
+    assert bundle.prompt == "ROLE\n\nRULES"
+
+
+async def test_agent_info_inline_prompt_falls_back_to_content(tmp_path):
+    prompt = {**_agent_info()["prompt"], "collection_content": [], "content": "INLINE"}
+    bundle = await _fetch_bundle(tmp_path, _agent_info(prompt=prompt))
+    assert bundle.prompt == "INLINE"
+
+
+async def test_agent_info_rejects_user_messages_in_prompt(tmp_path):
+    prompt = {**_agent_info()["prompt"], "collection_content": [{"role": "user", "content": "hi"}]}
+    with pytest.raises(PlatformError, match="system/developer instructions only"):
+        await _fetch_bundle(tmp_path, _agent_info(prompt=prompt))
+
+
+async def test_agent_info_mcp_selected_tools_and_not_ready_entries(tmp_path):
+    ready = {
+        **_agent_info()["mcps"][0],
+        "is_selected_all": False,
+        "selected_tools": [
+            {"tool_name": "read", "approval_strategy_id": "", "approval_enabled": False, "executor_identity": "user"},
+            {"tool_name": "", "approval_enabled": False},
+        ],
+    }
+    pending = {
+        **_agent_info()["mcps"][0],
+        "id": 2,
+        "code": "draft_mcp",
+        "mcp_code": "draft_mcp",
+        "status": "pending",
+        "url": None,
+        "transport": None,
+    }
+    bundle = await _fetch_bundle(tmp_path, _agent_info(mcps=[ready, pending]))
+    assert list(bundle.mcp_servers) == ["ops_mcp"]
+    server = bundle.mcp_servers["ops_mcp"]
+    assert server["selected_tools"] == ["read"]
+    assert server["url"] == "https://aidev.example/mcp/ops"
+    assert server["headers"] == {}
+
+
+async def test_agent_info_selected_all_keeps_full_tool_list(tmp_path):
+    item = {**_agent_info()["mcps"][0], "selected_tools": [{"tool_name": "read"}]}
+    bundle = await _fetch_bundle(tmp_path, _agent_info(mcps=[item]))
+    assert "selected_tools" not in bundle.mcp_servers["ops_mcp"]
+
+
+async def test_agent_info_credential_proxy_requires_allowed_origin(tmp_path):
+    item = {**_agent_info()["mcps"][0], "url": "https://proxy.example/mcp/", "credential_type": "blueapps"}
+    with pytest.raises(PlatformError, match="MCP credential destination is not explicitly allowed"):
+        await _fetch_bundle(tmp_path, _agent_info(mcps=[item]))
+
+
+@pytest.mark.parametrize("overrides", [{"code": "other_agent"}, {"app_code": "other_app"}, {"app_code": None}])
+async def test_agent_info_rejects_identity_mismatch(tmp_path, overrides):
+    with pytest.raises(PlatformError, match="agent identity mismatch"):
+        await _fetch_bundle(tmp_path, _agent_info(**overrides))
+
+
+async def test_agent_info_relays_stage_spans_with_resource_parent(tmp_path, monkeypatch):
+    relay = otel.RelaySpanProcessor()
+    provider = TracerProvider()
+    provider.add_span_processor(relay)
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(platform, "tracer", tracer)
+    propagator = TraceContextTextMapPropagator()
+    startup = propagator.extract({"traceparent": "00-" + "3" * 32 + "-" + "4" * 16 + "-01"})
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["traceparent"])
+        return httpx.Response(200, json={"result": True, "code": "success", "data": _agent_info()})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        with (
+            tracer.start_as_current_span("adapter.prepare", context=startup),
+            tracer.start_as_current_span("adapter.config.sync"),
+        ):
+            await client.fetch_agent_info()
+    finally:
+        await client.close()
+
+    spans = {span["name"]: span for span in relay.drain(16)}
+    assert set(spans) == {"adapter.prepare", "adapter.config.sync", "agent.info"}
+    assert {span["trace_id"] for span in spans.values()} == {"3" * 32}
+    assert spans["adapter.prepare"]["parent_span_id"] == "4" * 16
+    assert spans["adapter.config.sync"]["parent_span_id"] == spans["adapter.prepare"]["span_id"]
+    assert spans["agent.info"]["parent_span_id"] == spans["adapter.config.sync"]["span_id"]
+    assert spans["agent.info"]["kind"] == "CLIENT"
+    assert spans["agent.info"]["attributes"]["http.response.status_code"] == 200
+    _, trace_id, parent_id, _ = seen[0].split("-")
+    assert trace_id == "3" * 32 and parent_id == spans["agent.info"]["span_id"]
+
+
+async def test_first_openclaw_generation_creates_its_private_rollback_checkpoint(tmp_path, monkeypatch):
+    agent_dir = _setup_agent_dir(tmp_path)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+    settings = _build_settings(tmp_path)
+
+    def handler(_request):
+        prompt = {"type": "inline", "content": "", "collection_content": []}
+        return httpx.Response(200, json={"result": True, "data": _agent_info(prompt=prompt, skills=[])})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        sync = ConfigSynchronizer(settings, client)
+        snapshot = await sync.sync()
+        checkpoint = tmp_path / "a"
+        assert not checkpoint.exists()
+        assert sync.capture_applied(snapshot, checkpoint) == checkpoint
+        assert checkpoint.stat().st_mode & 0o777 == 0o700
+        assert (checkpoint / "manifest.json").read_bytes() == (agent_dir / "manifest.json").read_bytes()
+        assert (checkpoint / "openclaw.json").is_file()
+    finally:
+        await client.close()
+
+
+async def test_hermes_renders_bound_volume_skill_into_fresh_snapshot(tmp_path, monkeypatch):
+    volume = tmp_path / "volume"
+    _write_skill(volume, "abc_skill", "0.0.1", "pinned skill")
+    monkeypatch.setattr(config_sync, "AGENT_VOLUME", volume)
+    settings = _build_settings(tmp_path)
+    settings.engine = EngineType.HERMES
+    settings.openclaw_model_provider = None
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"result": True, "data": _agent_info()}))
+    client = PlatformClient(settings, transport=transport)
+    try:
+        snapshot = await ConfigSynchronizer(settings, client).sync()
+    finally:
+        await client.close()
+    assert (snapshot.path / "skills" / "abc_skill" / "SKILL.md").read_text() == "pinned skill"

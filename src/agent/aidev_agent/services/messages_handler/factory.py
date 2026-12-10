@@ -6,6 +6,10 @@
 """
 
 import logging
+from threading import Lock
+from typing import Optional
+
+from werkzeug.local import LocalProxy
 
 from aidev_agent.enums import MessageHandlerType
 from aidev_agent.utils.factory import SingletonFactory
@@ -73,5 +77,18 @@ def _init_factory() -> SingletonFactory[str, BaseMessageQueueHandler]:
     return factory
 
 
-# 导出的工厂实例
-message_handler_factory = _init_factory()
+_factory: Optional[SingletonFactory[str, BaseMessageQueueHandler]] = None
+_factory_lock = Lock()
+
+
+def _get_factory() -> SingletonFactory[str, BaseMessageQueueHandler]:
+    """首次使用时初始化队列，允许构建命令在没有消息服务时导入 SDK。"""
+    global _factory
+    if _factory is None:
+        with _factory_lock:
+            if _factory is None:
+                _factory = _init_factory()
+    return _factory
+
+
+message_handler_factory = LocalProxy(_get_factory)

@@ -1,0 +1,42 @@
+FROM python:3.11-slim-bookworm
+LABEL io.blueking.aidev.preview-protocol="2"
+LABEL io.blueking.aidev.config-source="agent-info"
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git \
+    && cd /tmp \
+    && curl -fsSLO https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.gz \
+    && curl -fsSLo node-sums https://nodejs.org/dist/v24.22.3/SHASUMS256.txt \
+    && grep -F '  node-v24.22.3-linux-x64.tar.gz' node-sums | sha256sum -c - \
+    && tar xzf node-v24.22.3-linux-x64.tar.gz --strip-components=1 -C /usr/local \
+    && npm install --prefix /app/runtime --no-audit --no-fund openclaw@2026.11.6 \
+    && npm install --prefix /app/otel --no-audit --no-fund @openclaw/diagnostics-otel@2026.11.6 \
+    && find /app/runtime/node_modules /app/otel/node_modules -type f \( -name '*.js.map' -o -name '*.mjs.map' -o -name '*.cjs.map' -o -name '*.d.ts.map' \) -delete \
+    && hardlink --ignore-time --include '\.d\.ts$' /app/runtime/node_modules /app/otel/node_modules \
+    && mv /app/otel/node_modules/@openclaw/diagnostics-otel /app/runtime/node_modules/openclaw/dist/extensions/diagnostics-otel \
+    && npm cache clean --force && rm -f node-v24.22.3-linux-x64.tar.gz node-sums \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /app/.venv \
+    && /app/.venv/bin/pip install --no-cache-dir --index-url https://mirrors.tencent.com/repository/pypi/tencent_pypi/simple aidev-agent-adapter==0.2.32 \
+    && /app/.venv/bin/python -m aidev_agent_adapter.runtimes.openclaw.trace_bridge /app/runtime/node_modules/openclaw \
+    && /app/.venv/bin/aidev-openclaw-adapter --help
+RUN useradd --uid 1000 --create-home adapter \
+    && install -d /app/.storage/agent \
+    && install -d -o adapter -g adapter -m 700 /app/.storage/user /app/.storage/session /app/workspace /app/runtime-cache /app/agent
+# The adapter constructs the engine environment, so set the cache in the launcher.
+RUN printf '%s\n' '#!/bin/sh' \
+    'case "$1" in' \
+    '  gateway) heap=640 ;;' \
+    '  acp) heap=384 ;;' \
+    '  *) exec /app/runtime/node_modules/.bin/openclaw "$@" ;;' \
+    'esac' \
+    'export OPENCLAW_NO_RESPAWN=1' \
+    'export NODE_COMPILE_CACHE=/app/runtime-cache' \
+    'exec /usr/local/bin/node --max-old-space-size="$heap" /app/runtime/node_modules/openclaw/openclaw.mjs "$@"' \
+    > /usr/local/bin/openclaw && chmod 755 /usr/local/bin/openclaw && /bin/sh -n /usr/local/bin/openclaw
+ENV OPENCLAW_STATE_DIR=/app/.storage/user/state
+WORKDIR /app/workspace
+USER adapter
+RUN NODE_COMPILE_CACHE=/app/runtime-cache /usr/local/bin/node /app/runtime/node_modules/openclaw/gateway-prewarm.mjs \
+    && test -n "$(find /app/runtime-cache/openclaw -type f -size +0c -print -quit)"

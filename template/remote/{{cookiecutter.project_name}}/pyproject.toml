@@ -1,0 +1,34 @@
+[project]
+name = "ai-plugin"
+version = "3.2.0rc250"
+description = "Thin PaaS SaaS wrapper for third-party runtime agents (AI BlueKing UI + Channel Gateway adapter)"
+readme = "readme.md"
+authors = [{ name = "blueking" }]
+requires-python = "~=3.11.9"
+dependencies = [
+    "aidev-bkplugin==3.2.0rc250",
+    "aidev-ai-blueking==3.2.0b5",
+    "blueapps[opentelemetry]==4.16rc8",
+    "bk-plugin-framework==2.3.15",
+    "bkapi-bk-apigateway==1.0.12",
+    "gunicorn==23.0.0",
+    "requests>=2.31.0",
+    "opentelemetry-instrumentation-dbapi==0.54b1",
+    "opentelemetry-instrumentation-django==0.54b1",
+    "opentelemetry-instrumentation-logging==0.54b1",
+    "opentelemetry-util-http==0.54b1",
+    "django>=4.2.28,<5.0",
+    "drf-yasg==1.21.11",
+]
+
+[dependency-groups]
+dev = [
+    "bk-plugin-runtime",
+    "pytest>=8.0",
+]
+
+[tool.ruff]
+exclude = ["*/config/", "*/migrations/"]
+force-exclude = true
+line-length = 120
+indent-width = 4
