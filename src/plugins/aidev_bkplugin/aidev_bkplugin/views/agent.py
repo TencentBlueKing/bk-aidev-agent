@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+from logging import getLogger
+
 from aidev_agent.enums import PromptRole
 from django.conf import settings
 from rest_framework.decorators import action
@@ -9,8 +11,10 @@ from aidev_bkplugin.constants import SESSION_FORK_CAPABILITY
 from aidev_bkplugin.serializers.agent import AgentInfoSerializer
 from aidev_bkplugin.services.agent_config import AgentConfigFetcher
 from aidev_bkplugin.services.agent_helpers import AgentHelper
-from aidev_bkplugin.utils import is_local_dev, set_user_access_token
+from aidev_bkplugin.utils import get_paas_environment, is_local_dev, set_user_access_token
 from aidev_bkplugin.views.base import PluginViewSet
+
+logger = getLogger(__name__)
 
 
 class AgentInfoViewSet(PluginViewSet):
@@ -71,6 +75,29 @@ class AgentInfoViewSet(PluginViewSet):
     def version(self, request, *args, **kwargs):
         """获取所有以 aidev 开头的已安装包及其版本"""
         return Response(data=AgentHelper.get_agent_version())
+
+    @action(detail=False, methods=["GET"], url_path="observability", url_name="observability")
+    def observability(self, request, *args, **kwargs):
+        """查询当前访问者对该智能体的监控观测权限与跳转模板，异常统一降级关闭。"""
+        username = getattr(getattr(request, "user", None), "username", "") or getattr(request, "META", {}).get(
+            "HTTP_X_BKAIDEV_USER", ""
+        )
+        if not username:
+            return Response(data={"enabled": False})
+
+        environment = get_paas_environment()
+        try:
+            result = self.client.api.get_agent_observability(
+                params={"environment": environment},
+                headers={"X-BKAIDEV-USER": username},
+            )
+            data = result.get("data") if isinstance(result, dict) else None
+            if isinstance(data, dict):
+                return Response(data=data)
+            logger.warning("平台观测配置接口响应格式异常: type=%s", type(result).__name__)
+        except Exception:
+            logger.warning("查询智能体观测配置失败，降级关闭: environment=%s", environment, exc_info=True)
+        return Response(data={"enabled": False})
 
 
 class AgentAccessViewSet(PluginViewSet):

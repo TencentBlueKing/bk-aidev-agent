@@ -6,21 +6,18 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 base_mod = types.ModuleType("aidev_bkplugin.views.base")
+base_mod.IgnoreClientContentNegotiation = object
 base_mod.PluginViewSet = object
-sys.modules["aidev_bkplugin.views.base"] = base_mod
+base_mod.logger = MagicMock()
+sys.modules.setdefault("aidev_bkplugin.views.base", base_mod)
 
 agent_config_mod = types.ModuleType("aidev_bkplugin.services.agent_config")
 agent_config_mod.AgentConfigFetcher = MagicMock()
-sys.modules["aidev_bkplugin.services.agent_config"] = agent_config_mod
+sys.modules.setdefault("aidev_bkplugin.services.agent_config", agent_config_mod)
 
 agent_helpers_mod = types.ModuleType("aidev_bkplugin.services.agent_helpers")
 agent_helpers_mod.AgentHelper = MagicMock()
-sys.modules["aidev_bkplugin.services.agent_helpers"] = agent_helpers_mod
-
-utils_mod = types.ModuleType("aidev_bkplugin.utils")
-utils_mod.is_local_dev = lambda: False
-utils_mod.set_user_access_token = MagicMock()
-sys.modules["aidev_bkplugin.utils"] = utils_mod
+sys.modules.setdefault("aidev_bkplugin.services.agent_helpers", agent_helpers_mod)
 
 from aidev_bkplugin.views import agent as agent_mod  # noqa: E402
 
@@ -65,3 +62,32 @@ def test_agent_info_declares_session_fork_capability(mocker):
     response = agent_mod.AgentInfoViewSet().info(request)
 
     assert response.data["capabilities"] == ["other", "session_fork"]
+
+
+def test_agent_observability_forwards_environment_and_username(mocker):
+    payload = {"enabled": True, "trace_url_template": "https://bkm.example.com/?trace_id={trace_id}"}
+    mocker.patch.object(agent_mod, "get_paas_environment", return_value="stag")
+    view = agent_mod.AgentInfoViewSet()
+    view.client = SimpleNamespace(
+        api=SimpleNamespace(get_agent_observability=MagicMock(return_value={"data": payload}))
+    )
+
+    response = view.observability(SimpleNamespace(user=SimpleNamespace(username="alice"), META={}))
+
+    assert response.data == payload
+    view.client.api.get_agent_observability.assert_called_once_with(
+        params={"environment": "stag"},
+        headers={"X-BKAIDEV-USER": "alice"},
+    )
+
+
+def test_agent_observability_fails_closed_on_platform_error(mocker):
+    mocker.patch.object(agent_mod, "get_paas_environment", return_value="prod")
+    view = agent_mod.AgentInfoViewSet()
+    view.client = SimpleNamespace(
+        api=SimpleNamespace(get_agent_observability=MagicMock(side_effect=RuntimeError("404")))
+    )
+
+    response = view.observability(SimpleNamespace(user=SimpleNamespace(username="alice"), META={}))
+
+    assert response.data == {"enabled": False}
