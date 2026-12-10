@@ -7,11 +7,12 @@ from pathlib import Path
 
 import httpx
 import pytest
-from aidev_agent_adapter.api.base import PlatformError
+from aidev_agent_adapter.api.base import PlatformError, origin
 from aidev_agent_adapter.api.bk_aidev import PlatformClient
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.packages import isolation, storage
 from aidev_agent_adapter.protocols.models import Settings
+from aidev_agent_adapter.runtimes.base import validate_mcp_server
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
 from aidev_agent_adapter.runtimes.pi.adapter import PiAdapter, _PiEventTranslator, materialize_pi_home
@@ -373,3 +374,24 @@ def test_reclaim_adapter_directory_preserves_exec_bit_and_skips_engine_subdirs(t
     assert (cfg.stat().st_mode & 0o777) == 0o600
     assert engine_home not in chown_calls
     assert (engine_home / "cache-link").is_symlink()
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://127.0.0.1:8080/mcp",
+        "http://localhost/mcp",
+        "http://sub.localhost/mcp",
+        "http://[::1]:8080/mcp",
+        "http://169.254.169.254/latest/meta-data",
+        "http://0.0.0.0/mcp",
+    ],
+)
+def test_validate_mcp_server_blocks_loopback_and_metadata_urls(bad_url):
+    with pytest.raises(PlatformError):
+        validate_mcp_server("bad_mcp", {"url": bad_url})
+
+
+def test_origin_brackets_ipv6_literals():
+    assert origin("https://[2001:db8::1]/api") == "https://[2001:db8::1]:443"
+    assert origin("http://[2001:db8::1]:8080/api", allow_http=True) == "http://[2001:db8::1]:8080"

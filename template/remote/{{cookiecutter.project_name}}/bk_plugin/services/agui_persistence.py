@@ -239,5 +239,16 @@ def encode_agui_sse(
         }
         persist_run_error(writer, str(exc))
         yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n".encode("utf-8")
+    except Exception:
+        logger.exception("Unexpected error while streaming AG-UI events for craw session")
+        error_message = "智能体响应异常，请重试"
+        error_event = {
+            "type": "RUN_ERROR",
+            "threadId": session_code,
+            "runId": run_id,
+            "message": error_message,
+        }
+        persist_run_error(writer, error_message)
+        yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n".encode("utf-8")
     finally:
         finish_writer(writer)

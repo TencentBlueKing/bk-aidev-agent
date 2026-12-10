@@ -265,6 +265,7 @@ class ChannelGatewayServingClient:
                 try:
                     frame = json.loads(raw_bytes.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
+                    logger.warning("Skipping malformed Channel Gateway NDJSON frame")
                     continue
                 if not isinstance(frame, dict):
                     continue

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 from urllib.parse import quote, urlsplit
@@ -17,7 +18,20 @@ _PROPAGATOR = TraceContextTextMapPropagator()
 _GroupT = TypeVar("_GroupT", bound="OperationGroup")
 
 
-def origin(url: str, *, allow_http: bool = False) -> str:
+def _is_blocked_local_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast
+
+
+def origin(url: str, *, allow_http: bool = False, allow_local: bool = True) -> str:
     allowed_schemes = {"https", "http"} if allow_http else {"https"}
     scheme_label = "HTTP(S)" if allow_http else "HTTPS"
     if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
@@ -36,10 +50,13 @@ def origin(url: str, *, allow_http: bool = False) -> str:
         or (port is not None and not 1 <= port <= 65535)
     ):
         raise PlatformError(f"{scheme_label} URL without embedded credentials required")
+    if not allow_local and _is_blocked_local_host(parsed.hostname):
+        raise PlatformError("loopback or link-local MCP URLs are not allowed")
     if parsed.fragment:
         raise PlatformError("URL fragments are not supported")
     default_port = 443 if parsed.scheme == "https" else 80
-    return f"{parsed.scheme}://{parsed.hostname}:{default_port if port is None else port}"
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    return f"{parsed.scheme}://{host}:{default_port if port is None else port}"
 
 
 @dataclass(frozen=True)

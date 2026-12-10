@@ -75,7 +75,7 @@ async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] 
     destinations = {}
     paths = {}
     for name, server in routes.items():
-        origin(server["url"], allow_http=True)
+        origin(server["url"], allow_http=True, allow_local=False)
         key = secrets.token_urlsafe(24)
         paths[name] = "/" + key
         raw_selected = server.get("selected_tools")

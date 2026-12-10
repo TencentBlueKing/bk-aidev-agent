@@ -492,3 +492,18 @@ def test_serving_client_handles_real_requests_response_without_charset(monkeypat
 
     assert result["output"] == "中文回复"
     assert [e["type"] for e in result["events"]] == ["RUN_STARTED", "TEXT_MESSAGE_CONTENT", "RUN_FINISHED"]
+
+
+def test_encode_agui_sse_persists_run_error_on_unexpected_exception():
+    client, created, _, updates = _make_fake_platform_client()
+    writer = AGUISessionWriter(session_code="sess-boom", client=client, username="alice", turn_id="turn-boom")
+
+    def _crashing_stream():
+        yield {"type": "RUN_STARTED", "threadId": "sess-boom", "runId": "turn-boom"}
+        raise RuntimeError("boom")
+
+    frames = list(_encode_agui_sse(_crashing_stream(), run_id="turn-boom", session_code="sess-boom", writer=writer))
+    assert '"RUN_ERROR"' in frames[-1].decode("utf-8")
+    assert "智能体响应异常，请重试" in frames[-1].decode("utf-8")
+    assert created[-1]["payload"]["status"] == "error"
+    assert updates[-1]["json"] == {"status": "failed"}
