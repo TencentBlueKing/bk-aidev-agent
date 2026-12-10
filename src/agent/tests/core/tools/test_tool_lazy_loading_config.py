@@ -41,22 +41,22 @@ class TestLazyLoadingConfig:
     """开关与阈值只走环境变量，非法值在 import 期失败。"""
 
     def test_defaults_when_unset(self):
-        """两个变量均未设置时默认关闭、阈值 30。"""
+        """两个变量均未设置时默认开启、阈值 30。"""
         result = _run_in_subprocess(
             _DEFAULT_PROBE,
             {"BKAI_TOOL_LAZY_LOADING_ENABLED": None, "BKAI_TOOL_LAZY_LOADING_THRESHOLD": None},
         )
         assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == "False 30"
+        assert result.stdout.strip() == "True 30"
 
     def test_explicit_values(self):
         """显式设置时按环境变量取值。"""
         result = _run_in_subprocess(
             _DEFAULT_PROBE,
-            {"BKAI_TOOL_LAZY_LOADING_ENABLED": "true", "BKAI_TOOL_LAZY_LOADING_THRESHOLD": "5"},
+            {"BKAI_TOOL_LAZY_LOADING_ENABLED": "false", "BKAI_TOOL_LAZY_LOADING_THRESHOLD": "5"},
         )
         assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == "True 5"
+        assert result.stdout.strip() == "False 5"
 
     def test_invalid_bool_fails_startup(self):
         """AC-16（偏差口径）：开关无法解析为布尔时 import 期失败。"""
@@ -87,5 +87,5 @@ class TestLazyLoadingConfig:
         """两个变量经 settings 代理暴露，消费方式与现有 BKAI_TOOL_* 开关一致。"""
         from aidev_agent.config import settings
 
-        assert settings.BKAI_TOOL_LAZY_LOADING_ENABLED is False
+        assert settings.BKAI_TOOL_LAZY_LOADING_ENABLED is True
         assert settings.BKAI_TOOL_LAZY_LOADING_THRESHOLD == 30
