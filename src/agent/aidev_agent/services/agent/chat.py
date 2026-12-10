@@ -40,7 +40,9 @@ from aidev_agent.core.ag_ui.utils import (
     get_stream_payload_input,
 )
 from aidev_agent.core.citations import uses_citations
+from aidev_agent.core.hook.runtime_handler import build_hook_handlers
 from aidev_agent.core.nodes.model import convert_chat_history_to_messages
+from aidev_agent.core.nodes.pv import add_pv_info
 from aidev_agent.core.nodes.steering import SteeringController, SteeringRun
 from aidev_agent.core.tools.a2a_tools.types import AgentBackendType, AgentSpec
 from aidev_agent.core.tools.ptc.session import PtcSessionManager
@@ -68,6 +70,7 @@ from aidev_agent.pydantic_models import (
     AgentOptions,
     ChatPrompt,
     ExecuteKwargs,
+    HookSettings,
     KnowledgeSettings,
     ModelContextSettings,
     PtcSettings,
@@ -229,6 +232,11 @@ class ChatCompletionAgent(BaseModel):
             "这是 C2 裁决下的最外层兜底。ReActAgentBuilder 自身不再回落，缺失即 raise。"
         ),
     )
+    hook_settings: HookSettings = Field(
+        default_factory=HookSettings,
+        exclude=True,
+        description="hook 配置，来自 AgentConfig.hook_settings（由 resource manager 从平台 / 环境变量构造）",
+    )
     pv_file_service: Any = Field(
         default=None,
         exclude=True,
@@ -333,6 +341,8 @@ class ChatCompletionAgent(BaseModel):
             self.agent_cls = chat.agent_cls
         if chat.hook_handlers is not None:
             self.hook_handlers = chat.hook_handlers
+        self.hook_settings = ctx.agent_config.hook_settings if ctx.agent_config is not None else HookSettings()
+        self.hook_handlers = self._with_hook_handlers()
         if ctx.session_code is not None:
             self.thread_id = ctx.session_code
         if ctx.event_handler is not None:
@@ -761,6 +771,37 @@ class ChatCompletionAgent(BaseModel):
                 return []
         return _session_pv_mounts(self.thread_id, sandbox_pv_id, "platform")
 
+    def _with_hook_handlers(self) -> Any:
+        """把配置里的 hook handler 合并到注入的 handler 集合之后。"""
+        configured = build_hook_handlers(self.hook_settings, self.runtime_backend_resolver)
+        if configured is None:
+            return self.hook_handlers
+        return configured if self.hook_handlers is None else self.hook_handlers.merge(configured)
+
+    def _fetch_agent_pvs(self) -> list[dict]:
+        """从 hook 配置提取需要挂载的卷（去重后按配置顺序返回）；未配置时返回空列表。"""
+        mounts: list[dict] = []
+        seen: set[str] = set()
+        for hook in self.hook_settings.enabled_hooks():
+            if hook.handler_type != "paas_sandbox":
+                continue
+            pv = hook.handler_params.get("runtime_pv") or {}
+            volume_id = str(pv.get("volume_id") or "").strip()
+            if not volume_id or volume_id in seen:
+                continue
+            seen.add(volume_id)
+            mounts.append(
+                {
+                    "type": "paas-sbx-pv",
+                    "volume_id": volume_id,
+                    "volume_name": str(pv.get("volume_name") or ""),
+                    "mount_path": str(pv.get("mount_path") or "agent"),
+                    "read_only": bool(pv.get("read_only", True)),
+                    "source": str(pv.get("source") or "hook"),
+                }
+            )
+        return mounts
+
     def _fetch_execute_pv(self) -> list[dict]:
         """从 execute_kwargs 读取 sandbox_pv_id，构造 execute_kwargs 来源的 PV 条目。
 
@@ -1104,8 +1145,9 @@ class ChatCompletionAgent(BaseModel):
         # platform_pv 统一在此构造，下传给 _stream_with_legacy / _stream / _invoke
         state: dict[str, Any] = {}
         platform_pv = self._fetch_execute_pv() or self._fetch_platform_pv(execute_kwargs.running_pv_id(self.thread_id))
-        if platform_pv:
-            state["runtime_paas_sbx_pv"] = platform_pv
+        agent_pvs = self._fetch_agent_pvs()
+        if platform_pv or agent_pvs:
+            state["runtime_paas_sbx_pv"] = add_pv_info(platform_pv, agent_pvs)
 
         if execute_kwargs.stream:
             if execute_kwargs.legacy_streaming:
@@ -1378,10 +1420,13 @@ class ChatCompletionAgent(BaseModel):
         # 快照 messages 数据源为 lossless ChatPrompt 单账本（含本轮 patch 记录并入）；
         # run_id/stream_input 仍用 langchain messages（LLM 路径不受影响）。
         agui_messages = self._build_snapshot_agui_messages()
-        if not state.get("runtime_paas_sbx_pv") and self.pv_file_service:
+        if not has_session_pv(state) and self.pv_file_service:
             signed_volume = self.pv_file_service.cached_volume_id(self.thread_id)
             if signed_volume:
-                state["runtime_paas_sbx_pv"] = _session_pv_mounts(self.thread_id, signed_volume, "platform")
+                state["runtime_paas_sbx_pv"] = add_pv_info(
+                    state.get("runtime_paas_sbx_pv"),
+                    _session_pv_mounts(self.thread_id, signed_volume, "platform"),
+                )
         preprocessed = self._prepare_stream_input(
             agent_e,
             cfg,

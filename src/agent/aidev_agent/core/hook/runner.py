@@ -78,7 +78,7 @@ def _identity(config: Any) -> HookIdentity:
 
 
 class HookRunner:
-    """持有处理器集合并提供 6 个点位入口。"""
+    """持有处理器集合并提供 6 个点位入口；同一点位按集合顺序执行，后一条看到前一条的结果。"""
 
     TIMEOUT_SECONDS = 5.0
 
@@ -88,9 +88,9 @@ class HookRunner:
     # ------------------------------------------------------------------
     # 点位入口
     # ------------------------------------------------------------------
-    def turn_start(self, config: Any, messages: list[BaseMessage]) -> list[BaseMessage] | None:
+    def turn_start(self, config: Any, messages: list[BaseMessage], state: Any = None) -> list[BaseMessage] | None:
         """``turn_start``：收到用户请求、开始处理前触发；可返回新的消息列表。"""
-        return self._apply_message_list(HookPoint.TURN_START, config, messages)
+        return self._apply_message_list(HookPoint.TURN_START, config, messages, state)
 
     def model_pre(self, ctx: Any) -> None:
         """``model_pre``：每次模型链调用前触发，入参是模型调用的 ``ProcessorContext``。
@@ -98,7 +98,7 @@ class HookRunner:
         处理器可直接改 ``ctx.messages``，也可返回新列表；两者都会成为本次发送内容。
         """
         for handler in self._handlers.handlers(HookPoint.MODEL_PRE):
-            result = self._invoke(HookPoint.MODEL_PRE, ctx.config, ctx, handler)
+            result = self._invoke(HookPoint.MODEL_PRE, ctx.config, ctx, handler, getattr(ctx, "state", None))
             if isinstance(result, list):
                 ctx.messages = result
             elif result is not None:
@@ -110,7 +110,7 @@ class HookRunner:
         处理器可直接改 ``ctx.response``，也可返回新 ``AIMessage``；抛 ``HookRetry`` 要求重新调用模型。
         """
         for handler in self._handlers.handlers(HookPoint.MODEL_POST):
-            result = self._invoke(HookPoint.MODEL_POST, ctx.config, ctx, handler)
+            result = self._invoke(HookPoint.MODEL_POST, ctx.config, ctx, handler, getattr(ctx, "state", None))
             if isinstance(result, AIMessage):
                 ctx.response = result
             elif result is not None:
@@ -125,7 +125,7 @@ class HookRunner:
         config = _runtime_config(request)
         current = request
         for handler in self._handlers.handlers(HookPoint.TOOL_PRE):
-            result = self._invoke(HookPoint.TOOL_PRE, config, current, handler)
+            result = self._invoke(HookPoint.TOOL_PRE, config, current, handler, getattr(current, "state", None))
             if isinstance(result, (ToolMessage, Command)):
                 return result
             if isinstance(result, ToolCallRequest):
@@ -134,24 +134,24 @@ class HookRunner:
                 self._invalid(HookPoint.TOOL_PRE, handler, "ToolCallRequest | ToolMessage | Command")
         return current
 
-    def tool_post(self, config: Any, message: ToolMessage) -> ToolMessage | None:
+    def tool_post(self, config: Any, message: ToolMessage, state: Any = None) -> ToolMessage | None:
         """``tool_post``：每次工具调用后触发；可返回新的 ``ToolMessage``。"""
-        return self._apply_object(HookPoint.TOOL_POST, config, message, ToolMessage)
+        return self._apply_object(HookPoint.TOOL_POST, config, message, ToolMessage, state)
 
-    def turn_end(self, config: Any) -> None:
+    def turn_end(self, config: Any, state: Any = None) -> None:
         """``turn_end``：本轮走到终点时触发，返回值忽略。"""
         for handler in self._handlers.handlers(HookPoint.TURN_END):
-            self._invoke(HookPoint.TURN_END, config, None, handler)
+            self._invoke(HookPoint.TURN_END, config, None, handler, state)
 
     # ------------------------------------------------------------------
     # 结果合并
     # ------------------------------------------------------------------
     def _apply_message_list(
-        self, point: HookPoint, config: Any, messages: list[BaseMessage]
+        self, point: HookPoint, config: Any, messages: list[BaseMessage], state: Any = None
     ) -> list[BaseMessage] | None:
         current = messages
         for handler in self._handlers.handlers(point):
-            result = self._invoke(point, config, current, handler)
+            result = self._invoke(point, config, current, handler, state)
             if result is None:
                 continue
             if not isinstance(result, list):
@@ -160,10 +160,10 @@ class HookRunner:
             current = result
         return None if current is messages else current
 
-    def _apply_object(self, point: HookPoint, config: Any, value: Any, expected: type) -> Any:
+    def _apply_object(self, point: HookPoint, config: Any, value: Any, expected: type, state: Any = None) -> Any:
         current = value
         for handler in self._handlers.handlers(point):
-            result = self._invoke(point, config, current, handler)
+            result = self._invoke(point, config, current, handler, state)
             if result is None:
                 continue
             if not isinstance(result, expected):
@@ -175,8 +175,8 @@ class HookRunner:
     # ------------------------------------------------------------------
     # 低层执行
     # ------------------------------------------------------------------
-    def _invoke(self, point: HookPoint, config: Any, payload: Any, handler: HookHandler) -> Any:
-        context = HookContext(point=point, identity=_identity(config), payload=payload)
+    def _invoke(self, point: HookPoint, config: Any, payload: Any, handler: HookHandler, state: Any = None) -> Any:
+        context = HookContext(point=point, identity=_identity(config), payload=payload, state=state)
         started = time.monotonic()
         try:
             result = self._call_with_timeout(handler, context)
@@ -200,11 +200,12 @@ class HookRunner:
 
     @classmethod
     def _call_with_timeout(cls, handler: HookHandler, context: HookContext) -> Any:
-        """在独立线程执行处理器，超过 ``TIMEOUT_SECONDS`` 按超时处理。
+        """在独立线程执行处理器，超过该 handler 声明的超时按超时处理。
 
         线程无法被强杀：超时后仅放弃等待（fail-open 保证业务不受影响）。线程内以
         ``copy_context().run`` 执行，处理器可见调用方的 contextvars（追踪等）。
         """
+        timeout = cls._timeout_for(handler)
         box: dict[str, Any] = {}
 
         def invoke() -> None:
@@ -215,12 +216,20 @@ class HookRunner:
 
         thread = threading.Thread(target=copy_context().run, args=(invoke,), name="aidev-hook-handler", daemon=True)
         thread.start()
-        thread.join(cls.TIMEOUT_SECONDS)
+        thread.join(timeout)
         if thread.is_alive():
-            raise TimeoutError(f"hook handler exceeded {cls.TIMEOUT_SECONDS}s")
+            raise TimeoutError(f"hook handler exceeded {timeout}s")
         if "error" in box:
             raise box["error"]
         return box.get("value")
+
+    @classmethod
+    def _timeout_for(cls, handler: HookHandler) -> float:
+        """处理器声明的 ``hook_timeout_seconds``；未声明时沿用进程内 5 秒口径。"""
+        declared = getattr(handler, "hook_timeout_seconds", None)
+        if isinstance(declared, bool) or not isinstance(declared, (int, float)) or declared <= 0:
+            return cls.TIMEOUT_SECONDS
+        return float(declared)
 
     @staticmethod
     def _resolve_awaitable(value: Any) -> Any:

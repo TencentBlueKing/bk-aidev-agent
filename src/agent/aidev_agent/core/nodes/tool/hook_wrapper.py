@@ -49,15 +49,16 @@ def _config(request: ToolCallRequest):
 def _apply_tool_post(hook_runner: HookRunner, request: ToolCallRequest, result: ToolMessage | Command):
     """对工具结果中的每条 ``ToolMessage`` 执行 ``tool_post``，返回可能被替换的结果。"""
     config = _config(request)
+    state = getattr(request, "state", None)
     if isinstance(result, ToolMessage):
-        hooked = hook_runner.tool_post(config, result)
+        hooked = hook_runner.tool_post(config, result, state)
         return result if hooked is None else hooked
 
     if isinstance(result, Command) and isinstance(result.update, dict):
         messages = result.update.get("messages") or []
         replaced = []
         for message in messages:
-            hooked = hook_runner.tool_post(config, message) if isinstance(message, ToolMessage) else None
+            hooked = hook_runner.tool_post(config, message, state) if isinstance(message, ToolMessage) else None
             replaced.append(message if hooked is None else hooked)
         if any(new is not old for new, old in zip(replaced, messages)):
             result.update["messages"] = replaced
