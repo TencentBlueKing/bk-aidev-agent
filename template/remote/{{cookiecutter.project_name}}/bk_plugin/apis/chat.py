@@ -173,8 +173,9 @@ class CrawChatCompletionViewSet(PluginViewSet):
                     writer.set_streaming_started()
                 except Exception:
                     logger.warning("Failed to mark craw session running", exc_info=True)
-            try:
-                event_iter = client.stream_serving(
+
+            def _open_serving_stream():
+                return client.stream_serving(
                     session_code=session_code,
                     run_id=run_id,
                     text=text,
@@ -184,15 +185,10 @@ class CrawChatCompletionViewSet(PluginViewSet):
                     tenant_id=tenant_id,
                     username=username,
                 )
-            except ChannelGatewayError as exc:
-                logger.warning("Channel Gateway stream_serving failed: status=%s error=%s", exc.status_code, exc)
-                safe_msg = _client_error_message(exc)
-                _persist_run_error(writer, safe_msg)
-                _finish_writer(writer)
-                return Response({"error": safe_msg}, status=exc.status_code)
+
             response = StreamingHttpResponse(
                 _encode_agui_sse(
-                    with_first_chunk_heartbeat(event_iter),
+                    with_first_chunk_heartbeat(_open_serving_stream),
                     run_id=run_id,
                     session_code=session_code,
                     writer=writer,

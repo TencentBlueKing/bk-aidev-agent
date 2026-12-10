@@ -6,10 +6,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, suppress
 from contextvars import copy_context
+from threading import Event as ThreadEvent
+from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -27,6 +29,20 @@ _MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
 
 
 FIRST_CHUNK_HEARTBEAT_SECONDS = 5
+HEARTBEAT_EVENT: dict[str, Any] = {"type": "RAW", "event": {"type": "heartbeat"}}
+
+
+def _is_heartbeat_event(event: Any) -> bool:
+    return (
+        isinstance(event, dict)
+        and event.get("type") == "RAW"
+        and isinstance(event.get("event"), dict)
+        and event["event"].get("type") == "heartbeat"
+    )
+
+
+def _heartbeat_event() -> dict[str, Any]:
+    return {"type": "RAW", "event": {"type": "heartbeat"}}
 
 
 class _ServingEventStream:
@@ -51,23 +67,60 @@ class _ServingEventStream:
         self._iterator.close()
 
 
-def with_first_chunk_heartbeat(events: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
-    """等待网关首个事件时发送 AG-UI 心跳；后续事件由请求线程直接读取。"""
+def with_first_chunk_heartbeat(
+    events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
+) -> Iterator[dict[str, Any]]:
+    """进流立即下发首心跳，收到上游首个事件前每 5 秒发送心跳；收到首事件后直接透传上游流。"""
     with_context = copy_context()
-    first = _FIRST_CHUNK_EXECUTOR.submit(with_context.run, next, events, None)
+    cancelled = ThreadEvent()
+    stream_lock = Lock()
+    opened_stream: list[Iterator[dict[str, Any]]] = []
+    if not callable(events):
+        opened_stream.append(events)
+
+    def _read_first() -> tuple[Iterator[dict[str, Any]] | None, dict[str, Any] | None]:
+        if callable(events):
+            if cancelled.is_set():
+                return None, None
+            stream = events()
+            with stream_lock:
+                opened_stream.append(stream)
+                already_cancelled = cancelled.is_set()
+            if already_cancelled:
+                if hasattr(stream, "close"):
+                    with suppress(Exception):
+                        stream.close()
+                return stream, None
+        else:
+            stream = events
+        return stream, next(stream, None)
+
+    first = _FIRST_CHUNK_EXECUTOR.submit(with_context.run, _read_first)
     try:
+        # 进流立即发送首个心跳包，确保 HTTP SSE 响应头即时刷出。
+        yield _heartbeat_event()
         while not wait([first], timeout=FIRST_CHUNK_HEARTBEAT_SECONDS).done:
-            yield {"type": "RAW", "event": {"type": "heartbeat"}}
-        event = first.result()
-        if event is not None:
+            yield _heartbeat_event()
+        stream, event = first.result()
+        if stream is not None and event is not None:
             yield event
-            yield from events
+            yield from stream
     finally:
         # 客户端在首包前断开时先关闭底层响应 socket 立即唤醒阻塞读取，再在回调中安全关闭生成器。
-        if not first.done() and hasattr(events, "abort"):
-            events.abort()
-        if hasattr(events, "close"):
-            first.add_done_callback(lambda _: events.close())
+        with stream_lock:
+            cancelled.set()
+            active = opened_stream[0] if opened_stream else None
+        if not first.done() and active is not None and hasattr(active, "abort"):
+            active.abort()
+
+        def _close_stream(_future: Any) -> None:
+            with stream_lock:
+                stream_to_close = opened_stream[0] if opened_stream else None
+            if stream_to_close is not None and hasattr(stream_to_close, "close"):
+                with suppress(Exception):
+                    stream_to_close.close()
+
+        first.add_done_callback(_close_stream)
 
 
 class ChannelGatewayError(RuntimeError):
@@ -234,6 +287,8 @@ class ChannelGatewayServingClient:
         events: list[dict[str, Any]] = []
         with closing(self.stream_serving(**kwargs)) as stream:
             for event in stream:
+                if _is_heartbeat_event(event):
+                    continue
                 if len(events) >= _MAX_SYNC_EVENTS:
                     raise ChannelGatewayError("上游事件数量超过同步上限", status_code=502)
                 events.append(event)
