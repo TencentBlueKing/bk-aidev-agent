@@ -17,26 +17,29 @@ _PROPAGATOR = TraceContextTextMapPropagator()
 _GroupT = TypeVar("_GroupT", bound="OperationGroup")
 
 
-def origin(url: str) -> str:
+def origin(url: str, *, allow_http: bool = False) -> str:
+    allowed_schemes = {"https", "http"} if allow_http else {"https"}
+    scheme_label = "HTTP(S)" if allow_http else "HTTPS"
     if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
-        raise PlatformError("HTTPS URL without embedded credentials required")
+        raise PlatformError(f"{scheme_label} URL without embedded credentials required")
     parsed = urlsplit(url)
     try:
         port = parsed.port
     except ValueError as exc:
-        raise PlatformError("HTTPS URL has an invalid port") from exc
+        raise PlatformError(f"{scheme_label} URL has an invalid port") from exc
     if (
-        parsed.scheme != "https"
+        parsed.scheme not in allowed_schemes
         or not parsed.hostname
         or "@" in parsed.netloc
         or parsed.username
         or parsed.password
         or (port is not None and not 1 <= port <= 65535)
     ):
-        raise PlatformError("HTTPS URL without embedded credentials required")
+        raise PlatformError(f"{scheme_label} URL without embedded credentials required")
     if parsed.fragment:
         raise PlatformError("URL fragments are not supported")
-    return f"https://{parsed.hostname}:{443 if port is None else port}"
+    default_port = 443 if parsed.scheme == "https" else 80
+    return f"{parsed.scheme}://{parsed.hostname}:{default_port if port is None else port}"
 
 
 @dataclass(frozen=True)

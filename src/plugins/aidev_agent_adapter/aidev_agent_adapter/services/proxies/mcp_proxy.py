@@ -32,7 +32,7 @@ def _resolve_headers(configured_headers: dict[str, str], token_provider: Callabl
 
 def _sse_endpoint_within_base(base_url: str, target_url: str) -> bool:
     """要求 SSE 服务端下发的 POST endpoint 必须同源且停留在原 MCP 路径前缀之内，防止跨 APIGW 接口劫持。"""
-    if origin(target_url) != origin(base_url):
+    if origin(target_url, allow_http=True) != origin(base_url, allow_http=True):
         return False
     base_path = urlsplit(base_url).path or "/"
     target_path = urlsplit(target_url).path or "/"
@@ -75,7 +75,7 @@ async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] 
     destinations = {}
     paths = {}
     for name, server in routes.items():
-        origin(server["url"])
+        origin(server["url"], allow_http=True)
         key = secrets.token_urlsafe(24)
         paths[name] = "/" + key
         raw_selected = server.get("selected_tools")

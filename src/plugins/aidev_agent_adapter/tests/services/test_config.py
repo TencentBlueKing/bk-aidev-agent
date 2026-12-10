@@ -163,7 +163,7 @@ def test_archive_rejects_unsafe_content(tmp_path, issue):
 @pytest.mark.parametrize(
     "server",
     [
-        {"url": "http://insecure.example"},
+        {"url": "ftp://insecure.example"},
         {"url": "https://user:password@host.example"},
         {"command": "sh", "args": ["-c", "untrusted"]},
     ],
@@ -171,6 +171,21 @@ def test_archive_rejects_unsafe_content(tmp_path, issue):
 def test_unsupported_mcp_rejected(server):
     with pytest.raises((ValueError, PlatformError)):
         render_mcp({"server": server}, "openclaw")
+
+
+def test_http_remote_mcp_allowed_without_credentials():
+    rendered = render_mcp(
+        {
+            "sundytian1": {
+                "url": "http://stag-dot-tool-proxy.example/mcp/sse/",
+                "transport": "sse",
+                "credential_type": "null",
+            }
+        },
+        "openclaw",
+    )
+    assert rendered["sundytian1"]["url"] == "http://stag-dot-tool-proxy.example/mcp/sse/"
+    assert rendered["sundytian1"]["transport"] == "sse"
 
 
 async def test_openclaw_uses_platform_model(settings, platform, api_data):

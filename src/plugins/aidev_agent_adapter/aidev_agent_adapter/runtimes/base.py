@@ -19,9 +19,9 @@ def validate_mcp_server(name: str, server: dict[str, Any]) -> tuple[str, str, di
     if server.get("command"):
         raise ValueError("platform-provided stdio MCP requires a separately approved launcher")
     url = server.get("url")
-    if not isinstance(url, str) or not url.startswith("https://"):
-        raise ValueError("remote MCP must use HTTPS")
-    origin(url)
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+        raise ValueError("remote MCP must use HTTP or HTTPS")
+    origin(url, allow_http=True)
     transport = server.get("transport", "streamable_http").replace("_", "-")
     if transport not in {"sse", "streamable-http", "http"}:
         raise ValueError("unsupported MCP transport")

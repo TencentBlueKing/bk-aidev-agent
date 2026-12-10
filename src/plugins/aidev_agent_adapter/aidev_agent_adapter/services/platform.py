@@ -261,8 +261,11 @@ class PlatformConfigService:
             or any("{{access_token}}" in value for value in headers.values())
         )
         if needs_auth:
-            allowed = {origin(self.settings.endpoint), *(origin(url) for url in self.settings.mcp_auth_origins)}
-            if origin(server.get("url", "")) not in allowed:
+            allowed = {
+                origin(self.settings.endpoint, allow_http=True),
+                *(origin(url, allow_http=True) for url in self.settings.mcp_auth_origins),
+            }
+            if origin(server.get("url", ""), allow_http=True) not in allowed:
                 raise PlatformError("MCP credential destination is not explicitly allowed")
             headers = {
                 key: value

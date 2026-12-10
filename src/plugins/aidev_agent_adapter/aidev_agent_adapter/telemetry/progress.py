@@ -27,6 +27,12 @@ _MCP_FAILURES = {
     "selected MCP is not bound to this agent",
     "invalid MCP headers",
     "unresolved or privileged MCP credentials are not allowed",
+    "invalid MCP name",
+    "platform-provided stdio MCP requires a separately approved launcher",
+    "remote MCP must use HTTP or HTTPS",
+    "remote MCP must use HTTPS",
+    "unsupported MCP transport",
+    "MCP selected_tools must contain literal tool names",
 }
 _SKILL_FAILURES = {
     "invalid Skill configuration",
