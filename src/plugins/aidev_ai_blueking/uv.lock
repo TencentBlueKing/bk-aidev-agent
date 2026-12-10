@@ -20,7 +20,7 @@ wheels = [
 
 [[package]]
 name = "aidev-agent"
-version = "3.2.0rc250"
+version = "3.2.0rc283"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ag-ui-protocol" },
@@ -53,14 +53,14 @@ dependencies = [
     { name = "werkzeug" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/d2/648f91461475df14973258064353445df6b216273576e2e9856c80bab5e6/aidev_agent-3.2.0rc250.tar.gz", hash = "sha256:37dc03ee234da78faecb5bd5cde7a603aa09fc11f60d49a68e54783012a3880e", size = 1779411, upload-time = "2026-11-26T12:06:14.494Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4e/e7/127a71e4723007d8f3500e954c1efbb26fce79b2b51b0ab7a32de2a23657/aidev_agent-3.2.0rc283.tar.gz", hash = "sha256:39f37e18c90f0418a5827cc201992c149b103bbfb36539bace105b542f2eb574", size = 1815669, upload-time = "2026-12-10T08:32:00.654Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e2/6d/aa39d745138ec7857f501abebf2e984ac852d4b8f650db141d2235fd3011/aidev_agent-3.2.0rc250-py3-none-any.whl", hash = "sha256:efcf540266397ba562eedf2d70373d8bed815592f79416d997e1e709e1486c95", size = 1042809, upload-time = "2026-11-26T12:06:16.265Z" },
+    { url = "https://files.pythonhosted.org/packages/36/32/5a71f34be8452e44a66197a8bfac1731401fe753b15561bfbcd997be0c8a/aidev_agent-3.2.0rc283-py3-none-any.whl", hash = "sha256:008015c1991daadbd14e60928fad9f562aacfd9458b82271b38adb1e54ac9ed7", size = 1063264, upload-time = "2026-12-10T08:31:58.013Z" },
 ]
 
 [[package]]
 name = "aidev-ai-blueking"
-version = "3.2.0b4"
+version = "3.2.0b6"
 source = { editable = "." }
 dependencies = [
     { name = "aidev-agent" },
@@ -69,7 +69,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aidev-agent", specifier = ">=3.2.0rc250" },
+    { name = "aidev-agent", specifier = ">=3.2.0rc283" },
     { name = "django", specifier = ">=4.2.28,<5.0" },
 ]
 
