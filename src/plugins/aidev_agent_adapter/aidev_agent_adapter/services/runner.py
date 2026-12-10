@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import random
+import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -306,6 +307,8 @@ async def serve_runner(
         else (None if isinstance(ticket_file, Path) else str(ticket_file).strip())
     )
     delay = 1
+    ever_connected = False
+    disconnected_at: float | None = None
     async with asyncio.timeout(FIRST_REGISTRATION_TIMEOUT) as registration:
         while True:
             connected = False
@@ -333,6 +336,11 @@ async def serve_runner(
                         _PROPAGATOR.inject(carrier)
                         if ticket_value is None and isinstance(ticket_file, Path):
                             ticket_value = ticket_file.read_text(encoding="utf-8").strip()
+                        reconnect_ms = (
+                            max(0, int(round((time.monotonic() - disconnected_at) * 1000)))
+                            if disconnected_at is not None
+                            else None
+                        )
                         await send_frame(
                             socket,
                             "runner.register",
@@ -351,6 +359,7 @@ async def serve_runner(
                             ),
                             **grant,
                             **({"gateway_ready_ms": gateway_ready_ms} if gateway_ready_ms is not None else {}),
+                            **({"reconnect_ms": reconnect_ms} if reconnect_ms is not None else {}),
                             **carrier,
                         )
                         ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
@@ -359,6 +368,8 @@ async def serve_runner(
                     registration.reschedule(None)
                     progress.registered()
                     connected = True
+                    ever_connected = True
+                    disconnected_at = None
                     gateway_ready_ms = None
                     receipt.clear()
                     startup_trace = None
@@ -374,9 +385,13 @@ async def serve_runner(
                     )
                     if change is not None:
                         return change
+                    if disconnected_at is None:
+                        disconnected_at = time.monotonic()
             except InvalidStatus as exc:
                 status_code = getattr(getattr(exc, "response", None), "status_code", 0)
                 if status_code >= 500 or status_code == 429:
+                    if ever_connected and disconnected_at is None:
+                        disconnected_at = time.monotonic()
                     wait = _reconnect_sleep_seconds(delay)
                     logger.warning("Runner handshake transient HTTP %s; retrying in %.2fs", status_code, wait)
                     await asyncio.sleep(wait)
@@ -390,6 +405,8 @@ async def serve_runner(
                 if policy_rejected and not connected and not receipt:
                     logger.warning("Channel rejected Runner registration (1008)")
                     raise ValueError("Channel rejected Runner registration (1008)") from exc
+                if ever_connected and disconnected_at is None:
+                    disconnected_at = time.monotonic()
                 wait = _reconnect_sleep_seconds(delay)
                 logger.warning("Runner connection interrupted (%s); retrying in %.2fs", type(exc).__name__, wait)
                 await asyncio.sleep(wait)

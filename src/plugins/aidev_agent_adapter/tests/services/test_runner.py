@@ -528,3 +528,51 @@ async def test_runner_reconnect_applies_jittered_exponential_backoff(adapter, tm
     assert sleeps == pytest.approx([0.8, 2.4, 3.0, 10.0, 14.4, 33.0])
     monkeypatch.undo()
     assert all(0.75 * 10 <= runner_module._reconnect_sleep_seconds(10) <= 1.25 * 10 for _ in range(10))
+
+
+async def test_runner_reconnect_reports_reconnect_ms_after_disconnect(adapter, tmp_path, monkeypatch):
+    register_frames: list[dict] = []
+    attempts = 0
+
+    class FakeSocket:
+        async def send(self, payload: str) -> None:
+            frame = json.loads(payload)
+            if frame.get("type") == "runner.register":
+                register_frames.append(frame)
+
+        async def recv(self) -> str:
+            return json.dumps({"type": "runner.ready", "epoch": attempts, "span_relay": False})
+
+    class FakeConnection:
+        async def __aenter__(self):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 3:
+                raise InvalidStatus(SimpleNamespace(status_code=401))
+            return FakeSocket()
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def fake_serve(*_args, **_kwargs):
+        if attempts == 1:
+            raise OSError("pod rolled")
+        return None
+
+    async def fast_sleep(_seconds: float) -> None:
+        return None
+
+    clock = iter([100.0, 101.35, 102.0])
+    monkeypatch.setattr(runner_module, "DirectConnection", lambda *a, **kw: FakeConnection())
+    monkeypatch.setattr(runner_module, "_serve_multiplexed_runner", fake_serve)
+    monkeypatch.setattr(runner_module.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(runner_module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    ticket = tmp_path / "ticket"
+    ticket.write_text("signed-ticket")
+
+    with pytest.raises(InvalidStatus):
+        await asyncio.wait_for(serve_runner(adapter, "wss://channel.example/runner", ticket, "14"), 1)
+
+    assert len(register_frames) == 2
+    assert "reconnect_ms" not in register_frames[0]
+    assert register_frames[1]["reconnect_ms"] == 1350
