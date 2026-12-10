@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from .otel import drain_relay_spans, relay_enabled
+from ..api.base import origin
+from ..exceptions import PlatformError
 from ..protocols.models import gateway_headers
 
 logger = logging.getLogger(__name__)
@@ -221,19 +223,28 @@ async def reporting():
     url = os.environ.pop("AIDEV_STARTUP_PROGRESS_URL", "")
     # 兼容历史独立票据，默认复用 CHANNEL_RUNNER_TICKET（保留原变量供后续 bootstrap 落盘）。
     ticket = os.environ.pop("AIDEV_STARTUP_PROGRESS_TICKET", "") or os.environ.get("CHANNEL_RUNNER_TICKET", "")
-    if not url.startswith("https://") or not ticket:
+    if not url or not ticket:
+        yield
+        return
+    try:
+        origin(url)
+    except PlatformError:
         yield
         return
     # 兼容历史独立身份环境变量；默认从 AIDEV_ADAPTER_CONFIG 读取，格式损坏时退化为空以保证失败仍可上报。
     profile_app_code, profile_tenant = _profile_identity()
     app_code = os.environ.pop("AIDEV_STARTUP_PROGRESS_APP_CODE", "") or profile_app_code
     tenant = os.environ.pop("AIDEV_STARTUP_PROGRESS_TENANT_ID", "") or profile_tenant
-    token = os.environ.get("AIDEV_ACCESS_TOKEN", "")
-    runner = urlsplit(os.environ.get("CHANNEL_RUNNER_URL", ""))
+    runner_url = os.environ.get("CHANNEL_RUNNER_URL", "")
+    runner = urlsplit(runner_url)
     target = urlsplit(url)
-    same_channel = (
-        runner.scheme == "wss" and runner.hostname == target.hostname and (runner.port or 443) == (target.port or 443)
-    )
+    target_port = 443 if target.port is None else target.port
+    runner_port = 443 if runner.port is None else runner.port
+    same_channel = runner.scheme == "wss" and runner.hostname == target.hostname and runner_port == target_port
+    if runner_url and not same_channel:
+        yield
+        return
+    token = os.environ.get("AIDEV_ACCESS_TOKEN", "")
     secret = os.environ.get("AIDEV_APP_SECRET", "") if same_channel else ""
     headers = gateway_headers(app_code, tenant, token, secret) if app_code and token else {}
     async with httpx.AsyncClient(follow_redirects=False, trust_env=False, headers=headers) as client:

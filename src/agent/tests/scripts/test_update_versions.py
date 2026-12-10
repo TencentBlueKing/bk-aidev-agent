@@ -333,3 +333,10 @@ def test_sync_template_sdk_versions_supports_selected_templates(tmp_path):
     assert '"aidev-ai-blueking==2.0.0-dev.31"' in (
         repo_root / "template/remote/{{cookiecutter.project_name}}/pyproject.toml"
     ).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad_version", ['1.0.0"\nmalicious="1', r"1.0.0\g<1>", "1.0.0;rm -rf /", ""])
+def test_normalize_versions_rejects_unsafe_version_strings(bad_version):
+    module = load_update_versions_module()
+    with pytest.raises(ValueError, match="Invalid version string"):
+        module.normalize_versions(bad_version)

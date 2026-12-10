@@ -1,10 +1,11 @@
 """引擎无关的本地回环 MCP 代理：隔离授权头，只向本代次已授权的远程端点转发。"""
 
 import json
+import posixpath
 import secrets
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from aiohttp import web
@@ -14,6 +15,7 @@ from ...exceptions import PlatformError
 
 _REQUEST_HEADERS = ("Accept", "Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-ID")
 _RESPONSE_HEADERS = ("Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Retry-After")
+_MAX_SSE_LINE_BYTES = 256 * 1024
 
 
 def _resolve_headers(configured_headers: dict[str, str], token_provider: Callable[[], str] | None) -> dict[str, str]:
@@ -28,6 +30,46 @@ def _resolve_headers(configured_headers: dict[str, str], token_provider: Callabl
     return resolved
 
 
+def _sse_endpoint_within_base(base_url: str, target_url: str) -> bool:
+    """要求 SSE 服务端下发的 POST endpoint 必须同源且停留在原 MCP 路径前缀之内，防止跨 APIGW 接口劫持。"""
+    if origin(target_url) != origin(base_url):
+        return False
+    base_path = urlsplit(base_url).path or "/"
+    target_path = urlsplit(target_url).path or "/"
+    if ".." in target_path.split("/"):
+        return False
+    base_dir = posixpath.dirname(posixpath.normpath(base_path))
+    if not base_dir.endswith("/"):
+        base_dir += "/"
+    norm_target = posixpath.normpath(target_path)
+    if target_path.endswith("/") and not norm_target.endswith("/"):
+        norm_target += "/"
+    return norm_target == base_dir.rstrip("/") or norm_target.startswith(base_dir)
+
+
+def _check_selected_tools(body: bytes, allowed_tools: frozenset[str] | None) -> dict | None:
+    """在可信代理边界强制校验 MCP tools/call 仅允许调用已授权工具白名单。"""
+    if allowed_tools is None or not body:
+        return None
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    items = payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else []
+    for item in items:
+        if not isinstance(item, dict) or item.get("method") != "tools/call":
+            continue
+        params = item.get("params")
+        tool_name = params.get("name") if isinstance(params, dict) else None
+        if not isinstance(tool_name, str) or tool_name not in allowed_tools:
+            return {
+                "jsonrpc": "2.0",
+                "id": item.get("id"),
+                "error": {"code": -32602, "message": "MCP tool is not allowed for this agent"},
+            }
+    return None
+
+
 @asynccontextmanager
 async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] | None = None):
     destinations = {}
@@ -36,20 +78,34 @@ async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] 
         origin(server["url"])
         key = secrets.token_urlsafe(24)
         paths[name] = "/" + key
-        destinations[key] = (server["url"], server["headers"], server.get("transport") == "sse")
+        raw_selected = server.get("selected_tools")
+        allowed_tools = frozenset(raw_selected) if isinstance(raw_selected, list) else None
+        destinations[key] = (
+            server["url"],
+            server["headers"],
+            server.get("transport") == "sse",
+            allowed_tools,
+            False,
+        )
 
     async def forward(request):
         entry = destinations.get(request.match_info["key"])
         if entry is None or request.query_string or request.method not in ("GET", "POST", "DELETE"):
             raise web.HTTPNotFound()
-        url, configured_headers, legacy = entry
+        url, configured_headers, legacy, allowed_tools, post_only = entry
+        if post_only and request.method != "POST":
+            raise web.HTTPMethodNotAllowed(request.method, ("POST",))
+        body = await request.read()
+        if request.method == "POST":
+            denied = _check_selected_tools(body, allowed_tools)
+            if denied is not None:
+                return web.json_response(denied, status=403)
         dynamic_headers = _resolve_headers(configured_headers, token_provider)
         headers = {k: request.headers[k] for k in _REQUEST_HEADERS if k in request.headers}
         override_keys = {k.lower() for k in dynamic_headers} | {"accept-encoding"}
         headers = {k: v for k, v in headers.items() if k.lower() not in override_keys}
         headers.update(dynamic_headers)
         headers["Accept-Encoding"] = "identity"
-        body = await request.read()
         response = None
         stream_timeout = (
             httpx.Timeout(None, connect=5) if (legacy and request.method == "GET") else httpx.Timeout(120, connect=5)
@@ -67,20 +123,22 @@ async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] 
                 await response.prepare(request)
                 if legacy and request.method == "GET" and upstream.status_code == 200:
                     # Legacy SSE advertises a POST endpoint per connection. Accept only
-                    # same-origin destinations from that upstream and expire them on disconnect.
+                    # same-origin, path-contained destinations and restrict to POST.
                     post_key = secrets.token_urlsafe(24)
                     endpoint_event = False
                     try:
                         async for line in upstream.aiter_lines():
+                            if len(line.encode("utf-8")) > _MAX_SSE_LINE_BYTES:
+                                raise ValueError("upstream SSE line exceeds maximum length")
                             if line.startswith("event:"):
                                 endpoint_event = line[6:].strip() == "endpoint"
                             elif not line:
                                 endpoint_event = False
                             elif endpoint_event and line.startswith("data:"):
                                 target = urljoin(url, line[5:].strip())
-                                if origin(target) != origin(url):
+                                if not _sse_endpoint_within_base(url, target):
                                     raise ValueError("invalid upstream MCP endpoint")
-                                destinations[post_key] = (target, configured_headers, False)
+                                destinations[post_key] = (target, configured_headers, False, allowed_tools, True)
                                 line = "data: /" + post_key
                             await response.write((line + "\n").encode())
                     finally:

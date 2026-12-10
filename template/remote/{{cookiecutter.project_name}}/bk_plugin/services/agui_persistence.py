@@ -18,6 +18,9 @@ from bk_plugin.services.channel_gateway import ChannelGatewayError
 
 logger = logging.getLogger(__name__)
 _EVENT_DECODER = TypeAdapter(Event)
+_MAX_PENDING_TOOLS = 256
+_MAX_TOOL_ARGS_CHARS = 256 * 1024
+_MAX_FALLBACK_REPLY_CHARS = 2 * 1024 * 1024
 
 
 def _writer_headers(writer: Any) -> dict[str, str]:
@@ -114,7 +117,7 @@ def persist_agui_event(writer: Any, raw: dict[str, Any], pending_tools: dict[str
         return
     if event_type == "TOOL_CALL_START":
         tool_call_id = str(raw.get("toolCallId") or raw.get("tool_call_id") or "").strip()
-        if not tool_call_id:
+        if not tool_call_id or (tool_call_id not in pending_tools and len(pending_tools) >= _MAX_PENDING_TOOLS):
             return
         parent_id = str(
             raw.get("parentMessageId") or raw.get("parent_message_id") or f"tool_msg_{tool_call_id}"
@@ -125,13 +128,19 @@ def persist_agui_event(writer: Any, raw: dict[str, Any], pending_tools: dict[str
             "name": str(raw.get("toolCallName") or raw.get("tool_call_name") or "tool").strip() or "tool",
             "parent_message_id": parent_id,
             "args": [],
+            "args_len": 0,
         }
         return
     if event_type == "TOOL_CALL_ARGS":
         tool_call_id = str(raw.get("toolCallId") or raw.get("tool_call_id") or "").strip()
         entry = pending_tools.get(tool_call_id)
         if entry is not None:
-            entry["args"].append(str(raw.get("delta") or ""))
+            delta = str(raw.get("delta") or "")
+            remaining = _MAX_TOOL_ARGS_CHARS - entry.get("args_len", 0)
+            if remaining > 0 and delta:
+                clipped = delta[:remaining]
+                entry["args"].append(clipped)
+                entry["args_len"] = entry.get("args_len", 0) + len(clipped)
         return
     if event_type == "TOOL_CALL_END":
         tool_call_id = str(raw.get("toolCallId") or raw.get("tool_call_id") or "").strip()
@@ -177,14 +186,23 @@ def encode_agui_sse(
     on_complete=None,
 ) -> Iterator[bytes]:
     chunks: list[str] = []
+    chunks_len = 0
+    collect_fallback_chunks = writer is None and on_complete is not None
     pending_tools: dict[str, dict[str, Any]] = {}
     saw_run_error = False
     saw_terminal = False
     try:
         for event in events:
             event_type = event.get("type")
-            if event_type == "TEXT_MESSAGE_CONTENT" and isinstance(event.get("delta"), str):
-                chunks.append(event["delta"])
+            if (
+                collect_fallback_chunks
+                and event_type == "TEXT_MESSAGE_CONTENT"
+                and isinstance(event.get("delta"), str)
+                and chunks_len < _MAX_FALLBACK_REPLY_CHARS
+            ):
+                clipped = event["delta"][: _MAX_FALLBACK_REPLY_CHARS - chunks_len]
+                chunks.append(clipped)
+                chunks_len += len(clipped)
             elif event_type == "RUN_ERROR":
                 saw_run_error = True
                 saw_terminal = True

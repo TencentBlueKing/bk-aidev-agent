@@ -41,14 +41,21 @@ def upstream_chat_url(settings: Settings) -> str:
         model = settings.native_config.get("model")
         value = model.get("base_url") if isinstance(model, dict) else None
     parsed = urlsplit(value) if isinstance(value, str) else None
+    try:
+        port = parsed.port if parsed is not None else None
+    except ValueError:
+        parsed = None
+        port = None
     if (
         parsed is None
         or parsed.scheme != "https"
         or not parsed.hostname
+        or "@" in parsed.netloc
         or parsed.username
         or parsed.password
         or parsed.query
         or parsed.fragment
+        or (port is not None and not 1 <= port <= 65535)
     ):
         raise ValueError("Platform model proxy requires a trusted HTTPS model gateway")
     return value.rstrip("/") + "/chat/completions"
@@ -100,13 +107,14 @@ class PlatformModelProxy:
             parent = route.trace_parent(request.headers.get(self.session_header, ""))
             if parent is None or not trace.get_current_span(parent).get_span_context().is_valid:
                 raise web.HTTPForbidden()
+        elif route.trace_parent is not None:
+            # 绑定活跃 turn 上下文：空闲期拒绝沙箱内旁路模型调用，且不盲信子进程伪造 traceparent。
+            parent = route.trace_parent("")
+            if parent is None or not trace.get_current_span(parent).get_span_context().is_valid:
+                raise web.HTTPForbidden()
         else:
             incoming = {key: request.headers[key] for key in ("traceparent", "tracestate") if key in request.headers}
             parent = _PROPAGATOR.extract(incoming) if incoming else None
-            if (
-                parent is None or not trace.get_current_span(parent).get_span_context().is_valid
-            ) and route.trace_parent is not None:
-                parent = route.trace_parent("")
 
         token = route.token_provider() if route.token_provider is not None else settings.access_token.get_secret_value()
         headers = gateway_headers(settings.agent_app_code, settings.tenant_id, token)

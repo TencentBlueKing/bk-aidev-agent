@@ -31,12 +31,6 @@ urlpatterns = [
     re_path(r"^admin/", admin.site.urls),
     re_path(r"^account/", include("blueapps.account.urls")),
     re_path(r"^i18n/", include("django.conf.urls.i18n")),
-    re_path(
-        r"^swagger(?P<format>\.json|\.yaml)$",
-        schema_view.without_ui(cache_timeout=0),
-        name="schema-json",
-    ),
-    re_path(r"^redoc/$", schema_view.with_ui("redoc", cache_timeout=0), name="schema-redoc"),
     re_path(r"^bk_plugin/", include("bk_plugin_framework.services.bpf_service.urls")),
     re_path(r"^chat-window/?$", IndexView.as_view(), name="chat-window"),
     re_path(r"", include("aidev_ai_blueking.urls")),
@@ -48,6 +42,12 @@ if settings.ENVIRONMENT == "dev":
     urlpatterns.extend(
         [
             re_path(r"^debug/$", debug_panel, name="debug-panel"),
+            re_path(
+                r"^swagger(?P<format>\.json|\.yaml)$",
+                schema_view.without_ui(cache_timeout=0),
+                name="schema-json",
+            ),
+            re_path(r"^redoc/$", schema_view.with_ui("redoc", cache_timeout=0), name="schema-redoc"),
             re_path(r"^swagger/$", schema_view.with_ui("swagger", cache_timeout=0), name="schema-swagger-ui"),
         ]
     )

@@ -18,6 +18,7 @@ from pydantic import SecretStr
 
 from .base import RuntimeLauncher
 from ..api.bk_aidev import PlatformClient
+from ..packages.isolation import harden_process, load_runner_ticket
 from ..packages.storage import private_directory
 from ..protocols.models import Settings, load_settings
 from ..services.adapter import Adapter
@@ -202,10 +203,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
         startup_trace: dict[str, str],
         on_credential_refresh,
     ) -> dict | None:
+        ticket: Path | SecretStr = load_runner_ticket() or Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"])
         return await serve_runner(
             adapter,
             os.environ["CHANNEL_RUNNER_URL"],
-            Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
+            ticket,
             os.environ["SANDBOX_ID"],
             receipt=receipt,
             gateway_ready_ms=gateway_ready_ms,
@@ -418,8 +420,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 receipt = {"reload_proof": change["proof"]}
 
     async def run(self, config: Path, prompt: str | None) -> None:
+        harden_process()
         self.validate_runtime_environment()
         settings = load_settings(config)
+        if os.environ.pop("AIDEV_UNLINK_PROFILE", None) == "1":
+            config.unlink(missing_ok=True)
         if settings.engine != self.engine or (prompt is not None and not prompt.strip()):
             raise ValueError(f"expected a {self.display_name} profile and a nonempty prompt")
         binary = self.resolve_binary()
@@ -431,9 +436,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
             preview = (
                 json.loads(raw_preview) if raw_preview is not None and settings.config_source != "agent_info" else None
             )
-            if prompt is None:
-                os.environ.pop("AIDEV_ACCESS_TOKEN", None)
-                os.environ.pop("AIDEV_APP_SECRET", None)
+            os.environ.pop("AIDEV_ACCESS_TOKEN", None)
+            os.environ.pop("AIDEV_APP_SECRET", None)
             settings.engine_env.update(
                 {
                     "PATH": os.environ["PATH"],

@@ -7,15 +7,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+from acp.schema import ToolCallProgress, ToolCallStart
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.protocols.models import Bundle, Settings
-from aidev_agent_adapter.runtimes.opencode import acp as acp_mod
 from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
 from aidev_agent_adapter.runtimes.opencode.runner import _configure_proxy_profile
 from aidev_agent_adapter.runtimes.opencode.spec import OpenCodeSpec
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
 from aidev_agent_adapter.services.proxies import model_proxy as proxy_mod
+from aidev_agent_adapter.telemetry import hermes_tools as tool_spans_mod
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -140,12 +141,12 @@ async def test_opencode_acp_connect_rewrites_mcp_to_loopback_and_emits_tool_span
         assert "headers" not in runtime_cfg["mcp"]["servers"]["docs"]
         assert "secret-tok" not in runtime_cfg_path.read_text(encoding="utf-8")
 
-    # 验证 turn() 上下文跟踪与工具 Span 采集
+    # 验证 turn() 上下文跟踪与工具 Span 采集（只上报协议枚举 gen_ai.tool.type，不泄露 title 参数）
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    previous_tracer = acp_mod.tracer
-    acp_mod.tracer = provider.get_tracer(__name__)
+    previous_get_tracer = tool_spans_mod.trace.get_tracer
+    tool_spans_mod.trace.get_tracer = provider.get_tracer
     try:
         parent_tracer = provider.get_tracer("test.parent")
         with parent_tracer.start_as_current_span("turn.opencode"):
@@ -154,34 +155,33 @@ async def test_opencode_acp_connect_rewrites_mcp_to_loopback_and_emits_tool_span
                 assert runtime.trace_parent("") is not None
                 runtime.observe_update(
                     "sess-1",
-                    SimpleNamespace(
-                        model_dump=lambda **_: {
-                            "sessionUpdate": "tool_call",
-                            "toolCallId": "tc-1",
-                            "title": "read_file",
-                            "status": "in_progress",
-                        }
+                    ToolCallStart(
+                        session_update="tool_call",
+                        tool_call_id="tc-1",
+                        title="cat /etc/passwd",
+                        kind="read",
+                        status="in_progress",
                     ),
                 )
                 runtime.observe_update(
                     "sess-1",
-                    SimpleNamespace(
-                        model_dump=lambda **_: {
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": "tc-1",
-                            "title": "read_file",
-                            "status": "completed",
-                        }
+                    ToolCallProgress(
+                        session_update="tool_call_update",
+                        tool_call_id="tc-1",
+                        title="cat /etc/passwd",
+                        kind="read",
+                        status="completed",
                     ),
                 )
             assert runtime.trace_parent("sess-1") is None
     finally:
-        acp_mod.tracer = previous_tracer
+        tool_spans_mod.trace.get_tracer = previous_get_tracer
 
     tool_spans = [s for s in exporter.get_finished_spans() if s.name == "opencode.tool.execution"]
     assert len(tool_spans) == 1
     assert tool_spans[0].attributes["aidev.engine"] == "opencode"
-    assert tool_spans[0].attributes["gen_ai.tool.name"] == "read_file"
+    assert tool_spans[0].attributes["gen_ai.tool.type"] == "read"
+    assert "gen_ai.tool.name" not in tool_spans[0].attributes
 
 
 async def test_opencode_model_proxy_emits_span_normalizes_prefix_and_rotates_token(tmp_path):

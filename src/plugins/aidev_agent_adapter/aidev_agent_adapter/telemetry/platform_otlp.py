@@ -23,6 +23,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 logger = logging.getLogger(__name__)
 _RETRY_SECONDS = 30
 _EXPORT_TIMEOUT_SECONDS = 3
+_MAX_RESPONSE_BYTES = 64 * 1024
 _SUPPRESS_WIRE_LOGS = ContextVar("platform_otlp_suppress_wire_logs", default=False)
 _WIRE_LOGGERS = (
     "opentelemetry.exporter.otlp.proto.grpc.exporter",
@@ -126,11 +127,17 @@ class _PlatformHttpExporter(SpanExporter):
             data=encode_spans(spans).SerializeToString(),
             headers=self.headers,
             allow_redirects=False,
+            stream=True,
             timeout=_EXPORT_TIMEOUT_SECONDS,
         ) as response:
             if not 200 <= response.status_code < 300:
                 return SpanExportResult.FAILURE
-            return _response_result(ExportTraceServiceResponse.FromString(response.content))
+            body = bytearray()
+            for chunk in response.iter_content(chunk_size=8192):
+                body.extend(chunk)
+                if len(body) > _MAX_RESPONSE_BYTES:
+                    return SpanExportResult.FAILURE
+            return _response_result(ExportTraceServiceResponse.FromString(bytes(body)))
 
     def shutdown(self) -> None:
         self.session.close()

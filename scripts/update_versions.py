@@ -140,6 +140,15 @@ EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
 
 
 DEFAULT_TEMPLATES: tuple[str, ...] = ("builtin",)
+_SAFE_VERSION_RE = re.compile(
+    r"^[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|dev|post|\.dev|\.post|-dev\.|-rc\.|-beta\.|-alpha\.)[0-9]+)*$"
+)
+
+
+def validate_version(version: str) -> str:
+    if not isinstance(version, str) or not _SAFE_VERSION_RE.fullmatch(version):
+        raise ValueError(f"Invalid version string: {version!r}")
+    return version
 
 
 def parse_templates(templates: str | Sequence[str] | None) -> tuple[str, ...]:
@@ -211,9 +220,10 @@ def replace_required(text: str, pattern: str, replacement: str, path: Path) -> s
 
 def normalize_versions(versions: str | dict[str, str]) -> dict[str, str]:
     if isinstance(versions, str):
+        safe_version = validate_version(versions)
         components = {component for _, _, component in VERSION_RULES}
-        return {component: versions for component in components if component not in EXCLUDED_FROM_BULK_UPDATE}
-    return {component: version for component, version in versions.items() if version}
+        return {component: safe_version for component in components if component not in EXCLUDED_FROM_BULK_UPDATE}
+    return {component: validate_version(version) for component, version in versions.items() if version}
 
 
 def build_file_rules(

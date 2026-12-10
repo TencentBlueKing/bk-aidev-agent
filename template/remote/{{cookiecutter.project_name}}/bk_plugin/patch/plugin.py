@@ -47,6 +47,10 @@ for _setting in dir(_module):
         locals()[_setting] = getattr(_module, _setting)
 
 if locals().get("LOGGING"):
-    locals()["LOGGING"]["loggers"]["bkapi_client_core"] = {"handlers": ["root"], "level": "DEBUG", "propagate": True}
+    locals()["LOGGING"]["loggers"]["bkapi_client_core"] = {
+        "handlers": ["root"],
+        "level": "DEBUG" if ENVIRONMENT == "dev" else "INFO",
+        "propagate": True,
+    }
 
 ROOT_URLCONF = "bk_plugin.patch.urls"

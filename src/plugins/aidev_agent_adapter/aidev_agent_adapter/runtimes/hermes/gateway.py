@@ -8,12 +8,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+from ...packages.isolation import engine_identity, wrap_engine_command
+
 _STATUS_REQUEST = b'{"protocol":1,"verb":"status","id":1}\n'
 
 
 async def _read_status(path: Path) -> dict:
     metadata = path.lstat()
-    if not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+    identity = engine_identity()
+    expected_uid = identity[0] if identity is not None else os.getuid()
+    if not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != expected_uid or metadata.st_mode & 0o077:
         raise ValueError("unsafe Hermes gateway socket")
     reader, writer = await asyncio.open_unix_connection(path)
     try:
@@ -56,7 +60,7 @@ async def managed_gateway(
     command: list[str], *, home: Path, cwd: Path, environment: dict[str, str]
 ) -> AsyncIterator[asyncio.subprocess.Process]:
     process = await asyncio.create_subprocess_exec(
-        *command,
+        *wrap_engine_command(command),
         env=environment,
         cwd=cwd,
         stdin=asyncio.subprocess.DEVNULL,

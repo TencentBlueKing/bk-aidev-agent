@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from aidev_agent_adapter import cli
 from aidev_agent_adapter.enums import EngineType
+from aidev_agent_adapter.packages.isolation import load_runner_ticket
 from aidev_agent_adapter.runtimes import registry
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.hermes.spec import HermesSpec
@@ -117,11 +118,14 @@ async def test_run_from_env_writes_private_bootstrap_files_and_routes(tmp_path, 
 
     class _FakeLauncher:
         async def run(self, config: Path, prompt: str | None) -> None:
-            ticket_text = Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]).read_text(encoding="utf-8")
-            observed.append((config.read_text(encoding="utf-8"), ticket_text, prompt))
+            assert "CHANNEL_RUNNER_TICKET_FILE" not in os.environ
+            ticket = load_runner_ticket()
+            assert ticket is not None
+            observed.append((config.read_text(encoding="utf-8"), ticket.get_secret_value(), prompt))
 
     monkeypatch.setitem(registry._LAUNCHERS, EngineType.OPENCLAW, _FakeLauncher())
     await registry.run_from_env()
+    assert load_runner_ticket() is None
     assert len(observed) == 1
     assert json.loads(observed[0][0])["engine"] == "openclaw"
     assert observed[0][1] == "signed-ticket"

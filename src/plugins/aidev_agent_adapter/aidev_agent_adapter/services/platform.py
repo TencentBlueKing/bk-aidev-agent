@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from ..api.base import origin
+from ..enums import EngineType
 from ..exceptions import PlatformError
 from ..protocols.models import Bundle
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_target
@@ -16,6 +18,8 @@ if TYPE_CHECKING:
     from ..api.bk_aidev import PlatformAPI
 
 logger = logging.getLogger(__name__)
+_SAFE_MODEL_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_STANDARD_PLATFORM_MODEL_ENGINES = frozenset({EngineType.HERMES, EngineType.OPENCODE, EngineType.PI})
 
 
 class PlatformConfigService:
@@ -163,18 +167,22 @@ class PlatformConfigService:
                 }
             )
         model_code = None
-        if settings.openclaw_model_provider or settings.hermes_platform_model:
+        uses_standard_platform_model = settings.platform_model or settings.hermes_platform_model
+        if settings.openclaw_model_provider or uses_standard_platform_model:
             model_data = data.get("model") or {}
             model_code = model_data.get("llm_code") if isinstance(model_data, dict) else None
-            expected_engine = "hermes" if settings.hermes_platform_model else "openclaw"
-            if (
-                settings.engine != expected_engine
-                or (settings.hermes_platform_model and settings.openclaw_model_provider)
-                or not isinstance(model_code, str)
-                or not model_code.strip()
-            ):
+            valid_engine = (
+                (settings.engine == EngineType.OPENCLAW and not uses_standard_platform_model)
+                if settings.openclaw_model_provider
+                else (
+                    settings.engine == EngineType.HERMES
+                    if settings.hermes_platform_model and not settings.platform_model
+                    else settings.engine in _STANDARD_PLATFORM_MODEL_ENGINES
+                )
+            )
+            if not valid_engine or not isinstance(model_code, str) or not model_code.strip():
                 raise PlatformError("platform model selection requires a bound model")
-            if not model_code.isascii() or not model_code.isprintable() or model_code != model_code.strip():
+            if not _SAFE_MODEL_CODE_RE.fullmatch(model_code):
                 raise PlatformError("invalid platform model code")
         self.trace_target = parse_platform_trace_target(data.get("otel_info"))
         return Bundle(
@@ -231,7 +239,7 @@ class PlatformConfigService:
                 or not model_code.strip()
             ):
                 raise PlatformError("platform model selection requires a bound model")
-            if not model_code.isascii() or not model_code.isprintable() or model_code != model_code.strip():
+            if not _SAFE_MODEL_CODE_RE.fullmatch(model_code):
                 raise PlatformError("invalid platform model code")
         return Bundle(
             model_code=model_code,

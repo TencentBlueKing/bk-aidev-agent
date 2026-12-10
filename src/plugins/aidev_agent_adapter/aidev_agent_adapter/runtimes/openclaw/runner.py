@@ -23,6 +23,14 @@ from pydantic import SecretStr
 from ..runner_base import BaseRuntimeRunner, Prepared
 from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
+from ...packages.isolation import (
+    clear_runner_ticket,
+    grant_engine_access,
+    harden_process,
+    load_runner_ticket,
+    store_runner_ticket,
+    wrap_engine_command,
+)
 from ...packages.process import run_until_terminated
 from ...packages.storage import (
     atomic_write_private,
@@ -203,12 +211,9 @@ async def run_runner_with_gateway(gateway: asyncio.subprocess.Process, runner_co
 
 
 async def _run_lock_recover(binary: str, env: dict[str, str], *extra_args: str) -> dict[str, object]:
+    command = wrap_engine_command([binary, "gateway", "recover-lock", "--json", *extra_args])
     proc = await asyncio.create_subprocess_exec(
-        binary,
-        "gateway",
-        "recover-lock",
-        "--json",
-        *extra_args,
+        *command,
         env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -258,16 +263,21 @@ async def recover_stale_gateway_lock(binary: str, env: dict[str, str]) -> str:
 
 @asynccontextmanager
 async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
+    command = wrap_engine_command(
+        [
+            binary,
+            "gateway",
+            "run",
+            "--bind",
+            "loopback",
+            "--port",
+            str(GATEWAY_PORT),
+            "--auth",
+            "token",
+        ]
+    )
     gateway = await asyncio.create_subprocess_exec(
-        binary,
-        "gateway",
-        "run",
-        "--bind",
-        "loopback",
-        "--port",
-        str(GATEWAY_PORT),
-        "--auth",
-        "token",
+        *command,
         env=env,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=stderr_stream,
@@ -325,8 +335,13 @@ class OpenClawLauncher(BaseRuntimeRunner):
         if settings.mounted_storage and not settings.ephemeral_state:
             user_root = Path("/app/.storage/user")
             with suppress(OSError):
-                info = user_root.stat()
-                if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) != 0o700:
+                info = user_root.lstat()
+                if (
+                    stat.S_ISDIR(info.st_mode)
+                    and not stat.S_ISLNK(info.st_mode)
+                    and info.st_uid == os.geteuid()
+                    and stat.S_IMODE(info.st_mode) != 0o700
+                ):
                     os.chmod(user_root, 0o700)
             state_dir = private_directory(user_root / "state")
         elif settings.mounted_storage and settings.ephemeral_state:
@@ -334,6 +349,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
             state_dir = private_directory(user_local / "state")
         else:
             state_dir = private_directory(settings.root / "openclaw-state")
+        grant_engine_access(state_dir, boundary=settings.root)
         settings.engine_env.update(
             {
                 "OPENCLAW_STATE_DIR": str(state_dir),
@@ -412,10 +428,11 @@ class OpenClawLauncher(BaseRuntimeRunner):
         startup_trace: dict[str, str],
         on_credential_refresh,
     ) -> dict | None:
+        ticket: Path | SecretStr = load_runner_ticket() or Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"])
         return await serve_runner(
             adapter,
             os.environ["CHANNEL_RUNNER_URL"],
-            Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"]),
+            ticket,
             os.environ["SANDBOX_ID"],
             receipt=receipt,
             gateway_ready_ms=gateway_ready_ms,
@@ -477,6 +494,12 @@ async def prepare_generation(
         _rewrite_openclaw_mcp_urls(snapshot, mcp_urls)
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
+    if snapshot_path := getattr(snapshot, "path", None):
+        grant_engine_access(snapshot_path, boundary=settings.root)
+    if state_dir := env.get("OPENCLAW_STATE_DIR"):
+        grant_engine_access(Path(state_dir), boundary=settings.root)
+    if engine_home := env.get("HOME"):
+        grant_engine_access(Path(engine_home), boundary=settings.root)
     if settings.mounted_storage and not settings.ephemeral_state:
         with progress.phase("openclaw.lock.recover"), startup_span(tracer, "openclaw.lock_recover") as lock_span:
             outcome = await recover_stale_gateway_lock(binary, env)
@@ -575,15 +598,20 @@ async def run(config: Path, prompt: str | None) -> None:
 
 
 async def run_bootstrap():
+    harden_process()
     async with progress.reporting():
         # PaaS supplies bootstrap data as environment variables. Keep credentials off the user PV.
-        with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
-            profile = Path(directory) / "profile.json"
-            write_private(profile, os.environ.pop("AIDEV_ADAPTER_CONFIG"))
-            ticket = Path(directory) / "runner.ticket"
-            write_private(ticket, os.environ.pop("CHANNEL_RUNNER_TICKET"))
-            os.environ["CHANNEL_RUNNER_TICKET_FILE"] = str(ticket)
-            await run(profile, None)
+        store_runner_ticket(os.environ.pop("CHANNEL_RUNNER_TICKET"))
+        os.environ.pop("CHANNEL_RUNNER_TICKET_FILE", None)
+        try:
+            with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
+                profile = Path(directory) / "profile.json"
+                write_private(profile, os.environ.pop("AIDEV_ADAPTER_CONFIG"))
+                os.environ["AIDEV_UNLINK_PROFILE"] = "1"
+                await run(profile, None)
+        finally:
+            os.environ.pop("AIDEV_UNLINK_PROFILE", None)
+            clear_runner_ticket()
 
 
 def main() -> None:

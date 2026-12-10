@@ -18,12 +18,25 @@ _GroupT = TypeVar("_GroupT", bound="OperationGroup")
 
 
 def origin(url: str) -> str:
+    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise PlatformError("HTTPS URL without embedded credentials required")
     parsed = urlsplit(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise PlatformError("HTTPS URL has an invalid port") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+        or (port is not None and not 1 <= port <= 65535)
+    ):
         raise PlatformError("HTTPS URL without embedded credentials required")
     if parsed.fragment:
         raise PlatformError("URL fragments are not supported")
-    return f"https://{parsed.hostname}:{parsed.port or 443}"
+    return f"https://{parsed.hostname}:{443 if port is None else port}"
 
 
 @dataclass(frozen=True)

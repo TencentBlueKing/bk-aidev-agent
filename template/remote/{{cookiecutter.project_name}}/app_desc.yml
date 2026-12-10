@@ -19,7 +19,7 @@ modules:
             value: bk_plugin.patch.plugin
             description: django settings module
           - name: BK_APIGW_MANAGER_URL_TMPL
-            value: {{cookiecutter.apigw_manager_url_tmpl}}
+            value: {{ cookiecutter.apigw_manager_url_tmpl | tojson }}
             description: apigw manager url format
 {% if cookiecutter.init_apigw_maintainer %}
           - name: BK_APIGW_MANAGER_MAINTAINERS
@@ -32,7 +32,7 @@ modules:
             description: plugin admin panel init superuser
 {% endif %}
           - name: BK_APIGW_CORS_ALLOW_ORIGINS
-            value: "**"
+            value: ""
             description: apigw cors strategy allow origins
           - name: BK_APIGW_CORS_ALLOW_METHODS
             value: "**"
@@ -44,13 +44,13 @@ modules:
             value: "True"
             description: set django allow unsafe async
           - name: AIDEV_GATEWAY_NAME
-            value: "{{ cookiecutter.aidev_gateway_name }}"
+            value: {{ cookiecutter.aidev_gateway_name | tojson }}
             description: aidev gateway name
           - name: BK_APIGW_STAGE
-            value: "{{ cookiecutter.bk_apigw_stage }}"
+            value: {{ cookiecutter.bk_apigw_stage | tojson }}
             description: bk apigw stage
           - name: BK_APIGW_DEFAULT_TIMEOUT
-            value: "{{ cookiecutter.bk_apigw_default_timeout }}"
+            value: {{ (cookiecutter.bk_apigw_default_timeout | string) | tojson }}
             description: default apigw timeout
           - name: BKAPP_OTEL_SAMPLER
             value: "always_on"
@@ -63,7 +63,7 @@ modules:
             description: enable apm otel
           {% if cookiecutter.bkpaas_grant_apps %}
           - name: BK_APIGW_GRANTED_APPS
-            value: "{{ cookiecutter.bkpaas_grant_apps }}"
+            value: {{ cookiecutter.bkpaas_grant_apps | tojson }}
             description: bkpaas grant apps
           {% endif %}
       processes:

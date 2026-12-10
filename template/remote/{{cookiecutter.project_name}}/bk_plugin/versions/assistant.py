@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 """第三方框架智能体蓝鲸插件入口：同步调用 Channel Gateway APIGW 正式会话接口。"""
 
+import re
 import uuid
 from typing import Any
 
+from aidev_bkplugin.services.agent_config import AgentConfigFetcher
 from bk_plugin_framework.kit import Context, ContextRequire, Field, FormModel, InputsModel, OutputsModel, Plugin
 from bkoauth.client import oauth_client
 from django.conf import settings
 
 from bk_plugin.services.channel_gateway import ChannelGatewayServingClient
+
+_SAFE_SESSION_CODE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 class AssistantInputs(InputsModel):
@@ -59,13 +63,21 @@ class Assistant(Plugin):
         text = (inputs.input or "").strip()
         if not text:
             raise ValueError("input 不能为空")
-        executor = context.get("executor") or ""
+        executor = str(context.get("executor") or "").strip()
+        if not executor:
+            raise PermissionError("执行人不能为空")
+        agent_info = AgentConfigFetcher.get_info(username=executor)
+        if not isinstance(agent_info, dict) or not agent_info.get("allowed_access", False):
+            raise PermissionError(f"用户 {executor} 没有使用此智能体的权限")
         token_obj = oauth_client.get_access_token_by_user(executor)
         access_token = getattr(token_obj, "access_token", "") if token_obj else ""
         if not access_token:
             raise PermissionError(f"无法获取执行人 {executor} 的 access_token")
 
-        session_code = (inputs.session_code or "").strip() or f"session_{uuid.uuid4().hex}"
+        raw_session_code = (inputs.session_code or "").strip()
+        if raw_session_code and (not _SAFE_SESSION_CODE_RE.fullmatch(raw_session_code) or ".." in raw_session_code):
+            raise ValueError("session_code 格式非法")
+        session_code = raw_session_code or f"session_{uuid.uuid4().hex}"
         execute_kwargs = inputs.execute_kwargs or {}
         version = str(execute_kwargs.get("version") or "").strip()
 

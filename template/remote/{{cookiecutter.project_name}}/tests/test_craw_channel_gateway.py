@@ -262,3 +262,41 @@ def test_encode_agui_sse_persists_error_on_premature_eof_and_gateway_exception()
     assert created_exc[-1]["payload"]["status"] == "error"
     assert created_exc[-1]["payload"]["content"] == "gateway timeout"
     assert updates_exc[-1]["json"] == {"status": "failed"}
+
+
+def test_serving_client_enforces_https_and_sanitizes_5xx(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "prod", raising=False)
+    http_client = ChannelGatewayServingClient(url_tmpl="http://{api_name}.apigw.example.com")
+    with pytest.raises(ChannelGatewayError, match="不安全或无效"):
+        http_client.serving_url()
+
+    userinfo_client = ChannelGatewayServingClient(url_tmpl="https://user:pass@{api_name}.apigw.example.com")
+    with pytest.raises(ChannelGatewayError, match="不安全或无效"):
+        userinfo_client.serving_url()
+
+    monkeypatch.setattr(
+        "bk_plugin.services.channel_gateway.requests.post",
+        Mock(return_value=_FakeResponse(502, [], {"error": "internal secret stacktrace"})),
+    )
+    client = ChannelGatewayServingClient()
+    with pytest.raises(ChannelGatewayError) as exc_info:
+        client.invoke_serving(session_code="s1", run_id="r1", text="hi", access_token="tok")
+    assert exc_info.value.status_code == 502
+    assert "internal secret stacktrace" not in str(exc_info.value)
+
+
+def test_template_security_surface_routes_and_config():
+    root = Path(__file__).resolve().parent.parent
+    openapi_urls = (root / "bk_plugin" / "openapi" / "urls.py").read_text(encoding="utf-8")
+    private_urls = (root / "bk_plugin" / "private" / "urls.py").read_text(encoding="utf-8")
+    patch_urls = (root / "bk_plugin" / "patch" / "urls.py").read_text(encoding="utf-8")
+    app_desc = (root / "app_desc.yml").read_text(encoding="utf-8")
+
+    assert 'include("aidev_bkplugin.openapi.urls")' not in openapi_urls
+    assert "OpenapiAgentAbilitiesViewSet" not in openapi_urls
+    assert '_router.register("abilities"' not in openapi_urls
+    assert 'include("aidev_bkplugin.private.urls")' not in private_urls
+    assert "PrivatePingViewSet" not in private_urls
+    assert 'BK_APIGW_CORS_ALLOW_ORIGINS\n            value: "**"' not in app_desc
+    dev_block = patch_urls.split('if settings.ENVIRONMENT == "dev":', 1)[1]
+    assert "schema-json" in dev_block and "schema-redoc" in dev_block

@@ -9,8 +9,8 @@ from blueapps.patch.settings_paas_services import CACHES, INSTALLED_APPS  # noqa
 DEFAULT_CACHE_TIMEOUT = 60
 
 CACHES["default"] = {
-    "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-    "LOCATION": "/tmp/django_cache",
+    "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+    "LOCATION": "aidev-remote-plugin-cache",
 }
 
 RUN_VER = "ieod" if os.environ.get("BKPAAS_ENGINE_REGION", "default") == "ieod" else "open"
@@ -62,7 +62,10 @@ BK_APIGW_GRANTED_APPS = BK_APIGW_GRANTED_APPS.split(",") if BK_APIGW_GRANTED_APP
 BK_APIGW_GRANTED_APPS.append(locals().get("BKPAAS_APP_CODE"))
 
 # Channel Gateway APIGW 直连配置
-AIDEV_GATEWAY_NAME = os.getenv("AIDEV_GATEWAY_NAME", "{{ cookiecutter.aidev_gateway_name }}")
-BK_APIGW_STAGE = os.getenv("BK_APIGW_STAGE", "{{ cookiecutter.bk_apigw_stage }}")
-BK_APIGW_MANAGER_URL_TMPL = os.getenv("BK_APIGW_MANAGER_URL_TMPL", "{{ cookiecutter.apigw_manager_url_tmpl }}")
+AIDEV_GATEWAY_NAME = os.getenv("AIDEV_GATEWAY_NAME", {{cookiecutter.aidev_gateway_name | tojson}})  # noqa: F821
+BK_APIGW_STAGE = os.getenv("BK_APIGW_STAGE", {{cookiecutter.bk_apigw_stage | tojson}})  # noqa: F821
+BK_APIGW_MANAGER_URL_TMPL = os.getenv(
+    "BK_APIGW_MANAGER_URL_TMPL",
+    {{cookiecutter.apigw_manager_url_tmpl | tojson}},  # noqa: F821
+)
 CHANNEL_GATEWAY_SERVING_TIMEOUT = int(os.getenv("BK_APIGW_DEFAULT_TIMEOUT", "300"))

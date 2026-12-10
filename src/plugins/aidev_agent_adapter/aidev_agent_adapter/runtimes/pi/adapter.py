@@ -3,7 +3,10 @@
 import asyncio
 import json
 import logging
+import os
+import re
 import shutil
+import tempfile
 import time
 import uuid
 from contextlib import AsyncExitStack, suppress
@@ -26,7 +29,8 @@ from opentelemetry import context as otel_context
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Status, StatusCode
 
-from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, private_directory
+from ...packages.isolation import grant_engine_access, wrap_engine_command
+from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, private_directory, write_private
 from ...protocols.models import Settings
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
@@ -35,6 +39,11 @@ from ...telemetry.startup import runtime_attributes
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
+_SAFE_MODEL_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_SAFE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_MAX_TRACED_TOOLS = 256
+_MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024
+_MAX_PROMPT_BYTES = 1024 * 1024
 _METER = metrics.get_meter(__name__)
 _PI_RUNS = _METER.create_counter(
     "aidev_adapter_pi_runs",
@@ -57,7 +66,7 @@ def _copy_tree(source: Path, destination: Path) -> None:
             _copy_tree(child, destination / child.name)
     elif source.is_file():
         destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        shutil.copyfile(source, destination, follow_symlinks=False)
+        write_private(destination, source.read_bytes())
         destination.chmod(source.stat().st_mode & 0o700)
 
 
@@ -66,11 +75,11 @@ def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str
     home = private_directory(root / "pi-runtime")
     for name in ("models.json", "settings.json", "AGENTS.md"):
         src = snapshot_path / name
-        if src.is_file():
+        if src.is_file() and not src.is_symlink():
             atomic_write_private(home / name, src.read_bytes())
 
     mcp_src = snapshot_path / "mcp.json"
-    if mcp_src.is_file():
+    if mcp_src.is_file() and not mcp_src.is_symlink():
         data = json.loads(mcp_src.read_text(encoding="utf-8"))
         servers = data.get("mcpServers")
         if mcp_urls and isinstance(servers, dict):
@@ -82,13 +91,20 @@ def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str
         atomic_write_private(home / "mcp.json", json.dumps(data, ensure_ascii=False, indent=2))
 
     skills_dst = home / "skills"
-    if skills_dst.exists() or skills_dst.is_symlink():
-        shutil.rmtree(skills_dst)
     skills_src = snapshot_path / "skills"
-    if skills_src.is_dir():
-        _copy_tree(skills_src, skills_dst)
-    else:
-        skills_dst.mkdir(mode=0o700)
+    staged = Path(tempfile.mkdtemp(dir=home, prefix=".skills-"))
+    try:
+        os.chmod(staged, 0o700)
+        if skills_src.is_dir() and not skills_src.is_symlink():
+            _copy_tree(skills_src, staged)
+        if skills_dst.is_symlink():
+            skills_dst.unlink()
+        elif skills_dst.exists():
+            shutil.rmtree(skills_dst)
+        os.replace(staged, skills_dst)
+    except Exception:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
     return home
 
 
@@ -104,6 +120,7 @@ class _PiEventTranslator:
         self.active_message_id: str | None = None
         self.tools: dict[str, dict[str, Any]] = {}
         self.tool_spans: dict[str, trace.Span] = {}
+        self._traced_tool_count = 0
         self.done = False
 
     def _emit(self, event) -> None:
@@ -171,11 +188,14 @@ class _PiEventTranslator:
                     },
                 )
             )
-            self.tool_spans[source_id] = tracer.start_span(
-                "pi.tool.execution",
-                context=self.parent_ctx,
-                attributes={"aidev.engine": "pi", "gen_ai.tool.name": tool_name},
-            )
+            if self._traced_tool_count < _MAX_TRACED_TOOLS and source_id not in self.tool_spans:
+                safe_tool_name = tool_name if _SAFE_TOOL_NAME_RE.fullmatch(tool_name) else "tool"
+                self._traced_tool_count += 1
+                self.tool_spans[source_id] = tracer.start_span(
+                    "pi.tool.execution",
+                    context=self.parent_ctx,
+                    attributes={"aidev.engine": "pi", "gen_ai.tool.name": safe_tool_name},
+                )
             return False
 
         if kind == "tool_execution_update":
@@ -297,6 +317,7 @@ class PiAdapter:
         self._active_done: asyncio.Event | None = None
         self._active_run_id: str | None = None
         self._current_thread_id: str | None = None
+        self._pi_home: Path | None = None
         self._connect_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task] = {}
@@ -328,14 +349,20 @@ class PiAdapter:
                 runtime_mcp_config(mcp_routes, lambda: self.settings.access_token.get_secret_value())
             )
             pi_home = materialize_pi_home(self.settings.state_root, self.snapshot.path, mcp_urls)
-            command = self._build_command(pi_home)
+            self._pi_home = pi_home
+            command = wrap_engine_command(self._build_command(pi_home))
+            engine_home = private_directory(self.settings.root / "engine-home")
+            grant_engine_access(engine_home, boundary=self.settings.root)
+            grant_engine_access(pi_home, boundary=self.settings.state_root)
             environment = {
-                "HOME": str(private_directory(self.settings.root / "engine-home")),
+                "HOME": str(engine_home),
                 **self.settings.engine_env,
                 "PI_CODING_AGENT_DIR": str(pi_home),
             }
             cwd = self.working_directory
             cwd.mkdir(parents=True, exist_ok=True)
+            if not self.settings.mounted_storage:
+                grant_engine_access(cwd, boundary=self.settings.root)
             process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=asyncio.subprocess.PIPE,
@@ -357,6 +384,8 @@ class PiAdapter:
         if "--mode" not in cmd:
             cmd.extend(["--mode", "rpc"])
         if self.snapshot.model_code and "--model" not in cmd:
+            if not _SAFE_MODEL_CODE_RE.fullmatch(self.snapshot.model_code):
+                raise ValueError("invalid Pi model code")
             cmd.extend(["--provider", "bkaidev", "--model", self.snapshot.model_code])
         agents_md = pi_home / "AGENTS.md"
         if agents_md.is_file() and agents_md.read_text(encoding="utf-8").strip():
@@ -409,6 +438,9 @@ class PiAdapter:
             while chunk := await process.stdout.read(65536):
                 buf.extend(chunk)
                 while (idx := buf.find(b"\n")) != -1:
+                    if idx > _MAX_STDOUT_LINE_BYTES:
+                        logger.warning("Pi RPC stdout line exceeded maximum size; closing reader")
+                        return
                     raw = bytes(buf[:idx]).rstrip(b"\r")
                     del buf[: idx + 1]
                     if not raw:
@@ -420,6 +452,9 @@ class PiAdapter:
                         continue
                     if isinstance(record, dict):
                         self._dispatch_record(record)
+                if len(buf) > _MAX_STDOUT_LINE_BYTES:
+                    logger.warning("Pi RPC stdout frame exceeded maximum size without newline; closing reader")
+                    return
         finally:
             if self._active_translator is not None and not self._active_translator.done:
                 self._active_translator.finish(error="pi_exited", error_message="Pi process exited unexpectedly")
@@ -477,21 +512,47 @@ class PiAdapter:
         queued_ns: int | None = None,
         require_existing: bool = False,
     ) -> None:
-        del queued_ns, require_existing
+        del queued_ns
         if self._closed:
             raise RuntimeError("PiAdapter is closed")
+        if not isinstance(prompt, str) or not prompt or len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
+            raise ValueError("prompt must be nonempty and at most 1 MiB")
+        if len(self._tasks) >= self.settings.max_pending_runs and not self.journal.contains(run_id):
+            raise RuntimeError("adapter request queue is full")
         if not self.journal.claim(run_id, thread_id, {"text": prompt}):
+            return
+        if require_existing and not self.journal.remote_session(thread_id):
+            self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "The persisted Pi session is missing")
             return
         parent_ctx = otel_context.get_current()
         task = asyncio.create_task(self._run_turn(run_id, thread_id, prompt, parent_ctx))
         self._tasks[run_id] = task
         task.add_done_callback(lambda _done, key=run_id: self._tasks.pop(key, None))
 
+    def _validate_session_file(self, candidate: object) -> str | None:
+        if not isinstance(candidate, str) or not candidate or self._pi_home is None:
+            return None
+        sessions_root = (self._pi_home / "sessions").resolve(strict=False)
+        path = Path(candidate)
+        if path.is_symlink():
+            return None
+        resolved = path.resolve(strict=False)
+        if resolved == sessions_root or not resolved.is_relative_to(sessions_root):
+            return None
+        current = path
+        while current != current.parent:
+            if current.is_symlink():
+                return None
+            if current.resolve(strict=False) == sessions_root:
+                break
+            current = current.parent
+        return str(resolved)
+
     async def _select_session(self, run_id: str, thread_id: str) -> None:
         if self._current_thread_id == thread_id:
             self.journal.mark_dispatched(run_id)
             return
-        saved = self.journal.remote_session(thread_id)
+        saved = self._validate_session_file(self.journal.remote_session(thread_id))
         if saved and Path(saved).is_file():
             resp = await self._send_command("switch_session", sessionPath=saved)
             if resp.get("success") and not (resp.get("data") or {}).get("cancelled"):
@@ -500,8 +561,8 @@ class PiAdapter:
                 return
         await self._send_command("new_session")
         state = await self._send_command("get_state")
-        session_file = (state.get("data") or {}).get("sessionFile")
-        new_session = (thread_id, session_file) if isinstance(session_file, str) and session_file else None
+        session_file = self._validate_session_file((state.get("data") or {}).get("sessionFile"))
+        new_session = (thread_id, session_file) if session_file else None
         self.journal.mark_dispatched(run_id, new_session=new_session)
         self._current_thread_id = thread_id
 

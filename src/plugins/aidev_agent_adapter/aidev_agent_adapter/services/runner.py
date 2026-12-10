@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from opentelemetry import context, trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
@@ -103,10 +103,24 @@ async def _send_relay_spans_multiplex(writer: _MultiplexWriter, epoch: int) -> N
 
 
 def origin(url: str) -> tuple[str, int]:
-    target = urlsplit(url)
-    if target.scheme != "wss" or not target.hostname or target.username or target.password or target.fragment:
+    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
         raise ValueError("expected a secure Channel URL")
-    return target.hostname, target.port or 443
+    target = urlsplit(url)
+    try:
+        port = target.port
+    except ValueError as exc:
+        raise ValueError("expected a secure Channel URL") from exc
+    if (
+        target.scheme != "wss"
+        or not target.hostname
+        or "@" in target.netloc
+        or target.username
+        or target.password
+        or target.fragment
+        or (port is not None and not 1 <= port <= 65535)
+    ):
+        raise ValueError("expected a secure Channel URL")
+    return target.hostname, 443 if port is None else port
 
 
 async def _serve_multiplexed_runner(
@@ -275,7 +289,7 @@ async def _serve_multiplexed_runner(
 async def serve_runner(
     adapter: Adapter,
     url: str,
-    ticket_file: Path,
+    ticket_file: Path | SecretStr | str,
     sandbox_id: str,
     *,
     receipt=None,
@@ -286,6 +300,11 @@ async def serve_runner(
     receipt = receipt if receipt is not None else {}
     send_receipt = True
     origin(url)
+    ticket_value: str | None = (
+        ticket_file.get_secret_value().strip()
+        if isinstance(ticket_file, SecretStr)
+        else (None if isinstance(ticket_file, Path) else str(ticket_file).strip())
+    )
     delay = 1
     async with asyncio.timeout(FIRST_REGISTRATION_TIMEOUT) as registration:
         while True:
@@ -312,6 +331,8 @@ async def serve_runner(
                             send_receipt = not send_receipt
                         carrier = {}
                         _PROPAGATOR.inject(carrier)
+                        if ticket_value is None and isinstance(ticket_file, Path):
+                            ticket_value = ticket_file.read_text(encoding="utf-8").strip()
                         await send_frame(
                             socket,
                             "runner.register",
@@ -319,7 +340,7 @@ async def serve_runner(
                             session_multiplex=True,
                             **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                             **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
-                            ticket=ticket_file.read_text(encoding="utf-8").strip(),
+                            ticket=ticket_value,
                             **(
                                 {
                                     "applied_revision": adapter.settings.source_revision,

@@ -15,6 +15,7 @@ from opentelemetry import metrics, trace
 
 from .config_sync import Snapshot
 from .journal import Journal
+from ..packages.isolation import grant_engine_access, wrap_engine_command
 from ..packages.storage import PROJECT_WORKSPACE, private_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
@@ -89,7 +90,9 @@ class Adapter:
             if self.settings.ephemeral_state
             else SESSION_VOLUME
         )
-        return private_directory(root / thread_id)
+        target = private_directory(root / thread_id)
+        grant_engine_access(target, boundary=self.settings.root)
+        return target
 
     async def _reset_dead_connection(self) -> None:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
@@ -114,7 +117,7 @@ class Adapter:
 
     @asynccontextmanager
     async def _start_acp(self, environment):
-        command = self.settings.command or [self.settings.engine, "acp"]
+        command = wrap_engine_command(self.settings.command or [self.settings.engine, "acp"])
         async with spawn_agent_process(
             self,
             *command,
@@ -129,8 +132,13 @@ class Adapter:
         await self._reset_dead_connection()
         if self._connection is not None:
             return
+        engine_home = private_directory(self.settings.root / "engine-home")
+        grant_engine_access(engine_home, boundary=self.settings.root)
+        grant_engine_access(self.snapshot.path, boundary=self.settings.root)
+        if not self.settings.mounted_storage:
+            grant_engine_access(self.working_directory, boundary=self.settings.root)
         environment = {
-            "HOME": str(private_directory(self.settings.root / "engine-home")),
+            "HOME": str(engine_home),
             **self.settings.engine_env,
             **self.snapshot.environment,
         }

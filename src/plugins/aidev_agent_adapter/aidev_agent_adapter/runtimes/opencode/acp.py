@@ -5,15 +5,15 @@ import logging
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 
-from opentelemetry import context, trace
-from opentelemetry.trace import Status, StatusCode
+from opentelemetry import context
 
 from ..acp import ACPRuntime
+from ...packages.isolation import grant_engine_access
 from ...packages.storage import atomic_write_private, private_directory
 from ...services.proxies import runtime_mcp_config
+from ...telemetry.hermes_tools import ToolExecutionSpans
 
 logger = logging.getLogger(__name__)
-tracer = trace.get_tracer(__name__)
 
 
 def _materialize_runtime_config(runtime_dir: Path, snapshot_path: Path, mcp_urls: dict[str, str]) -> Path:
@@ -33,46 +33,9 @@ def _materialize_runtime_config(runtime_dir: Path, snapshot_path: Path, mcp_urls
     return target
 
 
-class _OpenCodeToolSpans:
-    def __init__(self, parent: context.Context):
-        self._parent = parent
-        self._active: dict[str, trace.Span] = {}
-
-    def observe(self, update) -> None:
-        data = update.model_dump(mode="json", by_alias=True, exclude_none=True)
-        kind = data.get("sessionUpdate")
-        if kind not in {"tool_call", "tool_call_update"}:
-            return
-        tool_id = data.get("toolCallId")
-        if not isinstance(tool_id, str) or not tool_id:
-            return
-        if tool_id not in self._active:
-            span = tracer.start_span(
-                "opencode.tool.execution",
-                context=self._parent,
-                attributes={
-                    "aidev.engine": "opencode",
-                    "gen_ai.tool.name": str(data.get("title") or "tool"),
-                },
-            )
-            self._active[tool_id] = span
-        status = data.get("status")
-        if status in {"completed", "failed"}:
-            span = self._active.pop(tool_id, None)
-            if span is not None:
-                if status == "failed":
-                    span.set_status(Status(StatusCode.ERROR, "failed"))
-                span.end()
-
-    def close(self) -> None:
-        for span in self._active.values():
-            span.end()
-        self._active.clear()
-
-
 class OpenCodeACP(ACPRuntime):
     def __init__(self) -> None:
-        self._turns: dict[str, _OpenCodeToolSpans] = {}
+        self._turns: dict[str, ToolExecutionSpans] = {}
 
     @asynccontextmanager
     async def connect(self, settings, snapshot, cwd, env, start_acp):
@@ -90,6 +53,11 @@ class OpenCodeACP(ACPRuntime):
                 else private_directory(settings.root / "opencode-data")
             )
             cache_dir = private_directory(settings.root / "opencode-cache")
+            grant_engine_access(runtime_root, boundary=settings.state_root)
+            grant_engine_access(
+                data_dir, boundary=settings.state_root if settings.persistent_sessions else settings.root
+            )
+            grant_engine_access(cache_dir, boundary=settings.root)
             env["OPENCODE_CONFIG"] = str(config_file)
             env["OPENCODE_CONFIG_DIR"] = str(snapshot.path)
             env["XDG_CONFIG_HOME"] = str(runtime_root)
@@ -100,7 +68,7 @@ class OpenCodeACP(ACPRuntime):
 
     @contextmanager
     def turn(self, session):
-        active = _OpenCodeToolSpans(context.get_current())
+        active = ToolExecutionSpans(context.get_current(), engine="opencode")
         self._turns[session] = active
         try:
             yield

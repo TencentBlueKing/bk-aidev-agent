@@ -1,4 +1,12 @@
 # -*- coding: utf-8 -*-
-from django.urls import include, path
+"""被调方 private 路由：仅显式暴露受 AgentCallPermission 鉴权的薄壳对话接口。"""
 
-urlpatterns = (path("", include("aidev_bkplugin.private.urls")),)
+from django.urls import include, re_path
+from rest_framework.routers import DefaultRouter
+
+from bk_plugin.apis.chat import PrivateCrawChatCompletionViewSet
+
+_router = DefaultRouter()
+_router.register("chat_completion", PrivateCrawChatCompletionViewSet, "private_chat_completion")
+
+urlpatterns = (re_path("agent/", include(_router.urls)),)
