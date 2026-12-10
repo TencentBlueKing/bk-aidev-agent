@@ -638,7 +638,10 @@ class BaseResourceManager(abc.ABC):
         operation = getattr(client.api, operation_name)
         result = operation(path_params={"tool_code": tool_code}, **kwargs)
         result["data"]["tool_cn_name"] = result["data"]["tool_name"]
-        if result["data"].get("credential_type", "") != CredentialType.NULL.value:
+        if (
+            result["data"].get("use_proxy") is True
+            or result["data"].get("credential_type", "") != CredentialType.NULL.value
+        ):
             tool = Tool.model_validate(result["data"])
             # 归一化用户名来源：显式 username > self.username；
             resolved_username = username or self.username or None
@@ -657,7 +660,11 @@ class BaseResourceManager(abc.ABC):
                 if resolved_username:
                     auth_info["bk_username"] = resolved_username
 
-            tool.extra = ToolExtra(header={AUTHORIZATION_HEADER: json.dumps(auth_info)})
+            headers = {AUTHORIZATION_HEADER: json.dumps(auth_info)}
+            tenant_id = (executor_info or {}).get("tenant_id") or self.tenant_id
+            if tenant_id:
+                headers[TENANT_HEADER] = tenant_id
+            tool.extra = ToolExtra(header=headers)
 
             _logger.info(
                 f"[credential] construct_tool: tool_code={tool_code}, "
