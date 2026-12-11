@@ -1,12 +1,15 @@
 """ACP 客户端与可续传的 AG-UI 事件输出，不包含 Channel Server 协议。"""
 
 import asyncio
+import inspect
 import logging
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
@@ -62,9 +65,24 @@ class Adapter:
         self._standby_connection = None
         self._closed = False
         self._unrecoverable: set[str] = set()
+        self._on_session_bound: Callable[[str, str, str], Any] | None = None
         self._persist_sessions = bool(settings.source_revision) or (
             settings.config_source == "agent_info" and not settings.ephemeral_state and settings.version != "draft"
         )
+
+    def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
+        self._on_session_bound = callback
+
+    async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
+        callback = self._on_session_bound
+        if callback is None:
+            return
+        try:
+            result = callback(thread_id, run_id, remote_session_id)
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:
+            logger.warning("Failed to emit session.bound callback: error=%s", type(exc).__name__)
 
     async def __aenter__(self) -> "Adapter":
         return self
@@ -240,12 +258,26 @@ class Adapter:
         pass
 
     async def submit(
-        self, run_id: str, thread_id: str, text: str, *, queued_ns: int | None = None, require_existing: bool = False
+        self,
+        run_id: str,
+        thread_id: str,
+        text: str,
+        *,
+        queued_ns: int | None = None,
+        require_existing: bool = False,
+        remote_session_id: str | None = None,
     ) -> None:
         if self._closed:
             raise RuntimeError("adapter closed")
         if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 1024 * 1024:
             raise ValueError("prompt must be nonempty and at most 1 MiB")
+        if remote_session_id is not None and (
+            not isinstance(remote_session_id, str)
+            or not remote_session_id
+            or len(remote_session_id) > 256
+            or any(ch in remote_session_id for ch in "\r\n\x00")
+        ):
+            raise ValueError("invalid remote_session_id")
         # 幂等指纹仅绑定稳定业务请求语义，不含每次重启随机生成的 engine_env。
         request = {
             "text": text,
@@ -255,6 +287,8 @@ class Adapter:
         if len(self._tasks) >= self.settings.max_pending_runs and not self.journal.contains(run_id):
             raise RuntimeError("adapter request queue is full")
         if self.journal.claim(run_id, thread_id, request):
+            if remote_session_id and not self.journal.remote_session(thread_id):
+                self.journal.seed_remote_session(thread_id, remote_session_id)
             if require_existing and not self.journal.remote_session(thread_id):
                 self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "The persisted ACP session is missing")
                 return
@@ -360,6 +394,8 @@ class Adapter:
                 self._active[session_id] = entry
                 self.journal.mark_dispatched(run_id, new_session=new_session if self._persist_sessions else None)
                 self._sessions[thread_id] = session_id
+                if new_session is not None:
+                    await self._emit_session_bound(thread_id, run_id, new_session[1])
                 dispatched = True
                 response = await self._prompt(connection, session_id, text, mapping_failed)
                 mapper.finish(response.stop_reason)

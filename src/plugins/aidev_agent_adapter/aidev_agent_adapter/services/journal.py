@@ -87,6 +87,18 @@ class Journal:
         row = self.db.execute("SELECT remote_id FROM acp_sessions WHERE thread=?", (thread,)).fetchone()
         return row[0] if row else None
 
+    def seed_remote_session(self, thread: str, remote_id: str) -> None:
+        """用 Channel 下发的 remote_session_id 播种本地会话映射（仅在本地尚无映射时写入）。"""
+        if (
+            not isinstance(remote_id, str)
+            or not remote_id
+            or len(remote_id) > 256
+            or any(ch in remote_id for ch in "\r\n\x00")
+        ):
+            raise ValueError("invalid remote_session_id")
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO acp_sessions VALUES (?, ?)", (thread, remote_id))
+
     def forget_session(self, thread: str) -> None:
         with self.db:
             self.db.execute("DELETE FROM acp_sessions WHERE thread=?", (thread,))

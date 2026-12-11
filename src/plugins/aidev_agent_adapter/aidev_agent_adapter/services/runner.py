@@ -130,12 +130,26 @@ async def _serve_multiplexed_runner(
     epoch: int,
     *,
     relay: bool,
+    session_binding: bool = True,
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict[str, Any] | None:
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
     senders: dict[str, asyncio.Task] = {}
     cancellations: set[asyncio.Task] = set()
+
+    async def emit_session_bound(session_code: str, run_id: str, remote_session_id: str) -> None:
+        await writer.send_control(
+            "session.bound",
+            epoch=epoch,
+            session_code=session_code,
+            run_id=run_id,
+            remote_session_id=remote_session_id,
+        )
+
+    set_bound_cb = getattr(adapter, "set_session_bound_callback", None)
+    if session_binding and callable(set_bound_cb):
+        set_bound_cb(emit_session_bound)
 
     def finish_sender(session: str, done: asyncio.Task) -> None:
         if senders.get(session) is done:
@@ -250,12 +264,18 @@ async def _serve_multiplexed_runner(
                 parent = _PROPAGATOR.extract(frame)
                 token = context.attach(parent)
                 try:
+                    submit_kwargs: dict[str, Any] = {}
+                    if frame.get("require_existing") is True:
+                        submit_kwargs["require_existing"] = True
+                    remote_session_id = frame.get("remote_session_id")
+                    if isinstance(remote_session_id, str) and remote_session_id:
+                        submit_kwargs["remote_session_id"] = remote_session_id
                     await adapter.submit(
                         run_id,
                         session,
                         frame["text"],
                         queued_ns=frame.get("queued_ns"),
-                        **({"require_existing": True} if frame.get("require_existing") is True else {}),
+                        **submit_kwargs,
                     )
                 except Exception as exc:
                     logger.warning("Multiplexed session submit failed: error=%s", type(exc).__name__)
@@ -276,6 +296,8 @@ async def _serve_multiplexed_runner(
             senders[session] = task
             task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
     finally:
+        if callable(set_bound_cb):
+            set_bound_cb(None)
         tasks = [
             task
             for task in (recv_task, heartbeat_task, writer_task, *senders.values(), *cancellations)
@@ -375,12 +397,14 @@ async def serve_runner(
                     startup_trace = None
                     epoch = ready["epoch"]
                     relay = relay_enabled() and ready.get("span_relay") is True
+                    session_binding = ready.get("session_binding") is True
                     delay = 1
                     change = await _serve_multiplexed_runner(
                         adapter,
                         socket,
                         epoch,
                         relay=relay,
+                        session_binding=session_binding,
                         on_credential_refresh=on_credential_refresh,
                     )
                     if change is not None:

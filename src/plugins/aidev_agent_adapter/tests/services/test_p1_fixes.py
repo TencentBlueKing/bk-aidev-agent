@@ -292,8 +292,8 @@ def test_dual_uid_fresh_empty_volumes_keep_user_root_0711_and_init_session_and_j
     finally:
         adapter.journal.close()
 
-    # 3. .aidev-adapter/.../journal 保持 Adapter 独占 0700，不被移交给 UID 1000
-    assert settings.journal_path.is_relative_to(user_vol / ".aidev-adapter")
+    # 3. Journal 已迁回容器本地 settings.root / "journal" (0700)，不再在 USER_VOLUME 下创建 .aidev-adapter
+    assert settings.journal_path == settings.root / "journal"
     assert stat.S_IMODE(settings.journal_path.stat().st_mode) == 0o700
+    assert not (user_vol / ".aidev-adapter").exists()
     assert (str(settings.journal_path), 1000, 1000) not in chowned
-    assert (str(user_vol / ".aidev-adapter"), 1000, 1000) not in chowned

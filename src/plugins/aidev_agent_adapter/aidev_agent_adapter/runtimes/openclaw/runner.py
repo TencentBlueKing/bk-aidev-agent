@@ -343,7 +343,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
             user_volume.mkdir(parents=True, exist_ok=True, mode=0o711)
             identity = engine_identity()
             if identity is not None:
-                # 双 UID 模式保持 /app/.storage/user 根目录归 root (0711)，避免引擎 UID 1000 接触同级 .aidev-adapter；
+                # 双 UID 模式保持 /app/.storage/user 根目录归 root (0711)，避免引擎 UID 1000 接触卷根或存量残留 .aidev-adapter；
                 # 兼容存量已归 UID 1000 的旧卷，不强行破坏其属主。
                 if user_volume.stat().st_uid == os.getuid():
                     user_volume.chmod(0o711)

@@ -45,11 +45,9 @@ class OpenCodeACP(ACPRuntime):
             urls = await stack.enter_async_context(
                 runtime_mcp_config(mcp_routes, lambda: settings.access_token.get_secret_value())
             )
-            runtime_root = engine_writable_directory(
-                settings.state_root / "opencode-runtime", boundary=settings.state_root
-            )
+            runtime_root = engine_writable_directory(settings.root / "opencode-runtime", boundary=settings.root)
             config_file = _materialize_runtime_config(runtime_root, snapshot.path, urls)
-            grant_engine_access(runtime_root, boundary=settings.state_root)
+            grant_engine_access(runtime_root, boundary=settings.root)
             data_boundary = settings.state_root if settings.persistent_sessions else settings.root
             data_dir = engine_writable_directory(
                 settings.state_root / "data" if settings.persistent_sessions else settings.root / "opencode-data",

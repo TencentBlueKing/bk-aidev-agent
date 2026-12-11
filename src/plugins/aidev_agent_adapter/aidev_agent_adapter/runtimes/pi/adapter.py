@@ -1,6 +1,7 @@
 """Pi Coding Agent JSONL RPC 适配器：桥接 `pi --mode rpc` 到标准 AG-UI 事件与可续传 Journal。"""
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import Any
@@ -326,7 +328,22 @@ class PiAdapter:
         self._turn_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task] = {}
         self._unrecoverable: set[str] = set()
+        self._on_session_bound: Callable[[str, str, str], Any] | None = None
         self._closed = False
+
+    def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
+        self._on_session_bound = callback
+
+    async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
+        callback = self._on_session_bound
+        if callback is None:
+            return
+        try:
+            result = callback(thread_id, run_id, remote_session_id)
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:
+            logger.warning("Failed to emit Pi session.bound callback: error=%s", type(exc).__name__)
 
     async def __aenter__(self) -> "PiAdapter":
         return self
@@ -529,15 +546,25 @@ class PiAdapter:
         *,
         queued_ns: int | None = None,
         require_existing: bool = False,
+        remote_session_id: str | None = None,
     ) -> None:
         if self._closed:
             raise RuntimeError("PiAdapter is closed")
         if not isinstance(prompt, str) or not prompt or len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
             raise ValueError("prompt must be nonempty and at most 1 MiB")
+        if remote_session_id is not None and (
+            not isinstance(remote_session_id, str)
+            or not remote_session_id
+            or len(remote_session_id) > 256
+            or any(ch in remote_session_id for ch in "\r\n\x00")
+        ):
+            raise ValueError("invalid remote_session_id")
         if len(self._tasks) >= self.settings.max_pending_runs and not self.journal.contains(run_id):
             raise RuntimeError("adapter request queue is full")
         if not self.journal.claim(run_id, thread_id, {"text": prompt}):
             return
+        if remote_session_id and not self.journal.remote_session(thread_id):
+            self.journal.seed_remote_session(thread_id, remote_session_id)
         if require_existing and not self.journal.remote_session(thread_id):
             self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "The persisted Pi session is missing")
             return
@@ -591,6 +618,8 @@ class PiAdapter:
         session_file = self._validate_session_file((state.get("data") or {}).get("sessionFile"))
         new_session = (thread_id, session_file) if session_file else None
         self.journal.mark_dispatched(run_id, new_session=new_session)
+        if new_session is not None:
+            await self._emit_session_bound(thread_id, run_id, new_session[1])
         self._current_thread_id = thread_id
 
     async def _run_turn(

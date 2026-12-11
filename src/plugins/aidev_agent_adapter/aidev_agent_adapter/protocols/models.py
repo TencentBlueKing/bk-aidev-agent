@@ -83,8 +83,6 @@ class Settings(BaseModel):
 
     @property
     def journal_path(self) -> Path:
-        if self.persistent_sessions:
-            return self.state_root / ".aidev-adapter" / self.identity / "journal"
         return self.root / "journal"
 
     def gateway_headers(self) -> dict[str, str]:
