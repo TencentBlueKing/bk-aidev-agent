@@ -2,19 +2,27 @@
 
 import asyncio
 import json
+import os
+import stat
 import sys
 from unittest.mock import MagicMock
 
 import pytest
 from aidev_agent_adapter.enums import EngineType
+from aidev_agent_adapter.packages import isolation as isolation_mod
+from aidev_agent_adapter.packages import storage as storage_mod
 from aidev_agent_adapter.packages.session_code import SessionCodeValidator
+from aidev_agent_adapter.protocols import models as models_mod
 from aidev_agent_adapter.protocols.models import Bundle, Settings
+from aidev_agent_adapter.runtimes.openclaw import runner as openclaw_runner_mod
 from aidev_agent_adapter.runtimes.openclaw.runner import OpenClawLauncher
 from aidev_agent_adapter.runtimes.pi import adapter as pi_adapter_mod
 from aidev_agent_adapter.runtimes.pi.adapter import PiAdapter
 from aidev_agent_adapter.runtimes.pi.runner import _configure_proxy_profile
 from aidev_agent_adapter.runtimes.pi.spec import PiSpec
 from aidev_agent_adapter.runtimes.runner_base import BaseRuntimeRunner
+from aidev_agent_adapter.services import adapter as adapter_mod
+from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer, Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore
 from pydantic import SecretStr
@@ -220,3 +228,72 @@ async def test_pi_adapter_aborts_unrecoverable_session_and_terminates_oversized_
         await asyncio.wait_for(old_proc.wait(), timeout=5)
         assert old_proc.returncode is not None
         assert adapter._process is None
+
+
+def test_dual_uid_fresh_empty_volumes_keep_user_root_0711_and_init_session_and_journal(tmp_path, monkeypatch):
+    """双 UID 首次挂载空卷（root:root 0755）：OpenClaw 仅 chown state/ 且根目录保持 0711，session 卷自动初始化，journal 保持 root 0700。"""
+    user_vol = tmp_path / "user"
+    session_vol = tmp_path / "session"
+    user_vol.mkdir(mode=0o755)
+    session_vol.mkdir(mode=0o755)
+    os.chmod(user_vol, 0o755)
+    os.chmod(session_vol, 0o755)
+
+    chowned: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(storage_mod, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(isolation_mod, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(openclaw_runner_mod, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(openclaw_runner_mod, "USER_VOLUME", user_vol)
+    monkeypatch.setattr(models_mod, "USER_VOLUME", user_vol)
+    monkeypatch.setattr(adapter_mod, "SESSION_VOLUME", session_vol)
+    monkeypatch.setattr(
+        storage_mod.os,
+        "chown",
+        lambda path, uid, gid, **_kw: chowned.append((str(path), uid, gid)),
+    )
+    monkeypatch.setattr(
+        isolation_mod.os,
+        "fchown",
+        lambda _fd, uid, gid: chowned.append(("fd", uid, gid)),
+    )
+
+    # 1. OpenClaw: 根目录保持 adapter 属主 + 0711，仅 state/ 移交给 UID 1000 (0700)
+    settings = Settings(
+        endpoint="https://platform.example",
+        agent_code="demo",
+        agent_app_code="demo-app",
+        tenant_id="default",
+        version="1.0.0",
+        engine=EngineType.OPENCLAW,
+        config_source="agent_info",
+        mounted_storage=True,
+        ephemeral_state=False,
+        access_token="tok-1",
+        root=tmp_path / "agent-root",
+    )
+    OpenClawLauncher().prepare_environment(settings, "/usr/bin/openclaw")
+    state_dir = user_vol / "state"
+    assert settings.engine_env["OPENCLAW_STATE_DIR"] == str(state_dir)
+    assert stat.S_IMODE(user_vol.stat().st_mode) == 0o711
+    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
+    assert (str(state_dir), 1000, 1000) in chowned
+    assert (str(user_vol), 1000, 1000) not in chowned
+
+    # 2. Adapter.session_directory 自动初始化全新 /app/.storage/session 与会话子目录为 1000:1000 0700
+    snap = Snapshot(path=tmp_path / "snap", revision="rev", engine=EngineType.HERMES)
+    adapter = Adapter(settings, snap)
+    try:
+        sess_dir = adapter.session_directory("sess-01")
+        assert sess_dir == session_vol / "sess-01"
+        assert stat.S_IMODE(session_vol.stat().st_mode) == 0o700
+        assert stat.S_IMODE(sess_dir.stat().st_mode) == 0o700
+        assert (str(session_vol), 1000, 1000) in chowned
+        assert (str(sess_dir), 1000, 1000) in chowned
+    finally:
+        adapter.journal.close()
+
+    # 3. .aidev-adapter/.../journal 保持 Adapter 独占 0700，不被移交给 UID 1000
+    assert settings.journal_path.is_relative_to(user_vol / ".aidev-adapter")
+    assert stat.S_IMODE(settings.journal_path.stat().st_mode) == 0o700
+    assert (str(settings.journal_path), 1000, 1000) not in chowned
+    assert (str(user_vol / ".aidev-adapter"), 1000, 1000) not in chowned

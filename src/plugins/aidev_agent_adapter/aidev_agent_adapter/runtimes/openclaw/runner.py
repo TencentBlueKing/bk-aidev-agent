@@ -24,6 +24,7 @@ from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
 from ...packages.isolation import (
     clear_runner_ticket,
+    engine_identity,
     grant_engine_access,
     grant_engine_readonly_access,
     harden_process,
@@ -58,6 +59,7 @@ from ...telemetry.startup import startup_span
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
+USER_VOLUME = Path("/app/.storage/user")
 GATEWAY_PORT = 18789
 GATEWAY_READY_TIMEOUT = 60
 LOCK_RECOVER_TIMEOUT = 30.0
@@ -334,11 +336,24 @@ class OpenClawLauncher(BaseRuntimeRunner):
 
     def prepare_environment(self, settings: Settings, binary: str) -> None:
         if settings.mounted_storage and not settings.ephemeral_state:
-            user_root = engine_writable_directory(Path("/app/.storage/user"))
-            state_dir = engine_writable_directory(user_root / "state")
+            user_volume = USER_VOLUME.absolute()
+            for part in (user_volume, *user_volume.parents):
+                if part.is_symlink():
+                    raise ValueError("symlinked engine directory is not allowed")
+            user_volume.mkdir(parents=True, exist_ok=True, mode=0o711)
+            identity = engine_identity()
+            if identity is not None:
+                # 双 UID 模式保持 /app/.storage/user 根目录归 root (0711)，避免引擎 UID 1000 接触同级 .aidev-adapter；
+                # 兼容存量已归 UID 1000 的旧卷，不强行破坏其属主。
+                if user_volume.stat().st_uid == os.getuid():
+                    user_volume.chmod(0o711)
+                state_dir = engine_writable_directory(user_volume / "state", boundary=user_volume)
+            else:
+                user_root = engine_writable_directory(user_volume)
+                state_dir = engine_writable_directory(user_root / "state")
         elif settings.mounted_storage and settings.ephemeral_state:
             user_local = resolve_writable_directory(
-                Path("/app/.storage/user"), settings.root / "openclaw-user", boundary=settings.root
+                USER_VOLUME, settings.root / "openclaw-user", boundary=settings.root
             )
             state_dir = engine_writable_directory(user_local / "state", boundary=settings.root)
         else:

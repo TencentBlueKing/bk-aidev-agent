@@ -89,7 +89,8 @@ class Adapter:
             if self.settings.ephemeral_state
             else engine_writable_directory(SESSION_VOLUME)
         )
-        return engine_writable_directory(root / thread_id, boundary=self.settings.root)
+        boundary = self.settings.root if self.settings.ephemeral_state else None
+        return engine_writable_directory(root / thread_id, boundary=boundary)
 
     async def _reset_dead_connection(self) -> None:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
