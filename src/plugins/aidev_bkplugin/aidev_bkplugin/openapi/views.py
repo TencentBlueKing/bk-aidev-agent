@@ -23,7 +23,7 @@ from aidev_bkplugin.services.execution_preview import (
     output_stream_capability,
 )
 from aidev_bkplugin.views.agent import AgentInfoViewSet
-from aidev_bkplugin.views.base import PluginViewSet
+from aidev_bkplugin.views.base import PluginResourceManager, PluginViewSet, resolve_tenant_id
 from aidev_bkplugin.views.chat import ChatCompletionViewSet
 from aidev_bkplugin.views.llm import LLMViewSet
 from aidev_bkplugin.views.session import ChatSessionContentViewSet, ChatSessionViewSet
@@ -159,7 +159,11 @@ class OpenapiPluginExecutionViewSet(PluginViewSet):
         session_code, turn_id = storage.get("session_code"), storage.get("turn_id")
         if not session_code or not turn_id:
             return self._error("unsupported", status.HTTP_409_CONFLICT)
-        contents = SessionManager(storage.get("plugin_username") or "").list_session_contents(session_code)
+        tenant_id = resolve_tenant_id(request) or request.META.get("HTTP_X_BK_TENANT_ID", "")
+        resource_manager = PluginResourceManager(username="", tenant_id=tenant_id) if tenant_id else None
+        contents = SessionManager(
+            storage.get("plugin_username") or "", resource_manager=resource_manager
+        ).list_session_contents(session_code)
         return Response(data={"messages": get_turn_reasoning_messages(contents, turn_id)})
 
 

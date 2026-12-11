@@ -21,7 +21,7 @@ def stream(trace_id, is_finished=lambda: False, **kwargs):
 @pytest.fixture
 def publisher(mocker):
     mocker.patch.object(execution_preview, "_delete_expired_events", return_value=0)
-    publisher = execution_preview._PreviewPublisher(max_pending=8)
+    publisher = execution_preview._PreviewPublisher(max_pending=16)
     mocker.patch.object(execution_preview, "_get_publisher", return_value=publisher)
     yield publisher
     publisher.pending.join()
@@ -33,24 +33,127 @@ def test_two_watchers_and_distinct_executions(mocker, publisher):
     for trace_id in ("first", "second"):
         observer = OutputStreamObserver(trace_id)
         observer.on_chunk('data: {"type": "TOOL_CALL_RESULT", "delta": "hidden"}')
-        observer.on_chunk(f"data: {json.dumps({'type': 'TEXT_MESSAGE_CONTENT', 'delta': trace_id})}")
-        observer.on_chunk('data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "续"}')
+        observer.on_chunk(f"data: {json.dumps({'type': 'TEXT_MESSAGE_START', 'messageId': 'm1'})}")
+        observer.on_chunk(f"data: {json.dumps({'type': 'TEXT_MESSAGE_CONTENT', 'messageId': 'm1', 'delta': trace_id})}")
+        observer.on_chunk('data: {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "续"}')
         observer.on_complete(None)
     publisher.pending.join()
 
     expected = [
         ("ready", {"output_key": "output"}),
-        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "delta": "second"}),
-        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "delta": "续"}),
+        ("agui", {"type": "TEXT_MESSAGE_START", "messageId": "m1"}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "second续"}),
         ("end", {"reason": "completed"}),
     ]
     first_watcher, second_watcher = stream("second"), stream("second")
     assert list(zip(first_watcher, second_watcher, strict=True)) == list(zip(expected, expected, strict=True))
     assert list(stream("second")) == expected
-    assert list(stream("first"))[1][1]["delta"] == "first"
+    assert list(stream("first"))[2][1]["delta"] == "first续"
     assert list(
         OutputStreamEvent.objects.filter(trace_id="second").order_by("sequence").values_list("sequence", flat=True)
     ) == [1, 2, 3]
+
+
+@pytest.mark.django_db
+def test_coalesces_consecutive_deltas_only_for_matching_message_id():
+    observer = OutputStreamObserver("coalesce")
+    observer._publish(
+        [
+            {"type": "THINKING_TEXT_MESSAGE_CONTENT", "messageId": "t1", "delta": "先"},
+            {"type": "THINKING_TEXT_MESSAGE_CONTENT", "messageId": "t1", "delta": "想"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "正"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "文"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m2", "delta": "二"},
+            {"type": execution_preview.END_EVENT, "reason": "completed"},
+        ]
+    )
+    assert list(stream("coalesce")) == [
+        ("ready", {"output_key": "output"}),
+        ("agui", {"type": "THINKING_TEXT_MESSAGE_CONTENT", "messageId": "t1", "delta": "先想"}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "正文"}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m2", "delta": "二"}),
+        ("end", {"reason": "completed"}),
+    ]
+
+
+@pytest.mark.django_db
+def test_long_tool_call_phase_does_not_trigger_premature_not_ready():
+    observer = OutputStreamObserver("tool-phase")
+    observer._publish([{"type": execution_preview.START_EVENT}])
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        if now == 40:
+            observer._publish(
+                [
+                    {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "工具完成后的回答"},
+                    {"type": execution_preview.END_EVENT, "reason": "completed"},
+                ]
+            )
+
+    events = list(stream("tool-phase", lambda: False, clock=lambda: now, sleep=sleep))
+    assert ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "工具完成后的回答"}) in events
+    assert events[-1] == ("end", {"reason": "completed"})
+    assert all(event != ("end", {"reason": "not_ready"}) for event in events)
+
+
+@pytest.mark.django_db
+def test_resume_from_after_sequence_and_fallback_when_cursor_missing():
+    observer = OutputStreamObserver("resume")
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "第一段"}])
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "第二段"}])
+    observer._publish([{"type": execution_preview.END_EVENT, "reason": "completed"}])
+
+    resumed_events = list(stream("resume", after_sequence=1))
+    assert resumed_events == [
+        ("ready", {"output_key": "output", "resumed": True}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "第二段"}),
+        ("end", {"reason": "completed"}),
+    ]
+
+    # Missing cursor falls back to full replay without resumed=True.
+    fallback_events = list(stream("resume", after_sequence=999))
+    assert fallback_events == [
+        ("ready", {"output_key": "output"}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "第一段"}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "第二段"}),
+        ("end", {"reason": "completed"}),
+    ]
+
+
+@pytest.mark.django_db
+def test_iter_output_stream_recovers_from_transient_db_error(mocker):
+    observer = OutputStreamObserver("recover")
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "ok"}])
+    observer._publish([{"type": execution_preview.END_EVENT, "reason": "completed"}])
+
+    original_filter = OutputStreamEvent.objects.filter
+    attempts = 0
+
+    def flaky_filter(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OperationalError("MySQL server has gone away")
+        return original_filter(*args, **kwargs)
+
+    mocker.patch.object(OutputStreamEvent.objects, "filter", side_effect=flaky_filter)
+    close_all = mocker.patch.object(execution_preview.connections, "close_all")
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    events = list(stream("recover", clock=lambda: now, sleep=sleep))
+    assert close_all.call_count == 1
+    assert events == [
+        ("ready", {"output_key": "output"}),
+        ("agui", {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "ok"}),
+        ("end", {"reason": "completed"}),
+    ]
 
 
 @pytest.mark.django_db(transaction=True)

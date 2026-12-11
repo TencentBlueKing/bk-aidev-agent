@@ -11,6 +11,7 @@ from aidev_bkplugin.services.execution_preview import (
     PREVIEW_ERROR_MESSAGES,
     get_preview_execution_error,
     iter_output_stream,
+    parse_after_sequence,
 )
 
 _stream_slots = BoundedSemaphore(8)
@@ -36,6 +37,7 @@ def output_stream(request, execution):
         )
 
     trace_id = execution.trace_id
+    after_sequence = parse_after_sequence(request.GET.get("after_sequence") or request.META.get("HTTP_LAST_EVENT_ID"))
 
     def is_finished() -> bool:
         return execution.state in {State.SUCCESS, State.FAIL} or get_execution_state(trace_id) in {
@@ -49,7 +51,7 @@ def output_stream(request, execution):
             yield encode_sse("end", {"reason": "busy"})
             return
         try:
-            yield from iter_output_stream(trace_id, is_finished, encode_sse)
+            yield from iter_output_stream(trace_id, is_finished, encode_sse, after_sequence=after_sequence)
         finally:
             _stream_slots.release()
 

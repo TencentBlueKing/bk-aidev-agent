@@ -39,16 +39,19 @@ EVENT_TYPES = frozenset(
         "THINKING_END",
     }
 )
+COALESCABLE_EVENT_TYPES = frozenset({"TEXT_MESSAGE_CONTENT", "THINKING_TEXT_MESSAGE_CONTENT"})
+START_EVENT = "__output_stream_start__"
 END_EVENT = "__output_stream_end__"
 OUTPUT_KEY = "output"
 PROTOCOL = "agui-sse-v1"
 FINISHED_DRAIN_SECONDS = 3
-PREVIEW_QUEUE_SIZE = 256
+PREVIEW_QUEUE_SIZE = 1024
 PREVIEW_BATCH_SIZE = 32
 PREVIEW_BATCH_WAIT_SECONDS = 0.1
 PREVIEW_POLL_SECONDS = 1
 EXECUTION_STATE_POLL_SECONDS = 2
 PREVIEW_PAGE_SIZE = 100
+PREVIEW_DB_ERROR_RETRIES = 3
 PREVIEW_RETENTION = timedelta(hours=1)
 PREVIEW_CLEANUP_BATCH_SIZE = 1000
 PREVIEW_ERROR_MESSAGES = {
@@ -168,6 +171,57 @@ def parse_frame(chunk: object) -> dict | None:
     return frame if isinstance(frame, dict) else None
 
 
+def parse_after_sequence(value: object) -> int:
+    if value is None:
+        return 0
+    try:
+        sequence = int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+    return sequence if sequence > 0 else 0
+
+
+def _can_coalesce_delta(previous: dict, current: dict) -> bool:
+    event_type = current.get("type")
+    if event_type not in COALESCABLE_EVENT_TYPES or previous.get("type") != event_type:
+        return False
+    if not isinstance(previous.get("delta"), str) or not isinstance(current.get("delta"), str):
+        return False
+    if previous.get("messageId") != current.get("messageId"):
+        return False
+    prev_meta = {k: v for k, v in previous.items() if k != "delta"}
+    curr_meta = {k: v for k, v in current.items() if k != "delta"}
+    return prev_meta == curr_meta
+
+
+def _coalesce_frames(frames: list[dict]) -> list[dict]:
+    if not frames:
+        return []
+    has_non_start = any(frame.get("type") != START_EVENT for frame in frames)
+    merged: list[dict] = []
+    for frame in frames:
+        if has_non_start and frame.get("type") == START_EVENT:
+            continue
+        if merged and _can_coalesce_delta(merged[-1], frame):
+            merged[-1] = {**merged[-1], "delta": merged[-1]["delta"] + frame["delta"]}
+        else:
+            merged.append(frame)
+    return merged
+
+
+def _close_idle_connections() -> None:
+    for conn in connections.all(initialized_only=True):
+        if not conn.in_atomic_block:
+            conn.close_if_unusable_or_obsolete()
+
+
+def _encode_event(encode: Callable[[str, dict], str], event: str, data: dict, event_id: int | None = None):
+    encoded = encode(event, data)
+    if event_id is not None and isinstance(encoded, str):
+        return f"id: {event_id}\n{encoded}"
+    return encoded
+
+
 class OutputStreamObserver:
     """Mirror allowlisted frames without consuming or retaining the session queue."""
 
@@ -178,6 +232,7 @@ class OutputStreamObserver:
         self.publisher: _PreviewPublisher | None = None
         self.disabled = False
         self.failed = False
+        self._started = False
 
     def _enqueue(self, frame: dict) -> None:
         if self.disabled:
@@ -195,6 +250,9 @@ class OutputStreamObserver:
 
     def _publish(self, frames: list[dict]) -> None:
         if self.disabled:
+            return
+        frames = _coalesce_frames(frames)
+        if not frames:
             return
         try:
             now = timezone.now()
@@ -231,7 +289,13 @@ class OutputStreamObserver:
         if event_type == "RUN_ERROR":
             self.failed = True
         elif isinstance(event_type, str) and event_type in EVENT_TYPES:
+            self._started = True
             self._enqueue(frame)
+        elif isinstance(event_type, str) and not self._started:
+            # Record a lightweight start marker so long tool-call phases before the first
+            # thinking/text chunk do not trigger the 30s not_ready timeout on readers.
+            self._started = True
+            self._enqueue({"type": START_EVENT})
 
     def on_complete(self, error: Exception | None) -> None:
         self._enqueue({"type": END_EVENT, "reason": "error" if error or self.failed else "completed"})
@@ -243,43 +307,106 @@ def iter_output_stream(
     encode: Callable[[str, dict], str],
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    after_sequence: int = 0,
 ) -> Iterator[str]:
     started = last_ping = next_state_check = clock()
-    yield encode("ready", {"output_key": OUTPUT_KEY})
-    sequence = 0
+    sequence = max(0, after_sequence)
     expires_at = None
+    resumed = False
     finish_deadline = None
-    while clock() - started < 30 * 60:
-        now = timezone.now()
-        if expires_at is not None and now >= expires_at:
-            yield encode("end", {"reason": "timeout"})
-            return
-        events = OutputStreamEvent.objects.filter(trace_id=trace_id, sequence__gt=sequence, expires_at__gt=now)
-        if expires_at is not None:
-            events = events.filter(expires_at=expires_at)
-        page = list(events.order_by("sequence").values_list("sequence", "payload", "expires_at")[:PREVIEW_PAGE_SIZE])
-        for sequence, frame, expires_at in page:
-            if frame["type"] == END_EVENT:
-                yield encode("end", {"reason": frame["reason"]})
+    db_errors = 0
+
+    try:
+        if sequence > 0:
+            _close_idle_connections()
+            cursor_expires_at = (
+                OutputStreamEvent.objects.filter(trace_id=trace_id, sequence=sequence, expires_at__gt=timezone.now())
+                .values_list("expires_at", flat=True)
+                .first()
+            )
+            if cursor_expires_at is not None:
+                expires_at = cursor_expires_at
+                resumed = True
+            else:
+                sequence = 0
+
+        ready_payload: dict[str, object] = {"output_key": OUTPUT_KEY}
+        if resumed:
+            ready_payload["resumed"] = True
+        yield encode("ready", ready_payload)
+
+        while clock() - started < 30 * 60:
+            now = timezone.now()
+            if expires_at is not None and now >= expires_at:
+                yield encode("end", {"reason": "timeout"})
                 return
-            yield encode("agui", frame)
-        if not page:
-            now = clock()
-            if finish_deadline is None and now >= next_state_check:
-                next_state_check = now + EXECUTION_STATE_POLL_SECONDS
-                if is_finished():
-                    finish_deadline = now + FINISHED_DRAIN_SECONDS
-            if finish_deadline is not None and now >= finish_deadline:
-                yield encode("end", {"reason": "finished"})
-                return
-            if sequence == 0 and finish_deadline is None and now - started >= 30:
-                yield encode("end", {"reason": "not_ready"})
-                return
-            sleep(PREVIEW_POLL_SECONDS)
-        if clock() - last_ping >= 15:
-            last_ping = clock()
-            yield ": ping\n\n"
-    yield encode("end", {"reason": "timeout"})
+            try:
+                _close_idle_connections()
+                events = OutputStreamEvent.objects.filter(trace_id=trace_id, sequence__gt=sequence, expires_at__gt=now)
+                if expires_at is not None:
+                    events = events.filter(expires_at=expires_at)
+                page = list(
+                    events.order_by("sequence").values_list("sequence", "payload", "expires_at")[:PREVIEW_PAGE_SIZE]
+                )
+                db_errors = 0
+            except (OperationalError, InterfaceError):
+                connections.close_all()
+                db_errors += 1
+                if db_errors > PREVIEW_DB_ERROR_RETRIES:
+                    raise
+                logger.warning(
+                    "Transient DB error while polling plugin output stream (trace_id=%s, attempt=%s)",
+                    trace_id,
+                    db_errors,
+                    exc_info=True,
+                )
+                sleep(PREVIEW_POLL_SECONDS)
+                continue
+
+            for sequence, frame, expires_at in page:
+                frame_type = frame.get("type")
+                if frame_type == START_EVENT:
+                    continue
+                if frame_type == END_EVENT:
+                    yield encode("end", {"reason": frame["reason"]})
+                    return
+                yield _encode_event(encode, "agui", frame, event_id=sequence)
+
+            if not page:
+                now_mono = clock()
+                if finish_deadline is None and now_mono >= next_state_check:
+                    next_state_check = now_mono + EXECUTION_STATE_POLL_SECONDS
+                    try:
+                        _close_idle_connections()
+                        finished = is_finished()
+                        db_errors = 0
+                    except (OperationalError, InterfaceError):
+                        connections.close_all()
+                        db_errors += 1
+                        if db_errors > PREVIEW_DB_ERROR_RETRIES:
+                            raise
+                        logger.warning(
+                            "Transient DB error while checking execution state (trace_id=%s, attempt=%s)",
+                            trace_id,
+                            db_errors,
+                            exc_info=True,
+                        )
+                        finished = False
+                    if finished:
+                        finish_deadline = now_mono + FINISHED_DRAIN_SECONDS
+                if finish_deadline is not None and now_mono >= finish_deadline:
+                    yield encode("end", {"reason": "finished"})
+                    return
+                if sequence == 0 and finish_deadline is None and now_mono - started >= 30:
+                    yield encode("end", {"reason": "not_ready"})
+                    return
+                sleep(PREVIEW_POLL_SECONDS)
+            if clock() - last_ping >= 15:
+                last_ping = clock()
+                yield ": ping\n\n"
+        yield encode("end", {"reason": "timeout"})
+    finally:
+        _close_idle_connections()
 
 
 def get_turn_reasoning_messages(contents: list[dict], turn_id: str) -> list[dict]:

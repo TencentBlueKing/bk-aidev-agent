@@ -51,8 +51,11 @@ def reasoning_route(monkeypatch, mocker):
     return resolve(REASONING_PATH, urlconf=OPENAPI_URLCONF)
 
 
-def _request(app="sops", execution_id="node:version:1", verified=True, method="GET"):
-    result = RequestFactory().generic(method, f"{REASONING_PATH}?node_execution_id={execution_id}")
+def _request(app="sops", execution_id="node:version:1", verified=True, method="GET", query="", headers=None):
+    suffix = f"&{query}" if query else ""
+    result = RequestFactory().generic(
+        method, f"{REASONING_PATH}?node_execution_id={execution_id}{suffix}", **(headers or {})
+    )
     result.user = AnonymousUser()
     result.app = SimpleNamespace(bk_app_code=app, verified=verified)
     result.otel_trace_id = "request-trace"
@@ -142,5 +145,42 @@ def test_preview_connection_limit_releases_slot_on_disconnect(record, mocker):
 
     next_response = views.output_stream(_request(), record)
     body = b"".join(next_response.streaming_content).decode()
-    assert 'event: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "你好"}' in body
+    assert 'id: 1\nevent: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "你好"}' in body
     assert 'event: end\ndata: {"reason": "completed"}' in body
+
+
+@pytest.mark.django_db(transaction=True)
+def test_stream_supports_after_sequence_and_last_event_id_resume(record):
+    observer = OutputStreamObserver(record.trace_id)
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "一"}])
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "二"}])
+    observer._publish([{"type": END_EVENT, "reason": "completed"}])
+
+    by_query = views.output_stream(_request(query="after_sequence=1"), record)
+    query_body = b"".join(by_query.streaming_content).decode()
+    assert 'event: ready\ndata: {"output_key": "output", "resumed": true}' in query_body
+    assert "一" not in query_body
+    assert 'id: 2\nevent: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "二"}' in query_body
+
+    by_header = views.output_stream(_request(headers={"HTTP_LAST_EVENT_ID": "1"}), record)
+    header_body = b"".join(by_header.streaming_content).decode()
+    assert 'event: ready\ndata: {"output_key": "output", "resumed": true}' in header_body
+    assert "一" not in header_body
+    assert 'id: 2\nevent: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "二"}' in header_body
+
+
+def test_reasoning_propagates_tenant_id_to_session_manager(record, reasoning_route, mocker):
+    execution_sdk.get_execution.return_value = replace(
+        record,
+        state=execution_sdk.State.SUCCESS,
+        storage={**record.storage, "session_code": "session", "turn_id": "turn", "plugin_username": "alice"},
+    )
+    rm_cls = mocker.patch("aidev_bkplugin.openapi.views.PluginResourceManager")
+    manager = mocker.patch("aidev_bkplugin.services.agent_session.SessionManager")
+    manager.return_value.list_session_contents.return_value = []
+
+    req = _request(headers={"HTTP_X_BK_TENANT_ID": "tenant-a"})
+    response = reasoning_route.func(req, **reasoning_route.kwargs).render()
+    assert response.status_code == 200
+    rm_cls.assert_called_once_with(username="", tenant_id="tenant-a")
+    manager.assert_called_once_with("alice", resource_manager=rm_cls.return_value)
