@@ -19,6 +19,8 @@ export type {
   IMessageModule,
   ISession,
   ISessionModule,
+  ISteerItem,
+  ISteerParams,
   ISupportUpload,
   MaybeRequestValue,
   MessageRole,
@@ -303,6 +305,8 @@ export interface AIBluekingProps {
   models?: ILlmItem[] | IModelOption[];
   /** 是否启用选中文本弹窗（与 info conversationSettings.enableWordSelectionPopup 联动） */
   enablePopup?: boolean;
+  /** 是否启用运行中 Agent Steering（生成中回车提交改道指令，默认 true）；关闭时保持生成中不可发送 */
+  enableSteer?: boolean;
   /** 接口错误时是否自动弹出 Message 提示，默认 true；设为 false 可自行通过 sdk-error 事件处理（统一错误出口控制） */
   errorToast?: boolean;
   /** 「执行情况」Tab 是否展示，缺省 true；为 false 时从 Tab 栏隐藏（该 Tab order 固定 0 且不可关闭） */

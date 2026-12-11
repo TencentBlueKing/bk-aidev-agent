@@ -575,6 +575,39 @@ export class ChatBusinessManager {
   }
 
   /**
+   * 提交运行中的 Agent Steering 改道指令
+   * 仅调用 chat_steer/，不修改 _isGenerating、不重开 SSE，统一补齐当前选中的模型与思考深度
+   */
+  async steerMessage(
+    content: IUserMessage['content'],
+    sessionCode: string,
+    options: SendMessageOptions = {},
+  ): Promise<void> {
+    try {
+      if (!sessionCode) {
+        throw new Error('No active session. Please create or select a session first.');
+      }
+
+      await this.agentModule.steer({
+        content,
+        sessionCode,
+        property: options.property,
+        model: this.resolveChatModel(options.model),
+        reasoningEffort: this.resolveChatReasoningEffort(),
+      });
+    } catch (error) {
+      console.error('Failed to steer message:', error);
+
+      this.emit('chat-error', {
+        action: 'steer',
+        error,
+      });
+
+      throw error;
+    }
+  }
+
+  /**
    * 停止生成
    *
    * stopChat 会先同步封住当前流（界面立即停止），再通知后端 stop，不断开 chat_completion SSE。

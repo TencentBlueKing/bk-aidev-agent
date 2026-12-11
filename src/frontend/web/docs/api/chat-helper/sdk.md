@@ -72,6 +72,7 @@ Agent 模块负责与 AI Agent 交互，包括获取 Agent 信息和发起聊天
 | `isChatting`      | `Ref<boolean>`            | 是否正在聊天（流式响应中）           |
 | `models`          | `Ref<ILlmItem[]>`         | 可用模型列表（`getLlms` 成功后写入） |
 | `isModelsLoading` | `Ref<boolean>`            | 是否正在加载模型列表                 |
+| `pendingSteers`   | `Ref<ISteerItem[]>`       | 已提交、待后端吸收的 Steering 指令列表 |
 
 ### 方法
 
@@ -80,6 +81,7 @@ Agent 模块负责与 AI Agent 交互，包括获取 Agent 信息和发起聊天
 | `getAgentInfo`        | `() => Promise<IAgentInfo>`                                               | 获取 Agent 信息                                                           |
 | `getLlms`             | `(params?: ILlmListQuery, config?) => Promise<ILlmItem[]>`                | 获取可用模型列表（`GET llms/`，未传 `llm_type` 时默认 `chat.completion`） |
 | `chat`                | `(input, sessionCode, url?, config?, property?, model?, reasoningEffort?) => Promise<void>` | 发起聊天；`model` 为热切换 `llm_code`；`reasoningEffort` 为本轮思考深度；内部 `stream_mode=start` |
+| `steer`               | `(params: ISteerParams) => Promise<ISteerItem>`                           | 运行中提交改道指令（`POST chat_steer/`，普通 JSON 请求，不触碰当前 SSE）；原 SSE 推送同 id 的 userMessage 后自动移出 `pendingSteers` 并插入消息；遇 `409 STEER_RUN_ENDED` 自动静默降级为新一轮 `chat_completion` |
 | `stopChat`            | `(sessionCode: string) => Promise<void>`                                  | 停止当前聊天；发请求前同步封口当前流，后续 SSE 不再写入消息列表          |
 | `resumeStreamingChat` | `(sessionCode: string, url?, config?, model?, reasoningEffort?) => Promise<void>` | 接管已有流（刷新 / 切会话且会话仍 `Running`）；内部 `stream_mode=attach`；续流不发送思考深度 |
 | `resendMessage`       | `(id, sessionCode, content?, url?, config?) => Promise<void>`             | 重发消息；内部 `stream_mode=start`                                        |

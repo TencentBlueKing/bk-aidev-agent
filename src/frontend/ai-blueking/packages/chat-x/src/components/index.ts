@@ -35,6 +35,7 @@ import commonErrorContent from './chat-content/common-error-content/common-error
 import ContentRender from './chat-content/content-render/content-render.vue';
 import ChatInput from './chat-input/chat-input.vue';
 import { ModelSelector } from './chat-input/model-selector';
+import { SteerPendingList } from './chat-input/steer-pending-list';
 export * from './chat-content';
 export type {
   IModelCapability,
@@ -45,6 +46,7 @@ export type {
   ModelCapabilityTheme,
   ReasoningEffort,
 } from './chat-input/model-selector';
+export type { SteerPendingItem, SteerPendingListProps } from './chat-input/steer-pending-list';
 import MessageContainer from './chat-message/message-container/message-container.vue';
 import MessageRender from './chat-message/message-render/message-render.vue';
 import FileIcon from './file-icon/file-icon.vue';
@@ -91,5 +93,6 @@ export {
   ShortcutBtn,
   ShortcutBtns,
   ShortcutRender,
+  SteerPendingList,
   ToolCallRender,
 };

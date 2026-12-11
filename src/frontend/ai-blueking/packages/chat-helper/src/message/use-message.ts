@@ -25,6 +25,7 @@
  */
 import { ref } from 'vue';
 
+import { createTranscriptController, registerTranscriptController } from './transcript-internal';
 import { type IMessage, MessageRole, MessageStatus } from './type';
 
 import type { IMediatorModule } from '../mediator';
@@ -43,32 +44,35 @@ export const useMessage = (mediator: IMediatorModule) => {
   const list = ref<IMessage[]>([]);
   const isListLoading = ref(false);
   const isDeleteLoading = ref(false);
+  /** 历史消息清空或模块重置时递增（兼容旧观测点） */
+  const clearRevision = ref(0);
+  /** 历史消息成功清空或模块重置事件：带明确目标 sessionCode（null 表示全局 reset） */
+  const clearedMessagesEvent = ref<{ seq: number; sessionCode: string | null }>({ seq: 0, sessionCode: null });
 
-  const getMessages = (sessionCode: string) => {
-    isListLoading.value = true;
-    return mediator.http?.message
-      .getMessages(sessionCode)
-      .then(res => {
-        list.value = res;
-      })
-      ['finally'](() => {
-        isListLoading.value = false;
-      });
-  };
+  const controller = createTranscriptController(mediator, {
+    list,
+    isListLoading,
+    isDeleteLoading,
+    clearRevision,
+    clearedMessagesEvent,
+  });
+  registerTranscriptController(list, controller);
+
+  const getMessages = (sessionCode: string): Promise<void> | undefined => controller.getMessages(sessionCode);
 
   /**
    * 清空消息列表 & 调用接口删除所有数据
+   * - 先校验当前 list 归属与 active session 一致，防止切会话尚未加载完成时误删旧会话消息
+   * - 仅移除调用瞬间捕获的消息快照，成功后再按稳定 ID 精确清掉同会话期间被刷回的旧行，绝不误清其他会话或新消息
    */
-  const clearMessages = () => {
-    return deleteMessages(list.value);
-  };
+  const clearMessages = async () => controller.clearMessages();
 
   const modifyMessage = (message: IMessage) => {
-    list.value = list.value.map(item => (item.messageId === message.messageId ? message : item));
+    controller.modifyMessage(message);
   };
 
   const plusMessage = (message: IMessage) => {
-    list.value.push(message);
+    controller.plusMessage(message);
   };
 
   const getCurrentLoadingMessage = () => {
@@ -82,6 +86,9 @@ export const useMessage = (mediator: IMediatorModule) => {
    * 与后端取消回写规则一致：后端仅在无助手文本输出时补写该条，刷新前后条目相同。
    */
   const settleStoppedTurn = (sessionCode?: string) => {
+    if (!controller.settleStoppedTurnAllowed(sessionCode)) {
+      return;
+    }
     const messages = list.value;
     let lastUserIndex = -1;
     messages.forEach((item, index) => {
@@ -94,6 +101,7 @@ export const useMessage = (mediator: IMediatorModule) => {
     nonInterruptTail.forEach(item => {
       if (item.status === MessageStatus.Streaming || item.status === MessageStatus.Pending) {
         item.status = MessageStatus.Stop;
+        controller.recordLocalEdit(item);
       }
     });
     const hasAssistantText = nonInterruptTail.some(
@@ -106,7 +114,7 @@ export const useMessage = (mediator: IMediatorModule) => {
         status: MessageStatus.Error,
         ...(sessionCode ? { sessionCode } : {}),
       };
-      list.value.push(cancelledMessage);
+      controller.plusMessage(cancelledMessage);
     }
   };
 
@@ -122,38 +130,36 @@ export const useMessage = (mediator: IMediatorModule) => {
    * 4. 失败时标记为错误状态
    */
   const createAndPlusMessage = async (message: IMessage) => {
-    // 1. 生成临时 ID 并立即添加到列表（乐观更新）
     const tempId = generateTempId();
+    const capturedSessionCode = message.sessionCode;
     const optimisticMessage: IMessage = {
       ...message,
       id: tempId,
       messageId: tempId,
     };
-    list.value.push(optimisticMessage);
+    const displayed = controller.plusMessage(optimisticMessage);
+    const view = displayed ? controller.captureView() : undefined;
 
     try {
-      // 2. 调用后端 API
       const res = await mediator.http?.message.plusMessage(message);
 
-      if (res) {
-        // 3. 更新为真实的消息数据
-        const index = list.value.findIndex(m => m.messageId === tempId);
-        if (index !== -1) {
-          const mergedMessage: IMessage = {
-            ...res,
-            ...('property' in message && message.property ? { property: message.property } : {}),
-          };
-          list.value[index] = mergedMessage;
+      if (res && displayed && view && controller.canSettleDisplayedWrite(view, optimisticMessage)) {
+        const mergedMessage: IMessage = {
+          ...res,
+          ...('property' in message && message.property ? { property: message.property } : {}),
+        };
+        if (capturedSessionCode && !mergedMessage.sessionCode) {
+          mergedMessage.sessionCode = capturedSessionCode;
         }
+        controller.replaceRow(optimisticMessage, mergedMessage);
       }
     } catch (error) {
-      // 4. 失败处理：标记消息为失败状态
-      const index = list.value.findIndex(m => m.messageId === tempId);
-      if (index !== -1) {
-        list.value[index] = {
-          ...list.value[index],
+      if (displayed && view && controller.canSettleDisplayedWrite(view, optimisticMessage)) {
+        const failedMessage: IMessage = {
+          ...optimisticMessage,
           status: MessageStatus.Error,
         };
+        controller.replaceRow(optimisticMessage, failedMessage);
       }
       throw error;
     }
@@ -166,38 +172,7 @@ export const useMessage = (mediator: IMediatorModule) => {
    * 3. 失败时恢复消息
    * 接口只需要传 user message id 列表
    */
-  const deleteMessages = async (messages: IMessage[]) => {
-    // 获取 user message id 列表
-    const ids = messages.reduce((acc, item) => {
-      if (item.role === MessageRole.User) {
-        acc.push(item.id);
-      }
-      return acc;
-    }, [] as string[]);
-
-    // 如果 user message id 列表为空，则直接返回
-    if (ids.length <= 0) {
-      return;
-    }
-
-    // 1. 保存原始列表（用于失败时恢复）
-    const originalList = [...list.value];
-
-    // 2. 乐观更新：立即从列表中移除消息
-    list.value = list.value.filter(item => !messages.includes(item));
-
-    // 3. 调用后端 API
-    isDeleteLoading.value = true;
-    try {
-      await mediator.http?.message.batchDeleteMessages(ids);
-    } catch (error) {
-      // 4. 失败时恢复原始列表
-      list.value = originalList;
-      throw error;
-    } finally {
-      isDeleteLoading.value = false;
-    }
-  };
+  const deleteMessages = async (messages: IMessage[]) => controller.deleteMessages(messages);
 
   /**
    * 分享消息
@@ -208,7 +183,6 @@ export const useMessage = (mediator: IMediatorModule) => {
    * @returns 分享结果（包含 share_url）
    */
   const shareMessages = async (sessionCode: string, messages: IMessage[], expiredAt?: number) => {
-    // 获取 user message id 列表
     const contentIds = messages.reduce((acc, item) => {
       if (item.role === MessageRole.User) {
         acc.push(item.id);
@@ -216,7 +190,6 @@ export const useMessage = (mediator: IMediatorModule) => {
       return acc;
     }, [] as string[]);
 
-    // 如果 user message id 列表为空，则直接返回
     if (contentIds.length <= 0) {
       return;
     }
@@ -229,7 +202,12 @@ export const useMessage = (mediator: IMediatorModule) => {
    * 不整表替换 list，避免打断当前渲染；返回服务端列表，供调用方按轮次对齐。
    */
   const syncMessageIds = async (sessionCode: string): Promise<IMessage[]> => {
+    const view = controller.captureView();
+    const eligible = new Set(list.value);
     const res = (await mediator.http?.message.getMessages(sessionCode)) ?? [];
+    if (!controller.isCurrent(view)) {
+      return res;
+    }
     const idByMessageId = new Map<string, IMessage['id']>();
     for (const item of res) {
       if (item.messageId && item.id != null) {
@@ -237,8 +215,12 @@ export const useMessage = (mediator: IMediatorModule) => {
       }
     }
     for (const item of list.value) {
+      if (!eligible.has(item)) {
+        continue;
+      }
       if (item.id == null && item.messageId && idByMessageId.has(item.messageId)) {
         item.id = idByMessageId.get(item.messageId);
+        controller.recordLocalEdit(item);
       }
     }
     return res;
@@ -250,15 +232,20 @@ export const useMessage = (mediator: IMediatorModule) => {
     mediator.http?.message.getFlowAgentTaskNodeInfo(taskId, nodeId);
 
   const reset = () => {
-    list.value = [];
-    isListLoading.value = false;
-    isDeleteLoading.value = false;
+    controller.reset();
+    clearRevision.value += 1;
+    clearedMessagesEvent.value = {
+      seq: clearedMessagesEvent.value.seq + 1,
+      sessionCode: null,
+    };
   };
 
   return {
     list,
     isListLoading,
     isDeleteLoading,
+    clearRevision,
+    clearedMessagesEvent,
     getMessages,
     clearMessages,
     getCurrentLoadingMessage,

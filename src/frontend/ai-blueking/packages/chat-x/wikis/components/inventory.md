@@ -55,6 +55,7 @@ aiSummary: >
 | [ShortcutBtn 快捷指令按钮](/components/input/shortcut-btn) | 输入交互 | `src/components/ai-shortcut/shortcut-btn/shortcut-btn.vue` | 公开 | 已覆盖 |
 | [ShortcutBtns 快捷指令按钮组](/components/input/shortcut-btns) | 输入交互 | `src/components/ai-shortcut/shortcut-btns/shortcut-btns.vue` | 公开 | 已覆盖 |
 | [ShortcutRender 快捷指令表单](/components/input/shortcut-render) | 输入交互 | `src/components/ai-shortcut/shortcut-render/shortcut-render.vue` | 公开 | 已覆盖 |
+| [SteerPendingList 改道待插入列表](/components/input/steer-pending-list) | 输入交互 | `src/components/chat-input/steer-pending-list/steer-pending-list.vue` | 公开 | 已覆盖 |
 | [AiImage 图片展示](/components/medias/ai-image) | 媒体文件 | `src/components/image-preview/image.vue` | 公开 | 已覆盖 |
 | [FileContent 文件内容](/components/medias/file-content) | 媒体文件 | `src/components/chat-content/file-content/file-content.vue` | 内部 | 已覆盖 |
 | [ImageContent 图片内容](/components/medias/image-content) | 媒体文件 | `src/components/markdown-token/image-content/image-content.vue` | 公开 | 已覆盖 |

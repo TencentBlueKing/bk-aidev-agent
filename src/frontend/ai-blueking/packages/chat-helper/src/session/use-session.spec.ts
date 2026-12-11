@@ -15,10 +15,14 @@ import {
   transferSessionApi2Session,
   transferSessionListItemApi2Session,
 } from '../http/transform/session';
+import { useMessage } from '../message';
+import { lookupTranscriptController } from '../message/transcript-internal';
+import { MessageRole, MessageStatus } from '../message/type';
 import { useSession } from './use-session';
 
 import type { FetchClient } from '../http/fetch';
 import type { IMediatorModule } from '../mediator';
+import type { IMessage } from '../message/type';
 import type { ISession } from './type';
 
 const createMediator = (sdkVersion?: string): IMediatorModule => {
@@ -338,3 +342,90 @@ describe('useSession.forkSession', () => {
     expect(session.isForkLoading.value).toBe(false);
   });
 });
+
+describe('useSession transcript install and concurrent choose', () => {
+  it('loadMessages:false installs a known empty owner that can accept an untagged snapshot', async () => {
+    const mediator = {
+      agent: { abortChat: vi.fn(), resumeStreamingChat: vi.fn(), pollResumeSession: vi.fn(), info: ref({}) },
+      http: { session: { getSession: vi.fn() } },
+      message: null,
+    } as unknown as IMediatorModule;
+    const message = useMessage(mediator);
+    (mediator as { message: unknown }).message = message;
+    const session = useSession(mediator);
+    (mediator as { session: unknown }).session = session;
+    lookupTranscriptController(message.list)?.bindSelection();
+    session.list.value = [{ sessionCode: 'new-session', sessionName: 'new' }];
+    await session.chooseSession('new-session', { loadMessages: false });
+    expect(message.list.value).toEqual([]);
+    message.plusMessage({
+      role: MessageRole.User,
+      content: 'hi',
+      status: MessageStatus.Complete,
+      sessionCode: 'new-session',
+    } as IMessage);
+    expect(message.list.value).toHaveLength(1);
+  });
+
+  it('deleting the last session installs an unbound empty transcript and emits deletedSessionsEvent once', async () => {
+    const mediator = {
+      agent: { abortChat: vi.fn(), resumeStreamingChat: vi.fn(), pollResumeSession: vi.fn(), info: ref({}) },
+      http: {
+        session: { deleteSession: vi.fn().mockResolvedValue(undefined) },
+        message: { batchDeleteMessages: vi.fn() },
+      },
+      message: null,
+    } as unknown as IMediatorModule;
+    const message = useMessage(mediator);
+    (mediator as { message: unknown }).message = message;
+    const session = useSession(mediator);
+    (mediator as { session: unknown }).session = session;
+    lookupTranscriptController(message.list)?.bindSelection();
+    session.list.value = [{ sessionCode: 'only', sessionName: 'only' }];
+    session.current.value = session.list.value[0];
+    session.count.value = 1;
+    message.list.value = [
+      { id: 'a-1', role: MessageRole.User, status: MessageStatus.Complete, content: 'A', sessionCode: 'only' } as IMessage,
+    ];
+    await session.deleteSession('only');
+    expect(session.current.value).toBeNull();
+    expect(message.list.value).toEqual([]);
+    expect(session.deletedSessionsEvent.value).toEqual({ seq: 1, sessionCodes: ['only'] });
+  });
+
+  it('resolves choose A then B details in reverse order so only B can resume/poll', async () => {
+    const detailA = deferred<ISession>();
+    const detailB = deferred<ISession>();
+    const getSession = vi.fn((code: string) => (code === 'session-A' ? detailA.promise : detailB.promise));
+    const resumeStreamingChat = vi.fn();
+    const pollResumeSession = vi.fn();
+    const getMessages = vi.fn().mockResolvedValue([]);
+    const mediator = {
+      agent: { abortChat: vi.fn(), resumeStreamingChat, pollResumeSession, info: ref({}) },
+      http: { session: { getSession } },
+      message: { list: ref([]), getMessages },
+    } as unknown as IMediatorModule;
+    const session = useSession(mediator);
+    (mediator as { session: unknown }).session = session;
+    const choosingA = session.chooseSession('session-A');
+    const choosingB = session.chooseSession('session-B');
+    detailB.resolve({ sessionCode: 'session-B', sessionName: 'B' });
+    detailA.resolve({ sessionCode: 'session-A', sessionName: 'A' });
+    await Promise.all([choosingA, choosingB]);
+    expect(session.current.value?.sessionCode).toBe('session-B');
+    expect(getMessages).toHaveBeenCalledWith('session-B');
+    expect(getMessages).not.toHaveBeenCalledWith('session-A');
+    expect(resumeStreamingChat).toHaveBeenCalledWith('session-B');
+    expect(pollResumeSession).toHaveBeenCalledWith('session-B');
+  });
+});
+
+const deferred = <T = void>() => {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};

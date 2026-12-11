@@ -1,3 +1,4 @@
+import { MessageRole, MessageStatus, useMessage } from '@blueking/chat-helper';
 import { describe, it, expect, vi } from 'vitest';
 import { nextTick, ref, shallowRef, computed } from 'vue';
 
@@ -696,6 +697,567 @@ describe('useMessageSender', () => {
       await nextTick();
 
       expect(cite.value).toBe('引用内容');
+    });
+  });
+
+  describe('agent steering', () => {
+    it('生成中且启用 steer 时走 steerMessage 并清空输入框，不调用 sendMessage', async () => {
+      const params = createParams();
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+
+      const sender = useMessageSender(params);
+      sender.userInput.value = [[{ type: 'text', text: 'ToB 改成 ToC' }]] as any;
+
+      await sender.handleSendMessage('ToB 改成 ToC', [[{ type: 'text', text: 'ToB 改成 ToC' }]] as any);
+
+      expect(params.chatBusinessManager.value!.steerMessage).toHaveBeenCalledWith('ToB 改成 ToC', 'session-1', {});
+      expect(params.chatBusinessManager.value!.sendMessage).not.toHaveBeenCalled();
+      expect(sender.userInput.value).toEqual([[]]);
+    });
+
+    it('第一轮已结束（agent.isChatting 为 false）即使 manager.isGenerating 仍为 true，下一次发送也走普通 sendMessage 而非 steerMessage', async () => {
+      const params = createParams();
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = false;
+      (params.chatBusinessManager.value!.isGenerating as any).value = true;
+
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('第二轮提问', [[{ type: 'text', text: '第二轮提问' }]] as any);
+
+      expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
+      expect(params.chatBusinessManager.value!.sendMessage).toHaveBeenCalledWith('第二轮提问', 'session-1', {});
+    });
+
+    it('steerMessage 失败时回填输入框与引用并上报错误', async () => {
+      const params = createParams();
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+      (params.chatBusinessManager.value!.steerMessage as any).mockRejectedValueOnce(new Error('steer failed'));
+
+      const sender = useMessageSender(params);
+      const originalDoc = [[{ type: 'text', text: 'ToB 改成 ToC' }]] as any;
+      sender.userInput.value = originalDoc;
+      sender.cite.value = '保留引用';
+
+      await sender.handleSendMessage('ToB 改成 ToC', originalDoc);
+
+      expect(sender.userInput.value).toEqual(originalDoc);
+      expect(sender.cite.value).toBe('保留引用');
+      expect(params.emit).toHaveBeenCalledWith('error', expect.any(Error));
+    });
+
+    it.each([false, true])('迟到的失败不覆盖新草稿（切会话 %s）', async switchSession => {
+      const params = createParams();
+      const helper = params.chatHelper.value!;
+      (helper.session.current as any).value = { sessionCode: 'session-1' };
+      helper.agent.isChatting.value = true;
+
+      let rejectSteer!: (error: unknown) => void;
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectSteer = reject; }),
+      );
+      const sender = useMessageSender(params);
+      sender.userInput.value = 'A';
+      sender.cite.value = '引用 A';
+      const sending = sender.handleSendMessage('A', [[{ type: 'text', text: 'A' }]]);
+      if (switchSession) {
+        (helper.session.current as any).value = { sessionCode: 'session-2' };
+        await nextTick();
+      }
+      sender.userInput.value = 'B';
+      sender.cite.value = '引用 B';
+      rejectSteer(new Error('steer failed'));
+      await sending;
+
+      expect([sender.userInput.value, sender.cite.value]).toEqual(['B', '引用 B']);
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(switchSession ? [] : ['A']);
+      if (switchSession) {
+        (helper.session.current as any).value = { sessionCode: 'session-1' };
+      }
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['A']);
+    });
+
+    it('文字与附件改道失败后可以原样重试，且不覆盖新草稿', async () => {
+      const params = createParams();
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      params.chatHelper.value!.agent.isChatting.value = true;
+      const manager = params.chatBusinessManager.value!;
+      vi.mocked(manager.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
+      const sender = useMessageSender(params);
+      const content = [
+        { type: 'binary' as const, id: 'file-id', outputId: 'files/a.txt', filename: 'a.txt', mimeType: 'text/plain' },
+        { type: 'text' as const, text: 'A' },
+      ];
+      const doc = [[
+        { type: 'text' as const, text: 'A' },
+        { type: 'tag' as const, data: { type: 'artifact', label: 'a.txt', value: 'files/a.txt', icon: '', description: '' } },
+      ]];
+
+      sender.userInput.value = [[{ type: 'text', text: 'A' }]];
+      await sender.handleSendMessage(content, doc);
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual([content]);
+      sender.userInput.value = 'B';
+      params.chatHelper.value!.agent.isChatting.value = false;
+      await sender.failedSteers.value[0].retry();
+
+      expect(manager.sendMessage).toHaveBeenCalledWith(content, 'session-1', { property: { docSchema: doc } });
+      expect(sender.userInput.value).toBe('B');
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('重试时若正在生成且已关闭改道，保留失败条目并不发请求', async () => {
+      const enabled = ref(true);
+      const params = createParams({ enableSteer: () => enabled.value });
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      params.chatHelper.value!.agent.isChatting.value = true;
+      const manager = params.chatBusinessManager.value!;
+      const sender = useMessageSender(params);
+      vi.mocked(manager.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
+
+      const sending = sender.handleSendMessage('A', []);
+      sender.userInput.value = '新草稿';
+      await sending;
+      enabled.value = false;
+      await sender.failedSteers.value[0].retry();
+
+      expect(manager.steerMessage).toHaveBeenCalledTimes(1);
+      expect(manager.sendMessage).not.toHaveBeenCalled();
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['A']);
+
+      enabled.value = true;
+      await sender.failedSteers.value[0].retry();
+      expect(manager.steerMessage).toHaveBeenCalledTimes(2);
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('关闭 enableSteer 时生成中不走 steerMessage', async () => {
+      const params = createParams({ enableSteer: () => false });
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('普通发送', [[{ type: 'text', text: '普通发送' }]] as any);
+
+      expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
+      expect(params.chatBusinessManager.value!.sendMessage).toHaveBeenCalled();
+    });
+
+    it('存在 HITL 恢复负载时优先走中断作答而非 steerMessage', async () => {
+      const resumeUserQuestionWithInput = vi.fn().mockResolvedValue(undefined);
+      const params = createParams({ resumeUserQuestionWithInput });
+      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      (params.chatHelper.value!.agent.isChatting as any).value = true;
+
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('回答中断', [[]] as any, {
+        payload: { status: 'cancelled' } as any,
+      });
+
+      expect(resumeUserQuestionWithInput).toHaveBeenCalledTimes(1);
+      expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
+    });
+
+    it('P2-7: 提交纯文本改道后仅添加附件（未改文字和引用）时，迟到的失败不得回填原文本与引用，而应保留为失败条目', async () => {
+      for (const trigger of ['handleUpload', 'handleUploadFilesChange'] as const) {
+        const params = createParams();
+        const helper = params.chatHelper.value!;
+        (helper.session.current as any).value = { sessionCode: 'session-1' };
+        helper.agent.isChatting.value = true;
+
+        let rejectSteer!: (error: unknown) => void;
+        vi.mocked(params.chatBusinessManager.value!.steerMessage).mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              rejectSteer = reject;
+            }),
+        );
+        const sender = useMessageSender(params);
+        sender.userInput.value = '原纯文本 A';
+        sender.cite.value = '原引用 A';
+        const sending = sender.handleSendMessage('原纯文本 A', [[{ type: 'text', text: '原纯文本 A' }]]);
+
+        // 用户未输入任何文字或修改引用，仅上传/添加了新附件
+        const file = new File(['data'], 'next.pdf', { type: 'application/pdf' });
+        if (trigger === 'handleUpload') {
+          await sender.handleUpload([file]);
+        } else {
+          sender.handleUploadFilesChange([{ file }]);
+        }
+
+        rejectSteer(new Error('late steer failed'));
+        await sending;
+
+        expect(sender.userInput.value).toEqual([[]]);
+        expect(sender.cite.value).toBe('');
+        expect(sender.failedSteers.value.map(item => item.content)).toEqual(['原纯文本 A']);
+      }
+    });
+
+    it('P2-5: 改道失败时若当前会话已出现活跃 HITL 用户提问中断，不回填输入框而保留为失败条目', async () => {
+      const params = createParams();
+      const helper = params.chatHelper.value!;
+      (helper.session.current as any).value = { sessionCode: 'session-1' };
+      helper.agent.isChatting.value = true;
+
+      let rejectSteer!: (error: unknown) => void;
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectSteer = reject;
+          }),
+      );
+      const sender = useMessageSender(params);
+      sender.userInput.value = '改道指令';
+      const sending = sender.handleSendMessage('改道指令', [[{ type: 'text', text: '改道指令' }]]);
+
+      (helper.message.list as any).value = [
+        {
+          role: 'interrupt',
+          status: 'pending',
+          content: {
+            outcome: {
+              type: 'interrupt',
+              interrupts: [{ id: 'uq-1', reason: 'aidev:user_question', metadata: { questions: [] } }],
+            },
+          },
+        },
+      ];
+      rejectSteer(new Error('blocked by HITL'));
+      await sending;
+
+      expect(sender.userInput.value).toEqual([[]]);
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['改道指令']);
+    });
+
+    it('P2-8: 清空会话历史（clearRevision 或同会话列表置空）清理失败条目并使旧 retry 闭包失效，且不误伤活会话切回', async () => {
+      const clearRevision = ref(0);
+      const params = createParams();
+      const helper = params.chatHelper.value!;
+      (helper.message as any).clearRevision = clearRevision;
+      (helper.message.list as any).value = [{ id: 'm1', role: 'user', content: 'hi', status: 'complete' }];
+      (helper.session.current as any).value = { sessionCode: 'session-1' };
+      helper.agent.isChatting.value = true;
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
+
+      const sender = useMessageSender(params);
+      const sending = sender.handleSendMessage('指令 A', []);
+      sender.userInput.value = '新草稿';
+      await sending;
+
+      expect(sender.failedSteers.value).toHaveLength(1);
+      const staleRetry = sender.failedSteers.value[0].retry;
+
+      // 活会话切换到 session-2（含清空 list 模拟 chooseSession(s2, { loadMessages: false })）再切回 session-1，保留失败条目
+      (helper.session.current as any).value = { sessionCode: 'session-2' };
+      (helper.message.list as any).value = [];
+      (helper.session.current as any).value = { sessionCode: 'session-1' };
+      (helper.message.list as any).value = [{ id: 'm1', role: 'user', content: 'hi', status: 'complete' }];
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['指令 A']);
+
+      // 清空当前会话历史（触发 clearRevision）
+      clearRevision.value += 1;
+      expect(sender.failedSteers.value).toEqual([]);
+
+      // 旧 retry 闭包调用必须是 no-op，不能重放已清空历史中的改道
+      await staleRetry();
+      expect(params.chatBusinessManager.value!.steerMessage).toHaveBeenCalledTimes(1);
+      expect(params.chatBusinessManager.value!.sendMessage).not.toHaveBeenCalled();
+
+      // 同一会话直接置空 message.list（不经 clearRevision 的 mock 场景）也能清理失败条目
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('steer failed 2'));
+      const sending2 = sender.handleSendMessage('指令 B', []);
+      sender.userInput.value = '草稿 2';
+      await sending2;
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['指令 B']);
+
+      (helper.message.list as any).value = [];
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('P2-8: 删除会话仅清理被删会话的失败条目，保留其他活会话的失败条目', async () => {
+      const deletedSessionsEvent = ref<{ seq: number; sessionCodes: string[] }>({ seq: 0, sessionCodes: [] });
+      const params = createParams();
+      const helper = params.chatHelper.value!;
+      (helper.session as any).deletedSessionsEvent = deletedSessionsEvent;
+      (helper.session.list as any).value = [{ sessionCode: 'session-1' }, { sessionCode: 'session-2' }];
+      (helper.session.current as any).value = { sessionCode: 'session-1' };
+      helper.agent.isChatting.value = true;
+
+      const sender = useMessageSender(params);
+      vi.mocked(params.chatBusinessManager.value!.steerMessage)
+        .mockRejectedValueOnce(new Error('fail s1'))
+        .mockRejectedValueOnce(new Error('fail s2'));
+
+      const p1 = sender.handleSendMessage('s1 失败', []);
+      sender.userInput.value = 'edit1';
+      await p1;
+
+      (helper.session.current as any).value = { sessionCode: 'session-2' };
+      const p2 = sender.handleSendMessage('s2 失败', []);
+      sender.userInput.value = 'edit2';
+      await p2;
+
+      // 删除 session-1
+      (helper.session.list as any).value = [{ sessionCode: 'session-2' }];
+      deletedSessionsEvent.value = { seq: 1, sessionCodes: ['session-1'] };
+
+      // session-2 仍保留
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['s2 失败']);
+      // 切回 session-1 已被清理
+      (helper.session.current as any).value = { sessionCode: 'session-1' };
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('P2-8: 替换 helper 或原地 reset 均清理失败条目，且清理/删除/重置前发起的在途失败迟到后不会复活旧条目', async () => {
+      // 场景 1：在途失败跨越 clearRevision 围栏
+      const clearRevision = ref(0);
+      const resetRevision = ref(0);
+      const params = createParams();
+      const helper1 = params.chatHelper.value!;
+      (helper1.message as any).clearRevision = clearRevision;
+      (helper1.session as any).resetRevision = resetRevision;
+      (helper1.session.current as any).value = { sessionCode: 'session-1' };
+      helper1.agent.isChatting.value = true;
+
+      let rejectLate!: (error: unknown) => void;
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectLate = reject;
+          }),
+      );
+      const sender = useMessageSender(params);
+      sender.userInput.value = '清前改道';
+      const inFlight = sender.handleSendMessage('清前改道', []);
+
+      // 清空历史后再迟到失败
+      clearRevision.value += 1;
+      rejectLate(new Error('late after clear'));
+      await inFlight;
+
+      expect(sender.userInput.value).toEqual([[]]);
+      expect(sender.failedSteers.value).toEqual([]);
+
+      // 场景 2：原地 resetRevision 清理失败条目
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('fail before reset'));
+      const pBeforeReset = sender.handleSendMessage('重置前失败', []);
+      sender.userInput.value = '草稿';
+      await pBeforeReset;
+      expect(sender.failedSteers.value).toHaveLength(1);
+
+      resetRevision.value += 1;
+      expect(sender.failedSteers.value).toEqual([]);
+
+      // 场景 3：替换 helper 实例并再切回原 helper 时，原 helper 旧条目已被彻底清理（未残留）
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('fail before swap'));
+      const pBeforeSwap = sender.handleSendMessage('换实例前失败', []);
+      sender.userInput.value = '草稿2';
+      await pBeforeSwap;
+      expect(sender.failedSteers.value).toHaveLength(1);
+
+      const helper2 = createMockChatHelper();
+      (helper2.session.current as any).value = { sessionCode: 'session-1' };
+      params.chatHelper.value = helper2;
+      expect(sender.failedSteers.value).toEqual([]);
+
+      params.chatHelper.value = helper1;
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('R2 P1: 带目标 sessionCode 的 clearedMessagesEvent 迟到完成时仅清理对应会话，不得清除新会话的失败条目', async () => {
+      const clearedMessagesEvent = ref<{ seq: number; sessionCode: string | null }>({ seq: 0, sessionCode: null });
+      const clearRevision = ref(0);
+      const params = createParams();
+      const helper = params.chatHelper.value!;
+      (helper.message as any).clearedMessagesEvent = clearedMessagesEvent;
+      (helper.message as any).clearRevision = clearRevision;
+      (helper.session.current as any).value = { sessionCode: 'session-A' };
+      helper.agent.isChatting.value = true;
+
+      const sender = useMessageSender(params);
+      vi.mocked(params.chatBusinessManager.value!.steerMessage)
+        .mockRejectedValueOnce(new Error('fail A'))
+        .mockRejectedValueOnce(new Error('fail B'));
+
+      const pA = sender.handleSendMessage('A 失败', []);
+      sender.userInput.value = 'edit A';
+      await pA;
+
+      // 切到会话 B，B 也产生一条失败条目
+      (helper.session.current as any).value = { sessionCode: 'session-B' };
+      const pB = sender.handleSendMessage('B 失败', []);
+      sender.userInput.value = 'edit B';
+      await pB;
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['B 失败']);
+
+      // 会话 A 之前发起的 clearMessages 此时才完成并派发 session-A 清空事件
+      clearRevision.value += 1;
+      clearedMessagesEvent.value = { seq: 1, sessionCode: 'session-A' };
+
+      // 会话 B 的失败条目必须完好保留
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['B 失败']);
+
+      // 切回会话 A，A 的失败条目已被精准清理
+      (helper.session.current as any).value = { sessionCode: 'session-A' };
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('R2 P2-4: 分页刷新 getSessions 仅返回第 1 页时不得误删第 2 页活会话的失败条目；仅显式删除事件才清理', async () => {
+      const deletedSessionsEvent = ref<{ seq: number; sessionCodes: string[] }>({ seq: 0, sessionCodes: [] });
+      const params = createParams();
+      const helper = params.chatHelper.value!;
+      (helper.session as any).deletedSessionsEvent = deletedSessionsEvent;
+      // 模拟已加载第 1 页 + 第 2 页
+      (helper.session.list as any).value = [{ sessionCode: 'page1-s1' }, { sessionCode: 'page2-s2' }];
+      (helper.session.current as any).value = { sessionCode: 'page2-s2' };
+      helper.agent.isChatting.value = true;
+
+      const sender = useMessageSender(params);
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('fail page2'));
+      const sending = sender.handleSendMessage('第 2 页改道失败', []);
+      sender.userInput.value = '草稿';
+      await sending;
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['第 2 页改道失败']);
+
+      // 模拟正常分页刷新 getSessions()，list 被替换为仅包含第 1 页（严格子集）
+      (helper.session.list as any).value = [{ sessionCode: 'page1-s1' }];
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['第 2 页改道失败']);
+
+      // 显式删除 page2-s2 后才真正清理
+      deletedSessionsEvent.value = { seq: 1, sessionCodes: ['page2-s2'] };
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('R3 P2-3: helper 提供 clearedMessagesEvent 时，乐观清空变空后接口失败回滚不得误丢失败改道条目；仅收到成功事件后才清理', async () => {
+      const clearedMessagesEvent = ref<{ seq: number; sessionCode: string | null }>({ seq: 0, sessionCode: null });
+      const params = createParams();
+      const helper = params.chatHelper.value!;
+      (helper.message as any).clearedMessagesEvent = clearedMessagesEvent;
+      const originalMessages = [{ id: 'm1', role: 'user', content: 'hi', status: 'complete' }];
+      (helper.message.list as any).value = [...originalMessages];
+      (helper.session.current as any).value = { sessionCode: 'session-1' };
+      helper.agent.isChatting.value = true;
+
+      const sender = useMessageSender(params);
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
+      const sending = sender.handleSendMessage('待重试改道', []);
+      sender.userInput.value = '新草稿';
+      await sending;
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['待重试改道']);
+
+      // 模拟 clearMessages 乐观清空 list -> []，但随后 DELETE 接口失败并回滚恢复 list（未触发 clearedMessagesEvent）
+      (helper.message.list as any).value = [];
+      (helper.message.list as any).value = [...originalMessages];
+
+      // 失败条目及其重试闭包必须保持完好
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['待重试改道']);
+
+      // 真正删除成功后触发 clearedMessagesEvent 才清理
+      clearedMessagesEvent.value = { seq: 1, sessionCode: 'session-1' };
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('two real clearMessages calls while A is empty optimistically share one A event; failure keeps retry, success clears A', async () => {
+      let rejectDelete!: (error: Error) => void;
+      const batchDeleteMessages = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectDelete = reject;
+          }),
+      );
+      const helper = createMockChatHelper();
+      (helper.session.current as { value: { sessionCode: string } }).value = { sessionCode: 'session-A' };
+      const realMessage = useMessage({
+        http: { message: { batchDeleteMessages } },
+        session: { current: helper.session.current },
+      } as never);
+      (helper as { message: unknown }).message = realMessage;
+      helper.agent.isChatting.value = true;
+      realMessage.list.value = [
+        { id: 'a-1', messageId: 'ma-1', role: MessageRole.User, status: MessageStatus.Complete, content: 'A', sessionCode: 'session-A' },
+      ];
+
+      const params = createParams({ chatHelper: shallowRef(helper) });
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
+      const sender = useMessageSender(params);
+      const sending = sender.handleSendMessage('待重试改道', []);
+      sender.userInput.value = '草稿';
+      await sending;
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['待重试改道']);
+
+      const first = realMessage.clearMessages();
+      const second = realMessage.clearMessages();
+      expect(batchDeleteMessages).toHaveBeenCalledTimes(1);
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['待重试改道']);
+      rejectDelete(new Error('delete failed'));
+      await expect(first).rejects.toThrow('delete failed');
+      await expect(second).rejects.toThrow('delete failed');
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['待重试改道']);
+      expect(sender.failedSteers.value[0].retry).toEqual(expect.any(Function));
+
+      batchDeleteMessages.mockResolvedValueOnce(undefined);
+      await realMessage.clearMessages();
+      expect(sender.failedSteers.value).toEqual([]);
+    });
+
+    it('B failed steer survives A clear settlement; subset-only success and ownerless clear leave failed steer intact', async () => {
+      const batchDeleteMessages = vi.fn().mockResolvedValue(undefined);
+      const helper = createMockChatHelper();
+      (helper.session.current as { value: { sessionCode: string } }).value = { sessionCode: 'session-A' };
+      const realMessage = useMessage({
+        http: { message: { batchDeleteMessages } },
+        session: { current: helper.session.current },
+      } as never);
+      (helper as { message: unknown }).message = realMessage;
+      helper.agent.isChatting.value = true;
+      realMessage.list.value = [
+        { id: 'a-1', messageId: 'ma-1', role: MessageRole.User, status: MessageStatus.Complete, content: 'A', sessionCode: 'session-A' },
+        { id: 'a-2', messageId: 'ma-2', role: MessageRole.Assistant, status: MessageStatus.Complete, content: 'reply', sessionCode: 'session-A' },
+      ];
+
+      const params = createParams({ chatHelper: shallowRef(helper) });
+      vi.mocked(params.chatBusinessManager.value!.steerMessage).mockRejectedValue(new Error('steer failed'));
+      const sender = useMessageSender(params);
+      const sendingA = sender.handleSendMessage('A 失败', []);
+      sender.userInput.value = '草稿';
+      await sendingA;
+      (helper.session.current as { value: { sessionCode: string } }).value = { sessionCode: 'session-B' };
+      const sendingB = sender.handleSendMessage('B 失败', []);
+      sender.userInput.value = '草稿 B';
+      await sendingB;
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['B 失败']);
+
+      (helper.session.current as { value: { sessionCode: string } }).value = { sessionCode: 'session-A' };
+      await realMessage.clearMessages();
+      (helper.session.current as { value: { sessionCode: string } }).value = { sessionCode: 'session-B' };
+      expect(sender.failedSteers.value.map(item => item.content)).toEqual(['B 失败']);
+
+      const helper2 = createMockChatHelper();
+      (helper2.session.current as { value: { sessionCode: string } }).value = { sessionCode: 'session-A' };
+      const realMessage2 = useMessage({
+        http: { message: { batchDeleteMessages } },
+        session: { current: helper2.session.current },
+      } as never);
+      (helper2 as { message: unknown }).message = realMessage2;
+      (helper2.session.current as { value: { sessionCode: string } }).value = { sessionCode: 'session-A' };
+      helper2.agent.isChatting.value = true;
+      realMessage2.list.value = [
+        { id: 'u1', messageId: 'm-u1', role: MessageRole.User, status: MessageStatus.Complete, content: 'u1', sessionCode: 'session-A' },
+        { id: 'a1', messageId: 'm-a1', role: MessageRole.Assistant, status: MessageStatus.Complete, content: 'a1', sessionCode: 'session-A' },
+      ];
+      const params2 = createParams({ chatHelper: shallowRef(helper2) });
+      vi.mocked(params2.chatBusinessManager.value!.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
+      const sender2 = useMessageSender(params2);
+      const sending = sender2.handleSendMessage('子集失败改道', []);
+      sender2.userInput.value = '草稿';
+      await sending;
+      await realMessage2.deleteMessages([realMessage2.list.value[0]]);
+      expect(sender2.failedSteers.value.map(item => item.content)).toEqual(['子集失败改道']);
+
+      realMessage2.list.value = [{ id: 'plain', role: MessageRole.User, status: MessageStatus.Complete, content: 'x' }];
+      await realMessage2.clearMessages();
+      expect(sender2.failedSteers.value.map(item => item.content)).toEqual(['子集失败改道']);
     });
   });
 });

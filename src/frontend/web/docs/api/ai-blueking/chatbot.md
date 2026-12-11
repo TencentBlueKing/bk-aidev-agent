@@ -84,6 +84,7 @@ const chatHelper = useChatHelper({ requestData: { urlPrefix: '/api/ai' } });
 | --- | --- | --- | --- |
 | `enableModelSelect` | `boolean` | `true` | 是否启用模型选择（**≥ v2.2.2**）；为 `true` 时拉取 `GET llms/`，列表非空才展示 ModelSelector |
 | `enableMessageCollapse` | `boolean` | `true` | 是否启用所有轮次消息的顶层折叠及过程状态栏，透传至 ChatContainer。默认折叠；置 `false` 时完整展示每组消息并隐藏过程状态栏（箭头、状态文案与耗时），工具栏及消息内部折叠不变。详见 [消息折叠](/guide/core-features/chat-interaction#消息折叠) |
+| `enableSteer` | `boolean` | `true` | 是否启用运行中 Agent Steering（生成中回车调用 `chat_steer/` 并在输入框上方展示待插入列表）；置 `false` 时保持生成中不可发送 |
 | `models` | `ILlmItem[] \| IModelOption[]` | — | 外部模型列表（**≥ v2.2.2**）；有值时跳过内部拉取，优先使用 |
 
 ::: tip 模型选择

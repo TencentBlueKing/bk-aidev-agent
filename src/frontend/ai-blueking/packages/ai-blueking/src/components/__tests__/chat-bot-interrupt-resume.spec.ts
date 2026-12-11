@@ -62,6 +62,7 @@ vi.mock('../composables/use-interrupt-resume', () => ({
 
 vi.mock('../composables/use-message-sender', () => ({
   useMessageSender: () => ({
+    failedSteers: ref([]),
     userInput: ref(''),
     cite: ref(''),
     handleUpdateModelValue: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock('../composables/use-shortcuts', () => ({
 
 vi.mock('../composables/use-chatbot-state', () => ({
   useChatbotState: () => ({
+    pendingSteers: ref([]),
     messageStatus: ref({}),
     messageToolsStatus: ref({}),
     effectiveMessageTools: ref(undefined),

@@ -30,6 +30,7 @@ export const defaultProps = {
   draggable: true,
   enableChatSession: true,
   enableModelSelect: true,
+  enableSteer: true,
   executionTabVisible: true,
   enableMessageCollapse: true,
 
