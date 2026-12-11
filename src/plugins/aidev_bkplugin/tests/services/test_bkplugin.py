@@ -128,7 +128,8 @@ def test_prepare_session_turn_uses_user_content_turn_id(monkeypatch):
 @pytest.mark.skipif(not _has_django, reason="Django and plugin env required")
 class TestBkpluginExecution:
     @pytest.mark.parametrize("agent_type", [AgentType.FLOW, AgentType.CHAT])
-    def test_dispatch_async_returns_storage(self, agent_type):
+    @pytest.mark.parametrize("preview_trace_id", ["", "trace-1"])
+    def test_dispatch_async_returns_storage(self, agent_type, preview_trace_id):
         from aidev_bkplugin.services.agent_bkplugin import build_bkplugin_runner
 
         with (
@@ -146,7 +147,8 @@ class TestBkpluginExecution:
                 username="alice",
             )
             with patch("aidev_bkplugin.services.agent_bkplugin.run_bkplugin_background_agent_task", task):
-                storage = agent.dispatch_async()
+                options = {"preview_trace_id": preview_trace_id} if preview_trace_id else {}
+                storage = agent.dispatch_async(**options)
 
         mock_sm.prepare_session_turn.assert_called_once_with(
             "thread-1",
@@ -156,8 +158,15 @@ class TestBkpluginExecution:
         )
         assert storage["turn_id"] and storage["agent_type"] == agent_type.value
         task.delay.assert_called_once()
-        assert task.delay.call_args.kwargs["execute_payload"]["turn_id"] == "turn-1"
-        assert task.delay.call_args.kwargs["execute_payload"]["stream"] is True
+        execute_payload = task.delay.call_args.kwargs["execute_payload"]
+        assert execute_payload["turn_id"] == "turn-1"
+        assert execute_payload["stream"] is True
+        if preview_trace_id and agent_type is AgentType.CHAT:
+            assert execute_payload["_preview_trace_id"] == preview_trace_id
+            assert storage["output_stream_enabled"] is True
+        else:
+            assert "_preview_trace_id" not in execute_payload
+            assert "output_stream_enabled" not in storage
 
     def test_enqueue_background_uses_delay(self):
         from aidev_bkplugin.services.agent_bkplugin import BkpluginChat

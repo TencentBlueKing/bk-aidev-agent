@@ -11,7 +11,7 @@ dependencies = [
     "aidev-wxbot==3.2.0rc250",
     "aidev-ai-blueking==3.2.0b6",
     "blueapps[opentelemetry]==4.16rc8",
-    "bk-plugin-framework==2.3.15",
+    "bk-plugin-framework==2.3.16rc0",
     "bkapi-bk-apigateway==1.0.12",
     "celery==5.4.0",
     "django-celery-beat==2.7.0",

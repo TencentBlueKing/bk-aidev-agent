@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
 
-import sys
-import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -17,19 +15,6 @@ if not settings.configured:
         REST_FRAMEWORK={},
         USE_I18N=False,
     )
-
-base_mod = types.ModuleType("aidev_bkplugin.views.base")
-base_mod.IgnoreClientContentNegotiation = object
-base_mod.PluginResourceManager = MagicMock()
-base_mod.PluginViewSet = object
-base_mod.client = SimpleNamespace(api=MagicMock())
-base_mod.logger = MagicMock()
-base_mod.resolve_tenant_id = MagicMock()
-sys.modules["aidev_bkplugin.views.base"] = base_mod
-
-agent_config_mod = types.ModuleType("aidev_bkplugin.services.agent_config")
-agent_config_mod.AgentConfigFetcher = MagicMock()
-sys.modules["aidev_bkplugin.services.agent_config"] = agent_config_mod
 
 from aidev_bkplugin.constants import AGUI_PROTOCOL_VERSION  # noqa: E402
 from aidev_bkplugin.services import agent_session as agent_session_mod  # noqa: E402
@@ -49,13 +34,9 @@ def _session(session_code, protocol_version=AGUI_PROTOCOL_VERSION):
 
 
 def _view(view_cls, api):
-    """构造 view 并注入 mock client。
-
-    view 层已改为按请求取 ``self.client``，不再有模块级 client 可 patch；
-    此处 ``PluginViewSet`` 是假基类（object），``client`` 非 property，可直接实例赋值。
-    """
+    """构造真实视图，并在请求中注入缓存的 client。"""
     view = view_cls()
-    view.client = SimpleNamespace(api=api)
+    view.request = SimpleNamespace(_plugin_client=SimpleNamespace(api=api))
     resource_manager = MagicMock()
     resource_manager.get_client.return_value = view.client
     view.get_resource_manager = lambda: resource_manager

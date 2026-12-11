@@ -43,6 +43,7 @@ from .agent_execution import AgentExecutor, build_execute_kwargs
 from .agent_helpers import AgentHelper
 from .agent_session import SessionManager
 from .background_dispatch import attach_trace_context, capture_trace_context, detach_trace_context
+from .execution_preview import OutputStreamObserver
 from .producer_resources import ProducerResourceManager
 from ..enums import PluginPollTaskState
 from ..views.base import PluginResourceManager
@@ -182,7 +183,7 @@ class BkpluginAgentRunner(ABC):
         """子类实现：实际同步执行 Agent。"""
 
     @abstractmethod
-    def _do_dispatch_async(self) -> dict:
+    def _do_dispatch_async(self, *, preview_trace_id: str = "") -> dict:
         """子类实现：实际投递 Celery 任务。"""
 
     def execute(self) -> str:
@@ -210,9 +211,11 @@ class BkpluginAgentRunner(ABC):
                     logger.exception("[Bkplugin] save_stream_failure also failed for session_code=%s", session_code)
             raise
 
-    def dispatch_async(self) -> dict:
+    def dispatch_async(self, *, preview_trace_id: str = "") -> dict:
         """投递 Celery 后台任务并返回 POLL storage；投递失败时写回失败状态 。"""
         try:
+            if preview_trace_id:
+                return self._do_dispatch_async(preview_trace_id=preview_trace_id)
             return self._do_dispatch_async()
         except Exception as e:
             logger.exception("[Bkplugin] dispatch_async failed: %s", e)
@@ -387,14 +390,17 @@ class BkpluginChat(BkpluginAgentRunner):
             return str(result or "")
         return result["choices"][0]["delta"]["content"]
 
-    def _do_dispatch_async(self) -> dict:
+    def _do_dispatch_async(self, *, preview_trace_id: str = "") -> dict:
         session_code, turn_id, ek, _ = self._prepare_execution_context()
-        return self._enqueue_background(
-            session_code,
-            turn_id,
-            self._merge_execute_payload(ek, turn_id),
-            chat_context=self._build_chat_context(),
-        )
+        payload = self._merge_execute_payload(ek, turn_id)
+        # Only the trusted BPF adapter may opt into execution preview.
+        payload.pop("_preview_trace_id", None)
+        if preview_trace_id and not ek.resume:
+            payload["_preview_trace_id"] = preview_trace_id
+        storage = self._enqueue_background(session_code, turn_id, payload, chat_context=self._build_chat_context())
+        if payload.get("_preview_trace_id"):
+            storage["output_stream_enabled"] = True
+        return storage
 
     def invoke_agent(
         self,
@@ -405,7 +411,8 @@ class BkpluginChat(BkpluginAgentRunner):
     ) -> None:
         turn_id = execute_payload.get("turn_id") or ""
         manager = SessionManager(self.username or "")
-        ek = build_execute_kwargs(execute_payload, self.username)
+        preview_trace_id = execute_payload.get("_preview_trace_id")
+        ek = build_execute_kwargs({k: v for k, v in execute_payload.items() if k != "_preview_trace_id"}, self.username)
         resources = None
         if self._worker_execution:
             runner = run_producer_inline
@@ -414,6 +421,8 @@ class BkpluginChat(BkpluginAgentRunner):
                     on_started=lambda session, _: manager.update_session_status(session, SessionsStatus.PENDING.value),
                     publish_to_queue=False,
                 )
+                if preview_trace_id and hasattr(runner, "observer"):
+                    runner.observer = OutputStreamObserver(preview_trace_id)
             resources = ProducerResourceManager(
                 AgentResourceManager(username=self.username) if self.username else resource_manager_factory(), runner
             )
@@ -458,7 +467,7 @@ class BkpluginFlow(BkpluginAgentRunner):
             raise ValueError(detail or "Agent 执行失败")
         return detail or ""
 
-    def _do_dispatch_async(self) -> dict:
+    def _do_dispatch_async(self, *, preview_trace_id: str = "") -> dict:
         session_code, turn_id, execute_payload = self._prepare_flow_payload()
         return self._enqueue_background(session_code, turn_id, execute_payload)
 

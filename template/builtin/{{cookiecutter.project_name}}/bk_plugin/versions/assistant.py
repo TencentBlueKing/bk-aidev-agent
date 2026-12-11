@@ -5,6 +5,7 @@
 - 2.0.0sse：流式轮询，基于 wait_poll 机制突破超时限制
 """
 
+from importlib.util import find_spec
 from logging import getLogger
 from typing import Any
 
@@ -28,6 +29,14 @@ from bk_plugin_framework.kit import (
 
 logger = getLogger(__name__)
 POLL_INTERVAL_SECONDS = 5
+
+
+def _output_stream_capability():
+    if find_spec("aidev_bkplugin.services.execution_preview") is None:
+        return None
+    from aidev_bkplugin.services.execution_preview import output_stream_capability
+
+    return output_stream_capability()
 
 
 class CommonInputsFormMixin:
@@ -107,13 +116,14 @@ class AssistantInputs(InputsModel):
 class AssistantOutputs(OutputsModel):
     intermediate_steps: list[Any] = Field(default_factory=list, title="intermediate_steps")
     chat_history: list[Any] = Field(default_factory=list, title="chat_history")
-    output: str = Field(default="", title="output")
+    output: str = Field(default="", title="output", contentMediaType="text/markdown")
     input: str = Field(default="", title="input")
     session_code: str = Field(default="", title="session_code")
 
 
 class AssistantContextInputs(ContextRequire):
     executor: str = Field(title="任务执行人")
+    node_execution_id: str | None = Field(default=None, max_length=180)
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +165,7 @@ class CommonAgentSSE(Plugin):
     class Meta:
         version = "2.0.0sse"
         desc = "Common AI agent with streaming support via polling"
+        output_stream = _output_stream_capability()
 
     Inputs = AssistantInputs
     Outputs = AssistantOutputs
@@ -162,6 +173,12 @@ class CommonAgentSSE(Plugin):
 
     class InputsForm(CommonInputsFormMixin, FormModel):
         pass
+
+    @classmethod
+    def stream_output(cls, request, execution):
+        from aidev_bkplugin.views.output_stream import output_stream
+
+        return output_stream(request, execution)
 
     def execute(self, inputs: Inputs, context: Context):
         if context.state is State.EMPTY:
@@ -172,7 +189,13 @@ class CommonAgentSSE(Plugin):
 
     def _start_stream(self, inputs: Inputs, context: Context):
         """EMPTY：先分流 chat/flow，再写入轮询上下文。"""
-        storage = build_bkplugin_runner_from_plugin(inputs, context).dispatch_async()
+        runner = build_bkplugin_runner_from_plugin(inputs, context)
+        if self.Meta.output_stream and context.data.node_execution_id:
+            storage = runner.dispatch_async(preview_trace_id=context.trace_id)
+            if storage.get("output_stream_enabled"):
+                storage["node_execution_id"] = context.data.node_execution_id
+        else:
+            storage = runner.dispatch_async()
         context.storage.update(storage)
         self.wait_poll(interval=POLL_INTERVAL_SECONDS)
 

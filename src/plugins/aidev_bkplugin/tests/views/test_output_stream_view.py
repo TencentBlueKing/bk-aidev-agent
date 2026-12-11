@@ -1,0 +1,146 @@
+import json
+from dataclasses import replace
+from threading import BoundedSemaphore
+from types import SimpleNamespace
+
+import pytest
+from django.contrib.auth.models import AnonymousUser
+from django.test import RequestFactory
+from django.urls import Resolver404, resolve
+
+execution_sdk = pytest.importorskip("bk_plugin_framework.kit.execution")
+
+from aidev_bkplugin.services.execution_preview import (  # noqa: E402
+    END_EVENT,
+    OutputStreamObserver,
+    output_stream_capability,
+)
+from aidev_bkplugin.views import output_stream as views  # noqa: E402
+
+OPENAPI_URLCONF = "aidev_bkplugin.openapi.urls"
+REASONING_PATH = "/agent/execution/trace/reasoning/"
+
+
+@pytest.fixture
+def record(mocker):
+    execution = execution_sdk.Execution(
+        "trace",
+        "version",
+        execution_sdk.State.POLL,
+        {
+            "output_stream_enabled": True,
+            "agent_type": "chat",
+            "node_execution_id": "node:version:1",
+        },
+        "sops",
+    )
+    mocker.patch.object(execution_sdk, "get_execution", return_value=execution)
+    return execution
+
+
+def test_output_stream_capability_without_redis(monkeypatch):
+    monkeypatch.setenv("MESSAGE_HANDLER_TYPE", "rabbitmq")
+    monkeypatch.delenv("MESSAGE_REDIS_URL", raising=False)
+    assert output_stream_capability() == {"protocol": "agui-sse-v1", "output_key": "output"}
+
+
+@pytest.fixture
+def reasoning_route(monkeypatch, mocker):
+    monkeypatch.setenv("BK_APP_CONFIG_PATH", "tests.settings")
+    mocker.patch("aidev_bkplugin.openapi.views.output_stream_capability", return_value=True)
+    return resolve(REASONING_PATH, urlconf=OPENAPI_URLCONF)
+
+
+def _request(app="sops", execution_id="node:version:1", verified=True, method="GET"):
+    result = RequestFactory().generic(method, f"{REASONING_PATH}?node_execution_id={execution_id}")
+    result.user = AnonymousUser()
+    result.app = SimpleNamespace(bk_app_code=app, verified=verified)
+    result.otel_trace_id = "request-trace"
+    return result
+
+
+def test_reasoning_is_an_execution_detail_action(reasoning_route):
+    assert reasoning_route.url_name == "plugin_execution-reasoning"
+    assert reasoning_route.func.actions["get"] == "reasoning"
+    assert reasoning_route.func.login_exempt is True
+    assert reasoning_route.kwargs == {"trace_id": "trace"}
+
+
+@pytest.mark.parametrize(
+    "path", ["/agent/answer_history/trace/", "/agent/execution/trace/", "/agent/execution/invalid+trace/reasoning/"]
+)
+def test_unregistered_reasoning_urls_do_not_resolve(reasoning_route, path):
+    with pytest.raises(Resolver404):
+        resolve(path, urlconf=OPENAPI_URLCONF)
+
+
+@pytest.mark.parametrize("app,verified", [("other", True), ("sops", False), ("", True)])
+def test_caller_denied_for_reasoning(record, reasoning_route, app, verified):
+    response = reasoning_route.func(_request(app, verified=verified), **reasoning_route.kwargs).render()
+    assert response.status_code == 404
+    assert json.loads(response.content)["error"]["data"]["reason"] == "not_found"
+
+
+def test_stream_attempt_mismatch(record):
+    response = views.output_stream(_request(execution_id="node:next-version:1"), record)
+    assert response.status_code == 409
+    assert json.loads(response.content)["reason"] == "execution_mismatch"
+
+
+def test_reasoning_attempt_mismatch(record, reasoning_route):
+    response = reasoning_route.func(_request(execution_id="node:next-version:1"), **reasoning_route.kwargs).render()
+    assert response.status_code == 409
+    assert json.loads(response.content)["error"]["data"]["reason"] == "execution_mismatch"
+
+
+def test_reasoning_waits_for_terminal_state(record, reasoning_route):
+    response = reasoning_route.func(_request(), **reasoning_route.kwargs).render()
+    assert response.status_code == 409
+    payload = json.loads(response.content)
+    assert payload["error"]["data"]["reason"] == "not_ready"
+    assert payload["trace_id"] == "request-trace"
+
+
+def test_reasoning_uses_standard_success_response(record, reasoning_route, mocker):
+    execution_sdk.get_execution.return_value = replace(
+        record,
+        state=execution_sdk.State.SUCCESS,
+        storage={**record.storage, "session_code": "session", "turn_id": "turn"},
+    )
+    manager = mocker.patch("aidev_bkplugin.services.agent_session.SessionManager")
+    manager.return_value.list_session_contents.return_value = []
+    response = reasoning_route.func(_request(), **reasoning_route.kwargs).render()
+    assert response.status_code == 200
+    assert response["Cache-Control"] == "no-store"
+    assert json.loads(response.content) == {
+        "result": True,
+        "code": "success",
+        "message": "ok",
+        "data": {"messages": []},
+        "trace_id": "request-trace",
+    }
+    manager.return_value.list_session_contents.assert_called_once_with("session")
+
+
+def test_reasoning_renders_http_method_error(reasoning_route):
+    response = reasoning_route.func(_request(method="POST"), **reasoning_route.kwargs).render()
+    assert response.status_code == 405
+    assert json.loads(response.content)["error"]["code"] == "405"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_preview_connection_limit_releases_slot_on_disconnect(record, mocker):
+    mocker.patch.object(views, "_stream_slots", BoundedSemaphore(1))
+    observer = OutputStreamObserver(record.trace_id)
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "你好"}, {"type": END_EVENT, "reason": "completed"}])
+
+    first = views.output_stream(_request(), record)
+    assert next(iter(first.streaming_content)).startswith(b"event: ready\n")
+    overflow = views.output_stream(_request(), record)
+    assert b'"reason": "busy"' in b"".join(overflow.streaming_content)
+    first.close()
+
+    next_response = views.output_stream(_request(), record)
+    body = b"".join(next_response.streaming_content).decode()
+    assert 'event: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "你好"}' in body
+    assert 'event: end\ndata: {"reason": "completed"}' in body
