@@ -98,7 +98,7 @@ provideGenerativeUI(() => runtime);
 
 ## 将契约交给 Agent
 
-在 Node 端调用 `exportAgentContract(catalog, { exampleSpec })`，取得当前助手的 `catalog`、`schema` 和 `prompt`。提示词供模型生成正文与完整围栏，Schema 用于结构校验；执行 `validateUISpec(catalog, output)` 还会检查树引用和状态值。把校验通过的 `result.data` 序列化为围栏 JSON。宿主也会在每次渲染、执行动作前检查实际属性与参数。[消息格式](./generative-ui/spec.md)
+在 Node 端调用 `exportAgentContract(catalog, { exampleSpec })`，取得当前助手的 `catalog`、`schema` 和 `prompt`。提示词供模型生成正文与完整围栏，Schema 用于结构校验；执行 `validateUISpec(catalog, output)` 还会检查树引用和状态值。把校验通过的 `result.data` 序列化为围栏 JSON。宿主也会在每次渲染、执行动作前检查实际属性与参数。[后端输出协议与 SSE 示例](./generative-ui/spec.md)
 
 随 chat-x 发布的 `catalog.json` 描述基础组件。业务助手导出的 `catalog.json` 内嵌本助手开放的组件属性，并列出已绑定的业务动作；`spec.schema.json` 校验该助手的完整 spec。它们可以和 `prompt.md` 一起随 Agent 部署。[可运行的导出脚本](../playground/generative-ui/export-contract.mjs)
 
