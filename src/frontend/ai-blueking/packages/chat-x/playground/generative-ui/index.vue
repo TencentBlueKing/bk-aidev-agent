@@ -1,10 +1,16 @@
 <template>
   <main class="monitor-chat">
     <header>
-      <button type="button" :disabled="streaming || share" @click="streamExample">重播文本流</button>
       <button
+        :disabled="streaming || share"
         type="button"
+        @click="streamExample"
+      >
+        重播文本流
+      </button>
+      <button
         :disabled="streaming"
+        type="button"
         @click="restoreHistory"
       >
         回放历史
@@ -35,10 +41,10 @@
       :key="playback"
       v-model="input"
       :aside-collapsed="true"
-      :messages="messages"
       :message-status="messageStatus"
-      :on-stop-sending="stopStream"
+      :messages="messages"
       :on-send-message="sendFollowup"
+      :on-stop-sending="stopStream"
       :render-mode="share ? RenderMode.Share : RenderMode.Chat"
       :support-upload="false"
     />
@@ -47,7 +53,16 @@
 <script setup lang="ts">
   import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue';
 
-  import { ChatContainer, MessageRole, MessageStatus, RenderMode, type AssistantMessage, type Message, type TagSchema, type UserMessage } from '../../src';
+  import {
+    type AssistantMessage,
+    type Message,
+    type TagSchema,
+    type UserMessage,
+    ChatContainer,
+    MessageRole,
+    MessageStatus,
+    RenderMode,
+  } from '../../src';
   import { baseCatalog, defineUICatalog } from '../../src/generative-ui/agent';
   import { GENERATIVE_UI_FENCE } from '../../src/generative-ui/protocol';
   import { createGenerativeUI, provideGenerativeUI } from '../../src/generative-ui/runtime';
@@ -75,6 +90,13 @@
 
   provideGenerativeUI(() => runtime);
 
+  function addAssistant(content: string, status = MessageStatus.Complete) {
+    const id = crypto.randomUUID();
+    const message = reactive<AssistantMessage>({ id, messageId: id, role: MessageRole.Assistant, content, status });
+    messages.value.push(message);
+    return message;
+  }
+
   function addUser(text: string) {
     const messageId = crypto.randomUUID();
     messages.value.push({
@@ -86,11 +108,11 @@
     });
   }
 
-  function addAssistant(content: string, status = MessageStatus.Complete) {
-    const id = crypto.randomUUID();
-    const message = reactive<AssistantMessage>({ id, messageId: id, role: MessageRole.Assistant, content, status });
-    messages.value.push(message);
-    return message;
+  function restoreHistory() {
+    detail.value = '';
+    // 历史记录仅需保存消息原文。经过序列化回放后，围栏仍由 chat-x 解析。
+    messages.value = JSON.parse(JSON.stringify(messages.value));
+    playback.value++;
   }
 
   async function sendFollowup(content: UserMessage['content']) {
@@ -111,9 +133,17 @@
     messages.value = [];
     input.value = '';
     addUser('查看支付网关的告警');
-    const message = addAssistant('支付网关 P99 延迟为 870 ms，已超过 500 ms 阈值。告警 ALM-2048。\n\n', MessageStatus.Streaming);
+    const message = addAssistant(
+      '支付网关 P99 延迟为 870 ms，已超过 500 ms 阈值。告警 ALM-2048。\n\n',
+      MessageStatus.Streaming,
+    );
     // 模拟后台分段追加同一条 Assistant 文本，包括 JSON 到齐但结束围栏尚未到达的时刻。
-    const chunks = ['```' + GENERATIVE_UI_FENCE + '\n', JSON.stringify(spec), '\n```\n', '\n可以查看详情或继续分析该告警。'];
+    const chunks = [
+      '```' + GENERATIVE_UI_FENCE + '\n',
+      JSON.stringify(spec),
+      '\n```\n',
+      '\n可以查看详情或继续分析该告警。',
+    ];
     timer = window.setInterval(() => {
       message.content += chunks.shift();
       if (!chunks.length) {
@@ -121,13 +151,6 @@
         message.status = MessageStatus.Complete;
       }
     }, 400);
-  }
-
-  function restoreHistory() {
-    detail.value = '';
-    // 历史记录仅需保存消息原文。经过序列化回放后，围栏仍由 chat-x 解析。
-    messages.value = JSON.parse(JSON.stringify(messages.value));
-    playback.value++;
   }
 
   onMounted(streamExample);

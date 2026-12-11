@@ -200,7 +200,7 @@ import '@blueking/chat-x/dist/index.css';
 
 Agent 在 Assistant 正文的 `generative_ui` 围栏中给出 json-render 的 Vue spec（`root`、`elements` 和可选的 `state`）。ChatContainer 默认按基础组件目录校验属性、绑定状态并原位渲染。需要执行应用操作时，宿主可以注册业务动作。复制与引用使用围栏外的业务说明。[接入 Generative UI](./docs/generative-ui.md)
 
-安装 `@blueking/chat-x` 后即可从 `@blueking/chat-x/generative-ui/` 读取两份 JSON。`catalog.json` 列出可用基础组件、插槽和事件，`components.schema.json` 汇总所有组件的属性 Schema。两份文件也可以直接随 Python Agent 部署。[组件目录](./generative-ui/catalog.json) · [全量组件 Schema](./generative-ui/components.schema.json) · [消息格式与校验规则](./docs/generative-ui/spec.md)
+安装 `@blueking/chat-x` 后即可从 `@blueking/chat-x/generative-ui/` 读取两份 JSON。`catalog.json` 列出可用基础组件、插槽和事件，`components.schema.json` 汇总所有组件的属性 Schema。两份文件也可以直接随 Python Agent 部署。[组件目录](./generative-ui/catalog.json) · [全量组件 Schema](./generative-ui/components.schema.json) · [后端输出协议与 SSE 示例](./docs/generative-ui/spec.md)
 
 ## AG-UI 协议
 
