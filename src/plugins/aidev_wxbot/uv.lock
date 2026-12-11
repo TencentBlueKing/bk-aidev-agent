@@ -23,7 +23,7 @@ wheels = [
 
 [[package]]
 name = "aidev-agent"
-version = "3.2.0rc250"
+version = "3.2.0rc283"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ag-ui-protocol" },
@@ -56,14 +56,14 @@ dependencies = [
     { name = "werkzeug" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/d2/648f91461475df14973258064353445df6b216273576e2e9856c80bab5e6/aidev_agent-3.2.0rc250.tar.gz", hash = "sha256:37dc03ee234da78faecb5bd5cde7a603aa09fc11f60d49a68e54783012a3880e", size = 1779411, upload-time = "2026-11-26T12:06:14.494Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4e/e7/127a71e4723007d8f3500e954c1efbb26fce79b2b51b0ab7a32de2a23657/aidev_agent-3.2.0rc283.tar.gz", hash = "sha256:39f37e18c90f0418a5827cc201992c149b103bbfb36539bace105b542f2eb574", size = 1815669, upload-time = "2026-12-10T08:32:00.654Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e2/6d/aa39d745138ec7857f501abebf2e984ac852d4b8f650db141d2235fd3011/aidev_agent-3.2.0rc250-py3-none-any.whl", hash = "sha256:efcf540266397ba562eedf2d70373d8bed815592f79416d997e1e709e1486c95", size = 1042809, upload-time = "2026-11-26T12:06:16.265Z" },
+    { url = "https://files.pythonhosted.org/packages/36/32/5a71f34be8452e44a66197a8bfac1731401fe753b15561bfbcd997be0c8a/aidev_agent-3.2.0rc283-py3-none-any.whl", hash = "sha256:008015c1991daadbd14e60928fad9f562aacfd9458b82271b38adb1e54ac9ed7", size = 1063264, upload-time = "2026-12-10T08:31:58.013Z" },
 ]
 
 [[package]]
 name = "aidev-bkplugin"
-version = "3.2.0rc250"
+version = "3.2.0rc283"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aidev-agent" },
@@ -71,14 +71,14 @@ dependencies = [
     { name = "celery" },
     { name = "django" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cd/e3/f1bbaa433c2e342389cecebbbd0d22226e30e6b20902f07cd4d351e8a024/aidev_bkplugin-3.2.0rc250.tar.gz", hash = "sha256:6e415e4a55daf7f7437170f2f8a17b4b90af8dd4d26de20a1a6dfd8540b8a40c", size = 164028, upload-time = "2026-11-26T12:06:24.467Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/82/f2/7907455156df59668c6ec43cb350bbe69afcb0a209160f891708343a2238/aidev_bkplugin-3.2.0rc283.tar.gz", hash = "sha256:60fa9105a0e80c2b7951ed9550c096a78033dc614eb3adc48e9aeee06d991d16", size = 164555, upload-time = "2026-12-10T08:32:06.762Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bf/89/4fab72d7e3cccc748b4977bea6b4b50deeb823b4062711cee8a42e77c430/aidev_bkplugin-3.2.0rc250-py3-none-any.whl", hash = "sha256:e2cbadd8477d5b928bcd6ee7304215567f4d5f8bd3ed314b4bd0c49ff43bd6a4", size = 127741, upload-time = "2026-11-26T12:06:22.16Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/d4/4b3b3ee931d3e63f544a35380aa780c8d9b2d27cb112837bc9b8830b507a/aidev_bkplugin-3.2.0rc283-py3-none-any.whl", hash = "sha256:b9e0367215c00317b519a0dfdca51a8661d1b8dbf93192455d79c0e7aa20099b", size = 127940, upload-time = "2026-12-10T08:32:08.583Z" },
 ]
 
 [[package]]
 name = "aidev-wxbot"
-version = "3.2.0rc250"
+version = "3.2.0rc283"
 source = { editable = "." }
 dependencies = [
     { name = "aidev-bkplugin" },
@@ -105,7 +105,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aidev-bkplugin", specifier = ">=3.2.0rc250" },
+    { name = "aidev-bkplugin", specifier = ">=3.2.0rc283" },
     { name = "django", specifier = ">=4.2.28,<5.0" },
     { name = "djangorestframework", specifier = ">=3.14.0" },
     { name = "pika", specifier = ">=1.3.0,<2.0" },

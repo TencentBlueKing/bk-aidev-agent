@@ -36,7 +36,7 @@ dependencies = [
     "rstream>=0.40.1,<1.0.0",
 ]
 name = "aidev-agent"
-version = "3.2.0rc250"
+version = "3.2.0rc283"
 description = "bkaidev agent builder"
 
 [project.optional-dependencies]
