@@ -6,10 +6,12 @@ from contextlib import contextmanager, suppress
 from opentelemetry import context
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from .gateway_client import direct_gateway_enabled, open_gateway_connection
 from ..acp import ACPRuntime
 from ...telemetry.hermes_tools import ToolExecutionSpans
 
 logger = logging.getLogger(__name__)
+_DEFAULT_GATEWAY_PORT = 18789
 
 
 class OpenClawACP(ACPRuntime):
@@ -17,6 +19,17 @@ class OpenClawACP(ACPRuntime):
         self._turns: dict[str, ToolExecutionSpans] = {}
 
     def connect(self, settings, snapshot, cwd, env, start_acp):
+        adapter = getattr(start_acp, "__self__", None)
+        on_update = getattr(adapter, "session_update", None) if adapter is not None else None
+        if callable(on_update) and direct_gateway_enabled(settings, env):
+            gateway_cfg = settings.native_config.get("gateway") if isinstance(settings.native_config, dict) else None
+            port = (
+                int(gateway_cfg.get("port"))
+                if isinstance(gateway_cfg, dict) and gateway_cfg.get("port")
+                else _DEFAULT_GATEWAY_PORT
+            )
+            token = env.get("OPENCLAW_GATEWAY_TOKEN") or settings.engine_env.get("OPENCLAW_GATEWAY_TOKEN", "")
+            return open_gateway_connection(port=port, token=token, on_update=on_update)
         env.update(OPENCLAW_HIDE_BANNER="1", OPENCLAW_SUPPRESS_NOTES="1")
         return start_acp(env)
 
