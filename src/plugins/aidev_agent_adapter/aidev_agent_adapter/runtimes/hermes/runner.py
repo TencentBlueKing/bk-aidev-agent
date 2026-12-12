@@ -39,6 +39,8 @@ class HermesLauncher(BaseRuntimeRunner):
     engine = EngineType.HERMES
     binary_name = "hermes"
     display_name = "Hermes"
+    ready_timeout = 60.0
+    prewarm_sessions = True
     forward_tls_env = False
 
     def configure_proxy_profile(self, settings: Settings, address: str) -> None:

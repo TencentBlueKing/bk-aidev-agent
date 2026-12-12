@@ -71,6 +71,12 @@ for raw in sys.stdin:
         emit({"type": "tool_execution_update", "toolCallId": "call-1", "partialResult": "reading"})
         emit({"type": "tool_execution_end", "toolCallId": "call-1", "result": {"ok": True}, "isError": False})
         emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": f"echo:{msg}"}})
+        if msg == "agent_end_only":
+            emit({"type": "agent_end"})
+            continue
+        if msg == "message_end_error":
+            emit({"type": "message_end", "message": {"stopReason": "error", "errorMessage": "quota exceeded"}})
+            continue
         emit({"type": "agent_end"})
         emit({"type": "agent_settled"})
     elif cmd == "abort":
@@ -216,6 +222,18 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
             assert len(switch_cmds) == 1
             assert switch_cmds[0]["sessionPath"].endswith("session-1.jsonl")
 
+            # 验证仅收到 agent_end（无 agent_settled）时能立即收口，不会挂死
+            await adapter.submit("run-agent-end", "thread-a", "agent_end_only")
+            events_end = [item["event"] async for item in adapter.events("run-agent-end")]
+            assert events_end[-1]["type"] == "RUN_FINISHED"
+
+            # 验证 message_end(stopReason=error) 立即发出 RUN_ERROR 收口
+            await adapter.submit("run-msg-err", "thread-a", "message_end_error")
+            events_err = [item["event"] async for item in adapter.events("run-msg-err")]
+            assert events_err[-1]["type"] == "RUN_ERROR"
+            assert events_err[-1]["code"] == "pi_model_error"
+            assert "quota exceeded" in events_err[-1]["message"]
+
             # 验证取消（abort）
             await adapter.submit("run-cancel", "thread-a", "hang")
             await adapter.cancel("run-cancel")
@@ -226,7 +244,7 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
         pi_adapter_mod.tracer = previous_tracer
 
     tool_spans = [s for s in exporter.get_finished_spans() if s.name == "pi.tool.execution"]
-    assert len(tool_spans) == 3
+    assert len(tool_spans) == 5
     assert tool_spans[0].attributes["aidev.engine"] == "pi"
     assert tool_spans[0].attributes["gen_ai.tool.name"] == "read"
 

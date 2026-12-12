@@ -74,11 +74,13 @@ def _copy_tree(source: Path, destination: Path) -> None:
 
 def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """将只读配置快照物化到可写的 PI_CODING_AGENT_DIR，保留 sessions/ 并改写鉴权 MCP 地址。"""
-    home = engine_writable_directory(root / "pi-runtime", boundary=root)
+    home = engine_writable_directory(root / "pi-runtime", boundary=root, recursive=False)
     for name in ("models.json", "settings.json", "AGENTS.md"):
         src = snapshot_path / name
         if src.is_file() and not src.is_symlink():
-            atomic_write_private(home / name, src.read_bytes())
+            dst = home / name
+            atomic_write_private(dst, src.read_bytes())
+            grant_engine_access(dst, boundary=root)
 
     mcp_src = snapshot_path / "mcp.json"
     if mcp_src.is_file() and not mcp_src.is_symlink():
@@ -90,7 +92,9 @@ def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str
                 if isinstance(entry, dict):
                     entry["url"] = proxy_url
                     entry.pop("headers", None)
-        atomic_write_private(home / "mcp.json", json.dumps(data, ensure_ascii=False, indent=2))
+        mcp_dst = home / "mcp.json"
+        atomic_write_private(mcp_dst, json.dumps(data, ensure_ascii=False, indent=2))
+        grant_engine_access(mcp_dst, boundary=root)
 
     skills_dst = home / "skills"
     skills_src = snapshot_path / "skills"
@@ -107,6 +111,7 @@ def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str
     except Exception:
         shutil.rmtree(staged, ignore_errors=True)
         raise
+    grant_engine_access(skills_dst, boundary=root)
     return home
 
 
@@ -260,7 +265,15 @@ class _PiEventTranslator:
                 span.end()
             return False
 
-        if kind == "agent_settled":
+        if kind == "message_end":
+            message = record.get("message")
+            if isinstance(message, dict) and message.get("stopReason") == "error":
+                err_msg = str(message.get("errorMessage") or "Pi model error")
+                self.finish(error="pi_model_error", error_message=err_msg)
+                return True
+            return False
+
+        if kind in ("agent_end", "agent_settled"):
             self.finish(stop_reason="end_turn")
             return True
 
@@ -374,10 +387,17 @@ class PiAdapter:
             self._pi_home = pi_home
             command = wrap_engine_command(self._build_command(pi_home))
             engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
-            grant_engine_access(pi_home, boundary=self.settings.state_root)
+            tmp_dir = engine_writable_directory(
+                self.settings.root / "pi-tmp", boundary=self.settings.root, recursive=False
+            )
+            cache_dir = engine_writable_directory(
+                self.settings.root / "pi-cache", boundary=self.settings.root, recursive=False
+            )
             environment = {
                 "HOME": str(engine_home),
                 **self.settings.engine_env,
+                "TMPDIR": str(tmp_dir),
+                "XDG_CACHE_HOME": str(cache_dir),
                 "PI_CODING_AGENT_DIR": str(pi_home),
             }
             cwd = self.working_directory
@@ -414,7 +434,7 @@ class PiAdapter:
         skills_dir = pi_home / "skills"
         if skills_dir.is_dir() and any(skills_dir.iterdir()):
             cmd.extend(["--skill", str(skills_dir)])
-        sessions_dir = engine_writable_directory(pi_home / "sessions", boundary=pi_home)
+        sessions_dir = engine_writable_directory(pi_home / "sessions", boundary=pi_home, recursive=False)
         cmd.extend(["--session-dir", str(sessions_dir)])
         return cmd
 

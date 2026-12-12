@@ -54,6 +54,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
     default_command_args: tuple[str, ...] = ("acp",)
     model_span_name: str | None = None
     ready_timeout: float = 30.0
+    prewarm_sessions: bool = False
     use_reload_checkpoints: bool = False
     forward_tls_env: bool = True
     require_agent_info_for_proxy: bool = True
@@ -192,7 +193,10 @@ class BaseRuntimeRunner(RuntimeLauncher):
             return daemon_ready_ms
         started = asyncio.get_running_loop().time()
         async with asyncio.timeout(self.ready_timeout):
-            await adapter.ready()
+            if self.prewarm_sessions:
+                await adapter.ready(prewarm_sessions=True)
+            else:
+                await adapter.ready()
         return round((asyncio.get_running_loop().time() - started) * 1000)
 
     async def serve_resident(

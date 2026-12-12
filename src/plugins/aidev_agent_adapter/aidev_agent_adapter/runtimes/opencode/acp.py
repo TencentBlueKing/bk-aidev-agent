@@ -45,20 +45,27 @@ class OpenCodeACP(ACPRuntime):
             urls = await stack.enter_async_context(
                 runtime_mcp_config(mcp_routes, lambda: settings.access_token.get_secret_value())
             )
-            runtime_root = engine_writable_directory(settings.root / "opencode-runtime", boundary=settings.root)
+            runtime_root = engine_writable_directory(
+                settings.root / "opencode-runtime", boundary=settings.root, recursive=False
+            )
             config_file = _materialize_runtime_config(runtime_root, snapshot.path, urls)
-            grant_engine_access(runtime_root, boundary=settings.root)
+            grant_engine_access(config_file, boundary=settings.root)
             data_boundary = settings.state_root if settings.persistent_sessions else settings.root
             data_dir = engine_writable_directory(
                 settings.state_root / "data" if settings.persistent_sessions else settings.root / "opencode-data",
                 boundary=data_boundary,
+                recursive=False,
             )
-            cache_dir = engine_writable_directory(settings.root / "opencode-cache", boundary=settings.root)
+            cache_dir = engine_writable_directory(
+                settings.root / "opencode-cache", boundary=settings.root, recursive=False
+            )
+            tmp_dir = engine_writable_directory(settings.root / "opencode-tmp", boundary=settings.root, recursive=False)
             env["OPENCODE_CONFIG"] = str(config_file)
             env["OPENCODE_CONFIG_DIR"] = str(snapshot.path)
             env["XDG_CONFIG_HOME"] = str(runtime_root)
             env["XDG_DATA_HOME"] = str(data_dir)
             env["XDG_CACHE_HOME"] = str(cache_dir)
+            env["TMPDIR"] = str(tmp_dir)
             connection, process = await stack.enter_async_context(start_acp(env))
             yield connection, process
 
