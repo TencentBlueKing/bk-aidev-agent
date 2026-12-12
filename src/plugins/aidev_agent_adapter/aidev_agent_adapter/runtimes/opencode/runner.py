@@ -30,6 +30,7 @@ class OpenCodeLauncher(BaseRuntimeRunner):
     binary_name = "opencode"
     display_name = "OpenCode"
     model_span_name = "opencode.model.call"
+    prewarm_sessions = True
 
     def configure_proxy_profile(self, settings: Settings, address: str) -> None:
         _configure_proxy_profile(settings, address)

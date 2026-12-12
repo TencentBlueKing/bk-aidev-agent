@@ -111,6 +111,18 @@ def _make_ancestors_traversable(path: Path, boundary: Path | None) -> None:
         pass
 
 
+def _open_nofollow(target: Path, *, dir_fd: int | None = None, entry: str | None = None) -> tuple[int, os.stat_result]:
+    """使用 O_NOFOLLOW 打开文件或目录并返回 (fd, fstat)，彻底消除 lstat -> chmod/chown 的符号链接 TOCTOU。"""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(entry, flags, dir_fd=dir_fd) if dir_fd is not None and entry is not None else os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+    except Exception:
+        os.close(fd)
+        raise
+    return fd, st
+
+
 def reclaim_adapter_directory(path: Path, *, exclude_names: Collection[str] = ()) -> None:
     """双 UID 升级迁移：当既有 Adapter 独占目录（如 /app/agent 或 journal）仍归引擎 UID 1000 时，安全收回为 root 独占。"""
     identity = engine_identity()
@@ -120,21 +132,30 @@ def reclaim_adapter_directory(path: Path, *, exclude_names: Collection[str] = ()
     adapter_uid, adapter_gid = os.geteuid(), os.getegid()
     excluded = frozenset(exclude_names)
 
-    def _reclaim(target: Path, *, is_root: bool = False) -> None:
-        st = target.lstat()
+    def _reclaim(target: Path, *, is_root: bool = False, parent_fd: int | None = None, name: str | None = None) -> None:
+        st = os.lstat(name, dir_fd=parent_fd) if (parent_fd is not None and name is not None) else target.lstat()
         if stat.S_ISLNK(st.st_mode):
             raise ValueError("symlinked adapter state path is not allowed")
-        if st.st_uid == engine_uid:
-            os.chown(target, adapter_uid, adapter_gid, follow_symlinks=False)
-        if stat.S_ISDIR(st.st_mode):
-            os.chmod(target, 0o700)
-            for child in target.iterdir():
-                if is_root and child.name in excluded:
-                    continue
-                _reclaim(child)
-        elif stat.S_ISREG(st.st_mode):
-            mode = 0o700 if (st.st_mode & stat.S_IXUSR) else 0o600
-            os.chmod(target, mode)
+        if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            return
+        try:
+            fd, fst = _open_nofollow(target, dir_fd=parent_fd, entry=name)
+        except OSError as exc:
+            raise ValueError("symlinked adapter state path is not allowed") from exc
+        try:
+            if fst.st_uid == engine_uid:
+                os.fchown(fd, adapter_uid, adapter_gid)
+            if stat.S_ISDIR(fst.st_mode):
+                os.fchmod(fd, 0o700)
+                for child_name in os.listdir(fd):
+                    if is_root and child_name in excluded:
+                        continue
+                    _reclaim(target / child_name, parent_fd=fd, name=child_name)
+            elif stat.S_ISREG(fst.st_mode):
+                mode = 0o700 if (fst.st_mode & stat.S_IXUSR) else 0o600
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
 
     _reclaim(path, is_root=True)
 
@@ -146,14 +167,24 @@ def grant_engine_access(path: Path, *, boundary: Path | None = None) -> None:
         return
     uid, gid = identity
 
-    def _chown_tree(target: Path) -> None:
-        st = target.lstat()
+    def _chown_tree(target: Path, *, parent_fd: int | None = None, name: str | None = None) -> None:
+        st = os.lstat(name, dir_fd=parent_fd) if (parent_fd is not None and name is not None) else target.lstat()
         if stat.S_ISLNK(st.st_mode):
             return
-        os.chown(target, uid, gid, follow_symlinks=False)
-        if stat.S_ISDIR(st.st_mode):
-            for child in target.iterdir():
-                _chown_tree(child)
+        if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            return
+        try:
+            fd, fst = _open_nofollow(target, dir_fd=parent_fd, entry=name)
+        except OSError:
+            return
+        try:
+            if fst.st_uid != uid or fst.st_gid != gid:
+                os.fchown(fd, uid, gid)
+            if stat.S_ISDIR(fst.st_mode):
+                for child_name in os.listdir(fd):
+                    _chown_tree(target / child_name, parent_fd=fd, name=child_name)
+        finally:
+            os.close(fd)
 
     _chown_tree(path)
     _make_ancestors_traversable(path, boundary)
@@ -169,24 +200,35 @@ def grant_engine_readonly_access(path: Path, *, boundary: Path | None = None) ->
         return
     adapter_uid, adapter_gid = os.geteuid(), os.getegid()
 
-    def _chmod_readonly(target: Path) -> None:
-        st = target.lstat()
+    def _chmod_readonly(target: Path, *, parent_fd: int | None = None, name: str | None = None) -> None:
+        st = os.lstat(name, dir_fd=parent_fd) if (parent_fd is not None and name is not None) else target.lstat()
         if stat.S_ISLNK(st.st_mode):
             return
-        if target.name in _ADAPTER_PRIVATE_NAMES:
-            if st.st_uid != adapter_uid:
-                os.chown(target, adapter_uid, adapter_gid, follow_symlinks=False)
-            os.chmod(target, 0o600)
+        if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
             return
-        if st.st_uid != adapter_uid:
-            os.chown(target, adapter_uid, adapter_gid, follow_symlinks=False)
-        if stat.S_ISDIR(st.st_mode):
-            os.chmod(target, 0o755)
-            for child in target.iterdir():
-                _chmod_readonly(child)
-        elif stat.S_ISREG(st.st_mode):
-            mode = 0o755 if (st.st_mode & stat.S_IXUSR) else 0o644
-            os.chmod(target, mode)
+        try:
+            fd, fst = _open_nofollow(target, dir_fd=parent_fd, entry=name)
+        except OSError:
+            return
+        try:
+            if target.name in _ADAPTER_PRIVATE_NAMES:
+                if fst.st_uid != adapter_uid:
+                    os.fchown(fd, adapter_uid, adapter_gid)
+                os.fchmod(fd, 0o600)
+                return
+            if fst.st_uid != adapter_uid:
+                os.fchown(fd, adapter_uid, adapter_gid)
+            if stat.S_ISDIR(fst.st_mode):
+                if stat.S_IMODE(fst.st_mode) != 0o755:
+                    os.fchmod(fd, 0o755)
+                for child_name in os.listdir(fd):
+                    _chmod_readonly(target / child_name, parent_fd=fd, name=child_name)
+            elif stat.S_ISREG(fst.st_mode):
+                mode = 0o755 if (fst.st_mode & stat.S_IXUSR) else 0o644
+                if stat.S_IMODE(fst.st_mode) != mode:
+                    os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
 
     _chmod_readonly(path)
     _make_ancestors_traversable(path, boundary)

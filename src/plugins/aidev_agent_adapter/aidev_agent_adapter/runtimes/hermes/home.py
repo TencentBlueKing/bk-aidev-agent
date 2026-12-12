@@ -28,7 +28,7 @@ def _copy(source: Path, destination: Path) -> None:
 
 def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """Keep state.db/session state across generations; never let Hermes write to the source."""
-    home = engine_writable_directory(root / "hermes-runtime", boundary=root)
+    home = engine_writable_directory(root / "hermes-runtime", boundary=root, recursive=False)
     names = HermesSpec().managed_files()
     with tempfile.TemporaryDirectory(prefix=".hermes-home-", dir=root) as directory:
         stage, backup = Path(directory) / "next", Path(directory) / "previous"
@@ -36,8 +36,8 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
         backup.mkdir()
         for name in names:
             _copy(snapshot / name, stage / name)
-        if mcp_urls:
-            config_path = stage / "config.yaml"
+        config_path = stage / "config.yaml"
+        if mcp_urls and config_path.exists():
             config = yaml.safe_load(config_path.read_text())
             for name, url in mcp_urls.items():
                 server = config["mcp_servers"][name]
@@ -59,7 +59,7 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
         staged_skills.mkdir(exist_ok=True)
         current = sorted(child.name for child in staged_skills.iterdir())
         (stage / manifest).write_text(json.dumps(current))
-        skills = engine_writable_directory(home / "skills", boundary=root)
+        skills = engine_writable_directory(home / "skills", boundary=root, recursive=False)
         migrate_legacy = not ledger.exists() and any(skills.iterdir())
         legacy = home / ".aidev-pre-manifest-skills"
         # Retain the pre-manifest tree outside discovery because its ownership is unknown.
@@ -78,7 +78,7 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
             if migrate_legacy:
                 skills.rename(legacy)
                 legacy_moved = True
-                engine_writable_directory(skills, boundary=root)
+                engine_writable_directory(skills, boundary=root, recursive=False)
             for name in names:
                 destination = home / name
                 if destination.exists() or destination.is_symlink():
@@ -97,5 +97,6 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
                     skills.rmdir()
                 legacy.rename(skills)
             raise
-    grant_engine_access(home, boundary=root)
+    for name in installed:
+        grant_engine_access(home / name, boundary=root)
     return home

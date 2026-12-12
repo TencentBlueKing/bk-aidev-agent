@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
@@ -26,8 +27,8 @@ from ..services.config_sync import ConfigSynchronizer, Snapshot
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.runner import serve_runner
 from ..telemetry import progress
-from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, platform_engine_export
-from ..telemetry.platform_otlp import PlatformTraceTarget
+from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export, platform_engine_export
+from ..telemetry.platform_otlp import PlatformTraceTarget, parse_extra_trace_targets
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
     default_command_args: tuple[str, ...] = ("acp",)
     model_span_name: str | None = None
     ready_timeout: float = 30.0
+    prewarm_sessions: bool = False
     use_reload_checkpoints: bool = False
     forward_tls_env: bool = True
     require_agent_info_for_proxy: bool = True
@@ -191,7 +193,10 @@ class BaseRuntimeRunner(RuntimeLauncher):
             return daemon_ready_ms
         started = asyncio.get_running_loop().time()
         async with asyncio.timeout(self.ready_timeout):
-            await adapter.ready()
+            if self.prewarm_sessions:
+                await adapter.ready(prewarm_sessions=True)
+            else:
+                await adapter.ready()
         return round((asyncio.get_running_loop().time() - started) * 1000)
 
     async def serve_resident(
@@ -271,7 +276,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         """应用热重载帧并返回 (rolled_back_settings, rolled_back_preview, next_settings, next_preview)。"""
         token = change["access_token"]
         if store is not None:
-            store.update(token, bump_version=False)
+            token = store.apply_reload_token(token, version=change.get("credential_version"))
         updated = settings.model_copy(update={"access_token": SecretStr(token)})
         next_settings = updated.model_copy(
             deep=True,
@@ -332,6 +337,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                     type(exc).__name__,
                 )
                 settings, prepared = previous
+                if credential_store is not None and credential_store.token:
+                    settings = settings.model_copy(update={"access_token": SecretStr(credential_store.token)})
                 client = self.create_platform_client(settings)
                 try:
                     self.create_synchronizer(settings, client).restore_applied(prepared.snapshot, None)
@@ -407,6 +414,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         raise
                     logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
                     settings, preview = previous
+                    if store.token:
+                        settings = settings.model_copy(update={"access_token": SecretStr(store.token)})
                     previous = None
                     receipt["reload_failed"] = True
                     continue
@@ -430,7 +439,13 @@ class BaseRuntimeRunner(RuntimeLauncher):
         binary = self.resolve_binary()
         self.configure_settings(settings)
 
+        raw_extra_otel = os.environ.pop("AIDEV_EXTRA_OTEL_TARGETS", None)
+        extra_otel_targets = parse_extra_trace_targets(raw_extra_otel) if prompt is None else ()
         otel_providers = self.configure_telemetry(settings, prompt)
+        tracer_provider = next(
+            (provider for provider in (otel_providers or ()) if isinstance(provider, TracerProvider)),
+            None,
+        )
         with progress.phase("adapter.init"):
             raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
             preview = (
@@ -453,6 +468,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         async with AsyncExitStack() as stack:
             for provider in otel_providers or ():
                 stack.callback(provider.shutdown)
+            await stack.enter_async_context(extra_otel_export(extra_otel_targets, provider=tracer_provider))
             proxy = await self.setup_model_proxy(stack, settings)
             await self.setup_runtime_services(stack, settings, prompt)
             credential_store = CredentialStore(settings.access_token.get_secret_value())

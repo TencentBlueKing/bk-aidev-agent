@@ -176,7 +176,7 @@ def test_unsupported_mcp_rejected(server):
 def test_http_remote_mcp_allowed_without_credentials():
     rendered = render_mcp(
         {
-            "sundytian1": {
+            "remote_mcp_1": {
                 "url": "http://stag-dot-tool-proxy.example/mcp/sse/",
                 "transport": "sse",
                 "credential_type": "null",
@@ -184,8 +184,8 @@ def test_http_remote_mcp_allowed_without_credentials():
         },
         "openclaw",
     )
-    assert rendered["sundytian1"]["url"] == "http://stag-dot-tool-proxy.example/mcp/sse/"
-    assert rendered["sundytian1"]["transport"] == "sse"
+    assert rendered["remote_mcp_1"]["url"] == "http://stag-dot-tool-proxy.example/mcp/sse/"
+    assert rendered["remote_mcp_1"]["transport"] == "sse"
 
 
 async def test_openclaw_uses_platform_model(settings, platform, api_data):

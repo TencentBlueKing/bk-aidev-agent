@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import uuid
 from typing import Any
 
@@ -32,10 +31,11 @@ from bk_plugin.services.channel_gateway import (
     ChannelGatewayServingClient,
     with_first_chunk_heartbeat,
 )
+from bk_plugin.services.session_validator import SAFE_RUN_ID_RE, SAFE_SESSION_CODE_RE, SessionCodeValidator
 
 logger = logging.getLogger(__name__)
-_SAFE_SESSION_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
-_SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_SESSION_CODE_RE = SAFE_SESSION_CODE_RE
+_SAFE_RUN_ID_RE = SAFE_RUN_ID_RE
 _encode_agui_sse = encode_agui_sse
 _persist_agui_event = persist_agui_event
 _persist_run_error = persist_run_error
@@ -43,11 +43,11 @@ _finish_writer = finish_writer
 
 
 def _is_safe_session_code(value: str) -> bool:
-    return bool(value) and ".." not in value and bool(_SAFE_SESSION_CODE_RE.fullmatch(value))
+    return SessionCodeValidator.is_safe_session_code(value)
 
 
 def _is_safe_run_id(value: str) -> bool:
-    return bool(value) and bool(_SAFE_RUN_ID_RE.fullmatch(value))
+    return SessionCodeValidator.is_safe_run_id(value)
 
 
 def _client_error_message(exc: ChannelGatewayError) -> str:
@@ -77,6 +77,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
     client_cls = ChannelGatewayServingClient
     writer_cls = AGUISessionWriter
     allow_header_access_token = False
+    allow_verified_app_impersonation = False
 
     def _build_session_writer(self, rm: Any, session_code: str, username: str, run_id: str) -> Any:
         if not session_code or rm is None:
@@ -157,6 +158,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
             username,
             oauth_client=oauth_client,
             allow_header_token=self.allow_header_access_token,
+            allow_verified_app_impersonation=self.allow_verified_app_impersonation,
         )
         if not access_token:
             return Response({"error": "用户凭据不可用，请重新登录"}, status=403)
@@ -207,36 +209,37 @@ class CrawChatCompletionViewSet(PluginViewSet):
             except Exception:
                 logger.warning("Failed to mark craw session running", exc_info=True)
         try:
-            result = client.invoke_serving(
-                session_code=session_code,
-                run_id=run_id,
-                text=text,
-                access_token=access_token,
-                agent_code=agent_code,
-                version=version,
-                tenant_id=tenant_id,
-                username=username,
-            )
-        except ChannelGatewayError as exc:
-            logger.warning("Channel Gateway invoke_serving failed: status=%s error=%s", exc.status_code, exc)
-            safe_msg = _client_error_message(exc)
-            _persist_run_error(writer, safe_msg)
-            _finish_writer(writer)
-            return Response({"error": safe_msg}, status=exc.status_code)
-
-        if writer is not None:
-            pending_tools: dict[str, dict[str, Any]] = {}
-            for event in result.get("events") or []:
-                try:
-                    _persist_agui_event(writer, event, pending_tools)
-                except Exception:
-                    logger.warning("Failed to persist non-stream AG-UI event for craw session", exc_info=True)
-            _finish_writer(writer)
-        elif result["output"]:
             try:
-                _persist_reply(result["output"])
-            except Exception:
-                logger.warning("Failed to persist assistant response for craw session", exc_info=True)
+                result = client.invoke_serving(
+                    session_code=session_code,
+                    run_id=run_id,
+                    text=text,
+                    access_token=access_token,
+                    agent_code=agent_code,
+                    version=version,
+                    tenant_id=tenant_id,
+                    username=username,
+                )
+            except ChannelGatewayError as exc:
+                logger.warning("Channel Gateway invoke_serving failed: status=%s error=%s", exc.status_code, exc)
+                safe_msg = _client_error_message(exc)
+                _persist_run_error(writer, safe_msg)
+                return Response({"error": safe_msg}, status=exc.status_code)
+
+            if writer is not None:
+                pending_tools: dict[str, dict[str, Any]] = {}
+                for event in result.get("events") or []:
+                    try:
+                        _persist_agui_event(writer, event, pending_tools)
+                    except Exception:
+                        logger.warning("Failed to persist non-stream AG-UI event for craw session", exc_info=True)
+            elif result["output"]:
+                try:
+                    _persist_reply(result["output"])
+                except Exception:
+                    logger.warning("Failed to persist assistant response for craw session", exc_info=True)
+        finally:
+            _finish_writer(writer)
 
         return Response(
             {
@@ -257,6 +260,7 @@ class PrivateCrawChatCompletionViewSet(PrivatePluginViewSet, CrawChatCompletionV
     """被调方 private 薄壳对话入口：经 APIGW + AgentCallPermission 校验。"""
 
     allow_header_access_token = True
+    allow_verified_app_impersonation = True
 
 
 class PrivateCrawPingViewSet(PrivatePingViewSet):

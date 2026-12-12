@@ -291,6 +291,7 @@ def test_engine_writable_directory_allows_repeated_calls_with_engine_uid(tmp_pat
     monkeypatch.setattr(
         isolation.os, "chown", lambda p, u, g, follow_symlinks=True: chown_calls.append((Path(p), u, g))
     )
+    monkeypatch.setattr(isolation.os, "fchown", lambda fd, u, g: chown_calls.append((Path(str(fd)), u, g)))
 
     real_stat = Path.stat
 
@@ -321,6 +322,7 @@ def test_grant_engine_readonly_access_keeps_root_owner_and_private_locks(tmp_pat
     monkeypatch.setattr(isolation.os, "geteuid", lambda: 0)
     monkeypatch.setattr(isolation.os, "getegid", lambda: 0)
     monkeypatch.setattr(isolation.os, "chown", lambda *a, **kw: None)
+    monkeypatch.setattr(isolation.os, "fchown", lambda *a, **kw: None)
 
     isolation.grant_engine_readonly_access(snap)
     assert (snap.stat().st_mode & 0o777) == 0o755

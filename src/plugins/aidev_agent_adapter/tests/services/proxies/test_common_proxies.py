@@ -2,6 +2,7 @@ import json
 import stat
 
 import httpx
+from aidev_agent_adapter.runtimes.openclaw.acp import OpenClawACP
 from aidev_agent_adapter.runtimes.openclaw.runner import _rewrite_openclaw_mcp_urls
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import (
@@ -13,7 +14,9 @@ from aidev_agent_adapter.services.proxies import (
     serve_model_proxy,
 )
 from opentelemetry import trace
+from opentelemetry.context import Context
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 
 async def test_common_model_proxy_forwards_openai_request_with_trace_and_credentials(settings):
@@ -154,3 +157,46 @@ def test_rewrite_openclaw_mcp_urls_atomically_replaces_existing_configs(tmp_path
     assert rewritten_mcp["mcpServers"]["docs"] == {"url": "http://127.0.0.1:41234/secret-path"}
     assert stat.S_IMODE(openclaw_json.stat().st_mode) == 0o600
     assert stat.S_IMODE(mcp_json.stat().st_mode) == 0o600
+
+
+async def test_openclaw_concurrent_proxy_only_propagates_verified_turns(settings):
+    runtime = OpenClawACP()
+    tracer = TracerProvider().get_tracer(__name__)
+    seen = []
+
+    def upstream(request):
+        seen.append(request.headers.get("traceparent"))
+        return httpx.Response(200, json={})
+
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url),
+        httpx.AsyncClient() as caller,
+    ):
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        proxy.route = ModelRoute(settings=settings, model="demo", model_parent=runtime.model_parent)
+
+        async def invoke(headers):
+            res = await caller.post(f"{url}/chat/completions", json={"model": "demo"}, headers=headers)
+            return res.status_code
+
+        assert await invoke({}) == 403
+        a, b = {}, {}
+        with tracer.start_as_current_span("a", context=Context()), runtime.turn("a"):
+            TraceContextTextMapPropagator().inject(a)
+            assert await invoke({}) == 200
+            with tracer.start_as_current_span("b", context=Context()), runtime.turn("b"):
+                TraceContextTextMapPropagator().inject(b)
+                assert runtime.trace_parent("") is None
+                for headers in (a, b, a, b, {}, {"traceparent": "00-" + "f" * 32 + "-" + "e" * 16 + "-01"}):
+                    assert await invoke(headers) == 200
+        assert seen == [
+            a["traceparent"],
+            a["traceparent"],
+            b["traceparent"],
+            a["traceparent"],
+            b["traceparent"],
+            None,
+            None,
+        ]
+        assert await invoke(a) == 403

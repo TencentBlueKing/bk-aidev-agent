@@ -49,8 +49,11 @@ class Journal:
             raise ValueError("symlinked journal is not allowed")
         self.db = sqlite3.connect(path)
         os.chmod(path, 0o600)
+        # Journal 位于容器本地盘，使用 WAL + NORMAL 避免每条流式 chunk 阻塞事件循环做全盘 fsync。
         self.db.executescript("""
-            PRAGMA synchronous=FULL;
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA busy_timeout=5000;
             CREATE TABLE IF NOT EXISTS identity (value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS acp_sessions (thread TEXT PRIMARY KEY, remote_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS runs (
@@ -86,6 +89,18 @@ class Journal:
     def remote_session(self, thread: str) -> str | None:
         row = self.db.execute("SELECT remote_id FROM acp_sessions WHERE thread=?", (thread,)).fetchone()
         return row[0] if row else None
+
+    def seed_remote_session(self, thread: str, remote_id: str) -> None:
+        """用 Channel 下发的 remote_session_id 播种本地会话映射（仅在本地尚无映射时写入）。"""
+        if (
+            not isinstance(remote_id, str)
+            or not remote_id
+            or len(remote_id) > 256
+            or any(ch in remote_id for ch in "\r\n\x00")
+        ):
+            raise ValueError("invalid remote_session_id")
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO acp_sessions VALUES (?, ?)", (thread, remote_id))
 
     def forget_session(self, thread: str) -> None:
         with self.db:

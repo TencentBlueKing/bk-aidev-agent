@@ -25,6 +25,8 @@ async def test_failed_handshake_releases_gateway_and_observer_before_retry(setti
     @asynccontextmanager
     async def handshake(env):
         assert runtime.receiver is not None
+        assert env["TMPDIR"] == str(settings.root / "hermes-tmp")
+        assert env["XDG_CACHE_HOME"] == str(settings.root / "hermes-cache")
         sockets.append(runtime.receiver.pathname)
         assert sockets[-1].is_socket()
         raise RuntimeError("ACP handshake failed")

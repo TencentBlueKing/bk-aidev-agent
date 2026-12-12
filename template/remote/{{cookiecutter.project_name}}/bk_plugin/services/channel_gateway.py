@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket as socket_mod
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, suppress
@@ -18,14 +19,151 @@ from urllib.parse import urlsplit
 import requests
 from django.conf import settings
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from urllib3.exceptions import HTTPError
 
 logger = logging.getLogger(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
 _SERVING_PATH = "/api/aidev/channel-gateway/runtime/serving/"
-_FIRST_CHUNK_EXECUTOR = ThreadPoolExecutor(max_workers=32, thread_name_prefix="craw-first-chunk")
 _MAX_NDJSON_LINE_BYTES = 1024 * 1024
 _MAX_SYNC_EVENTS = 10000
 _MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
+_MAX_OTEL_TARGETS = 4
+_MAX_OTEL_FIELD_LENGTH = 512
+_OTEL_PROTOCOLS = frozenset({"grpc", "http"})
+_GRPC_OTEL_SCHEMES = frozenset({"", "http", "https", "grpc", "grpcs"})
+_HTTP_OTEL_SCHEMES = frozenset({"http", "https"})
+
+
+def _iter_ndjson(response: requests.Response):
+    """read1 不等待凑满缓冲区。只扫描新到的字节，换行前也限制帧长。"""
+    read1 = getattr(response.raw, "read1", None)
+    if read1 is not None:
+        chunks = iter(lambda: read1(8192, decode_content=True), b"")
+    else:
+        # 兼容旧版 urllib3，非 chunked 响应避免等待填满 8 KiB。
+        chunks = response.iter_content(chunk_size=8192 if response.raw is None or response.raw.chunked else 1)
+    pending = bytearray()
+    try:
+        for chunk in chunks:
+            start = 0
+            while start < len(chunk):
+                newline = chunk.find(b"\n", start)
+                end = len(chunk) if newline < 0 else newline
+                if len(pending) + end - start > _MAX_NDJSON_LINE_BYTES:
+                    raise ValueError("NDJSON frame too large")
+                pending.extend(chunk[start:end])
+                if newline < 0:
+                    break
+                yield bytes(pending).removesuffix(b"\r")
+                pending.clear()
+                start = newline + 1
+        if pending:
+            yield bytes(pending)
+    except HTTPError as exc:
+        raise requests.ConnectionError("NDJSON stream interrupted") from exc
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"true", "1", "yes"}
+
+
+def _normalize_otel_target(endpoint: Any, token: Any, protocol: Any) -> dict[str, str] | None:
+    if not isinstance(endpoint, str) or not isinstance(token, str) or not isinstance(protocol, str):
+        return None
+    endpoint = endpoint.strip()
+    protocol_norm = protocol.strip().lower() or "grpc"
+    if (
+        protocol_norm not in _OTEL_PROTOCOLS
+        or not endpoint
+        or not token
+        or len(endpoint) > _MAX_OTEL_FIELD_LENGTH
+        or len(token) > _MAX_OTEL_FIELD_LENGTH
+        or not token.isascii()
+        or not token.isprintable()
+        or token.strip() != token
+        or any(not ch.isascii() or not ch.isprintable() or ch.isspace() for ch in endpoint)
+        or "?" in endpoint
+        or "#" in endpoint
+    ):
+        return None
+    parsed = urlsplit(endpoint if "://" in endpoint else f"//{endpoint}")
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname or "@" in parsed.netloc or (port is not None and not 0 < port <= 65535):
+        return None
+    if protocol_norm == "http":
+        if parsed.scheme not in _HTTP_OTEL_SCHEMES:
+            return None
+    elif parsed.scheme not in _GRPC_OTEL_SCHEMES or parsed.path not in ("", "/"):
+        return None
+    return {"endpoint": endpoint, "token": token, "protocol": protocol_norm}
+
+
+def _parse_otel_endpoints_env(raw: str) -> list[dict[str, str]]:
+    text = raw.strip()
+    if not text:
+        return []
+    default_token = os.getenv("BKAI_AGENT_OTEL_TOKEN", "")
+    default_protocol = os.getenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", "grpc")
+    candidates: list[tuple[Any, Any, Any]] = []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            logger.warning("Ignoring invalid BKAI_AGENT_OTEL_ENDPOINTS JSON")
+            return []
+        if not isinstance(parsed, list):
+            return []
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            candidates.append(
+                (
+                    item.get("url") or item.get("endpoint"),
+                    item.get("token", default_token),
+                    item.get("exporter_type") or item.get("protocol") or default_protocol,
+                )
+            )
+    else:
+        for url in text.split(","):
+            if url.strip():
+                candidates.append((url.strip(), default_token, default_protocol))
+    targets: list[dict[str, str]] = []
+    for endpoint, token, protocol in candidates:
+        normalized = _normalize_otel_target(endpoint, token, protocol)
+        if normalized is not None:
+            targets.append(normalized)
+    return targets
+
+
+def collect_caller_otel_targets() -> list[dict[str, str]]:
+    """采集当前薄壳 SaaS 应用自身的 OTEL 上报目标，供 Channel Gateway 转发给新建沙箱。"""
+    if not _env_bool("BKAI_AGENT_OTEL_ENABLED", True):
+        return []
+    raw_targets: list[dict[str, str]] = []
+    raw_targets.extend(_parse_otel_endpoints_env(os.getenv("BKAI_AGENT_OTEL_ENDPOINTS", "")))
+    if _env_bool("BKAI_AGENT_APM_OTEL_ENABLED", False):
+        apm_endpoint = os.getenv("OTEL_GRPC_URL") or os.getenv("BKAPP_OTEL_GRPC_HOST") or ""
+        apm_token = os.getenv("OTEL_BK_DATA_TOKEN") or os.getenv("BKAPP_OTEL_BK_DATA_TOKEN") or ""
+        apm_target = _normalize_otel_target(apm_endpoint, apm_token, "grpc")
+        if apm_target is not None:
+            raw_targets.append(apm_target)
+    deduplicated: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for target in raw_targets:
+        identity = (target["endpoint"].rstrip("/"), target["protocol"], target["token"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        deduplicated.append(target)
+        if len(deduplicated) >= _MAX_OTEL_TARGETS:
+            break
+    return deduplicated
 
 
 FIRST_CHUNK_HEARTBEAT_SECONDS = 5
@@ -46,81 +184,169 @@ def _heartbeat_event() -> dict[str, Any]:
 
 
 class _ServingEventStream:
-    """可即时中止底层 HTTP 响应的 NDJSON 事件流包装器，避免客户端断连后阻塞线程池。"""
+    """可安全中止底层 HTTP 响应的 NDJSON 事件流包装器，避免客户端断连后阻塞线程池或跨线程竞态关闭。"""
 
     def __init__(self, response: Any, iterator: Generator[dict[str, Any], None, None]) -> None:
         self._response = response
         self._iterator = iterator
+        self._aborted = ThreadEvent()
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         return self
 
     def __next__(self) -> dict[str, Any]:
+        if self._aborted.is_set():
+            raise StopIteration
         return next(self._iterator)
 
+    def _shutdown_underlying_socket(self) -> bool:
+        raw = getattr(self._response, "raw", None)
+        conn = getattr(raw, "_connection", None)
+        sock = getattr(conn, "sock", None)
+        if sock is None:
+            fp = getattr(raw, "_fp", None)
+            sock = getattr(getattr(fp, "fp", None), "raw", None)
+            sock = getattr(sock, "_sock", None)
+        if sock is not None and hasattr(sock, "shutdown"):
+            with suppress(OSError, AttributeError):
+                sock.shutdown(socket_mod.SHUT_RDWR)
+                return True
+        return False
+
     def abort(self) -> None:
+        """从非读线程请求中断阻塞读：优先仅 shutdown 底层 socket，交由读线程在 finally 释放响应连接。"""
+        if self._aborted.is_set():
+            return
+        self._aborted.set()
+        if not self._shutdown_underlying_socket():
+            with suppress(Exception):
+                self._response.close()
+
+    def close(self) -> None:
+        self._aborted.set()
+        with suppress(Exception):
+            self._iterator.close()
         with suppress(Exception):
             self._response.close()
 
-    def close(self) -> None:
-        self.abort()
-        self._iterator.close()
+
+class HeartbeatStreamBridge:
+    """首包保活流桥接器：在有界线程池中等待上游首事件，期间定时输出心跳并安全收口断连资源。"""
+
+    def __init__(
+        self,
+        *,
+        max_workers: int = 32,
+        thread_name_prefix: str = "craw-first-chunk",
+        heartbeat_interval: Callable[[], float] | float | None = None,
+    ) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+        self._heartbeat_interval = heartbeat_interval
+
+    def _interval(self) -> float:
+        if callable(self._heartbeat_interval):
+            return float(self._heartbeat_interval())
+        if self._heartbeat_interval is not None:
+            return float(self._heartbeat_interval)
+        return float(FIRST_CHUNK_HEARTBEAT_SECONDS)
+
+    def stream(
+        self,
+        events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
+    ) -> Iterator[dict[str, Any]]:
+        with_context = copy_context()
+        cancelled = ThreadEvent()
+        stream_lock = Lock()
+        opened_stream: list[Iterator[dict[str, Any]]] = []
+        handed_off = ThreadEvent()
+        if not callable(events):
+            opened_stream.append(events)
+
+        def _close_in_owner(target: Any) -> None:
+            if target is not None and hasattr(target, "close"):
+                with suppress(Exception):
+                    target.close()
+
+        def _read_first() -> tuple[Iterator[dict[str, Any]] | None, dict[str, Any] | None]:
+            stream: Iterator[dict[str, Any]] | None = None
+            try:
+                if callable(events):
+                    if cancelled.is_set():
+                        return None, None
+                    stream = events()
+                    with stream_lock:
+                        opened_stream.append(stream)
+                        already_cancelled = cancelled.is_set()
+                    if already_cancelled:
+                        _close_in_owner(stream)
+                        return None, None
+                else:
+                    stream = events
+                first_event = next(stream, None)
+                if cancelled.is_set() or first_event is None:
+                    _close_in_owner(stream)
+                    return None, None
+                return stream, first_event
+            except BaseException:
+                _close_in_owner(stream)
+                raise
+
+        first = self._executor.submit(with_context.run, _read_first)
+        try:
+            # 进流立即发送首个心跳包，确保 HTTP SSE 响应头即时刷出。
+            yield _heartbeat_event()
+            while not wait([first], timeout=self._interval()).done:
+                yield _heartbeat_event()
+            stream, event = first.result()
+            if stream is not None and event is not None:
+                handed_off.set()
+                try:
+                    yield event
+                    yield from stream
+                finally:
+                    _close_in_owner(stream)
+        finally:
+            with stream_lock:
+                cancelled.set()
+                active = opened_stream[0] if opened_stream else None
+            if not handed_off.is_set():
+                if not first.done() and active is not None and hasattr(active, "abort"):
+                    active.abort()
+
+                def _cleanup_after_cancel(_future: Any) -> None:
+                    # 仅在工作线程结束后收口，防止跨线程并发关闭同一 requests.Response。
+                    if not handed_off.is_set():
+                        with stream_lock:
+                            target = opened_stream[0] if opened_stream else None
+                        _close_in_owner(target)
+
+                first.add_done_callback(_cleanup_after_cancel)
+
+
+_DEFAULT_HEARTBEAT_BRIDGE = HeartbeatStreamBridge(
+    max_workers=32,
+    thread_name_prefix="craw-first-chunk",
+    heartbeat_interval=lambda: FIRST_CHUNK_HEARTBEAT_SECONDS,
+)
 
 
 def with_first_chunk_heartbeat(
     events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
 ) -> Iterator[dict[str, Any]]:
     """进流立即下发首心跳，收到上游首个事件前每 5 秒发送心跳；收到首事件后直接透传上游流。"""
-    with_context = copy_context()
-    cancelled = ThreadEvent()
-    stream_lock = Lock()
-    opened_stream: list[Iterator[dict[str, Any]]] = []
-    if not callable(events):
-        opened_stream.append(events)
+    return _DEFAULT_HEARTBEAT_BRIDGE.stream(events)
 
-    def _read_first() -> tuple[Iterator[dict[str, Any]] | None, dict[str, Any] | None]:
-        if callable(events):
-            if cancelled.is_set():
-                return None, None
-            stream = events()
-            with stream_lock:
-                opened_stream.append(stream)
-                already_cancelled = cancelled.is_set()
-            if already_cancelled:
-                if hasattr(stream, "close"):
-                    with suppress(Exception):
-                        stream.close()
-                return stream, None
-        else:
-            stream = events
-        return stream, next(stream, None)
 
-    first = _FIRST_CHUNK_EXECUTOR.submit(with_context.run, _read_first)
-    try:
-        # 进流立即发送首个心跳包，确保 HTTP SSE 响应头即时刷出。
-        yield _heartbeat_event()
-        while not wait([first], timeout=FIRST_CHUNK_HEARTBEAT_SECONDS).done:
-            yield _heartbeat_event()
-        stream, event = first.result()
-        if stream is not None and event is not None:
-            yield event
-            yield from stream
-    finally:
-        # 客户端在首包前断开时先关闭底层响应 socket 立即唤醒阻塞读取，再在回调中安全关闭生成器。
-        with stream_lock:
-            cancelled.set()
-            active = opened_stream[0] if opened_stream else None
-        if not first.done() and active is not None and hasattr(active, "abort"):
-            active.abort()
-
-        def _close_stream(_future: Any) -> None:
-            with stream_lock:
-                stream_to_close = opened_stream[0] if opened_stream else None
-            if stream_to_close is not None and hasattr(stream_to_close, "close"):
-                with suppress(Exception):
-                    stream_to_close.close()
-
-        first.add_done_callback(_close_stream)
+def normalize_streaming_apigw_endpoint(endpoint: str) -> str:
+    """将旧入口 {gateway}.apigw.<domain>/<stage> 转换为同域新入口 bkapi.<domain>/api/{gateway}/<stage>。"""
+    parsed = urlsplit(endpoint)
+    gateway_name, legacy_entry, gateway_domain = (parsed.hostname or "").partition(".apigw.")
+    if not (legacy_entry and gateway_name and "." not in gateway_name and gateway_domain):
+        return endpoint
+    netloc = f"bkapi.{gateway_domain}"
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    return parsed._replace(netloc=netloc, path=f"/api/{gateway_name}{parsed.path}").geturl()
 
 
 class ChannelGatewayError(RuntimeError):
@@ -160,11 +386,12 @@ class ChannelGatewayServingClient:
         if not self.url_tmpl:
             raise ChannelGatewayError("BK_APIGW_MANAGER_URL_TMPL is not configured", status_code=500)
         base = self.url_tmpl.format(api_name=self.gateway_name).rstrip("/")
-        url = f"{base}/{self.stage}{_SERVING_PATH}"
-        parsed = urlsplit(url)
+        raw_endpoint = f"{base}/{self.stage}"
+        parsed = urlsplit(raw_endpoint)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or "@" in parsed.netloc:
             raise ChannelGatewayError("BK_APIGW_MANAGER_URL_TMPL 配置不安全或无效", status_code=500)
-        return url
+        endpoint = normalize_streaming_apigw_endpoint(raw_endpoint).rstrip("/")
+        return f"{endpoint}{_SERVING_PATH}"
 
     def build_headers(
         self,
@@ -181,6 +408,7 @@ class ChannelGatewayServingClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/x-ndjson",
+            "Accept-Encoding": "identity",
             "X-Bkapi-Authorization": json.dumps(auth),
             "X-Agent-Access-Token": access_token,
         }
@@ -202,6 +430,7 @@ class ChannelGatewayServingClient:
         version: str = "",
         tenant_id: str = "",
         username: str = "",
+        otel_targets: list[dict[str, str]] | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         payload: dict[str, Any] = {
             "session_code": session_code,
@@ -212,6 +441,9 @@ class ChannelGatewayServingClient:
             payload["agent_code"] = agent_code
         if version:
             payload["version"] = version
+        resolved_otel_targets = collect_caller_otel_targets() if otel_targets is None else otel_targets
+        if resolved_otel_targets:
+            payload["otel_targets"] = resolved_otel_targets
 
         headers = self.build_headers(access_token=access_token, tenant_id=tenant_id, username=username)
         try:
@@ -254,14 +486,9 @@ class ChannelGatewayServingClient:
         self, response: Any, *, session_code: str = "", run_id: str = ""
     ) -> Generator[dict[str, Any], None, None]:
         try:
-            for raw_line in response.iter_lines(decode_unicode=False):
-                if not raw_line or not raw_line.strip():
-                    # 忽略冷启动保活空行
+            for raw_bytes in _iter_ndjson(response):
+                if not raw_bytes.strip():
                     continue
-                raw_bytes = raw_line if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).encode("utf-8")
-                if len(raw_bytes) > _MAX_NDJSON_LINE_BYTES:
-                    logger.warning("Channel Gateway NDJSON line exceeded size limit")
-                    raise ChannelGatewayError("上游响应帧超过大小限制", status_code=502)
                 try:
                     frame = json.loads(raw_bytes.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
@@ -276,6 +503,8 @@ class ChannelGatewayServingClient:
                 event = frame.get("event", frame)
                 if isinstance(event, dict) and event.get("type"):
                     yield event
+        except ValueError as exc:
+            raise ChannelGatewayError("上游响应帧超过大小限制", status_code=502) from exc
         except requests.RequestException as exc:
             logger.warning("Channel Gateway stream interrupted: %s", type(exc).__name__)
             raise ChannelGatewayError("Channel Gateway 流式连接中断", status_code=502) from exc

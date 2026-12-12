@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any
 
 from aidev_bkplugin.packages.drf.authentication import custom_authentication_classes
 from aidev_bkplugin.packages.drf.decorators import login_exempt
@@ -18,16 +17,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.viewsets import ViewSetMixin
 
-from bk_plugin.services.auth import is_verified_apigw_app
+from bk_plugin.services.auth import CrawRequestAuthorizer
 
 logger = logging.getLogger(__name__)
-
-
-def _normalize_granted_apps(raw: Any) -> set[str]:
-    if not raw:
-        return set()
-    items = raw.split(",") if isinstance(raw, str) else raw
-    return {str(item).strip() for item in items if item is not None and str(item).strip()}
 
 
 def _read_template_version() -> str:
@@ -42,14 +34,13 @@ class GrantedApigwAppPermission(BasePermission):
     """仅允许经 APIGW 验签通过且属于 BK_APIGW_GRANTED_APPS 白名单的应用调用。"""
 
     def has_permission(self, request, view) -> bool:
-        if getattr(settings, "ENVIRONMENT", "") == "dev":
+        if getattr(settings, "ENVIRONMENT", "") == "dev" and getattr(settings, "DEBUG", False):
             return True
-        if not is_verified_apigw_app(request):
+        if not CrawRequestAuthorizer.is_verified_apigw_app(request):
             logger.warning("Rejected abilities request: caller app is not verified by APIGW")
             return False
-        app_code = (getattr(request.app, "bk_app_code", "") or "").strip()
-        granted_apps = _normalize_granted_apps(getattr(settings, "BK_APIGW_GRANTED_APPS", None))
-        if app_code not in granted_apps:
+        if not CrawRequestAuthorizer.is_granted_apigw_app(request):
+            app_code = (getattr(request.app, "bk_app_code", "") or "").strip()
             logger.warning("Rejected abilities request from non-granted app: %s", app_code)
             return False
         return True
@@ -66,7 +57,7 @@ class OpenapiCrawAbilitiesViewSet(ViewSetMixin, APIView):
         version = _read_template_version()
         return Response(data={"version": version} if version else {})
 
-    @action(detail=False, methods=["GET"], url_path="flush", url_name="flush")
+    @action(detail=False, methods=["POST", "GET"], url_path="flush", url_name="flush")
     def flush(self, request, *args, **kwargs):
         cache.clear()
         return Response(data={"message": "缓存已清除"})

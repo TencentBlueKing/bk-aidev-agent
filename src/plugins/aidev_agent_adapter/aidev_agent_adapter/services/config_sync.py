@@ -20,7 +20,7 @@ import yaml
 from .platform import PlatformConfigService
 from ..enums import EngineType
 from ..exceptions import PlatformError
-from ..packages.isolation import reclaim_adapter_directory
+from ..packages.isolation import engine_identity, reclaim_adapter_directory
 from ..packages.storage import directory_fd, private_directory, write_private
 from ..protocols.models import Bundle, Settings
 from ..runtimes.base import NAME
@@ -41,6 +41,31 @@ _ENGINE_RUNTIME_SUBDIRS = frozenset(
 )
 _SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK_SIZE = 65536
+_SECRET_HEADER_NAMES = frozenset({"x-bkapi-authorization", "authorization", "x-api-key", "x-agent-access-token"})
+
+
+def _sanitize_mcp_for_revision(mcp_servers: dict[str, dict[str, Any]], secret_token: str) -> dict[str, dict[str, Any]]:
+    """计算配置 revision 哈希前剥离明文凭据，避免 access_token 轮换引起伪配置变更或凭据熵进入快照目录名。"""
+    sanitized: dict[str, dict[str, Any]] = {}
+    for name, server in mcp_servers.items():
+        if not isinstance(server, dict):
+            sanitized[name] = server
+            continue
+        cleaned = dict(server)
+        headers = server.get("headers")
+        if isinstance(headers, dict):
+            cleaned_headers: dict[str, Any] = {}
+            for key, value in headers.items():
+                key_lower = key.lower() if isinstance(key, str) else ""
+                if key_lower in _SECRET_HEADER_NAMES or (
+                    secret_token and isinstance(value, str) and secret_token in value
+                ):
+                    cleaned_headers[key] = "<redacted>"
+                else:
+                    cleaned_headers[key] = value
+            cleaned["headers"] = cleaned_headers
+        sanitized[name] = cleaned
+    return sanitized
 
 
 def _read_bounded_entry(archive: zipfile.ZipFile, item: zipfile.ZipInfo, remaining: int) -> bytes:
@@ -267,7 +292,8 @@ class ConfigSynchronizer:
         shared: Path | None,
         volume_skills: list[tuple[dict, Path, str]] | None = None,
     ) -> str:
-        # Avoid storing signed artifact URLs in metadata or fingerprint; archive digest suffices.
+        # Avoid storing signed artifact URLs or plaintext tokens in metadata or fingerprint; archive digest suffices.
+        secret_token = self.settings.access_token.get_secret_value()
         identity: dict[str, Any] = {
             "renderer_version": 3 if self.mounted_layout else 2,
             "agent_code": bundle.agent_code,
@@ -275,7 +301,7 @@ class ConfigSynchronizer:
             "tenant": self.settings.tenant_id,
             "engine": self.settings.engine,
             "prompt": bundle.prompt,
-            "mcp": bundle.mcp_servers,
+            "mcp": _sanitize_mcp_for_revision(bundle.mcp_servers, secret_token),
             "native": self.settings.native_config,
             "skills": [
                 (s["id"], s["version"], s.get("skill_code"), hashlib.sha256(b).hexdigest()) for s, b in packages
@@ -324,7 +350,11 @@ class ConfigSynchronizer:
                 EngineType.OPENCODE,
                 EngineType.PI,
             ):
-                routes = {name: server for name, server in bundle.mcp_servers.items() if server.get("headers")}
+                routes = {
+                    name: server
+                    for name, server in bundle.mcp_servers.items()
+                    if server.get("headers") or server.get("selected_tools") is not None
+                }
             if self.direct_layout:
                 self._install_agent_files(stage)
                 return Snapshot(
@@ -471,11 +501,16 @@ class ConfigSynchronizer:
                 target = actual_paths[relative]
                 if target.is_symlink() or source.is_dir() != target.is_dir() or source.is_file() != target.is_file():
                     raise ValueError("managed snapshot was modified")
-                if source.is_file() and (
-                    source.read_bytes() != target.read_bytes()
-                    or stat.S_IMODE(source.stat().st_mode) != stat.S_IMODE(target.stat().st_mode)
-                ):
-                    raise ValueError("managed snapshot was modified")
+                if source.is_file():
+                    expected_mode = stat.S_IMODE(source.stat().st_mode)
+                    actual_mode = stat.S_IMODE(target.stat().st_mode)
+                    allowed_modes = {expected_mode}
+                    # 双 UID 模式下 grant_engine_readonly_access 将只读快照文件从 0o600/0o700 开放为 0o644/0o755，
+                    # 保持组与其他用户不可写；再次同版本同步必须接受该合法只读模式。
+                    if engine_identity() is not None:
+                        allowed_modes.add(0o755 if (expected_mode & stat.S_IXUSR) else 0o644)
+                    if source.read_bytes() != target.read_bytes() or actual_mode not in allowed_modes:
+                        raise ValueError("managed snapshot was modified")
 
     def _render(
         self,

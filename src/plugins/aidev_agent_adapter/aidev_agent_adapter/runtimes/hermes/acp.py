@@ -11,6 +11,7 @@ from .home import prepare_runtime_home
 from .mcp_proxy import runtime_mcp_config
 from .otel_plugin import SOCKET_ENV
 from ..acp import ACPRuntime
+from ...packages.storage import engine_writable_directory
 from ...telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
 from ...telemetry.hermes_tools import HermesToolSpans
 
@@ -37,7 +38,13 @@ class HermesACP(ACPRuntime):
                 runtime_mcp_config(snapshot.mcp_routes, lambda: settings.access_token.get_secret_value())
             )
             home = prepare_runtime_home(settings.state_root, snapshot.path, urls)
+            tmp_dir = engine_writable_directory(settings.root / "hermes-tmp", boundary=settings.root, recursive=False)
+            cache_dir = engine_writable_directory(
+                settings.root / "hermes-cache", boundary=settings.root, recursive=False
+            )
             env["HERMES_HOME"] = str(home)
+            env["TMPDIR"] = str(tmp_dir)
+            env["XDG_CACHE_HOME"] = str(cache_dir)
             try:
                 receiver = stack.enter_context(hermes_model_receiver(self._observe_model, self._associate_affinity))
             except (OSError, NotImplementedError) as exc:

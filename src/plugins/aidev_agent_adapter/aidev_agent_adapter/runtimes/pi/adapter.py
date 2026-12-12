@@ -1,6 +1,7 @@
 """Pi Coding Agent JSONL RPC 适配器：桥接 `pi --mode rpc` 到标准 AG-UI 事件与可续传 Journal。"""
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import Any
@@ -72,11 +74,13 @@ def _copy_tree(source: Path, destination: Path) -> None:
 
 def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """将只读配置快照物化到可写的 PI_CODING_AGENT_DIR，保留 sessions/ 并改写鉴权 MCP 地址。"""
-    home = engine_writable_directory(root / "pi-runtime", boundary=root)
+    home = engine_writable_directory(root / "pi-runtime", boundary=root, recursive=False)
     for name in ("models.json", "settings.json", "AGENTS.md"):
         src = snapshot_path / name
         if src.is_file() and not src.is_symlink():
-            atomic_write_private(home / name, src.read_bytes())
+            dst = home / name
+            atomic_write_private(dst, src.read_bytes())
+            grant_engine_access(dst, boundary=root)
 
     mcp_src = snapshot_path / "mcp.json"
     if mcp_src.is_file() and not mcp_src.is_symlink():
@@ -88,7 +92,9 @@ def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str
                 if isinstance(entry, dict):
                     entry["url"] = proxy_url
                     entry.pop("headers", None)
-        atomic_write_private(home / "mcp.json", json.dumps(data, ensure_ascii=False, indent=2))
+        mcp_dst = home / "mcp.json"
+        atomic_write_private(mcp_dst, json.dumps(data, ensure_ascii=False, indent=2))
+        grant_engine_access(mcp_dst, boundary=root)
 
     skills_dst = home / "skills"
     skills_src = snapshot_path / "skills"
@@ -105,6 +111,7 @@ def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str
     except Exception:
         shutil.rmtree(staged, ignore_errors=True)
         raise
+    grant_engine_access(skills_dst, boundary=root)
     return home
 
 
@@ -258,7 +265,15 @@ class _PiEventTranslator:
                 span.end()
             return False
 
-        if kind == "agent_settled":
+        if kind == "message_end":
+            message = record.get("message")
+            if isinstance(message, dict) and message.get("stopReason") == "error":
+                err_msg = str(message.get("errorMessage") or "Pi model error")
+                self.finish(error="pi_model_error", error_message=err_msg)
+                return True
+            return False
+
+        if kind in ("agent_end", "agent_settled"):
             self.finish(stop_reason="end_turn")
             return True
 
@@ -301,6 +316,10 @@ class _PiEventTranslator:
         self.done = True
 
 
+class _SessionUnrecoverableError(RuntimeError):
+    """持久化 Pi 会话无法恢复时抛出，阻止静默重建会话导致历史丢失。"""
+
+
 class PiAdapter:
     """与 serve_runner 协议完全兼容的 Pi RPC 适配器。"""
 
@@ -321,7 +340,23 @@ class PiAdapter:
         self._connect_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task] = {}
+        self._unrecoverable: set[str] = set()
+        self._on_session_bound: Callable[[str, str, str], Any] | None = None
         self._closed = False
+
+    def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
+        self._on_session_bound = callback
+
+    async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
+        callback = self._on_session_bound
+        if callback is None:
+            return
+        try:
+            result = callback(thread_id, run_id, remote_session_id)
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:
+            logger.warning("Failed to emit Pi session.bound callback: error=%s", type(exc).__name__)
 
     async def __aenter__(self) -> "PiAdapter":
         return self
@@ -352,10 +387,17 @@ class PiAdapter:
             self._pi_home = pi_home
             command = wrap_engine_command(self._build_command(pi_home))
             engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
-            grant_engine_access(pi_home, boundary=self.settings.state_root)
+            tmp_dir = engine_writable_directory(
+                self.settings.root / "pi-tmp", boundary=self.settings.root, recursive=False
+            )
+            cache_dir = engine_writable_directory(
+                self.settings.root / "pi-cache", boundary=self.settings.root, recursive=False
+            )
             environment = {
                 "HOME": str(engine_home),
                 **self.settings.engine_env,
+                "TMPDIR": str(tmp_dir),
+                "XDG_CACHE_HOME": str(cache_dir),
                 "PI_CODING_AGENT_DIR": str(pi_home),
             }
             cwd = self.working_directory
@@ -392,7 +434,7 @@ class PiAdapter:
         skills_dir = pi_home / "skills"
         if skills_dir.is_dir() and any(skills_dir.iterdir()):
             cmd.extend(["--skill", str(skills_dir)])
-        sessions_dir = engine_writable_directory(pi_home / "sessions", boundary=pi_home)
+        sessions_dir = engine_writable_directory(pi_home / "sessions", boundary=pi_home, recursive=False)
         cmd.extend(["--session-dir", str(sessions_dir)])
         return cmd
 
@@ -433,12 +475,14 @@ class PiAdapter:
         """按严格 LF(\\n) 拆帧读取 Pi RPC stdout，不把 Unicode 行分隔符当作边界。"""
         assert process.stdout is not None
         buf = bytearray()
+        oversized = False
         try:
             while chunk := await process.stdout.read(65536):
                 buf.extend(chunk)
                 while (idx := buf.find(b"\n")) != -1:
                     if idx > _MAX_STDOUT_LINE_BYTES:
-                        logger.warning("Pi RPC stdout line exceeded maximum size; closing reader")
+                        logger.warning("Pi RPC stdout line exceeded maximum size; terminating wedged process")
+                        oversized = True
                         return
                     raw = bytes(buf[:idx]).rstrip(b"\r")
                     del buf[: idx + 1]
@@ -452,16 +496,28 @@ class PiAdapter:
                     if isinstance(record, dict):
                         self._dispatch_record(record)
                 if len(buf) > _MAX_STDOUT_LINE_BYTES:
-                    logger.warning("Pi RPC stdout frame exceeded maximum size without newline; closing reader")
+                    logger.warning("Pi RPC stdout frame exceeded maximum size without newline; terminating process")
+                    oversized = True
                     return
         finally:
+            if oversized:
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        process.terminate()
+                if self._process is process:
+                    self._process = None
+                    self._current_thread_id = None
             if self._active_translator is not None and not self._active_translator.done:
-                self._active_translator.finish(error="pi_exited", error_message="Pi process exited unexpectedly")
+                err_code = "pi_frame_oversized" if oversized else "pi_exited"
+                err_msg = (
+                    "Pi RPC output frame exceeded maximum size limit" if oversized else "Pi process exited unexpectedly"
+                )
+                self._active_translator.finish(error=err_code, error_message=err_msg)
             if self._active_done is not None:
                 self._active_done.set()
             for fut in self._pending_responses.values():
                 if not fut.done():
-                    fut.set_exception(RuntimeError("Pi RPC stdout EOF"))
+                    fut.set_exception(RuntimeError("Pi RPC stdout oversized" if oversized else "Pi RPC stdout EOF"))
             self._pending_responses.clear()
 
     def _dispatch_record(self, record: dict[str, Any]) -> None:
@@ -510,21 +566,34 @@ class PiAdapter:
         *,
         queued_ns: int | None = None,
         require_existing: bool = False,
+        remote_session_id: str | None = None,
     ) -> None:
-        del queued_ns
         if self._closed:
             raise RuntimeError("PiAdapter is closed")
         if not isinstance(prompt, str) or not prompt or len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
             raise ValueError("prompt must be nonempty and at most 1 MiB")
+        if remote_session_id is not None and (
+            not isinstance(remote_session_id, str)
+            or not remote_session_id
+            or len(remote_session_id) > 256
+            or any(ch in remote_session_id for ch in "\r\n\x00")
+        ):
+            raise ValueError("invalid remote_session_id")
         if len(self._tasks) >= self.settings.max_pending_runs and not self.journal.contains(run_id):
             raise RuntimeError("adapter request queue is full")
         if not self.journal.claim(run_id, thread_id, {"text": prompt}):
             return
+        if remote_session_id and not self.journal.remote_session(thread_id):
+            self.journal.seed_remote_session(thread_id, remote_session_id)
         if require_existing and not self.journal.remote_session(thread_id):
             self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "The persisted Pi session is missing")
             return
+        now = time.time_ns()
+        start = queued_ns if type(queued_ns) is int and 0 < queued_ns <= now else now
         parent_ctx = otel_context.get_current()
-        task = asyncio.create_task(self._run_turn(run_id, thread_id, prompt, parent_ctx))
+        task = asyncio.create_task(
+            self._run_turn(run_id, thread_id, prompt, parent_ctx, queued_ns=start, require_existing=require_existing)
+        )
         self._tasks[run_id] = task
         task.add_done_callback(lambda _done, key=run_id: self._tasks.pop(key, None))
 
@@ -547,35 +616,58 @@ class PiAdapter:
             current = current.parent
         return str(resolved)
 
-    async def _select_session(self, run_id: str, thread_id: str) -> None:
+    async def _select_session(self, run_id: str, thread_id: str, *, require_existing: bool = False) -> None:
+        if thread_id in self._unrecoverable:
+            raise _SessionUnrecoverableError("Pi session context cannot be recovered")
         if self._current_thread_id == thread_id:
             self.journal.mark_dispatched(run_id)
             return
-        saved = self._validate_session_file(self.journal.remote_session(thread_id))
-        if saved and Path(saved).is_file():
+        raw_saved = self.journal.remote_session(thread_id)
+        if raw_saved or require_existing:
+            saved = self._validate_session_file(raw_saved)
+            if not saved or not Path(saved).is_file():
+                raise _SessionUnrecoverableError("The persisted Pi session file is missing or invalid")
             resp = await self._send_command("switch_session", sessionPath=saved)
-            if resp.get("success") and not (resp.get("data") or {}).get("cancelled"):
-                self.journal.mark_dispatched(run_id)
-                self._current_thread_id = thread_id
-                return
+            if not resp.get("success") or (resp.get("data") or {}).get("cancelled"):
+                raise _SessionUnrecoverableError("Failed to switch to the persisted Pi session")
+            self.journal.mark_dispatched(run_id)
+            self._current_thread_id = thread_id
+            return
         await self._send_command("new_session")
         state = await self._send_command("get_state")
         session_file = self._validate_session_file((state.get("data") or {}).get("sessionFile"))
         new_session = (thread_id, session_file) if session_file else None
         self.journal.mark_dispatched(run_id, new_session=new_session)
+        if new_session is not None:
+            await self._emit_session_bound(thread_id, run_id, new_session[1])
         self._current_thread_id = thread_id
 
-    async def _run_turn(self, run_id: str, thread_id: str, prompt: str, parent_ctx: otel_context.Context) -> None:
+    async def _run_turn(
+        self,
+        run_id: str,
+        thread_id: str,
+        prompt: str,
+        parent_ctx: otel_context.Context,
+        *,
+        queued_ns: int | None = None,
+        require_existing: bool = False,
+    ) -> None:
         started = time.monotonic()
         outcome = "ok"
+        dispatched = False
         attrs = {**runtime_attributes(), "aidev.engine": "pi"}
         span_attrs = {**attrs, "aidev.run.id": run_id, "aidev.session.code": thread_id}
         token = otel_context.attach(parent_ctx)
+        queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes=span_attrs)
+        queue_ended = False
         try:
             async with self._turn_lock:
+                queue_span.end()
+                queue_ended = True
                 with tracer.start_as_current_span("agent.run", attributes=span_attrs):
                     await self._ensure_connected()
-                    await self._select_session(run_id, thread_id)
+                    await self._select_session(run_id, thread_id, require_existing=require_existing)
+                    dispatched = True
                     translator = _PiEventTranslator(self.journal, run_id, thread_id, otel_context.get_current())
                     done = asyncio.Event()
                     self._active_translator = translator
@@ -606,15 +698,26 @@ class PiAdapter:
                         self._active_translator = None
                         self._active_done = None
                         self._active_run_id = None
+        except _SessionUnrecoverableError as exc:
+            outcome = "unrecoverable"
+            self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", str(exc))
         except asyncio.CancelledError:
             outcome = "cancelled"
-            self.journal.abort(run_id, "EXECUTION_UNKNOWN", "Pi execution cancelled; outcome unknown")
+            if dispatched:
+                self._unrecoverable.add(thread_id)
+                self.journal.abort(run_id, "EXECUTION_UNKNOWN", "Pi execution cancelled; outcome unknown")
+            else:
+                self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
             raise
         except Exception as exc:
             outcome = "error"
+            if dispatched:
+                self._unrecoverable.add(thread_id)
             logger.warning("Pi RPC turn failed: run_id=%s error=%s", run_id, type(exc).__name__)
             self.journal.abort(run_id, type(exc).__name__, "Pi execution failed")
         finally:
+            if not queue_ended:
+                queue_span.end()
             otel_context.detach(token)
             _PI_RUNS.add(1, {**attrs, "outcome": outcome})
             _PI_RUN_DURATION.record(time.monotonic() - started, {**attrs, "outcome": outcome})

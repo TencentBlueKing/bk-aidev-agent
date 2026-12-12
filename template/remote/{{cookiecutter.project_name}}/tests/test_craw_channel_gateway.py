@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import json
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,6 +10,7 @@ import requests
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from django.conf import settings
 from django.urls import URLResolver
+from urllib3.response import HTTPResponse
 
 if not settings.configured:
     settings.configure(
@@ -25,7 +27,11 @@ if not settings.configured:
 from bk_plugin.apis.abilities import GrantedApigwAppPermission, OpenapiCrawAbilitiesViewSet
 from bk_plugin.services import auth as auth_service
 from bk_plugin.services.agui_persistence import encode_agui_sse as _encode_agui_sse
-from bk_plugin.services.channel_gateway import ChannelGatewayError, ChannelGatewayServingClient
+from bk_plugin.services.channel_gateway import (
+    ChannelGatewayError,
+    ChannelGatewayServingClient,
+    collect_caller_otel_targets,
+)
 from rest_framework.routers import DefaultRouter
 from rest_framework.test import APIRequestFactory
 
@@ -38,8 +44,7 @@ class _FakeResponse:
         self.text = "\n".join(lines)
         self.closed = False
 
-    def iter_lines(self, decode_unicode: bool = True):
-        yield from self._lines
+        self.raw = HTTPResponse(body=BytesIO(self.text.encode()), preload_content=False)
 
     def json(self):
         if self._json is None:
@@ -88,7 +93,8 @@ def test_serving_client_streams_ndjson_and_skips_keepalive_lines(monkeypatch, wr
         username="alice",
     )
 
-    assert captured["url"] == "https://bkaidev.apigw.example.com/stag/api/aidev/channel-gateway/runtime/serving/"
+    assert captured["url"] == "https://bkapi.example.com/api/bkaidev/stag/api/aidev/channel-gateway/runtime/serving/"
+    assert captured["headers"]["Accept-Encoding"] == "identity"
     assert captured["stream"] is True
     assert captured["allow_redirects"] is False
     assert captured["json"] == {
@@ -276,7 +282,13 @@ def test_serving_client_validates_url_and_sanitizes_5xx(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "prod", raising=False)
     http_client = ChannelGatewayServingClient(url_tmpl="http://{api_name}.apigw.example.com")
     assert (
-        http_client.serving_url() == "http://bkaidev.apigw.example.com/stag/api/aidev/channel-gateway/runtime/serving/"
+        http_client.serving_url()
+        == "http://bkapi.example.com/api/bkaidev/stag/api/aidev/channel-gateway/runtime/serving/"
+    )
+    direct_client = ChannelGatewayServingClient(url_tmpl="https://bkapi.example.com/api/{api_name}")
+    assert (
+        direct_client.serving_url()
+        == "https://bkapi.example.com/api/bkaidev/stag/api/aidev/channel-gateway/runtime/serving/"
     )
 
     ftp_client = ChannelGatewayServingClient(url_tmpl="ftp://{api_name}.apigw.example.com")
@@ -319,7 +331,8 @@ def test_template_security_surface_routes_and_config():
     assert "schema-json" in dev_block and "schema-redoc" in dev_block
 
 
-def test_app_mode_token_resolution_distinguishes_verified_app_and_unverified_caller():
+def test_app_mode_token_resolution_distinguishes_verified_app_and_unverified_caller(monkeypatch):
+    monkeypatch.setattr(settings, "BK_APIGW_GRANTED_APPS", ["bkaidev"], raising=False)
     fake_oauth = SimpleNamespace(
         get_access_token=lambda _req: None,
         get_access_token_by_user=lambda user: SimpleNamespace(access_token=f"tok-for-{user}"),
@@ -338,14 +351,29 @@ def test_app_mode_token_resolution_distinguishes_verified_app_and_unverified_cal
         == ""
     )
 
-    # 2. APIGW 应用态验签通过（无用户态 JWT）：不信任伪造 header token，但允许按用户名换票
-    app_mode_req = SimpleNamespace(
+    # 2a. APIGW 验签通过但不在平台白名单内的应用（无用户态 JWT）：禁止冒充任意用户换票
+    non_granted_app_req = SimpleNamespace(
         headers={"X-Bkapi-Authorization": json.dumps({"access_token": "spoofed-tok"})},
         app=SimpleNamespace(verified=True, bk_app_code="caller-app"),
         jwt=SimpleNamespace(payload={"user": {"verified": False, "username": ""}}),
     )
     assert (
-        auth_service.resolve_user_access_token(app_mode_req, "alice", oauth_client=fake_oauth, allow_header_token=True)
+        auth_service.resolve_user_access_token(
+            non_granted_app_req, "alice", oauth_client=fake_oauth, allow_header_token=True
+        )
+        == ""
+    )
+
+    # 2b. 白名单平台应用验签通过（无用户态 JWT）：不信任伪造 header token，但允许按用户名换票
+    granted_app_req = SimpleNamespace(
+        headers={"X-Bkapi-Authorization": json.dumps({"access_token": "spoofed-tok"})},
+        app=SimpleNamespace(verified=True, bk_app_code="bkaidev"),
+        jwt=SimpleNamespace(payload={"user": {"verified": False, "username": ""}}),
+    )
+    assert (
+        auth_service.resolve_user_access_token(
+            granted_app_req, "alice", oauth_client=fake_oauth, allow_header_token=True
+        )
         == "tok-for-alice"
     )
 
@@ -507,3 +535,80 @@ def test_encode_agui_sse_persists_run_error_on_unexpected_exception():
     assert "智能体响应异常，请重试" in frames[-1].decode("utf-8")
     assert created[-1]["payload"]["status"] == "error"
     assert updates[-1]["json"] == {"status": "failed"}
+
+
+def test_collect_caller_otel_targets_from_apm_and_endpoints_env(monkeypatch):
+    for key in (
+        "BKAI_AGENT_OTEL_ENABLED",
+        "BKAI_AGENT_APM_OTEL_ENABLED",
+        "OTEL_GRPC_URL",
+        "OTEL_BK_DATA_TOKEN",
+        "BKAPP_OTEL_GRPC_HOST",
+        "BKAPP_OTEL_BK_DATA_TOKEN",
+        "BKAI_AGENT_OTEL_ENDPOINTS",
+        "BKAI_AGENT_OTEL_TOKEN",
+        "BKAI_AGENT_OTEL_EXPORTER_TYPE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    assert collect_caller_otel_targets() == []
+
+    monkeypatch.setenv("BKAI_AGENT_APM_OTEL_ENABLED", "True")
+    monkeypatch.setenv("OTEL_GRPC_URL", "http://apm-collector.example:4317")
+    monkeypatch.setenv("OTEL_BK_DATA_TOKEN", "apm-tok-1")
+    monkeypatch.setenv(
+        "BKAI_AGENT_OTEL_ENDPOINTS",
+        json.dumps(
+            [
+                {"url": "https://extra-otel.example:4318", "token": "extra-tok", "exporter_type": "http"},
+                {"url": "http://apm-collector.example:4317/", "token": "apm-tok-1", "exporter_type": "grpc"},
+                {"url": "https://bad:secret@invalid.example", "token": "tok"},
+            ]
+        ),
+    )
+
+    targets = collect_caller_otel_targets()
+    assert targets == [
+        {"endpoint": "https://extra-otel.example:4318", "token": "extra-tok", "protocol": "http"},
+        {"endpoint": "http://apm-collector.example:4317/", "token": "apm-tok-1", "protocol": "grpc"},
+    ]
+
+    monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "false")
+    assert collect_caller_otel_targets() == []
+
+
+def test_serving_client_forwards_caller_otel_targets(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, stream=False, allow_redirects=True, timeout=None):
+        captured["json"] = json
+        return _FakeResponse(
+            200,
+            [
+                '{"threadId":"s1","runId":"r1","event":{"type":"RUN_STARTED","runId":"r1"}}',
+                '{"threadId":"s1","runId":"r1","event":{"type":"RUN_FINISHED","runId":"r1"}}',
+            ],
+        )
+
+    monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "true")
+    monkeypatch.setenv("BKAI_AGENT_APM_OTEL_ENABLED", "true")
+    monkeypatch.setenv("OTEL_GRPC_URL", "http://saas-apm.example:4317")
+    monkeypatch.setenv("OTEL_BK_DATA_TOKEN", "saas-apm-token")
+    monkeypatch.delenv("BKAI_AGENT_OTEL_ENDPOINTS", raising=False)
+    monkeypatch.setattr("bk_plugin.services.channel_gateway.requests.post", fake_post)
+
+    client = ChannelGatewayServingClient()
+    client.invoke_serving(
+        session_code="s1",
+        run_id="r1",
+        text="ping",
+        access_token="user-tok",
+        agent_code="demo-craw-agent",
+        version="0.0.1",
+        tenant_id="system",
+        username="alice",
+    )
+
+    assert captured["json"]["otel_targets"] == [
+        {"endpoint": "http://saas-apm.example:4317", "token": "saas-apm-token", "protocol": "grpc"}
+    ]
