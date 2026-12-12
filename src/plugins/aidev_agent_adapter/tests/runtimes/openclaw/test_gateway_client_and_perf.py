@@ -197,6 +197,64 @@ async def test_gateway_client_handshake_session_prompt_tools_and_traceparent():
     assert "".join(text_chunks) == "Hello world"
 
 
+async def test_gateway_client_reconciles_canonical_session_key():
+    """Real OpenClaw Gateway canonicalizes acp-bridge:<id> -> agent:main:acp-bridge:<id> on chat/agent events."""
+    seen_chat_keys: list[str] = []
+    texts: list[str] = []
+
+    async def on_update(_sid: str, update) -> None:
+        if isinstance(update, AgentMessageChunk):
+            texts.append(update.content.text)
+
+    async def handler(ws):
+        await ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "n-canon"}}))
+        async for raw in ws:
+            frame = json.loads(raw)
+            method = frame.get("method")
+            req_id = frame["id"]
+            if method == "connect":
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {"protocol": 4}}))
+            elif method == "sessions.create":
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+            elif method == "chat.send":
+                skey = frame["params"]["sessionKey"]
+                seen_chat_keys.append(skey)
+                canonical = skey if skey.startswith("agent:main:") else f"agent:main:{skey}"
+                run_id = frame["params"]["idempotencyKey"]
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {"status": "started"}}))
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "event",
+                            "event": "chat",
+                            "payload": {
+                                "sessionKey": canonical,
+                                "runId": run_id,
+                                "state": "final",
+                                "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+                            },
+                        }
+                    )
+                )
+
+    async with ws_serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with open_gateway_connection(
+            port=port,
+            token="secret-gw-token",
+            on_update=on_update,
+        ) as (client, _):
+            sess = await client.new_session(cwd="/app/workspace", mcp_servers=[])
+            resp1 = await client.prompt(session_id=sess.session_id, prompt=[TextContentBlock(type="text", text="t1")])
+            assert resp1.stop_reason == "end_turn"
+            resp2 = await client.prompt(session_id=sess.session_id, prompt=[TextContentBlock(type="text", text="t2")])
+            assert resp2.stop_reason == "end_turn"
+
+    assert texts == ["ok", "ok"]
+    assert seen_chat_keys[0].startswith("acp-bridge:")
+    assert seen_chat_keys[1] == f"agent:main:{seen_chat_keys[0]}"
+
+
 async def test_gateway_client_cancel_sends_chat_abort():
     aborted: list[dict] = []
 

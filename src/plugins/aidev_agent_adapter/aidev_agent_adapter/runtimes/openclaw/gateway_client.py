@@ -352,7 +352,10 @@ class OpenClawGatewayClient:
         session_id = str(uuid4())
         meta = _meta or {}
         session_key = str(meta.get("sessionKey") or f"acp-bridge:{session_id}")
-        await self._request("sessions.create", {"key": session_key, "cwd": cwd})
+        created = await self._request("sessions.create", {"key": session_key, "cwd": cwd})
+        created_key = created.get("key") if isinstance(created, dict) else None
+        if isinstance(created_key, str) and created_key.strip():
+            session_key = created_key.strip()
         self._sessions[session_id] = _GatewaySession(session_id=session_id, session_key=session_key, cwd=cwd)
         return NewSessionResponse(session_id=session_id)
 
@@ -459,6 +462,17 @@ class OpenClawGatewayClient:
             if run_id and turn.idempotency_key != run_id:
                 continue
             return turn
+        if run_id:
+            for turn in self._pending_turns.values():
+                if turn.idempotency_key != run_id:
+                    continue
+                if turn.session_key != session_key:
+                    logger.debug("Reconciled OpenClaw sessionKey: %s -> %s", turn.session_key, session_key)
+                    turn.session_key = session_key
+                    session = self._sessions.get(turn.session_id)
+                    if session is not None:
+                        session.session_key = session_key
+                return turn
         return None
 
     async def _recv_loop(self) -> None:
