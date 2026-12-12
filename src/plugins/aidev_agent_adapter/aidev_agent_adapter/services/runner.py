@@ -25,6 +25,7 @@ from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 15.0
+BIND_ACK_TIMEOUT = 2.0
 FIRST_REGISTRATION_TIMEOUT = 60.0
 RECONNECT_JITTER_RATIO = 0.25
 RUNNER_SPAN_BATCH_SIZE = 32
@@ -131,6 +132,7 @@ async def _serve_multiplexed_runner(
     *,
     relay: bool,
     session_binding: bool = True,
+    session_binding_ack: bool = False,
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict[str, Any] | None:
     writer = _MultiplexWriter(socket)
@@ -138,7 +140,14 @@ async def _serve_multiplexed_runner(
     senders: dict[str, asyncio.Task] = {}
     cancellations: set[asyncio.Task] = set()
 
+    # 每个连接只保留在途轮次。重连时从 Journal 重建，旧连接的确认不能跨代次生效。
+    bindings: dict[tuple[str, str], tuple[str, asyncio.Event]] = {}
+
     async def emit_session_bound(session_code: str, run_id: str, remote_session_id: str) -> None:
+        if session_binding_ack:
+            key = (session_code, run_id)
+            if key not in bindings or bindings[key][0] != remote_session_id:
+                bindings[key] = (remote_session_id, asyncio.Event())
         await writer.send_control(
             "session.bound",
             epoch=epoch,
@@ -155,9 +164,28 @@ async def _serve_multiplexed_runner(
         if senders.get(session) is done:
             senders.pop(session)
 
-    async def stream_session(session: str, run_id: str, after: int) -> None:
+    async def confirm_binding(session: str, run_id: str, known_id: str | None) -> None:
+        key = (session, run_id)
+        if key not in bindings:
+            # chat.resume 不经过 submit。若上一条连接在回调前断开，重新发送已持久化的 ID。
+            remote = adapter.journal.remote_session(session)
+            if not remote or remote == known_id:
+                return
+            await emit_session_bound(session, run_id, remote)
+        remote, ack = bindings[key]
+        for _ in range(2):
+            try:
+                await asyncio.wait_for(ack.wait(), BIND_ACK_TIMEOUT)
+                return
+            except TimeoutError:
+                await emit_session_bound(session, run_id, remote)
+        await asyncio.wait_for(ack.wait(), BIND_ACK_TIMEOUT)
+
+    async def stream_session(session: str, run_id: str, after: int, known_id: str | None) -> None:
         try:
             async for envelope in adapter.events(run_id, after):
+                if session_binding_ack and envelope["event"]["type"] in {"RUN_FINISHED", "RUN_ERROR"}:
+                    await confirm_binding(session, run_id, known_id)
                 await writer.send_event("session.event", epoch=epoch, session_code=session, **envelope)
             if relay:
                 await _send_relay_spans_multiplex(writer, epoch)
@@ -172,6 +200,9 @@ async def _serve_multiplexed_runner(
                 run_id=run_id,
                 error=type(exc).__name__,
             )
+
+        finally:
+            bindings.pop((session, run_id), None)
 
     async def heartbeat_loop() -> None:
         if relay:
@@ -238,6 +269,11 @@ async def _serve_multiplexed_runner(
             run_id = frame.get("run_id")
             if not isinstance(run_id, str) or not run_id:
                 continue
+            if kind == "session.bound.ack":
+                pending = bindings.get((session, run_id))
+                if pending and pending[0] == frame.get("remote_session_id"):
+                    pending[1].set()
+                continue
             if kind == "chat.cancel":
                 if adapter.journal.belongs_to(run_id, session):
                     cancel_task = asyncio.create_task(adapter.cancel(run_id))
@@ -292,7 +328,7 @@ async def _serve_multiplexed_runner(
             if not adapter.journal.belongs_to(run_id, session):
                 await writer.send_control("session.unknown", epoch=epoch, session_code=session, run_id=run_id)
                 continue
-            task = asyncio.create_task(stream_session(session, run_id, after))
+            task = asyncio.create_task(stream_session(session, run_id, after, frame.get("remote_session_id")))
             senders[session] = task
             task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
     finally:
@@ -405,6 +441,7 @@ async def serve_runner(
                         epoch,
                         relay=relay,
                         session_binding=session_binding,
+                        session_binding_ack=session_binding and ready.get("session_binding_ack") is True,
                         on_credential_refresh=on_credential_refresh,
                     )
                     if change is not None:

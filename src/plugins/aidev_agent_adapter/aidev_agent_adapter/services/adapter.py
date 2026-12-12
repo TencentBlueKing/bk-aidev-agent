@@ -290,7 +290,16 @@ class Adapter:
         }
         if len(self._tasks) >= self.settings.max_pending_runs and not self.journal.contains(run_id):
             raise RuntimeError("adapter request queue is full")
-        if self.journal.claim(run_id, thread_id, request):
+        claimed = self.journal.claim(run_id, thread_id, request)
+        # 同一 run 重试和下一轮都可能遇到上次绑定未到达 Channel。
+        if (
+            not remote_session_id
+            and self._persist_sessions
+            and self._on_session_bound is not None
+            and (saved := self.journal.remote_session(thread_id))
+        ):
+            await self._emit_session_bound(thread_id, run_id, saved)
+        if claimed:
             if remote_session_id and not self.journal.remote_session(thread_id):
                 self.journal.seed_remote_session(thread_id, remote_session_id)
             if require_existing and not self.journal.remote_session(thread_id):

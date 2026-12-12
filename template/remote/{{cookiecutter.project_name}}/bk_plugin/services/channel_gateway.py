@@ -19,11 +19,11 @@ from urllib.parse import urlsplit
 import requests
 from django.conf import settings
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from urllib3.exceptions import HTTPError
 
 logger = logging.getLogger(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
 _SERVING_PATH = "/api/aidev/channel-gateway/runtime/serving/"
-_STREAM_CHUNK_SIZE = 1
 _MAX_NDJSON_LINE_BYTES = 1024 * 1024
 _MAX_SYNC_EVENTS = 10000
 _MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -32,6 +32,35 @@ _MAX_OTEL_FIELD_LENGTH = 512
 _OTEL_PROTOCOLS = frozenset({"grpc", "http"})
 _GRPC_OTEL_SCHEMES = frozenset({"", "http", "https", "grpc", "grpcs"})
 _HTTP_OTEL_SCHEMES = frozenset({"http", "https"})
+
+
+def _iter_ndjson(response: requests.Response):
+    """read1 不等待凑满缓冲区。只扫描新到的字节，换行前也限制帧长。"""
+    read1 = getattr(response.raw, "read1", None)
+    if read1 is not None:
+        chunks = iter(lambda: read1(8192, decode_content=True), b"")
+    else:
+        # 兼容旧版 urllib3，非 chunked 响应避免等待填满 8 KiB。
+        chunks = response.iter_content(chunk_size=8192 if response.raw is None or response.raw.chunked else 1)
+    pending = bytearray()
+    try:
+        for chunk in chunks:
+            start = 0
+            while start < len(chunk):
+                newline = chunk.find(b"\n", start)
+                end = len(chunk) if newline < 0 else newline
+                if len(pending) + end - start > _MAX_NDJSON_LINE_BYTES:
+                    raise ValueError("NDJSON frame too large")
+                pending.extend(chunk[start:end])
+                if newline < 0:
+                    break
+                yield bytes(pending).removesuffix(b"\r")
+                pending.clear()
+                start = newline + 1
+        if pending:
+            yield bytes(pending)
+    except HTTPError as exc:
+        raise requests.ConnectionError("NDJSON stream interrupted") from exc
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -457,14 +486,9 @@ class ChannelGatewayServingClient:
         self, response: Any, *, session_code: str = "", run_id: str = ""
     ) -> Generator[dict[str, Any], None, None]:
         try:
-            for raw_line in response.iter_lines(chunk_size=_STREAM_CHUNK_SIZE, decode_unicode=False):
-                if not raw_line or not raw_line.strip():
-                    # 忽略冷启动保活空行
+            for raw_bytes in _iter_ndjson(response):
+                if not raw_bytes.strip():
                     continue
-                raw_bytes = raw_line if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).encode("utf-8")
-                if len(raw_bytes) > _MAX_NDJSON_LINE_BYTES:
-                    logger.warning("Channel Gateway NDJSON line exceeded size limit")
-                    raise ChannelGatewayError("上游响应帧超过大小限制", status_code=502)
                 try:
                     frame = json.loads(raw_bytes.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
@@ -479,6 +503,8 @@ class ChannelGatewayServingClient:
                 event = frame.get("event", frame)
                 if isinstance(event, dict) and event.get("type"):
                     yield event
+        except ValueError as exc:
+            raise ChannelGatewayError("上游响应帧超过大小限制", status_code=502) from exc
         except requests.RequestException as exc:
             logger.warning("Channel Gateway stream interrupted: %s", type(exc).__name__)
             raise ChannelGatewayError("Channel Gateway 流式连接中断", status_code=502) from exc

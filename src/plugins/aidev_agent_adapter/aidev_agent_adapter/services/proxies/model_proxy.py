@@ -28,6 +28,7 @@ class ModelRoute:
     token_provider: Callable[[], str] | None = None
     extra_headers: dict[str, str] = field(default_factory=dict)
     span_name: str | None = None
+    model_parent: Callable[[int], Context | None] | None = None
 
 
 def upstream_chat_url(settings: Settings) -> str:
@@ -108,6 +109,12 @@ class PlatformModelProxy:
                 raise web.HTTPForbidden()
             parent = route.trace_parent(request.headers.get(self.session_header, ""))
             if parent is None or not trace.get_current_span(parent).get_span_context().is_valid:
+                raise web.HTTPForbidden()
+        elif route.model_parent is not None:
+            # 引擎传入的 traceparent 仅作关联提示，禁止直接采用外部 span ID。
+            hint = _PROPAGATOR.extract({"traceparent": request.headers.get("traceparent", "")}, context=Context())
+            parent = route.model_parent(trace.get_current_span(hint).get_span_context().trace_id)
+            if parent is None:
                 raise web.HTTPForbidden()
         elif route.trace_parent is not None:
             # 绑定活跃 turn 上下文：空闲期拒绝沙箱内旁路模型调用，且不盲信子进程伪造 traceparent。

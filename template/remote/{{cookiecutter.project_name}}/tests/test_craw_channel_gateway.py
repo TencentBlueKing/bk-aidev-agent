@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import json
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,6 +10,7 @@ import requests
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from django.conf import settings
 from django.urls import URLResolver
+from urllib3.response import HTTPResponse
 
 if not settings.configured:
     settings.configure(
@@ -42,9 +44,7 @@ class _FakeResponse:
         self.text = "\n".join(lines)
         self.closed = False
 
-    def iter_lines(self, chunk_size: int = 512, decode_unicode: bool = True):
-        self.chunk_size = chunk_size
-        yield from self._lines
+        self.raw = HTTPResponse(body=BytesIO(self.text.encode()), preload_content=False)
 
     def json(self):
         if self._json is None:

@@ -167,7 +167,7 @@ async def test_artifact_directories_separate_sessions(adapter, tmp_path, monkeyp
 async def test_generated_gateway_config_passes_openclaw_cli(
     settings, platform, api_data, sandbox_layout, channel_profile
 ):
-    platform.preview_config = api_data["agent"]
+    api_data["agent"]["mcps"][0].update(url=settings.endpoint + "/mcp/")
     if channel_profile:
         settings.native_config = {
             "logging": {"redactSensitive": "tools", "level": "info"},
@@ -184,7 +184,7 @@ async def test_generated_gateway_config_passes_openclaw_cli(
             },
         }
         settings.openclaw_model_provider = "bkaidev"
-        api_data["agent"]["prompt_setting"]["llm_code"] = "aidev-chat-auto"
+        api_data["agent"]["model"]["llm_code"] = "aidev-chat-auto"
     configure_gateway(settings)
     snapshot = await ConfigSynchronizer(settings, platform).sync()
     await platform.close()

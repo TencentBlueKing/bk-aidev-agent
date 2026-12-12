@@ -547,19 +547,18 @@ async def prepare_generation(
     snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
     if model_proxy is not None and snapshot.model_code:
-        # 延迟绑定至 adapter._runtime.trace_parent：Gateway 启动期及空闲期无活跃 turn，拒绝旁路盗刷模型。
+        # 延迟绑定至 Adapter 运行时，Gateway 启动及空闲期拒绝模型请求。
         active_adapter: list[Adapter | None] = [None]
 
-        def _active_trace_parent(session: str = ""):
+        def _active_model_parent(trace_id: int):
             current = active_adapter[0]
             runtime = getattr(current, "runtime", None) if current is not None else None
-            getter = getattr(runtime, "trace_parent", None) if runtime is not None else None
-            return getter(session) if callable(getter) else None
+            return runtime.model_parent(trace_id) if runtime is not None else None
 
         model_proxy.route = ModelRoute(
             settings=settings,
             model=snapshot.model_code,
-            trace_parent=_active_trace_parent,
+            model_parent=_active_model_parent,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
         )

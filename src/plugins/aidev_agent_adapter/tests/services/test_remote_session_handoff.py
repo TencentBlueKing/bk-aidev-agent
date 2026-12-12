@@ -13,6 +13,7 @@ from aidev_agent_adapter.protocols.models import Settings
 from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
 from aidev_agent_adapter.runtimes.pi.adapter import PiAdapter
 from aidev_agent_adapter.services import adapter as adapter_mod
+from aidev_agent_adapter.services import runner as runner_mod
 from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.runner import _serve_multiplexed_runner
@@ -54,7 +55,10 @@ def test_persistent_journal_stays_container_local_and_never_creates_user_volume_
 
 
 @pytest.mark.asyncio
-async def test_acp_adapter_emits_session_bound_and_resumes_across_fresh_container_root(tmp_path, monkeypatch):
+@pytest.mark.parametrize("drop_first", [False, True])
+async def test_acp_adapter_emits_session_bound_and_resumes_across_fresh_container_root(
+    tmp_path, monkeypatch, drop_first
+):
     user_vol = tmp_path / "user-vol"
     session_vol = tmp_path / "session-vol"
     project_ws = tmp_path / "workspace"
@@ -94,6 +98,9 @@ async def test_acp_adapter_emits_session_bound_and_resumes_across_fresh_containe
     async with Adapter(s1, snap) as adapter1:
 
         async def _on_bound(session_code: str, run_id: str, remote_id: str) -> None:
+            if drop_first and not call_order:
+                call_order.append("lost")
+                raise ConnectionError
             call_order.append(f"bound:{remote_id}")
             bound_events.append((session_code, run_id, remote_id))
 
@@ -110,8 +117,13 @@ async def test_acp_adapter_emits_session_bound_and_resumes_across_fresh_containe
         events1 = [env async for env in adapter1.events("run-1", 0)]
         assert events1[-1]["event"]["type"] == "RUN_FINISHED"
         assert conn1.new_calls == 1
+        if drop_first:
+            assert not bound_events
+            await adapter1.submit("run-1", "sess-01", "hello")
+            assert call_order == ["lost", "prompt:acp-remote-42", "bound:acp-remote-42"]
+        else:
+            assert call_order == ["bound:acp-remote-42", "prompt:acp-remote-42"]
         assert bound_events == [("sess-01", "run-1", "acp-remote-42")]
-        assert call_order == ["bound:acp-remote-42", "prompt:acp-remote-42"]
         assert not (user_vol / ".aidev-adapter").exists()
 
     # 2. 沙箱 2：全新容器本地 settings.root（不含旧 Journal），依靠 Channel 下发的 remote_session_id 续聊
@@ -131,7 +143,7 @@ async def test_acp_adapter_emits_session_bound_and_resumes_across_fresh_containe
             "sess-01",
             "continue",
             require_existing=True,
-            remote_session_id="acp-remote-42",
+            remote_session_id=bound_events[-1][2],
         )
         events2 = [env async for env in adapter2.events("run-2", 0)]
         assert events2[-1]["event"]["type"] == "RUN_FINISHED"
@@ -353,3 +365,46 @@ async def test_opencode_acp_keeps_runtime_config_local_and_data_on_user_volume(t
     assert Path(captured_env["OPENCODE_CONFIG"]) == settings.root / "opencode-runtime" / "opencode.json"
     assert Path(captured_env["XDG_DATA_HOME"]) == user_vol / "data"
     assert not (user_vol / "opencode-runtime").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["chat.resume", "chat.submit"])
+async def test_runner_rebinds_before_terminal_after_reconnect_and_lost_ack(monkeypatch, kind):
+    monkeypatch.setattr(runner_mod, "BIND_ACK_TIMEOUT", 0.02)
+    received = asyncio.Queue()
+    sent = []
+    done = asyncio.Event()
+    ids = {"epoch": 7, "session_code": "session", "run_id": "run"}
+
+    class AdapterStub:
+        journal = SimpleNamespace(belongs_to=lambda *_: True, remote_session=lambda _: "remote")
+
+        async def submit(self, *args, **kwargs):
+            pass
+
+        async def events(self, *_):
+            yield {"runId": "run", "event": {"type": "RUN_FINISHED"}}
+
+    async def send(payload):
+        frame = json.loads(payload)
+        sent.append(frame["type"])
+        if frame["type"] == "session.bound":
+            # 第一次只收到旧代次回执。第二次模拟成功落库后的有效回执。
+            ack = {**ids, "type": "session.bound.ack", "remote_session_id": "remote"}
+            if len(sent) == 1:
+                ack["epoch"] -= 1
+            await received.put(json.dumps(ack))
+        elif frame["type"] == "session.event":
+            done.set()
+
+    socket = SimpleNamespace(recv=received.get, send=send)
+    await received.put(json.dumps({**ids, "type": kind, "text": "sample"}))
+    task = asyncio.create_task(
+        _serve_multiplexed_runner(AdapterStub(), socket, 7, relay=False, session_binding_ack=True)
+    )
+    try:
+        await asyncio.wait_for(done.wait(), 2)
+        assert sent == ["session.bound", "session.bound", "session.event"]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
