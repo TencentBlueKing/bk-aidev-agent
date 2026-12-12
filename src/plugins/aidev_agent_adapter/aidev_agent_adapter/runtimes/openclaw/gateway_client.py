@@ -31,6 +31,8 @@ from acp.schema import (
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
+from ..acp import EngineExecutionError
+
 logger = logging.getLogger(__name__)
 
 GATEWAY_PROTOCOL_VERSION = 4
@@ -434,15 +436,14 @@ class OpenClawGatewayClient:
             elif status == "timeout":
                 self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
             elif status == "error":
-                raise RuntimeError("Chat failed before the run started")
+                raise EngineExecutionError
             return await turn.future
-        except BaseException:
-            if self._pending_turns.get(session_id) is turn:
-                self._pending_turns.pop(session_id, None)
-            raise
         finally:
             if self._pending_turns.get(session_id) is turn:
                 self._pending_turns.pop(session_id, None)
+            # 断连可能同时结束 RPC 和 turn，此时调用方只等到了 RPC 的异常。
+            if turn.future.done() and not turn.future.cancelled():
+                turn.future.exception()
 
     async def cancel(self, *, session_id: str) -> None:
         session = self._sessions.get(session_id)
@@ -512,13 +513,14 @@ class OpenClawGatewayClient:
         except ConnectionClosed as exc:
             if not self._closed:
                 logger.warning("OpenClaw Gateway WS closed unexpectedly: code=%s", exc.code)
-                self.process_handle.returncode = 1
-                self._fail_all_pending(RuntimeError(f"OpenClaw Gateway WS closed ({exc.code})"))
         except Exception as exc:
             if not self._closed:
                 logger.warning("OpenClaw Gateway WS receive error: error=%s", type(exc).__name__)
+        finally:
+            # 对端以 1000/1001 关闭时 async for 正常结束，不会抛出 ConnectionClosed。
+            if not self._closed:
                 self.process_handle.returncode = 1
-                self._fail_all_pending(exc)
+                self._fail_all_pending(ConnectionError("OpenClaw Gateway connection lost"))
 
     async def _handle_event(self, frame: dict[str, Any]) -> None:
         event_name = frame.get("event")
@@ -588,17 +590,9 @@ class OpenClawGatewayClient:
                 )
             self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
             return
-        if state == "error":
-            if error_msg:
-                await self._on_update(
-                    turn.session_id,
-                    AgentMessageChunk(
-                        session_update="agent_message_chunk",
-                        content=TextContentBlock(type="text", text=f"[OpenClaw interruption] {error_msg}"),
-                    ),
-                )
-            reason = "max_tokens" if stop_max else ("refusal" if payload.get("errorKind") == "refusal" else "end_turn")
-            self._resolve_turn(turn, PromptResponse(stop_reason=reason))
+        if state == "error" and not turn.future.done():
+            # 不透传上游错误正文，也不能将已知的失败解释为正常结束。
+            turn.future.set_exception(EngineExecutionError())
 
     async def _handle_agent_event(self, payload: dict[str, Any]) -> None:
         stream = payload.get("stream")

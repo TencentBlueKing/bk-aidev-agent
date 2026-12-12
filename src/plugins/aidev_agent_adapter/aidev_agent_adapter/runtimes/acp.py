@@ -15,6 +15,10 @@ if TYPE_CHECKING:
 StartACP = Callable[[dict[str, str]], AbstractAsyncContextManager]
 
 
+class EngineExecutionError(Exception):
+    """引擎明确报告本轮失败，连接和会话仍可复用。"""
+
+
 class ACPRuntime:
     def connect(self, settings: Settings, snapshot: Snapshot, cwd: Path, env: dict[str, str], start_acp: StartACP):
         return start_acp(env)

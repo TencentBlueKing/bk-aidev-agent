@@ -395,3 +395,62 @@ def test_prepare_environment_routes_tmp_and_cache_to_local_root(tmp_path: Path):
 
     settings.command = ["python3", "fake_acp.py"]
     assert direct_gateway_enabled(settings, settings.engine_env) is False
+
+
+@pytest.mark.parametrize("failure", ["error", "ack_error", 1000, 1001])
+async def test_gateway_terminal_failure_and_next_turn(adapter, failure):
+    """收到明确错误仍可续聊，远端正常关连接时不能复用死连接。"""
+    requests = []
+
+    async def handler(ws):
+        await ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "n"}}))
+        async for raw in ws:
+            req = json.loads(raw)
+            reply = {"type": "res", "id": req["id"], "ok": True, "payload": {}}
+            if req["method"] != "chat.send":
+                await ws.send(json.dumps(reply))
+                continue
+            requests.append(req["params"]["sessionKey"])
+            first = len(requests) == 1
+            reply["payload"]["status"] = "error" if first and failure == "ack_error" else "started"
+            await ws.send(json.dumps(reply))
+            if first and isinstance(failure, int):
+                await ws.close(code=failure)
+                return
+            if first and failure == "ack_error":
+                continue
+            payload = {
+                "sessionKey": requests[-1],
+                "runId": req["params"]["idempotencyKey"],
+                "state": "error" if first else "final",
+            }
+            if first:
+                payload["errorMessage"] = "private upstream detail"
+            await ws.send(json.dumps({"type": "event", "event": "chat", "payload": payload}))
+
+    async with ws_serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        adapter.settings.native_config = {"gateway": {"port": port}}
+        adapter.settings.command = None
+        adapter.settings.engine_env["OPENCLAW_GATEWAY_TOKEN"] = "test-token"
+        await adapter.submit("r1", "t1", "hello")
+        async with asyncio.timeout(2):
+            events = [item async for item in adapter.events("r1")]
+        assert [item["event"]["type"] for item in events] == ["RUN_STARTED", "RUN_ERROR"]
+        assert "private upstream detail" not in json.dumps(events)
+        assert adapter.journal.replay("r1") == events
+        client = adapter._connection
+        assert not client._pending_turns and not client._pending_reqs
+        disconnected = isinstance(failure, int)
+        if disconnected:
+            assert client.process_handle.returncode == 1
+        else:
+            assert events[-1]["event"]["code"] == "ENGINE_EXECUTION_FAILED"
+        await adapter.submit("r2", "t2" if disconnected else "t1", "again")
+        followup = [item async for item in adapter.events("r2")]
+        assert followup[-1]["event"]["type"] == "RUN_FINISHED"
+        assert (adapter._connection is not client) == disconnected
+        assert len(requests) == 2
+        if not disconnected:
+            assert requests[0] == requests[1]
+        await adapter.close()

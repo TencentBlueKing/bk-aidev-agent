@@ -22,6 +22,7 @@ from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
+from ..runtimes.acp import EngineExecutionError
 from ..runtimes.specs import create_acp_runtime
 from ..telemetry.startup import runtime_attributes
 
@@ -404,6 +405,10 @@ class Adapter:
                 mapper.finish(response.stop_reason)
                 outcome = "completed"
                 self._start_standby(connection)
+        except EngineExecutionError:
+            outcome = "engine_execution_failed"
+            span.set_status(trace.StatusCode.ERROR)
+            self.journal.abort(run_id, "ENGINE_EXECUTION_FAILED", "Agent engine reported a failed turn")
         except asyncio.CancelledError:
             outcome = "cancelled"
             span.set_status(trace.StatusCode.ERROR)
