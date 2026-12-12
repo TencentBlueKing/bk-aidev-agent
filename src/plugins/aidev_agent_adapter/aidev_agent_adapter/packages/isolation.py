@@ -178,7 +178,8 @@ def grant_engine_access(path: Path, *, boundary: Path | None = None) -> None:
         except OSError:
             return
         try:
-            os.fchown(fd, uid, gid)
+            if fst.st_uid != uid or fst.st_gid != gid:
+                os.fchown(fd, uid, gid)
             if stat.S_ISDIR(fst.st_mode):
                 for child_name in os.listdir(fd):
                     _chown_tree(target / child_name, parent_fd=fd, name=child_name)
@@ -218,12 +219,14 @@ def grant_engine_readonly_access(path: Path, *, boundary: Path | None = None) ->
             if fst.st_uid != adapter_uid:
                 os.fchown(fd, adapter_uid, adapter_gid)
             if stat.S_ISDIR(fst.st_mode):
-                os.fchmod(fd, 0o755)
+                if stat.S_IMODE(fst.st_mode) != 0o755:
+                    os.fchmod(fd, 0o755)
                 for child_name in os.listdir(fd):
                     _chmod_readonly(target / child_name, parent_fd=fd, name=child_name)
             elif stat.S_ISREG(fst.st_mode):
                 mode = 0o755 if (fst.st_mode & stat.S_IXUSR) else 0o644
-                os.fchmod(fd, mode)
+                if stat.S_IMODE(fst.st_mode) != mode:
+                    os.fchmod(fd, mode)
         finally:
             os.close(fd)
 

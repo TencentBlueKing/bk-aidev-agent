@@ -199,12 +199,16 @@ class OpenClawGatewayClient:
         on_update: Callable[[str, Any], Awaitable[None]],
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        skip_session_create: bool | None = None,
     ) -> None:
         self._url = url
         self._token = token
         self._on_update = on_update
         self._connect_timeout = connect_timeout
         self._request_timeout = request_timeout
+        self._skip_session_create = (
+            skip_session_create_enabled() if skip_session_create is None else skip_session_create
+        )
         self._ws = None
         self._recv_task: asyncio.Task[None] | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -352,10 +356,11 @@ class OpenClawGatewayClient:
         session_id = str(uuid4())
         meta = _meta or {}
         session_key = str(meta.get("sessionKey") or f"acp-bridge:{session_id}")
-        created = await self._request("sessions.create", {"key": session_key, "cwd": cwd})
-        created_key = created.get("key") if isinstance(created, dict) else None
-        if isinstance(created_key, str) and created_key.strip():
-            session_key = created_key.strip()
+        if not self._skip_session_create:
+            created = await self._request("sessions.create", {"key": session_key, "cwd": cwd})
+            created_key = created.get("key") if isinstance(created, dict) else None
+            if isinstance(created_key, str) and created_key.strip():
+                session_key = created_key.strip()
         self._sessions[session_id] = _GatewaySession(session_id=session_id, session_key=session_key, cwd=cwd)
         return NewSessionResponse(session_id=session_id)
 
@@ -374,6 +379,9 @@ class OpenClawGatewayClient:
         if meta.get("requireExisting"):
             resolved = await self._request("sessions.resolve", {"key": session_key})
             resolved_key = resolved.get("key") if isinstance(resolved, dict) else None
+            if not resolved_key and not session_key.startswith("agent:"):
+                resolved = await self._request("sessions.resolve", {"key": f"agent:main:{session_key}"})
+                resolved_key = resolved.get("key") if isinstance(resolved, dict) else None
             if not resolved_key:
                 raise RuntimeError(f"Session key not found: {session_key}")
             session_key = str(resolved_key)
@@ -697,6 +705,11 @@ async def open_gateway_connection(
         yield client, client.process_handle
     finally:
         await client.close()
+
+
+def skip_session_create_enabled() -> bool:
+    """默认跳过前置 sessions.create RPC，由 chat.send 按需建会话，消除冷启首轮 2~3.9s 串行等待。"""
+    return os.environ.get("AIDEV_OPENCLAW_SKIP_SESSION_CREATE", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def direct_gateway_enabled(settings, env: dict[str, str]) -> bool:

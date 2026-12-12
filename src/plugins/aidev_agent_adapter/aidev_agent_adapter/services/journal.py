@@ -49,8 +49,11 @@ class Journal:
             raise ValueError("symlinked journal is not allowed")
         self.db = sqlite3.connect(path)
         os.chmod(path, 0o600)
+        # Journal 位于容器本地盘，使用 WAL + NORMAL 避免每条流式 chunk 阻塞事件循环做全盘 fsync。
         self.db.executescript("""
-            PRAGMA synchronous=FULL;
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA busy_timeout=5000;
             CREATE TABLE IF NOT EXISTS identity (value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS acp_sessions (thread TEXT PRIMARY KEY, remote_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS runs (

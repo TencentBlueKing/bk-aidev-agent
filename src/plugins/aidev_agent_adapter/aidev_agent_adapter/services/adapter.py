@@ -64,6 +64,7 @@ class Adapter:
         self._standby_session: asyncio.Task[str | None] | None = None
         self._standby_connection = None
         self._closed = False
+        self._granted_snapshot_path: Path | None = None
         self._unrecoverable: set[str] = set()
         self._on_session_bound: Callable[[str, str, str], Any] | None = None
         self._persist_sessions = bool(settings.source_revision) or (
@@ -105,10 +106,10 @@ class Adapter:
         root = (
             resolve_writable_directory(SESSION_VOLUME, self.settings.root / "sessions", boundary=self.settings.root)
             if self.settings.ephemeral_state
-            else engine_writable_directory(SESSION_VOLUME)
+            else engine_writable_directory(SESSION_VOLUME, recursive=False)
         )
         boundary = self.settings.root if self.settings.ephemeral_state else None
-        return engine_writable_directory(root / thread_id, boundary=boundary)
+        return engine_writable_directory(root / thread_id, boundary=boundary, recursive=False)
 
     async def _reset_dead_connection(self) -> None:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
@@ -149,7 +150,9 @@ class Adapter:
         if self._connection is not None:
             return
         engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
-        grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
+        if self._granted_snapshot_path != self.snapshot.path:
+            grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
+            self._granted_snapshot_path = self.snapshot.path
         if not self.settings.mounted_storage:
             engine_writable_directory(self.working_directory, boundary=self.settings.root)
         environment = {

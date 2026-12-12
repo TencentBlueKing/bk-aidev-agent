@@ -574,8 +574,6 @@ async def prepare_generation(
     env = {**settings.engine_env, **snapshot.environment}
     if snapshot_path := getattr(snapshot, "path", None):
         grant_engine_readonly_access(snapshot_path, boundary=settings.root)
-    if state_dir := env.get("OPENCLAW_STATE_DIR"):
-        grant_engine_access(Path(state_dir), boundary=settings.root)
     if engine_home := env.get("HOME"):
         grant_engine_access(Path(engine_home), boundary=settings.root)
     if settings.mounted_storage and not settings.ephemeral_state:
@@ -593,13 +591,15 @@ async def prepare_generation(
                 outcome = await recover_stale_gateway_lock(binary, env)
             lock_span.set_attribute("aidev.lock_recover.outcome", outcome)
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
-        adapter = await stack.enter_async_context(Adapter(settings, snapshot))
-        active_adapter[0] = adapter
         gateway_log = stack.enter_context(
             open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
         )
         gateway_started = loop.time()
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
+    # 在 Gateway 启动加载期间同步初始化 Adapter（含本地 WAL Journal），完全隐藏初始化耗时。
+    adapter = await stack.enter_async_context(Adapter(settings, snapshot))
+    adapter._granted_snapshot_path = getattr(snapshot, "path", None)
+    active_adapter[0] = adapter
     with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
         await wait_for_gateway(gateway)
     return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied

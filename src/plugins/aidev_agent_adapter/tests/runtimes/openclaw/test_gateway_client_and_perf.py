@@ -255,6 +255,43 @@ async def test_gateway_client_reconciles_canonical_session_key():
     assert seen_chat_keys[1] == f"agent:main:{seen_chat_keys[0]}"
 
 
+async def test_gateway_client_skips_session_create_by_default_and_resolves_canonical_on_load():
+    methods: list[tuple[str, dict]] = []
+
+    async def on_update(_sid: str, _u) -> None:
+        return None
+
+    async def handler(ws):
+        await ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "n-skip"}}))
+        async for raw in ws:
+            frame = json.loads(raw)
+            method = frame.get("method")
+            req_id = frame["id"]
+            methods.append((method, frame.get("params") or {}))
+            if method == "connect":
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {"protocol": 4}}))
+            elif method == "sessions.resolve":
+                key = frame["params"]["key"]
+                payload = {"key": key} if key.startswith("agent:main:acp-bridge:resumed") else {}
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": payload}))
+
+    async with ws_serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with open_gateway_connection(port=port, token="secret-gw-token", on_update=on_update) as (client, _):
+            sess = await client.new_session(cwd="/app/workspace", mcp_servers=[])
+            assert sess.session_id
+            await client.load_session(
+                session_id="resumed-1",
+                cwd="/app/workspace",
+                mcp_servers=[],
+                _meta={"sessionKey": "acp-bridge:resumed-1", "requireExisting": True},
+            )
+
+    assert all(m != "sessions.create" for m, _ in methods)
+    resolve_keys = [p["key"] for m, p in methods if m == "sessions.resolve"]
+    assert resolve_keys == ["acp-bridge:resumed-1", "agent:main:acp-bridge:resumed-1"]
+
+
 async def test_gateway_client_cancel_sends_chat_abort():
     aborted: list[dict] = []
 
