@@ -23,6 +23,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 logger = logging.getLogger(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
 _SERVING_PATH = "/api/aidev/channel-gateway/runtime/serving/"
+_STREAM_CHUNK_SIZE = 1
 _MAX_NDJSON_LINE_BYTES = 1024 * 1024
 _MAX_SYNC_EVENTS = 10000
 _MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -307,6 +308,18 @@ def with_first_chunk_heartbeat(
     return _DEFAULT_HEARTBEAT_BRIDGE.stream(events)
 
 
+def normalize_streaming_apigw_endpoint(endpoint: str) -> str:
+    """将旧入口 {gateway}.apigw.<domain>/<stage> 转换为同域新入口 bkapi.<domain>/api/{gateway}/<stage>。"""
+    parsed = urlsplit(endpoint)
+    gateway_name, legacy_entry, gateway_domain = (parsed.hostname or "").partition(".apigw.")
+    if not (legacy_entry and gateway_name and "." not in gateway_name and gateway_domain):
+        return endpoint
+    netloc = f"bkapi.{gateway_domain}"
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    return parsed._replace(netloc=netloc, path=f"/api/{gateway_name}{parsed.path}").geturl()
+
+
 class ChannelGatewayError(RuntimeError):
     def __init__(self, message: str, *, status_code: int = 502) -> None:
         super().__init__(message)
@@ -344,11 +357,12 @@ class ChannelGatewayServingClient:
         if not self.url_tmpl:
             raise ChannelGatewayError("BK_APIGW_MANAGER_URL_TMPL is not configured", status_code=500)
         base = self.url_tmpl.format(api_name=self.gateway_name).rstrip("/")
-        url = f"{base}/{self.stage}{_SERVING_PATH}"
-        parsed = urlsplit(url)
+        raw_endpoint = f"{base}/{self.stage}"
+        parsed = urlsplit(raw_endpoint)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or "@" in parsed.netloc:
             raise ChannelGatewayError("BK_APIGW_MANAGER_URL_TMPL 配置不安全或无效", status_code=500)
-        return url
+        endpoint = normalize_streaming_apigw_endpoint(raw_endpoint).rstrip("/")
+        return f"{endpoint}{_SERVING_PATH}"
 
     def build_headers(
         self,
@@ -365,6 +379,7 @@ class ChannelGatewayServingClient:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/x-ndjson",
+            "Accept-Encoding": "identity",
             "X-Bkapi-Authorization": json.dumps(auth),
             "X-Agent-Access-Token": access_token,
         }
@@ -442,7 +457,7 @@ class ChannelGatewayServingClient:
         self, response: Any, *, session_code: str = "", run_id: str = ""
     ) -> Generator[dict[str, Any], None, None]:
         try:
-            for raw_line in response.iter_lines(decode_unicode=False):
+            for raw_line in response.iter_lines(chunk_size=_STREAM_CHUNK_SIZE, decode_unicode=False):
                 if not raw_line or not raw_line.strip():
                     # 忽略冷启动保活空行
                     continue

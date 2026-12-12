@@ -42,7 +42,8 @@ class _FakeResponse:
         self.text = "\n".join(lines)
         self.closed = False
 
-    def iter_lines(self, decode_unicode: bool = True):
+    def iter_lines(self, chunk_size: int = 512, decode_unicode: bool = True):
+        self.chunk_size = chunk_size
         yield from self._lines
 
     def json(self):
@@ -92,7 +93,8 @@ def test_serving_client_streams_ndjson_and_skips_keepalive_lines(monkeypatch, wr
         username="alice",
     )
 
-    assert captured["url"] == "https://bkaidev.apigw.example.com/stag/api/aidev/channel-gateway/runtime/serving/"
+    assert captured["url"] == "https://bkapi.example.com/api/bkaidev/stag/api/aidev/channel-gateway/runtime/serving/"
+    assert captured["headers"]["Accept-Encoding"] == "identity"
     assert captured["stream"] is True
     assert captured["allow_redirects"] is False
     assert captured["json"] == {
@@ -280,7 +282,13 @@ def test_serving_client_validates_url_and_sanitizes_5xx(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "prod", raising=False)
     http_client = ChannelGatewayServingClient(url_tmpl="http://{api_name}.apigw.example.com")
     assert (
-        http_client.serving_url() == "http://bkaidev.apigw.example.com/stag/api/aidev/channel-gateway/runtime/serving/"
+        http_client.serving_url()
+        == "http://bkapi.example.com/api/bkaidev/stag/api/aidev/channel-gateway/runtime/serving/"
+    )
+    direct_client = ChannelGatewayServingClient(url_tmpl="https://bkapi.example.com/api/{api_name}")
+    assert (
+        direct_client.serving_url()
+        == "https://bkapi.example.com/api/bkaidev/stag/api/aidev/channel-gateway/runtime/serving/"
     )
 
     ftp_client = ChannelGatewayServingClient(url_tmpl="ftp://{api_name}.apigw.example.com")
