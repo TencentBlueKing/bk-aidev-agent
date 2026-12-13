@@ -15,6 +15,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -345,6 +346,20 @@ class OpenClawGatewayClient:
             return await asyncio.wait_for(future, timeout=effective_timeout)
         finally:
             self._pending_reqs.pop(req_id, None)
+
+    async def applied_config_hash(self) -> str | None:
+        """只接受 Gateway 确认已应用的有效磁盘配置，不返回配置正文。"""
+        result = await self._request("config.get", {})
+        revision = result.get("configRevisionHash")
+        if result.get("valid") is True and isinstance(revision, str) and revision == result.get("appliedConfigHash"):
+            return revision
+        return None
+
+    async def refresh_skills(self, workspace: Path) -> None:
+        """强制重扫并使已存在会话的 Skill 快照失效，不依赖目录变更通知。"""
+        report = await self._request("skills.status", {"refresh": True})
+        if report.get("workspaceDir") != str(workspace) or not isinstance(report.get("skills"), list):
+            raise RuntimeError("Gateway did not confirm Skill refresh for the current workspace")
 
     async def new_session(
         self,

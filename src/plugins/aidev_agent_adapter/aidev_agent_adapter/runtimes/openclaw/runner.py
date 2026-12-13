@@ -13,6 +13,7 @@ import sys
 import tempfile
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -20,6 +21,9 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
+from .gateway_client import direct_gateway_enabled
+from .reload import ResidentGateway
+from .spec import OpenClawSpec
 from ..runner_base import BaseRuntimeRunner, Prepared
 from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
@@ -120,7 +124,7 @@ def _rewrite_openclaw_mcp_urls(snapshot: Snapshot, urls: dict[str, str]) -> None
 
 
 def configure_gateway(settings: Settings) -> None:
-    """收口沙箱内 OpenClaw 运行配置：仅回环 ACP 调用、关闭热重载/后台子系统、限制并发与超时。"""
+    """收口沙箱内 OpenClaw 运行配置：仅回环 ACP 调用、禁用后台子系统、限制并发与超时。"""
     settings.native_config["gateway"] = {
         "mode": "local",
         "bind": "loopback",
@@ -535,6 +539,7 @@ async def prepare_generation(
     preview,
     binary,
     *,
+    resident: ResidentGateway | None = None,
     checkpoint=None,
     restore=None,
     model_proxy: PlatformModelProxy | None = None,
@@ -575,6 +580,29 @@ async def prepare_generation(
         grant_engine_readonly_access(snapshot_path, boundary=settings.root)
     if engine_home := env.get("HOME"):
         grant_engine_access(Path(engine_home), boundary=settings.root)
+    gateway_started = loop.time()
+    reused = False
+    if resident is not None:
+        reused = await resident.prepare(snapshot, env, rollback=restore is not None)
+    if reused:
+        gateway = resident.process
+        trace.get_current_span().set_attribute("aidev.config.mode", "hot_reload")
+    else:
+        gateway_stack = resident.stack if resident is not None else stack
+        gateway, gateway_started = await _start_gateway(gateway_stack, settings, binary, env)
+        if resident is not None:
+            resident.process = gateway
+    # 在 Gateway 启动加载期间同步初始化 Adapter（含本地 WAL Journal），完全隐藏初始化耗时。
+    adapter = await stack.enter_async_context(Adapter(settings, snapshot))
+    adapter._granted_snapshot_path = getattr(snapshot, "path", None)
+    active_adapter[0] = adapter
+    if not reused:
+        with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
+            await wait_for_gateway(gateway)
+    return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
+
+
+async def _start_gateway(stack, settings, binary, env):
     if settings.mounted_storage and not settings.ephemeral_state:
         with progress.phase("openclaw.lock.recover"), startup_span(tracer, "openclaw.lock_recover") as lock_span:
             state_dir_env = env.get("OPENCLAW_STATE_DIR")
@@ -593,15 +621,9 @@ async def prepare_generation(
         gateway_log = stack.enter_context(
             open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
         )
-        gateway_started = loop.time()
+        started = asyncio.get_running_loop().time()
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
-    # 在 Gateway 启动加载期间同步初始化 Adapter（含本地 WAL Journal），完全隐藏初始化耗时。
-    adapter = await stack.enter_async_context(Adapter(settings, snapshot))
-    adapter._granted_snapshot_path = getattr(snapshot, "path", None)
-    active_adapter[0] = adapter
-    with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
-        await wait_for_gateway(gateway)
-    return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
+    return gateway, started
 
 
 async def run_generation(
@@ -612,6 +634,7 @@ async def run_generation(
     receipt,
     carrier,
     *,
+    resident: ResidentGateway | None = None,
     checkpoint=None,
     restore=None,
     model_proxy: PlatformModelProxy | None = None,
@@ -632,6 +655,7 @@ async def run_generation(
                 settings,
                 preview,
                 binary,
+                resident=resident,
                 checkpoint=checkpoint,
                 restore=restore,
                 model_proxy=model_proxy,
@@ -670,15 +694,32 @@ async def supervise(
     model_proxy: PlatformModelProxy | None = None,
     credential_store: CredentialStore | None = None,
 ):
-    await _LAUNCHER.supervise_with_checkpoints(
-        settings,
-        preview,
-        binary,
-        prompt,
-        model_proxy=model_proxy,
-        credential_store=credential_store,
-        generation_fn=run_generation,
-    )
+    async with AsyncExitStack() as stack:
+        generation_fn = run_generation
+        if (
+            prompt is None
+            and model_proxy is not None
+            and settings.mounted_storage
+            and settings.source_revision
+            and not OpenClawSpec.agent_dir.is_symlink()
+            and direct_gateway_enabled(settings, settings.engine_env)
+        ):
+            settings.native_config["gateway"]["reload"] = {"mode": "hybrid"}
+            # 双 UID 下替换目录会短暂收紧读权限。Native fs.watch 在这段窗口可能因 EACCES 退出。
+            # 改由提交后显式调用 skills.status(refresh=true) 刷新会话快照。
+            settings.native_config.setdefault("skills", {}).setdefault("load", {})["watch"] = False
+            resident = ResidentGateway(settings.root, GATEWAY_PORT)
+            stack.push_async_callback(resident.close)
+            generation_fn = partial(run_generation, resident=resident)
+        await _LAUNCHER.supervise_with_checkpoints(
+            settings,
+            preview,
+            binary,
+            prompt,
+            model_proxy=model_proxy,
+            credential_store=credential_store,
+            generation_fn=generation_fn,
+        )
 
 
 async def run(config: Path, prompt: str | None) -> None:

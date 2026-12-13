@@ -134,6 +134,7 @@ class Snapshot:
     engine_config: Path | None = None
     model_code: str | None = None
     mcp_routes: dict = field(default_factory=dict, repr=False, compare=False)
+    skill_versions: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
 
     @property
     def workspace(self) -> Path:
@@ -364,6 +365,11 @@ class ConfigSynchronizer:
                     final / self.spec.mounted_config_name,
                     bundle.model_code,
                     routes,
+                    skill_versions=tuple(
+                        sorted(
+                            (skill["skill_code"], skill["version"], digest) for skill, _, digest in volume_skills or []
+                        )
+                    ),
                 )
             if final.exists():
                 if final.is_symlink():
