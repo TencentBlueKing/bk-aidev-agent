@@ -41,7 +41,9 @@ class RestartAdapter(Exception):
 def _install(target: str) -> Path:
     if not isinstance(target, str) or len(target) > 32 or not _VERSION.fullmatch(target):
         raise ValueError("invalid Adapter version")
-    index = os.environ.get("AIDEV_ADAPTER_INDEX_URL", "")
+    index = os.environ.get("AIDEV_ADAPTER_INDEX_URL") or os.environ.get("PIP_EXTRA_INDEX_URL", "")
+    if any(char.isspace() for char in index):
+        raise ValueError("expected a single Adapter index")
     url = urlsplit(index)
     if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
         raise ValueError("missing trusted Adapter index")

@@ -18,8 +18,18 @@ def test_reject_untrusted_target_before_pip(monkeypatch, target):
     install.assert_not_called()
 
 
-def test_stage_isolated_wheel_and_remove_failed_probe(monkeypatch, tmp_path):
-    monkeypatch.setenv("AIDEV_ADAPTER_INDEX_URL", "https://packages.example/simple/")
+def test_refuse_multiple_indexes(monkeypatch):
+    monkeypatch.setenv("AIDEV_ADAPTER_INDEX_URL", "https://one.example/ https://two.example/")
+    with pytest.raises(ValueError, match="single"):
+        upgrade._install("0.2.999")
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_stage_isolated_wheel_and_remove_failed_probe(monkeypatch, tmp_path, explicit):
+    monkeypatch.setenv("PIP_EXTRA_INDEX_URL", "https://image.example/simple/")
+    monkeypatch.delenv("AIDEV_ADAPTER_INDEX_URL", raising=False)
+    if explicit:
+        monkeypatch.setenv("AIDEV_ADAPTER_INDEX_URL", "https://packages.example/simple/")
     monkeypatch.setenv("CHANNEL_RUNNER_TICKET", "private-ticket")
     directory = tmp_path / "wheel"
     directory.mkdir()
@@ -29,6 +39,9 @@ def test_stage_isolated_wheel_and_remove_failed_probe(monkeypatch, tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         upgrade._install("0.2.49")
     install, probe = run.call_args_list
+    args = install.args[0]
+    expected = "https://packages.example/simple/" if explicit else "https://image.example/simple/"
+    assert args[args.index("--index-url") + 1] == expected
     assert install.args[0][-1] == "aidev-agent-adapter==0.2.49"
     assert {"--only-binary=:all:", "--no-deps"} <= set(install.args[0])
     assert install.kwargs["env"]["PIP_CONFIG_FILE"] == os.devnull
@@ -88,7 +101,7 @@ async def test_warm_restart_preserves_profile_and_latest_credentials(monkeypatch
     assert json.loads(env["AIDEV_ADAPTER_CONFIG"]) == dict(profile, generation=2, source_revision="b" * 64)
 
 
-@pytest.mark.parametrize("target", ["", upgrade.CURRENT_VERSION, "0.2.49"])
+@pytest.mark.parametrize("target", ["", upgrade.CURRENT_VERSION, "0.2.999"])
 async def test_bootstrap_upgrades_only_on_mismatch(target, monkeypatch, tmp_path):
     monkeypatch.setenv("AIDEV_TARGET_ADAPTER_VERSION", target)
     prepare = AsyncMock(return_value=tmp_path)
@@ -98,7 +111,7 @@ async def test_bootstrap_upgrades_only_on_mismatch(target, monkeypatch, tmp_path
     monkeypatch.setattr(registry, "_launch_from_env", launch)
     monkeypatch.setattr(upgrade, "restart", restart)
     await registry.run_from_env()
-    if target == "0.2.49":
+    if target == "0.2.999":
         prepare.assert_awaited_once_with(target)
         restart.assert_called_once()
         launch.assert_not_awaited()

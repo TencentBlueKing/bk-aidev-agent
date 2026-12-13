@@ -142,7 +142,7 @@ OpenClaw 原生模型和工具 Span、Hermes 模型和工具事件均沿用 Chan
 
 ## 沙箱内升级
 
-从 0.2.48 开始，统一入口 `aidev-agent-adapter serve --runner` 支持冷启和会话间升级。首次接入需将支持升级的 Adapter、pip 和私有 HTTPS 软件源 `AIDEV_ADAPTER_INDEX_URL` 放入镜像。先部署支持新协议的 Channel，再切换框架镜像并让旧沙箱排空，最后在 Resource 的 system 租户 settings 或环境变量中指定 `BKAI_AGENT_ADAPTER_VERSION`。未配置时沿用现有版本。
+从 0.2.48 开始，统一入口 `aidev-agent-adapter serve --runner` 支持冷启和会话间升级。先部署支持新协议的 Channel 和 Resource，再在 system 租户 settings 或环境变量中指定 `BKAI_AGENT_ADAPTER_VERSION`。已有镜像包含 Python 虚拟环境、pip、启动进度上报模块和单一 HTTPS 私有源时，Channel 可在冷启动时加载目标 wheel。0.2.47 等不支持升级指令的存量进程需先排空并重新冷启。优先使用镜像的 `AIDEV_ADAPTER_INDEX_URL`，兼容已有的 `PIP_EXTRA_INDEX_URL`。目标版本未配置时沿用现有版本。
 
 后续仅修改 Adapter Python 代码时，发布精确版本的 wheel 后修改目标版本即可。安装使用临时私有目录，仅下载指定的 Adapter wheel，不解析额外依赖。独立进程核验版本和入口导入成功后，旧引擎与代理关闭，Runner 在同一沙箱内重新启动并注册。沙箱释放后安装目录随之清除。首次冷启需要能访问软件源。
 
