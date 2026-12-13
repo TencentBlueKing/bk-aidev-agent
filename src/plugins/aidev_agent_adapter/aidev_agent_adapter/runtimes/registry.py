@@ -7,10 +7,12 @@ from pathlib import Path
 
 from .base import RuntimeLauncher
 from .hermes.runner import HermesLauncher
+from .openclaw.reload import ResidentGateway
 from .openclaw.runner import OpenClawLauncher
 from .opencode.runner import OpenCodeLauncher
 from .pi.runner import PiLauncher
 from ..enums import EngineType
+from ..packages import handoff_v1
 from ..packages.isolation import clear_runner_ticket, harden_process, store_runner_ticket
 from ..packages.storage import write_private
 from ..protocols.models import load_settings
@@ -42,6 +44,18 @@ async def run_runtime(config: Path, prompt: str | None) -> None:
 async def run_from_env() -> None:
     """从 PaaS 沙箱环境变量读取引导配置与 Runner 票据，按引擎类型路由启动常驻 Runner。"""
     harden_process()
+    profile = json.loads(os.environ.get("AIDEV_ADAPTER_CONFIG", "{}"))
+    if profile.get("engine") == EngineType.OPENCLAW and os.environ.get("SANDBOX_ID"):
+        async with handoff_v1.lifetime() as (state, incoming):
+            if incoming:
+                state.gateway = ResidentGateway.adopt(incoming)
+                state.stack.push_async_callback(state.gateway.close)
+            await _run_from_env()
+    else:
+        await _run_from_env()
+
+
+async def _run_from_env() -> None:
     environment = os.environ.copy()
     target = os.environ.pop("AIDEV_TARGET_ADAPTER_VERSION", "")
     try:
@@ -64,6 +78,14 @@ async def run_from_env() -> None:
         environment["AIDEV_ACCESS_TOKEN"] = settings.access_token.get_secret_value()
         environment.pop("AIDEV_STARTUP_PROGRESS_URL", None)
         directory = change.directory
+        state = handoff_v1.current()
+        if state and state.gateway:
+            if state.gateway.live and (directory / "aidev_agent_adapter/packages/handoff_v1.py").is_file():
+                with state.transfer(environment) as inherited:
+                    upgrade.restart(directory, inherited)
+                    return
+            # 降级到不支持交接的旧包时，先释放原进程和锁。
+            await state.gateway.close()
     upgrade.restart(directory, environment)
 
 

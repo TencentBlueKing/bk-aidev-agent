@@ -27,6 +27,7 @@ from .spec import OpenClawSpec
 from ..runner_base import BaseRuntimeRunner, Prepared
 from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
+from ...packages import handoff_v1
 from ...packages.isolation import (
     clear_runner_ticket,
     engine_identity,
@@ -357,6 +358,13 @@ async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
                 await gateway.wait()
 
 
+def _gateway_token() -> str:
+    state = handoff_v1.current()
+    if state and state.gateway:
+        return state.gateway.token
+    return secrets.token_urlsafe(32)
+
+
 class OpenClawLauncher(BaseRuntimeRunner):
     engine = EngineType.OPENCLAW
     binary_name = "openclaw"
@@ -421,7 +429,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
         settings.engine_env.update(
             {
                 "OPENCLAW_STATE_DIR": str(state_dir),
-                "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
+                "OPENCLAW_GATEWAY_TOKEN": _gateway_token(),
                 "TMPDIR": str(local_tmp),
                 "XDG_CACHE_HOME": str(local_cache),
             }
@@ -592,7 +600,9 @@ async def prepare_generation(
         reused = await resident.prepare(snapshot, env, rollback=rollback)
     if reused:
         gateway = resident.process
-        trace.get_current_span().set_attribute("aidev.config.mode", "hot_reload")
+        mode = "gateway_adopt" if resident.adopted else "hot_reload"
+        trace.get_current_span().set_attribute("aidev.config.mode", mode)
+        resident.adopted = False
     else:
         gateway_stack = resident.stack if resident is not None else stack
         gateway, gateway_started = await _start_gateway(gateway_stack, settings, binary, env)
@@ -714,9 +724,22 @@ async def supervise(
             # 双 UID 下替换目录会短暂收紧读权限。Native fs.watch 在这段窗口可能因 EACCES 退出。
             # 改由提交后显式调用 skills.status(refresh=true) 刷新会话快照。
             settings.native_config.setdefault("skills", {}).setdefault("load", {})["watch"] = False
-            resident = ResidentGateway(settings.root, GATEWAY_PORT)
-            stack.push_async_callback(resident.close)
+            state = handoff_v1.current()
+            if state and state.gateway:
+                resident = state.gateway
+                if resident.root != settings.root or resident.port != GATEWAY_PORT:
+                    raise ValueError("inconsistent OpenClaw handoff")
+            else:
+                resident = ResidentGateway(settings.root, GATEWAY_PORT)
+                if state:
+                    state.gateway = resident
+                    state.stack.push_async_callback(resident.close)
+                else:
+                    stack.push_async_callback(resident.close)
             generation_fn = partial(run_generation, resident=resident)
+        elif (state := handoff_v1.current()) and state.gateway:
+            await state.gateway.close()
+            state.gateway = None
         await _LAUNCHER.supervise_with_checkpoints(
             settings,
             preview,

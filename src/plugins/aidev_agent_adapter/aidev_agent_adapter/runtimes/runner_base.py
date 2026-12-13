@@ -26,6 +26,7 @@ from ..services.adapter import Adapter
 from ..services.config_sync import ConfigSynchronizer, Snapshot
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.runner import serve_runner
+from ..services.upgrade import RestartAdapter
 from ..telemetry import progress
 from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export, platform_engine_export
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_extra_trace_targets
@@ -405,6 +406,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         restore=applied if receipt.get("reload_failed") else None,
                         **extra_kwargs,
                     )
+                except RestartAdapter:
+                    raise
                 except Exception as exc:
                     if (
                         previous is None

@@ -2,6 +2,9 @@
 
 import asyncio
 import logging
+import os
+import shutil
+import signal
 import tempfile
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -20,6 +23,44 @@ async def _ignore_update(_session, _event):
     pass
 
 
+class InheritedGateway:
+    """exec 保留父子关系，但原事件循环的 Process 句柄已失效。只接管直接子进程。"""
+
+    def __init__(self, pid: int):
+        if type(pid) is not int or pid <= 1:
+            raise ValueError("invalid child pid")
+        self.pid = pid
+        self._status: int | None = None
+
+    @property
+    def returncode(self):
+        if self._status is None:
+            try:
+                done, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                self._status = -1
+            else:
+                if done:
+                    self._status = os.waitstatus_to_exitcode(status)
+        return self._status
+
+    async def wait(self):
+        while self.returncode is None:
+            await asyncio.sleep(0.2)
+        return self.returncode
+
+    async def close(self):
+        if self.returncode is not None:
+            return
+        os.kill(self.pid, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(self.wait(), 10)
+        except TimeoutError:
+            if self.returncode is None:
+                os.kill(self.pid, signal.SIGKILL)
+                await self.wait()
+
+
 class ResidentGateway:
     """只跨代保留引擎进程。模型、MCP 代理和 Runner 身份仍按代次重新绑定。"""
 
@@ -27,13 +68,54 @@ class ResidentGateway:
         self.root = root
         self.port = port
         self.stack = AsyncExitStack()
-        self.process: asyncio.subprocess.Process | None = None
+        self.process: asyncio.subprocess.Process | InheritedGateway | None = None
+        self.adopted = False
         self._environment: dict[str, str] = {}
         self._skills = ()
         self.switch_started = False
         self._path: Path | None = None
 
+    @property
+    def live(self) -> bool:
+        return self.process is not None and self.process.returncode is None
+
+    @property
+    def token(self) -> str:
+        return self._environment["OPENCLAW_GATEWAY_TOKEN"]
+
+    def export(self):
+        return dict(
+            pid=self.process.pid,
+            root=str(self.root),
+            port=self.port,
+            path=str(self._path),
+            environment=self._environment,
+            skills=self._skills,
+        )
+
+    @classmethod
+    def adopt(cls, data):
+        resident = cls(Path(data["root"]), data["port"])
+        path = Path(data["path"])
+        if (
+            path.parent.parent != resident.root
+            or not path.parent.name.startswith("gateway-")
+            or path.name != "openclaw.json"
+            or path.parent.is_symlink()
+            or path.is_symlink()
+        ):
+            raise ValueError("invalid resident configuration")
+        resident._path = path
+        resident._environment = data["environment"]
+        resident._skills = tuple(tuple(item) for item in data["skills"])
+        resident.process = InheritedGateway(data["pid"])
+        resident.stack.callback(shutil.rmtree, path.parent, ignore_errors=True)
+        resident.stack.push_async_callback(resident.process.close)
+        resident.adopted = True
+        return resident
+
     async def close(self) -> None:
+        self.adopted = False
         self.process = None
         self._path = None
         self._environment.clear()

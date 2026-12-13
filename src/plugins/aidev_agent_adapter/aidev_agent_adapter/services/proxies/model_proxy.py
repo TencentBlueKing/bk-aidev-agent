@@ -12,6 +12,7 @@ from opentelemetry.context import Context, get_value
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from ...api.base import _is_blocked_local_host
+from ...packages import handoff_v1
 from ...packages.turn_model import SESSION_MODEL
 from ...protocols.models import Settings, gateway_headers
 
@@ -204,8 +205,7 @@ async def serve_model_proxy(
         runner = web.AppRunner(proxy_application(proxy), access_log=None, shutdown_timeout=2)
         try:
             await runner.setup()
-            site = web.TCPSite(runner, "127.0.0.1", port)
-            await site.start()
+            await handoff_v1.listen(runner, "model", port)
             host, bound_port = runner.addresses[0]
             yield proxy, f"http://{host}:{bound_port}/v1"
         finally:
