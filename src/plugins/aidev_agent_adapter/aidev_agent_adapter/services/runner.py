@@ -301,6 +301,8 @@ async def _serve_multiplexed_runner(
                 token = context.attach(parent)
                 try:
                     submit_kwargs: dict[str, Any] = {}
+                    if frame.get("session_model") is not None:
+                        submit_kwargs["session_model"] = frame["session_model"]
                     if frame.get("require_existing") is True:
                         submit_kwargs["require_existing"] = True
                     remote_session_id = frame.get("remote_session_id")

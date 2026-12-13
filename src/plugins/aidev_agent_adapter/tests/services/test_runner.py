@@ -420,6 +420,7 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
                         "session_code": "s1",
                         "run_id": "r1",
                         "text": "hello",
+                        "session_model": "fast",
                         "after": 0,
                     }
                 )
@@ -443,6 +444,7 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
             self.journal = SimpleNamespace(belongs_to=lambda _run, _session: True)
 
         async def submit(self, run_id, session, text, **_kwargs):
+            assert _kwargs["session_model"] == "fast"
             order.append(("submit", (run_id, session, text)))
             submitted.set()
 

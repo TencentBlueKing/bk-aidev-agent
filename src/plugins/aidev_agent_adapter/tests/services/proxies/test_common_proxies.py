@@ -1,7 +1,9 @@
+import asyncio
 import json
 import stat
 
 import httpx
+import pytest
 from aidev_agent_adapter.runtimes.openclaw.acp import OpenClawACP
 from aidev_agent_adapter.runtimes.openclaw.runner import _rewrite_openclaw_mcp_urls
 from aidev_agent_adapter.services.config_sync import Snapshot
@@ -200,3 +202,58 @@ async def test_openclaw_concurrent_proxy_only_propagates_verified_turns(settings
             None,
         ]
         assert await invoke(a) == 403
+
+
+async def test_openclaw_session_model_is_private_to_each_turn(adapter, monkeypatch):
+    runtime = OpenClawACP()
+    adapter.settings.openclaw_model_provider = "platform"
+    tracer = TracerProvider().get_tracer(__name__)
+    seen = []
+    running = {}
+    ready = asyncio.Event()
+    done = asyncio.Event()
+
+    def upstream(request):
+        seen.append((json.loads(request.content)["model"], request.headers["X-Model-Name"]))
+        return httpx.Response(200, json={})
+
+    async def execute(run_id, thread_id, text):
+        with tracer.start_as_current_span(run_id), runtime.turn(thread_id):
+            headers = {}
+            TraceContextTextMapPropagator().inject(headers)
+            running[run_id] = headers
+            if len(running) == 2:
+                ready.set()
+            await done.wait()
+
+    monkeypatch.setattr(adapter, "_run_locked", execute)
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url),
+        httpx.AsyncClient() as caller,
+    ):
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        proxy.route = ModelRoute(
+            settings=adapter.settings,
+            model="default",
+            model_parent=runtime.model_parent,
+            extra_headers={"X-Model-Name": "default"},
+        )
+        for name, model in (("first", "selected"), ("second", None)):
+            await adapter.submit(name, name, "hello", session_model=model)
+        try:
+            await asyncio.wait_for(ready.wait(), 3)
+            for key in ("first", "second", "first"):
+                response = await caller.post(f"{url}/chat/completions", json={"model": "default"}, headers=running[key])
+                assert response.status_code == 200
+            for model, headers in (("default", {}), ("selected", running["first"])):
+                response = await caller.post(f"{url}/chat/completions", json={"model": model}, headers=headers)
+                assert response.status_code == 403
+            assert seen == [("selected", "selected"), ("default", "default"), ("selected", "selected")]
+            with pytest.raises(ValueError):
+                await adapter.submit("first", "first", "hello", session_model="changed")
+            with pytest.raises(ValueError):
+                await adapter.submit("unsafe", "first", "hello", session_model="a\nb")
+        finally:
+            done.set()
+            await asyncio.gather(*adapter._tasks.values())

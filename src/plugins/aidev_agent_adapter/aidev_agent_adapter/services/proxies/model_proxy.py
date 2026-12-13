@@ -8,10 +8,11 @@ from urllib.parse import urlsplit
 import httpx
 from aiohttp import web
 from opentelemetry import trace
-from opentelemetry.context import Context
+from opentelemetry.context import Context, get_value
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from ...api.base import _is_blocked_local_host
+from ...packages.turn_model import SESSION_MODEL
 from ...protocols.models import Settings, gateway_headers
 
 DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
@@ -101,8 +102,6 @@ class PlatformModelProxy:
         requested_model = body.get("model")
         if requested_model not in allowed_models:
             raise web.HTTPForbidden()
-        if requested_model != route.model:
-            body = {**body, "model": route.model}
 
         if self.session_header:
             if route.trace_parent is None:
@@ -131,6 +130,14 @@ class PlatformModelProxy:
         headers["Accept-Encoding"] = "identity"
         for key, value in route.extra_headers.items():
             headers[key] = value
+
+        # 引擎只可请求已配置的入口；只从本地活跃轮次取覆盖值，不信任引擎的请求头或模型名。
+        selected = get_value(SESSION_MODEL, parent) if route.model_parent and parent is not None else None
+        model = selected or route.model
+        if selected:
+            headers["X-Model-Name"] = selected
+        if model != requested_model:
+            body = {**body, "model": model}
 
         async def _forward(active_span: trace.Span | None) -> web.StreamResponse:
             if active_span is not None:
@@ -171,7 +178,7 @@ class PlatformModelProxy:
             with _TRACER.start_as_current_span(
                 route.span_name,
                 context=parent,
-                attributes={"aidev.engine": settings.engine.value, "gen_ai.request.model": route.model},
+                attributes={"aidev.engine": settings.engine.value, "gen_ai.request.model": model},
             ) as span:
                 return await _forward(span)
         return await _forward(None)

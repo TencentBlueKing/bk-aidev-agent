@@ -13,13 +13,15 @@ from typing import Any
 
 from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
-from opentelemetry import metrics, trace
+from opentelemetry import context, metrics, trace
 
 from .config_sync import Snapshot
 from .journal import Journal
+from ..enums import EngineType
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
 from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
+from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
@@ -268,6 +270,7 @@ class Adapter:
         text: str,
         *,
         queued_ns: int | None = None,
+        session_model: str | None = None,
         require_existing: bool = False,
         remote_session_id: str | None = None,
     ) -> None:
@@ -288,6 +291,15 @@ class Adapter:
             "revision": self.snapshot.revision,
             "command": self.settings.command,
         }
+        if session_model is not None:
+            if (
+                self.settings.engine != EngineType.OPENCLAW
+                or not self.settings.openclaw_model_provider
+                or not isinstance(session_model, str)
+                or not SAFE_MODEL_CODE.fullmatch(session_model)
+            ):
+                raise ValueError("invalid session model")
+            request["session_model"] = session_model
         if len(self._tasks) >= self.settings.max_pending_runs and not self.journal.contains(run_id):
             raise RuntimeError("adapter request queue is full")
         claimed = self.journal.claim(run_id, thread_id, request)
@@ -307,7 +319,12 @@ class Adapter:
                 return
             now = time.time_ns()
             start = queued_ns if type(queued_ns) is int and 0 < queued_ns <= now else now
-            self._tasks[run_id] = asyncio.create_task(self._execute(run_id, thread_id, text, start))
+            # create_task 复制当前上下文。立即还原接收循环，防止下一轮或其他会话继承模型。
+            token = context.attach(context.set_value(SESSION_MODEL, session_model))
+            try:
+                self._tasks[run_id] = asyncio.create_task(self._execute(run_id, thread_id, text, start))
+            finally:
+                context.detach(token)
             self._tasks[run_id].add_done_callback(lambda task: self._tasks.pop(run_id, None))
 
     async def events(self, run_id: str, after: int = 0):

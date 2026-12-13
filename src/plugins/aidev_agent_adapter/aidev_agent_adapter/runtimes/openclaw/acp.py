@@ -8,6 +8,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 from .gateway_client import direct_gateway_enabled, open_gateway_connection
 from ..acp import ACPRuntime
+from ...packages.turn_model import SESSION_MODEL
 from ...telemetry.hermes_tools import ToolExecutionSpans
 
 logger = logging.getLogger(__name__)
@@ -67,8 +68,12 @@ class OpenClawACP(ACPRuntime):
         if len(parents) == 1:
             return valid[0]
         matches = [parent for parent in valid if trace.get_current_span(parent).get_span_context().trace_id == trace_id]
-        # 空 Context 表示允许调用，但不向下游传播无法归属的父节点。
-        return matches[0] if len(matches) == 1 else context.Context()
+        if len(matches) == 1:
+            return matches[0]
+        # 无法区分并发轮次时，不能错发给默认模型或其他会话的模型。
+        if any(context.get_value(SESSION_MODEL, parent) for parent in parents):
+            return None
+        return context.Context()
 
     def prompt_metadata(self) -> dict[str, str]:
         carrier = {}
