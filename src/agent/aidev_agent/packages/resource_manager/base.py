@@ -637,12 +637,21 @@ class BaseResourceManager(abc.ABC):
         client = self.get_client()
         operation = getattr(client.api, operation_name)
         result = operation(path_params={"tool_code": tool_code}, **kwargs)
-        result["data"]["tool_cn_name"] = result["data"]["tool_name"]
-        if (
-            result["data"].get("use_proxy") is True
-            or result["data"].get("credential_type", "") != CredentialType.NULL.value
-        ):
-            tool = Tool.model_validate(result["data"])
+        return self.construct_tool_from_detail(
+            Tool.model_validate(result["data"]), username=username, executor_info=executor_info, ssl_verify=ssl_verify
+        )
+
+    def construct_tool_from_detail(
+        self,
+        tool: Tool,
+        *,
+        username: str | None = None,
+        executor_info: dict | None = None,
+        ssl_verify: bool = True,
+        builtin_fields: dict | None = None,
+    ) -> StructuredTool:
+        """平台内调试和已部署智能体共用工具身份装配逻辑。"""
+        if tool.use_proxy or tool.credential_type != CredentialType.NULL.value:
             # 归一化用户名来源：显式 username > self.username；
             resolved_username = username or self.username or None
             app_code = (executor_info or {}).get("app_code") or self.app_code
@@ -667,14 +676,13 @@ class BaseResourceManager(abc.ABC):
             tool.extra = ToolExtra(header=headers)
 
             _logger.info(
-                f"[credential] construct_tool: tool_code={tool_code}, "
+                f"[credential] construct_tool: tool_code={tool.tool_code}, "
                 f"app_code={self.app_code}, rm_type={type(self).__name__}, "
                 f"has_executor_info={bool(executor_info)}, "
                 f"has_access_token={bool(access_token)}, "
                 f"username={resolved_username or ''}"
             )
-            return make_structured_tool(tool, ssl_verify=ssl_verify)
-        return make_structured_tool(Tool.model_validate(result["data"]), ssl_verify=ssl_verify)
+        return make_structured_tool(tool, ssl_verify=ssl_verify, builtin_fields=builtin_fields)
 
     def construct_mcp(
         self,

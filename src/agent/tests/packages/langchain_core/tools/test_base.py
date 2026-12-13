@@ -1284,11 +1284,12 @@ def _extract_auth_header(tool) -> str | None:
     return header.get("X-Bkapi-Authorization")
 
 
-def test_construct_tool_uses_agent_identity_for_proxied_null_tool(sample_weather_tool_data):
+@pytest.mark.parametrize("media_type", ["application/json", "Application/JSON; charset=utf-8"])
+def test_construct_tool_uses_agent_identity_for_proxied_null_tool(sample_weather_tool_data, media_type):
     rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": True}, credential_type="null")
     tool = rm.construct_tool("weather-query")
     assert json.loads(_extract_auth_header(tool)) == {"bk_app_code": "dummy_app", "bk_app_secret": "dummy_credential"}
-    response = Mock(headers={"content-type": "application/json"})
+    response = Mock(headers={"content-type": media_type})
     response.json.return_value = {"result": True, "data": {"weather": "sunny"}}
     with patch("requests.Session.request", return_value=response) as send:
         assert tool.invoke({"query__sheng": "广东", "query__place": "深圳"}) == {"weather": "sunny"}
@@ -1385,3 +1386,25 @@ def test_construct_tool_injects_expected_authorization_header(
     auth_header = _extract_auth_header(tool)
     assert auth_header is not None
     assert json.loads(auth_header) == expected_auth
+
+
+@pytest.mark.parametrize("payload", [None, [], {"result": True}, {"result": False, "data": {}}])
+def test_proxy_rejects_invalid_response(sample_weather_tool_data, payload):
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": True}, credential_type="null")
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = payload
+    with patch("requests.Session.request", return_value=response), pytest.raises(ToolException, match="工具代理"):
+        rm.construct_tool("weather-query").invoke({"query__sheng": "广东", "query__place": "深圳"})
+
+
+def test_proxy_from_detail_accepts_null_business_result(sample_weather_tool_data):
+    rm = _rm_with_mocked_client(sample_weather_tool_data)
+    detail = Tool.model_validate({**sample_weather_tool_data, "credential_type": "null", "use_proxy": True})
+    tool = rm.construct_tool_from_detail(detail, executor_info={"access_token": "test-token", "tenant_id": "tenant"})
+    response = Mock(headers={"content-type": "application/json; charset=utf-8"})
+    response.json.return_value = {"result": True, "data": None}
+    with patch("requests.Session.request", return_value=response) as send:
+        assert tool.invoke({"query__sheng": "广东", "query__place": "深圳"}) is None
+    assert send.call_args.kwargs["headers"][TENANT_HEADER] == "tenant"
+    assert json.loads(_extract_auth_header(tool)) == {"access_token": "test-token"}
+    rm.get_client.assert_not_called()

@@ -292,15 +292,24 @@ class ApiWrapper:
                 timeout=self._timeout,
             )
             resp.raise_for_status()
+            media_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+            if media_type != "application/json":
+                if self._unwrap_proxy_response:
+                    raise ToolException("工具代理未返回 JSON")
+                return resp.text
             try:
-                if resp.headers.get("content-type", "") == "application/json":
-                    payload = resp.json()
-                    # 原先直连的工具继续向智能体返回上游结果。
-                    return payload["data"] if self._unwrap_proxy_response else payload
-                else:
-                    return resp.text
-            except JSONDecodeError:
+                payload = resp.json()
+            except JSONDecodeError as error:
+                if self._unwrap_proxy_response:
+                    raise ToolException("工具代理返回无效 JSON") from error
                 return resp.content
+            if not self._unwrap_proxy_response:
+                return payload
+            if not isinstance(payload, dict) or payload.get("result") is not True or "data" not in payload:
+                raise ToolException("工具代理响应格式错误或调用失败")
+            return payload["data"]
+        except ToolException:
+            raise
         except requests.HTTPError as err:
             _logger.exception(f"failed to run tool: {err}")
             raise ToolException(f"[HTTPError]: {err.response.content.decode()}")
