@@ -549,6 +549,9 @@ async def prepare_generation(
     store = credential_store or CredentialStore(settings.access_token.get_secret_value())
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
+    # 配置预检时旧 Gateway 仍在运行。失败只需重新绑定旧代理和凭据，不强制重启。
+    if resident is not None and restore is None:
+        resident.switch_started = False
     applied = await _LAUNCHER.sync_snapshot(settings, preview, checkpoint=checkpoint, restore=restore)
     snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
@@ -584,7 +587,9 @@ async def prepare_generation(
     gateway_started = loop.time()
     reused = False
     if resident is not None:
-        reused = await resident.prepare(snapshot, env, rollback=restore is not None)
+        rollback = restore is not None and resident.switch_started
+        resident.switch_started = True
+        reused = await resident.prepare(snapshot, env, rollback=rollback)
     if reused:
         gateway = resident.process
         trace.get_current_span().set_attribute("aidev.config.mode", "hot_reload")

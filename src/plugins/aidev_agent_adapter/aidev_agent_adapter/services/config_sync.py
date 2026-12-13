@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
+from opentelemetry import trace
 
 from .platform import PlatformConfigService
 from ..enums import EngineType
@@ -26,7 +27,9 @@ from ..protocols.models import Bundle, Settings
 from ..runtimes.base import NAME
 from ..runtimes.hermes.spec import observer_revision
 from ..runtimes.specs import get_runtime_spec
+from ..telemetry.startup import startup_span
 
+tracer = trace.get_tracer(__name__)
 AGENT_VOLUME = Path("/app/.storage/agent")
 _ENGINE_RUNTIME_SUBDIRS = frozenset(
     {
@@ -203,14 +206,16 @@ class ConfigSynchronizer:
                 bundle = await self.platform.fetch()
                 packages: list[tuple[dict, bytes]] = []
                 volume_skills: list[tuple[dict, Path, str]] = []
-                if self.settings.config_source == "agent_info":
-                    volume_skills = self._resolve_volume_skills(bundle.skills)
-                elif not self.mounted_layout or shared is None:
+                if self.settings.config_source == "agent_info" and bundle.skills:
+                    with tempfile.TemporaryDirectory(prefix=".skills-", dir=self.root) as scratch:
+                        volume_skills = await self._resolve_volume_skills(bundle.skills, Path(scratch))
+                        return self._publish(bundle, packages, shared, volume_skills)
+                if self.settings.config_source != "agent_info" and (not self.mounted_layout or shared is None):
                     packages = [(skill, await self.platform.download(skill)) for skill in bundle.skills]
                 return self._publish(bundle, packages, shared, volume_skills)
 
-    def _resolve_volume_skills(self, skills: list[dict[str, Any]]) -> list[tuple[dict, Path, str]]:
-        """按 agent.info 绑定的精确 Skill 标识与版本读取 agent PV，不下载、不回退。"""
+    async def _resolve_volume_skills(self, skills: list[dict[str, Any]], scratch: Path) -> list[tuple[dict, Path, str]]:
+        """优先读取只读卷。缺失时在私有暂存目录恢复同一版本，全部就绪后再发布。"""
         skills_root = AGENT_VOLUME / "skills"
         seen: set[str] = set()
         resolved: list[tuple[dict, Path, str]] = []
@@ -223,17 +228,24 @@ class ConfigSynchronizer:
                 raise PlatformError(f"invalid Skill version for {code}")
             seen.add(code)
             skill_dir = skills_root / code / version
-            for candidate in (skills_root, skills_root / code, skill_dir):
-                if candidate.is_symlink():
-                    raise PlatformError("unexpected symlink in agent volume skills")
-            skill_md = skill_dir / "SKILL.md"
-            if (
-                not skill_dir.is_dir()
-                or skill_md.is_symlink()
-                or not skill_md.is_file()
-                or not skill_md.read_text(encoding="utf-8").strip()
-            ):
-                raise PlatformError(f"agent volume missing Skill {code} version {version}")
+            attrs = {"aidev.skill.code": code, "aidev.skill.version": version}
+            with startup_span(tracer, "adapter.skill.visibility", attributes=attrs) as span:
+                for attempt, delay in enumerate((0, 0.1, 0.3), start=1):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    span.set_attribute("aidev.skill.checks", attempt)
+                    if self._skill_visible(skill_dir):
+                        span.set_attributes({"aidev.skill.visible": True, "aidev.skill.source": "volume"})
+                        break
+                else:
+                    span.set_attributes({"aidev.skill.visible": False, "aidev.skill.source": "download"})
+                    skill_dir = scratch / code
+                    with startup_span(
+                        tracer, "adapter.skill.download", kind=trace.SpanKind.CLIENT, attributes=attrs
+                    ) as download:
+                        async with asyncio.timeout(10):
+                            content = await self.platform.download_bound_skill(skill, download)
+                        unpack_skill(content, skill_dir, self.settings.max_download_bytes)
             digest = hashlib.sha256()
             for entry in sorted(skill_dir.rglob("*")):
                 if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
@@ -249,6 +261,17 @@ class ConfigSynchronizer:
                 )
             resolved.append((skill, skill_dir, digest.hexdigest()))
         return resolved
+
+    @staticmethod
+    def _skill_visible(directory: Path) -> bool:
+        manifest = directory / "SKILL.md"
+        for path in (directory.parent.parent, directory.parent, directory, manifest):
+            if path.is_symlink():
+                raise PlatformError("unexpected symlink in agent volume skills")
+        try:
+            return directory.is_dir() and manifest.is_file() and bool(manifest.read_text(encoding="utf-8").strip())
+        except FileNotFoundError:
+            return False
 
     def _shared_workspace(self) -> Path | None:
         root = AGENT_VOLUME

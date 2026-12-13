@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aidev_agent_adapter.exceptions import PlatformError
 from aidev_agent_adapter.protocols.models import Bundle, published_revision
 from aidev_agent_adapter.runtimes.openclaw import reload, runner
 from aidev_agent_adapter.runtimes.openclaw.gateway_client import OpenClawGatewayClient
@@ -94,9 +95,9 @@ async def test_unconfirmed_reload_releases_old_process_before_restart(tmp_path, 
     await live.close()
 
 
-@pytest.mark.parametrize("published", [False, True])
+@pytest.mark.parametrize("published,missing", [(False, False), (True, False), (False, True)])
 async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
-    settings, tmp_path, monkeypatch, published
+    settings, tmp_path, monkeypatch, published, missing
 ):
     settings.version = "1.0.0" if published else "draft"
     settings.source_revision = "a" * 64
@@ -116,6 +117,10 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
         return bundle
 
     monkeypatch.setattr(runner.PlatformClient, "fetch", fetch)
+    if missing:
+        monkeypatch.setattr(
+            runner.PlatformClient, "download_bound_skill", AsyncMock(side_effect=PlatformError("Skill unavailable"))
+        )
     proxy = SimpleNamespace(route=None)
     store = CredentialStore("initial")
     callbacks = []
@@ -138,6 +143,8 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
         assert not callbacks
         if len(registrations) == 1:
             assert proxy.route.model == "one"
+            if missing:
+                bundle.skills = [{"skill_code": "missing", "version": "1.0.0", "id": 10}]
             bundle.prompt = "New"
             bundle.model_code = "two"
             bundle.mcp_servers = {
@@ -148,6 +155,11 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
                 bundle.version = "1.1.0"
                 change.update(agent_version=bundle.version, revision=published_revision(bundle.version, 2))
             return change
+        if missing:
+            assert (tmp_path / "agent" / "SOUL.md").read_text() == "Old"
+            assert proxy.route.model == "one"
+            assert proxy.route.token_provider() == "fresh"
+            return
         assert (tmp_path / "agent" / "SOUL.md").read_text() == "New"
         assert profile["agents"]["defaults"]["model"] == "demo/two"
         assert profile["mcp"]["servers"]["docs"]["url"].startswith("http://127.0.0.1:")
@@ -161,7 +173,12 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
     monkeypatch.setattr(runner, "recover_stale_gateway_lock", AsyncMock(return_value="clean_start"))
     monkeypatch.setattr(runner._LAUNCHER, "serve_resident", register)
     await runner.supervise(settings, None, "openclaw", None, model_proxy=proxy, credential_store=store)
-    assert registrations == [{}, {"reload_proof": "receipt"}]
+    expected = {"reload_proof": "receipt"}
+    if missing:
+        expected["reload_failed"] = True
+        runner.PlatformClient.download_bound_skill.assert_awaited_once()
+    assert registrations == [{}, expected]
+    assert len(processes) == 1
     assert callbacks == ["stop"]
     assert proxy.route is None
     runner.wait_for_gateway.assert_awaited_once()

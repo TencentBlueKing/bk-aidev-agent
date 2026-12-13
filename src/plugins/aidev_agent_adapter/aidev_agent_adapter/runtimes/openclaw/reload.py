@@ -30,6 +30,7 @@ class ResidentGateway:
         self.process: asyncio.subprocess.Process | None = None
         self._environment: dict[str, str] = {}
         self._skills = ()
+        self.switch_started = False
         self._path: Path | None = None
 
     async def close(self) -> None:

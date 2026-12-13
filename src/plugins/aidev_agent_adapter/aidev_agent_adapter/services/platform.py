@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
 from typing import TYPE_CHECKING, Any
+
+from opentelemetry import trace
 
 from ..api.base import origin
 from ..enums import EngineType
@@ -290,9 +293,32 @@ class PlatformConfigService:
         server["headers"] = headers
         return server
 
+    async def download_bound_skill(self, skill: dict, span: trace.Span) -> bytes:
+        skill_id = skill.get("id")
+        if not isinstance(skill_id, int) or skill_id <= 0:
+            raise PlatformError("Skill id required for download")
+        detail = await self.api.download_bound_skill(skill_id, skill["version"], self.settings.version, span=span)
+        if any(detail.get(key) != skill[key] for key in ("id", "skill_code", "version")):
+            raise PlatformError("Skill download identity mismatch")
+        encoded = detail.get("archive_base64")
+        limit = self.settings.max_download_bytes
+        if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3):
+            raise PlatformError("Skill archive missing or exceeds size limit")
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise PlatformError("Invalid Skill archive encoding") from None
+        if len(content) > limit:
+            raise PlatformError("Skill download exceeds size limit")
+        return self._verified_content(detail, content)
+
     async def download(self, skill: dict) -> bytes:
         content = await self.api.download_bytes(skill.get("url", ""))
+        return self._verified_content(skill, content)
+
+    @staticmethod
+    def _verified_content(skill: dict, content: bytes) -> bytes:
         digest = skill.get("file_md5")
-        if not digest or hashlib.md5(content, usedforsecurity=False).hexdigest() != digest.lower():
+        if not isinstance(digest, str) or hashlib.md5(content, usedforsecurity=False).hexdigest() != digest.lower():
             raise PlatformError("Skill checksum missing or mismatched")
         return content

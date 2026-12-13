@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 from contextlib import asynccontextmanager
@@ -284,7 +285,7 @@ async def test_agent_info_sync_reads_exact_skill_version_without_download(
     assert snapshot.engine_config == agent_dir / "openclaw.json"
 
 
-async def test_agent_info_sync_rejects_missing_skill_version_without_fallback(tmp_path, monkeypatch):
+async def test_agent_info_sync_keeps_previous_generation_when_download_is_invalid(tmp_path, monkeypatch):
     agent_dir = _setup_agent_dir(tmp_path)
     agent_volume = tmp_path / "storage" / "agent"
     _write_skill(agent_volume, "abc_skill", "0.0.1", "# v1\n")
@@ -310,7 +311,7 @@ async def test_agent_info_sync_rejects_missing_skill_version_without_fallback(tm
         synchronizer = ConfigSynchronizer(settings, client)
         original = await synchronizer.sync()
         skill_version = "0.0.3"
-        with pytest.raises(PlatformError, match="missing Skill abc_skill version 0.0.3"):
+        with pytest.raises(PlatformError, match="Skill download identity mismatch"):
             await synchronizer.sync()
         assert json.loads((agent_dir / "manifest.json").read_text())["revision"] == original.revision
         assert (agent_dir / "skills/abc_skill/SKILL.md").read_text() == "# v1\n"
@@ -630,3 +631,76 @@ async def test_hermes_renders_bound_volume_skill_into_fresh_snapshot(tmp_path, m
     finally:
         await client.close()
     assert (snapshot.path / "skills" / "abc_skill" / "SKILL.md").read_text() == "pinned skill"
+
+
+@pytest.mark.parametrize("mode", ["download", "visible_on_retry", "wrong_digest", "wrong_version", "denied", "symlink"])
+async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, archive, mode):
+    agent_dir = _setup_agent_dir(tmp_path)
+    volume = tmp_path / "storage" / "agent"
+    monkeypatch.setattr(config_sync, "AGENT_VOLUME", volume)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+    memory = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(memory))
+    monkeypatch.setattr(config_sync, "tracer", provider.get_tracer(__name__))
+    if mode == "symlink":
+        volume.mkdir(parents=True)
+        (volume / "skills").symlink_to(tmp_path)
+    if mode == "visible_on_retry":
+
+        async def publish(_):
+            _write_skill(volume, "abc_skill", "0.0.1", "found")
+
+        monkeypatch.setattr(config_sync.asyncio, "sleep", publish)
+
+    downloads = []
+
+    def handler(request):
+        if request.url.path.endswith("/agents/demo_app/"):
+            return httpx.Response(200, json={"data": _agent_info(mcps=[])})
+        downloads.append(request.url.path)
+        assert request.url.path == "/openapi/aidev/resource/v1/agents/skill/10/"
+        assert dict(request.url.params) == {"version": "0.0.1", "agent_version": "draft", "download": "true"}
+        if mode == "denied":
+            return httpx.Response(403)
+        data = {
+            "id": 10,
+            "version": "0.0.2" if mode == "wrong_version" else "0.0.1",
+            "skill_code": "abc_skill",
+            "file_md5": "0" * 32 if mode == "wrong_digest" else hashlib.md5(archive, usedforsecurity=False).hexdigest(),
+            "archive_base64": base64.b64encode(archive).decode(),
+        }
+        return httpx.Response(200, json={"data": data})
+
+    profile = _build_settings(tmp_path)
+    client = PlatformClient(profile, transport=httpx.MockTransport(handler))
+    try:
+        sync = ConfigSynchronizer(profile, client)
+        if mode in {"download", "visible_on_retry"}:
+            snapshot = await sync.sync()
+            assert snapshot.skill_versions[0][:2] == ("abc_skill", "0.0.1")
+            assert (
+                (agent_dir / "skills/abc_skill/SKILL.md")
+                .read_text()
+                .endswith("found" if mode == "visible_on_retry" else "Instruction")
+            )
+        else:
+            with pytest.raises(PlatformError):
+                await sync.sync()
+            assert not (agent_dir / "manifest.json").exists()
+        assert not list(agent_dir.glob(".skills-*"))
+        assert len(downloads) == (0 if mode in {"visible_on_retry", "symlink"} else 1)
+        spans = {item.name: item for item in memory.get_finished_spans()}
+        item = spans["adapter.skill.visibility"]
+        assert item.attributes["aidev.skill.code"] == "abc_skill"
+        assert item.attributes["aidev.skill.version"] == "0.0.1"
+        if mode == "visible_on_retry":
+            assert item.attributes["aidev.skill.checks"] == 2
+            assert item.attributes["aidev.skill.visible"]
+        if downloads:
+            assert not volume.exists()
+            assert spans["adapter.skill.download"].parent.span_id == item.context.span_id
+            assert not item.attributes["aidev.skill.visible"]
+            assert item.status.is_ok == (mode == "download")
+    finally:
+        await client.close()
