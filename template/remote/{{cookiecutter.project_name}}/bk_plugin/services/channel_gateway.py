@@ -430,6 +430,7 @@ class ChannelGatewayServingClient:
         version: str = "",
         tenant_id: str = "",
         username: str = "",
+        language: str = "zh-CN",
         otel_targets: list[dict[str, str]] | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         payload: dict[str, Any] = {
@@ -446,6 +447,7 @@ class ChannelGatewayServingClient:
             payload["otel_targets"] = resolved_otel_targets
 
         headers = self.build_headers(access_token=access_token, tenant_id=tenant_id, username=username)
+        headers["Accept-Language"] = language
         try:
             response = requests.post(
                 self.serving_url(),

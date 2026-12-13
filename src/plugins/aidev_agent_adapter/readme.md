@@ -139,3 +139,11 @@ OpenClaw 原生模型和工具 Span、Hermes 模型和工具事件均沿用 Chan
 将 `examples/openclaw/config.example.json` 中的平台地址、智能体、发布版本和模型入口替换为个人环境配置，挂载到沙箱内的 `/run/aidev/config.json`。凭据由部署端注入。设置 `openclaw_model_provider` 后，Adapter 从发布版本的 `prompt_setting.llm_code` 选择模型。沿用原生 MCP 配置路径。
 
 一次 demo 从标准输入读取 Chat。沙箱入口先同步配置，再启动仅监听回环地址的 Gateway 和 ACP bridge。Adapter 将 ACP 更新转换为逐行 AG-UI JSON，并在结束时关闭进程。标准输出只包含事件；可续传的外层信封由 Adapter Journal 保存。此入口用于验证单轮请求；生产 Runner 模式下由通道接入端提供单条 Runner WSS 多路复用入口（并向后兼容旧版 Session WSS）。
+
+## 沙箱内升级
+
+从 0.2.48 开始，统一入口 `aidev-agent-adapter serve --runner` 支持冷启和会话间升级。首次接入需将支持升级的 Adapter、pip 和私有 HTTPS 软件源 `AIDEV_ADAPTER_INDEX_URL` 放入镜像。先部署支持新协议的 Channel，再切换框架镜像并让旧沙箱排空，最后在 Resource 的 system 租户 settings 或环境变量中指定 `BKAI_AGENT_ADAPTER_VERSION`。未配置时沿用现有版本。
+
+后续仅修改 Adapter Python 代码时，发布精确版本的 wheel 后修改目标版本即可。安装使用临时私有目录，仅下载指定的 Adapter wheel，不解析额外依赖。独立进程核验版本和入口导入成功后，旧引擎与代理关闭，Runner 在同一沙箱内重新启动并注册。沙箱释放后安装目录随之清除。首次冷启需要能访问软件源。
+
+回退时指定之前支持升级的具体版本，清空配置只停止强制对齐。引擎、底层依赖、镜像内预热缓存或 OpenClaw trace bridge 发生变化时仍需构建镜像。切换后若新进程无法启动，Channel 会阻止本轮入队，需要回退目标版本并替换故障沙箱。

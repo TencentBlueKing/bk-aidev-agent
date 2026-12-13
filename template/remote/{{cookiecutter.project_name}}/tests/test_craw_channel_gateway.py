@@ -91,8 +91,10 @@ def test_serving_client_streams_ndjson_and_skips_keepalive_lines(monkeypatch, wr
         version="0.0.1",
         tenant_id="system",
         username="alice",
+        language="en-GB",
     )
 
+    assert captured["headers"]["Accept-Language"] == "en-GB"
     assert captured["url"] == "https://bkapi.example.com/api/bkaidev/stag/api/aidev/channel-gateway/runtime/serving/"
     assert captured["headers"]["Accept-Encoding"] == "identity"
     assert captured["stream"] is True
@@ -612,3 +614,23 @@ def test_serving_client_forwards_caller_otel_targets(monkeypatch):
     assert captured["json"]["otel_targets"] == [
         {"endpoint": "http://saas-apm.example:4317", "token": "saas-apm-token", "protocol": "grpc"}
     ]
+
+
+def test_sandbox_operation_is_forwarded_without_persisting():
+    writer = Mock()
+    event = {
+        "type": "CUSTOM",
+        "name": "sandbox.operation",
+        "value": {
+            "runId": "r",
+            "threadId": "s",
+            "operation": "adapter_upgrade",
+            "status": "started",
+            "message": "Upgrading…",
+        },
+    }
+    events = [event, {"type": "RUN_FINISHED", "runId": "r", "threadId": "s"}]
+    frames = list(_encode_agui_sse(iter(events), run_id="r", session_code="s", writer=writer))
+    assert json.loads(frames[0][5:]) == event
+    writer.assert_called_once()
+    assert writer.call_args.args[0].type == "RUN_FINISHED"

@@ -17,6 +17,7 @@ from pydantic import SecretStr, ValidationError
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
+from . import upgrade
 from .adapter import Adapter
 from ..protocols.models import ReloadConfiguration
 from ..telemetry import progress
@@ -239,6 +240,15 @@ async def _serve_multiplexed_runner(
                 logger.warning("Ignoring non-object Runner control frame")
                 continue
             kind = frame.get("type")
+            if kind == "adapter.upgrade" and frame.get("epoch") == epoch:
+                target = frame.get("version")
+                try:
+                    directory = await upgrade.prepare_upgrade(target)
+                except Exception as exc:
+                    logger.warning("Adapter upgrade failed: %s", type(exc).__name__)
+                    await writer.send_control("adapter.upgrade_failed", epoch=epoch)
+                    continue
+                raise upgrade.RestartAdapter(directory, adapter.settings)
             if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
                 try:
                     change = ReloadConfiguration.model_validate(frame).model_dump()
@@ -406,6 +416,7 @@ async def serve_runner(
                             "runner.register",
                             sandbox_id=sandbox_id,
                             session_multiplex=True,
+                            adapter_version=upgrade.CURRENT_VERSION,
                             **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                             **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
                             ticket=ticket_value,

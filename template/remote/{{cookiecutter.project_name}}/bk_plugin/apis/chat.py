@@ -168,6 +168,10 @@ class CrawChatCompletionViewSet(PluginViewSet):
         def _persist_reply(reply_text: str) -> None:
             manager.save_content(session_code=session_code, role="assistant", content=reply_text, turn_id=run_id)
 
+        cookie = request.COOKIES.get("blueking_language", "").lower()
+        language = (
+            cookie if cookie in {"en", "zh-cn", "zh-hans", "zh"} else request.headers.get("Accept-Language", "zh-CN")
+        )
         client = self.client_cls()
         if stream:
             if writer is not None:
@@ -186,6 +190,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
                     version=version,
                     tenant_id=tenant_id,
                     username=username,
+                    language=language,
                 )
 
             response = StreamingHttpResponse(
@@ -219,6 +224,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
                     version=version,
                     tenant_id=tenant_id,
                     username=username,
+                    language=language,
                 )
             except ChannelGatewayError as exc:
                 logger.warning("Channel Gateway invoke_serving failed: status=%s error=%s", exc.status_code, exc)
