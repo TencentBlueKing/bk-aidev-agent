@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from aidev_agent_adapter.protocols.models import Bundle
+from aidev_agent_adapter.protocols.models import Bundle, published_revision
 from aidev_agent_adapter.runtimes.openclaw import reload, runner
 from aidev_agent_adapter.runtimes.openclaw.gateway_client import OpenClawGatewayClient
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
@@ -94,7 +94,11 @@ async def test_unconfirmed_reload_releases_old_process_before_restart(tmp_path, 
     await live.close()
 
 
-async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(settings, tmp_path, monkeypatch):
+@pytest.mark.parametrize("published", [False, True])
+async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
+    settings, tmp_path, monkeypatch, published
+):
+    settings.version = "1.0.0" if published else "draft"
     settings.source_revision = "a" * 64
     settings.mounted_storage = True
     settings.generation = 1
@@ -105,8 +109,13 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
     runner.configure_gateway(settings)
     monkeypatch.setattr(OpenClawSpec, "agent_dir", tmp_path / "agent")
     monkeypatch.setenv("AIDEV_OPENCLAW_DIRECT_GATEWAY", "1")
-    bundle = Bundle(agent_code="app", version="draft", prompt="Old", model_code="one")
-    monkeypatch.setattr(runner.PlatformClient, "fetch", AsyncMock(return_value=bundle))
+    bundle = Bundle(agent_code="app", version=settings.version, prompt="Old", model_code="one")
+
+    async def fetch(client, *args, **kwargs):
+        assert client.settings.version == bundle.version
+        return bundle
+
+    monkeypatch.setattr(runner.PlatformClient, "fetch", fetch)
     proxy = SimpleNamespace(route=None)
     store = CredentialStore("initial")
     callbacks = []
@@ -134,7 +143,11 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
             bundle.mcp_servers = {
                 "docs": {"url": "https://mcp.example.test", "headers": {"X-Test": "test-credential-content"}}
             }
-            return {"revision": "b" * 64, "generation": 2, "proof": "receipt", "access_token": "fresh"}
+            change = {"revision": "b" * 64, "generation": 2, "proof": "receipt", "access_token": "fresh"}
+            if published:
+                bundle.version = "1.1.0"
+                change.update(agent_version=bundle.version, revision=published_revision(bundle.version, 2))
+            return change
         assert (tmp_path / "agent" / "SOUL.md").read_text() == "New"
         assert profile["agents"]["defaults"]["model"] == "demo/two"
         assert profile["mcp"]["servers"]["docs"]["url"].startswith("http://127.0.0.1:")

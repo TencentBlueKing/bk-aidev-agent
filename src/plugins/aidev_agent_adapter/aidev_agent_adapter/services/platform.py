@@ -11,7 +11,7 @@ from ..api.base import origin
 from ..enums import EngineType
 from ..exceptions import PlatformError
 from ..packages.turn_model import SAFE_MODEL_CODE
-from ..protocols.models import Bundle
+from ..protocols.models import Bundle, published_revision
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_target
 
 if TYPE_CHECKING:
@@ -120,6 +120,12 @@ class PlatformConfigService:
             actual_generation = data.get("config_generation")
             if type(actual_generation) is not int or actual_generation != settings.generation:
                 raise PlatformError("Agent Info draft generation does not match the requested configuration")
+        elif settings.generation and settings.source_revision == published_revision(
+            settings.version, settings.generation
+        ):
+            actual_generation = data.get("config_generation")
+            if type(actual_generation) is not int or actual_generation != settings.generation:
+                raise PlatformError("Agent Info published version does not match the requested configuration")
         prompt = self._parse_agent_info_prompt(data.get("prompt")) if settings.include_prompt else None
         servers = self._parse_agent_info_mcps(data.get("mcps"))
         names = list(servers) if settings.mcp_names is None else settings.mcp_names

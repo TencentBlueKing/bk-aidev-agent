@@ -57,7 +57,9 @@ async def run_from_env() -> None:
         profile = json.loads(environment["AIDEV_ADAPTER_CONFIG"])
         settings = change.settings
         if settings.source_revision:
-            profile.update(source_revision=settings.source_revision, generation=settings.generation)
+            profile.update(
+                version=settings.version, source_revision=settings.source_revision, generation=settings.generation
+            )
         environment["AIDEV_ADAPTER_CONFIG"] = json.dumps(profile)
         environment["AIDEV_ACCESS_TOKEN"] = settings.access_token.get_secret_value()
         environment.pop("AIDEV_STARTUP_PROGRESS_URL", None)

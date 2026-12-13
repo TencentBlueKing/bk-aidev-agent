@@ -98,7 +98,9 @@ async def test_warm_restart_preserves_profile_and_latest_credentials(monkeypatch
     assert directory == tmp_path
     assert env["CHANNEL_RUNNER_TICKET"] == "ticket"
     assert env["AIDEV_ACCESS_TOKEN"] == settings.access_token.get_secret_value()
-    assert json.loads(env["AIDEV_ADAPTER_CONFIG"]) == dict(profile, generation=2, source_revision="b" * 64)
+    assert json.loads(env["AIDEV_ADAPTER_CONFIG"]) == dict(
+        profile, version=settings.version, generation=2, source_revision="b" * 64
+    )
 
 
 @pytest.mark.parametrize("target", ["", upgrade.CURRENT_VERSION, "0.2.999"])

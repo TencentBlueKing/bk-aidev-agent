@@ -21,9 +21,24 @@ def gateway_headers(app_code: str, tenant_id: str, access_token: str, app_secret
 class ReloadConfiguration(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     generation: int = Field(gt=0, strict=True)
+    agent_version: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[^\s/\\]+$")
     mcp: dict = Field(default_factory=dict)
     access_token: str = Field(min_length=1, repr=False)
     proof: str = Field(min_length=1, repr=False)
+
+    def for_runner(self, current_version: str) -> dict[str, Any]:
+        # 老调试帧未带版本。正式重载必须绑定发布版本，禁止跨草稿和正式配置切换。
+        version = self.agent_version
+        if current_version == "draft":
+            if version not in (None, "draft"):
+                raise ValueError("unexpected published config for debug runner")
+        elif not version or version == "draft" or self.revision != published_revision(version, self.generation):
+            raise ValueError("invalid published configuration")
+        return self.model_dump(exclude_none=True)
+
+
+def published_revision(version: str, generation: int) -> str:
+    return hashlib.sha256(f"agent-info:{version}:{generation}".encode()).hexdigest()
 
 
 USER_VOLUME = Path("/app/.storage/user")

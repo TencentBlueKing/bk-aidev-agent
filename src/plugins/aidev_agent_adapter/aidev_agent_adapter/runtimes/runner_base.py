@@ -281,6 +281,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         next_settings = updated.model_copy(
             deep=True,
             update={
+                "version": change.get("agent_version", settings.version),
                 "source_revision": change["revision"],
                 "generation": change["generation"],
             },

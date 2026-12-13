@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from opentelemetry import context, trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
@@ -251,11 +251,11 @@ async def _serve_multiplexed_runner(
                 raise upgrade.RestartAdapter(directory, adapter.settings)
             if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
                 try:
-                    change = ReloadConfiguration.model_validate(frame).model_dump()
+                    change = ReloadConfiguration.model_validate(frame).for_runner(adapter.settings.version)
                     carrier: dict[str, str] = {}
                     _PROPAGATOR.inject(carrier, context=_PROPAGATOR.extract(frame))
                     return {**change, **carrier}
-                except ValidationError:
+                except ValueError:
                     logger.warning("Invalid configuration reload frame")
                     continue
             if kind == "credential.refresh" and frame.get("epoch") == epoch and on_credential_refresh is not None:
@@ -417,6 +417,7 @@ async def serve_runner(
                             sandbox_id=sandbox_id,
                             session_multiplex=True,
                             adapter_version=upgrade.CURRENT_VERSION,
+                            agent_version=adapter.settings.version,
                             **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                             **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
                             ticket=ticket_value,

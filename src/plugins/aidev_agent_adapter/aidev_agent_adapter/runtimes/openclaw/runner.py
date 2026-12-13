@@ -479,6 +479,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
         if "AIDEV_ACCESS_TOKEN" in updated.engine_env:
             updated.engine_env["AIDEV_ACCESS_TOKEN"] = token
         next_settings = updated.model_copy(deep=True)
+        next_settings.version = change.get("agent_version", settings.version)
         next_settings.source_revision = change["revision"]
         next_settings.generation = change["generation"]
         next_settings.engine_env = {
