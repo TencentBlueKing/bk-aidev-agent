@@ -122,3 +122,22 @@ async def test_only_compatible_wheel_receives_gateway(tmp_path, settings, monkey
 
 if __name__ == "__main__":
     asyncio.run(_exercise(Path(sys.argv[1])))
+
+
+def test_handoff_rejects_other_sandbox_and_clears_inheritance(monkeypatch):
+    state = handoff_v1.Handoff()
+    state.gateway = Mock()
+    state.gateway.export.return_value = {"pid": 42}
+    monkeypatch.setenv("SANDBOX_ID", "this-sandbox")
+    with state.transfer({"SANDBOX_ID": "other-sandbox"}) as env:
+        fd = int(env["AIDEV_OPENCLAW_HANDOFF_FD"])
+        with pytest.raises(ValueError, match="owner"):
+            handoff_v1.Handoff().receive(os.dup(fd))
+    with pytest.raises(OSError):
+        os.fstat(fd)
+
+
+def test_handoff_never_adopts_path_outside_runtime(tmp_path):
+    path = tmp_path.parent / "gateway-other" / "openclaw.json"
+    with pytest.raises(ValueError, match="invalid resident"):
+        ResidentGateway.adopt({"root": str(tmp_path), "path": str(path), "port": 18789})
