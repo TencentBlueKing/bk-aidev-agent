@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import httpx
 import yaml
 
+from ...packages.isolation import engine_identity
 from ...packages.storage import engine_writable_directory
 from ...protocols.models import Settings
 from ...services.proxies.model_proxy import (
@@ -20,6 +21,7 @@ from ...services.proxies.model_proxy import (
 )
 
 SESSION_HEADER = "X-AIDev-Hermes-Session"
+_MAX_HERMES_CONFIG_BYTES = 1024 * 1024
 
 
 class HermesModelProxy(PlatformModelProxy):
@@ -30,6 +32,8 @@ class HermesModelProxy(PlatformModelProxy):
 def model_proxy_port(settings: Settings) -> int:
     if not settings.persistent_sessions:
         return 0
+    if engine_identity() is not None:
+        return 18791
     # Hermes saves the resolved provider URL with the session, including its loopback port.
     config = (
         engine_writable_directory(settings.state_root / "hermes-runtime", boundary=settings.state_root) / "config.yaml"
@@ -37,7 +41,12 @@ def model_proxy_port(settings: Settings) -> int:
     if config.is_symlink():
         raise ValueError("unexpected Hermes config symlink")
     if config.exists():
-        previous = yaml.safe_load(config.read_text())
+        if config.stat().st_size > _MAX_HERMES_CONFIG_BYTES:
+            return 18791
+        try:
+            previous = yaml.safe_load(config.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return 18791
         if isinstance(previous, dict):
             providers = previous.get("providers")
             bkaidev = providers.get("bkaidev") if isinstance(providers, dict) else None

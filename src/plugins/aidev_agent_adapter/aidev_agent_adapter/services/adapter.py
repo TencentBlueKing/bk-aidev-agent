@@ -1,26 +1,32 @@
 """ACP 客户端与可续传的 AG-UI 事件输出，不包含 Channel Server 协议。"""
 
 import asyncio
+import inspect
 import logging
-import re
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
-from opentelemetry import metrics, trace
+from opentelemetry import context, metrics, trace
 
 from .config_sync import Snapshot
 from .journal import Journal
+from ..enums import EngineType
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
+from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
+from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
+from ..runtimes.acp import EngineExecutionError
 from ..runtimes.specs import create_acp_runtime
-from ..telemetry.startup import runtime_attributes
+from ..telemetry.startup import runtime_attributes, startup_span
 
 logger = logging.getLogger(__name__)
 SESSION_VOLUME = Path("/app/.storage/session")
@@ -61,10 +67,26 @@ class Adapter:
         self._standby_session: asyncio.Task[str | None] | None = None
         self._standby_connection = None
         self._closed = False
+        self._granted_snapshot_path: Path | None = None
         self._unrecoverable: set[str] = set()
+        self._on_session_bound: Callable[[str, str, str], Any] | None = None
         self._persist_sessions = bool(settings.source_revision) or (
             settings.config_source == "agent_info" and not settings.ephemeral_state and settings.version != "draft"
         )
+
+    def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
+        self._on_session_bound = callback
+
+    async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
+        callback = self._on_session_bound
+        if callback is None:
+            return
+        try:
+            result = callback(thread_id, run_id, remote_session_id)
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:
+            logger.warning("Failed to emit session.bound callback: error=%s", type(exc).__name__)
 
     async def __aenter__(self) -> "Adapter":
         return self
@@ -83,14 +105,14 @@ class Adapter:
     def session_directory(self, thread_id: str) -> Path:
         if not self.settings.mounted_storage:
             return self.snapshot.workspace
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", thread_id):
-            raise ValueError("invalid session code")
+        SessionCodeValidator.validate(thread_id)
         root = (
             resolve_writable_directory(SESSION_VOLUME, self.settings.root / "sessions", boundary=self.settings.root)
             if self.settings.ephemeral_state
-            else engine_writable_directory(SESSION_VOLUME)
+            else engine_writable_directory(SESSION_VOLUME, recursive=False)
         )
-        return engine_writable_directory(root / thread_id, boundary=self.settings.root)
+        boundary = self.settings.root if self.settings.ephemeral_state else None
+        return engine_writable_directory(root / thread_id, boundary=boundary, recursive=False)
 
     async def _reset_dead_connection(self) -> None:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
@@ -131,7 +153,11 @@ class Adapter:
         if self._connection is not None:
             return
         engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
-        grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
+        # Hermes / OpenCode 仅消费运行副本，沙箱的渲染目录保持 Adapter 私有。
+        reads_snapshot = not self.settings.mounted_storage or self.settings.engine == EngineType.OPENCLAW
+        if reads_snapshot and self._granted_snapshot_path != self.snapshot.path:
+            grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
+            self._granted_snapshot_path = self.snapshot.path
         if not self.settings.mounted_storage:
             engine_writable_directory(self.working_directory, boundary=self.settings.root)
         environment = {
@@ -240,27 +266,67 @@ class Adapter:
         pass
 
     async def submit(
-        self, run_id: str, thread_id: str, text: str, *, queued_ns: int | None = None, require_existing: bool = False
+        self,
+        run_id: str,
+        thread_id: str,
+        text: str,
+        *,
+        queued_ns: int | None = None,
+        session_model: str | None = None,
+        require_existing: bool = False,
+        remote_session_id: str | None = None,
     ) -> None:
         if self._closed:
             raise RuntimeError("adapter closed")
         if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 1024 * 1024:
             raise ValueError("prompt must be nonempty and at most 1 MiB")
+        if remote_session_id is not None and (
+            not isinstance(remote_session_id, str)
+            or not remote_session_id
+            or len(remote_session_id) > 256
+            or any(ch in remote_session_id for ch in "\r\n\x00")
+        ):
+            raise ValueError("invalid remote_session_id")
         # 幂等指纹仅绑定稳定业务请求语义，不含每次重启随机生成的 engine_env。
         request = {
             "text": text,
             "revision": self.snapshot.revision,
             "command": self.settings.command,
         }
+        if session_model is not None:
+            if (
+                self.settings.engine != EngineType.OPENCLAW
+                or not self.settings.openclaw_model_provider
+                or not isinstance(session_model, str)
+                or not SAFE_MODEL_CODE.fullmatch(session_model)
+            ):
+                raise ValueError("invalid session model")
+            request["session_model"] = session_model
         if len(self._tasks) >= self.settings.max_pending_runs and not self.journal.contains(run_id):
             raise RuntimeError("adapter request queue is full")
-        if self.journal.claim(run_id, thread_id, request):
+        claimed = self.journal.claim(run_id, thread_id, request)
+        # 同一 run 重试和下一轮都可能遇到上次绑定未到达 Channel。
+        if (
+            not remote_session_id
+            and self._persist_sessions
+            and self._on_session_bound is not None
+            and (saved := self.journal.remote_session(thread_id))
+        ):
+            await self._emit_session_bound(thread_id, run_id, saved)
+        if claimed:
+            if remote_session_id and not self.journal.remote_session(thread_id):
+                self.journal.seed_remote_session(thread_id, remote_session_id)
             if require_existing and not self.journal.remote_session(thread_id):
                 self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "The persisted ACP session is missing")
                 return
             now = time.time_ns()
             start = queued_ns if type(queued_ns) is int and 0 < queued_ns <= now else now
-            self._tasks[run_id] = asyncio.create_task(self._execute(run_id, thread_id, text, start))
+            # create_task 复制当前上下文。立即还原接收循环，防止下一轮或其他会话继承模型。
+            token = context.attach(context.set_value(SESSION_MODEL, session_model))
+            try:
+                self._tasks[run_id] = asyncio.create_task(self._execute(run_id, thread_id, text, start))
+            finally:
+                context.detach(token)
             self._tasks[run_id].add_done_callback(lambda task: self._tasks.pop(run_id, None))
 
     async def events(self, run_id: str, after: int = 0):
@@ -346,11 +412,17 @@ class Adapter:
                 new_session = None
                 if thread_id not in self._sessions:
                     if saved_session:
-                        await connection.load_session(
-                            session_id=saved_session,
-                            cwd=str(self.working_directory),
-                            mcp_servers=[],
-                            _meta={"sessionKey": f"acp-bridge:{saved_session}", "requireExisting": True},
+                        with startup_span(
+                            trace.get_tracer(__name__), "adapter.session.load", include_runtime_identity=False
+                        ):
+                            loaded = await connection.load_session(
+                                session_id=saved_session,
+                                cwd=str(self.working_directory),
+                                mcp_servers=[],
+                                _meta={"sessionKey": f"acp-bridge:{saved_session}", "requireExisting": True},
+                            )
+                        await self.runtime.after_session_load(
+                            connection, saved_session, loaded, self.settings, self.snapshot
                         )
                         self._sessions[thread_id] = saved_session
                     else:
@@ -360,11 +432,17 @@ class Adapter:
                 self._active[session_id] = entry
                 self.journal.mark_dispatched(run_id, new_session=new_session if self._persist_sessions else None)
                 self._sessions[thread_id] = session_id
+                if new_session is not None:
+                    await self._emit_session_bound(thread_id, run_id, new_session[1])
                 dispatched = True
                 response = await self._prompt(connection, session_id, text, mapping_failed)
                 mapper.finish(response.stop_reason)
                 outcome = "completed"
                 self._start_standby(connection)
+        except EngineExecutionError:
+            outcome = "engine_execution_failed"
+            span.set_status(trace.StatusCode.ERROR)
+            self.journal.abort(run_id, "ENGINE_EXECUTION_FAILED", "Agent engine reported a failed turn")
         except asyncio.CancelledError:
             outcome = "cancelled"
             span.set_status(trace.StatusCode.ERROR)

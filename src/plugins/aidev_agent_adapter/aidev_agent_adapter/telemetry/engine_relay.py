@@ -9,6 +9,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from opentelemetry.proto.trace.v1.trace_pb2 import Span, Status
 
 from . import otel
+from ..packages import handoff_v1
 
 ENGINE_SPANS = frozenset(
     {
@@ -67,7 +68,8 @@ def engine_records(payload):
 
 @asynccontextmanager
 async def engine_trace_receiver(settings):
-    token = secrets.token_urlsafe(32)
+    state = handoff_v1.current()
+    token = state.trace_token if state else secrets.token_urlsafe(32)
 
     async def receive(request):
         if not secrets.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):
@@ -84,7 +86,7 @@ async def engine_trace_receiver(settings):
     server = web.AppRunner(app, access_log=None)
     await server.setup()
     try:
-        await web.TCPSite(server, "127.0.0.1", 0).start()
+        await handoff_v1.listen(server, "trace")
         endpoint = f"http://127.0.0.1:{server.addresses[0][1]}"
         otel.configure_engine_otel(
             settings, endpoint, metrics_enabled=False, headers={"Authorization": f"Bearer {token}"}

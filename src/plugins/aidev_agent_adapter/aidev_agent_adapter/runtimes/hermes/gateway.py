@@ -39,25 +39,59 @@ async def _read_status(path: Path) -> dict:
             await writer.wait_closed()
 
 
+_DEFAULT_READY_TIMEOUT = 60.0
+_POLL_INITIAL_DELAY = 0.05
+_POLL_MAX_DELAY = 0.2
+
+
+async def refresh_prompts(binary: str, cwd: Path, environment: dict[str, str]) -> None:
+    """由 Hermes 自己更新当前 profile 的刷新代次，保留会话 ID 和历史。"""
+    process = await asyncio.create_subprocess_exec(
+        *wrap_engine_command([binary, "sessions", "refresh-prompts"]),
+        cwd=cwd,
+        env=environment,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(10):
+            if await process.wait() != 0:
+                raise RuntimeError("Hermes prompt refresh failed")
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+
 async def _wait_ready(process: asyncio.subprocess.Process, home: Path) -> None:
+    delay = _POLL_INITIAL_DELAY
     while process.returncode is None:
         try:
             async with asyncio.timeout(1):
                 status = await _read_status(home / "gateway.sock")
         except (OSError, TimeoutError, json.JSONDecodeError):
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, _POLL_MAX_DELAY)
             continue
         if status.get("answering_pid") != process.pid:
             raise RuntimeError("Hermes gateway socket is not owned by this runtime")
         if status.get("gateway_state") == "running":
             return
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(delay)
+        delay = min(delay * 1.5, _POLL_MAX_DELAY)
     raise RuntimeError("Hermes gateway exited before readiness")
 
 
 @asynccontextmanager
 async def managed_gateway(
-    command: list[str], *, home: Path, cwd: Path, environment: dict[str, str]
+    command: list[str],
+    *,
+    home: Path,
+    cwd: Path,
+    environment: dict[str, str],
+    ready_timeout: float = _DEFAULT_READY_TIMEOUT,
 ) -> AsyncIterator[asyncio.subprocess.Process]:
     process = await asyncio.create_subprocess_exec(
         *wrap_engine_command(command),
@@ -68,7 +102,7 @@ async def managed_gateway(
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        async with asyncio.timeout(25):
+        async with asyncio.timeout(ready_timeout):
             await _wait_ready(process, home)
         yield process
     finally:

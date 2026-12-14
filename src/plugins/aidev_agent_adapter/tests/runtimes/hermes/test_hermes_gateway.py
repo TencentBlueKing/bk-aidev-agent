@@ -42,3 +42,30 @@ async def test_gateway_rejects_non_socket_control_endpoint(tmp_path):
     socket_path.write_text("not a Unix socket")
     with pytest.raises(ValueError, match="unsafe"):
         await gateway._read_status(socket_path)
+
+
+async def test_gateway_wait_ready_uses_fast_backoff_and_60s_default_timeout(tmp_path, monkeypatch):
+    assert gateway._DEFAULT_READY_TIMEOUT == 60.0
+    delays: list[float] = []
+    attempts = 0
+
+    class _FakeProc:
+        pid = 999
+        returncode = None
+
+    async def fake_read_status(_path):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise FileNotFoundError("not ready yet")
+        return {"answering_pid": 999, "gateway_state": "running"}
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(gateway, "_read_status", fake_read_status)
+    monkeypatch.setattr(gateway.asyncio, "sleep", fake_sleep)
+    await gateway._wait_ready(_FakeProc(), tmp_path)
+    assert len(delays) == 2
+    assert delays[0] == 0.05
+    assert delays[1] == pytest.approx(0.075)

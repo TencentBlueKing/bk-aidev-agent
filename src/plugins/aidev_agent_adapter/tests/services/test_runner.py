@@ -77,6 +77,8 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
                     "type": "runner.register",
                     "sandbox_id": "instance",
                     "session_multiplex": True,
+                    "adapter_version": runner_module.upgrade.CURRENT_VERSION,
+                    "agent_version": "1.0.0",
                     "ticket": "runner-test",
                     "gateway_ready_ms": 1234,
                 }
@@ -420,6 +422,7 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
                         "session_code": "s1",
                         "run_id": "r1",
                         "text": "hello",
+                        "session_model": "fast",
                         "after": 0,
                     }
                 )
@@ -443,11 +446,12 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
             self.journal = SimpleNamespace(belongs_to=lambda _run, _session: True)
 
         async def submit(self, run_id, session, text, **_kwargs):
+            assert _kwargs["session_model"] == "fast"
             order.append(("submit", (run_id, session, text)))
             submitted.set()
 
         async def events(self, _run_id, _after):
-            yield {"event": {"type": "RUN_FINISHED"}}
+            yield {"sequence": 1, "event": {"type": "RUN_FINISHED"}}
 
     def on_refresh(token: str, version: int) -> bool:
         order.append(("refresh", (token, version)))

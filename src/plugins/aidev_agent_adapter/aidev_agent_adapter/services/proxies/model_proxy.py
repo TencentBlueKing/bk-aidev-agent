@@ -8,9 +8,12 @@ from urllib.parse import urlsplit
 import httpx
 from aiohttp import web
 from opentelemetry import trace
-from opentelemetry.context import Context
+from opentelemetry.context import Context, get_value
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from ...api.base import _is_blocked_local_host
+from ...packages import handoff_v1
+from ...packages.turn_model import SESSION_MODEL
 from ...protocols.models import Settings, gateway_headers
 
 DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
@@ -27,6 +30,7 @@ class ModelRoute:
     token_provider: Callable[[], str] | None = None
     extra_headers: dict[str, str] = field(default_factory=dict)
     span_name: str | None = None
+    model_parent: Callable[[int], Context | None] | None = None
 
 
 def upstream_chat_url(settings: Settings) -> str:
@@ -56,6 +60,7 @@ def upstream_chat_url(settings: Settings) -> str:
         or parsed.query
         or parsed.fragment
         or (port is not None and not 1 <= port <= 65535)
+        or _is_blocked_local_host(parsed.hostname)
     ):
         raise ValueError("Platform model proxy requires a trusted HTTPS model gateway")
     return value.rstrip("/") + "/chat/completions"
@@ -98,14 +103,18 @@ class PlatformModelProxy:
         requested_model = body.get("model")
         if requested_model not in allowed_models:
             raise web.HTTPForbidden()
-        if requested_model != route.model:
-            body = {**body, "model": route.model}
 
         if self.session_header:
             if route.trace_parent is None:
                 raise web.HTTPForbidden()
             parent = route.trace_parent(request.headers.get(self.session_header, ""))
             if parent is None or not trace.get_current_span(parent).get_span_context().is_valid:
+                raise web.HTTPForbidden()
+        elif route.model_parent is not None:
+            # 引擎传入的 traceparent 仅作关联提示，禁止直接采用外部 span ID。
+            hint = _PROPAGATOR.extract({"traceparent": request.headers.get("traceparent", "")}, context=Context())
+            parent = route.model_parent(trace.get_current_span(hint).get_span_context().trace_id)
+            if parent is None:
                 raise web.HTTPForbidden()
         elif route.trace_parent is not None:
             # 绑定活跃 turn 上下文：空闲期拒绝沙箱内旁路模型调用，且不盲信子进程伪造 traceparent。
@@ -122,6 +131,14 @@ class PlatformModelProxy:
         headers["Accept-Encoding"] = "identity"
         for key, value in route.extra_headers.items():
             headers[key] = value
+
+        # 引擎只可请求已配置的入口；只从本地活跃轮次取覆盖值，不信任引擎的请求头或模型名。
+        selected = get_value(SESSION_MODEL, parent) if route.model_parent and parent is not None else None
+        model = selected or route.model
+        if selected:
+            headers["X-Model-Name"] = selected
+        if model != requested_model:
+            body = {**body, "model": model}
 
         async def _forward(active_span: trace.Span | None) -> web.StreamResponse:
             if active_span is not None:
@@ -162,7 +179,7 @@ class PlatformModelProxy:
             with _TRACER.start_as_current_span(
                 route.span_name,
                 context=parent,
-                attributes={"aidev.engine": settings.engine.value, "gen_ai.request.model": route.model},
+                attributes={"aidev.engine": settings.engine.value, "gen_ai.request.model": model},
             ) as span:
                 return await _forward(span)
         return await _forward(None)
@@ -188,8 +205,7 @@ async def serve_model_proxy(
         runner = web.AppRunner(proxy_application(proxy), access_log=None, shutdown_timeout=2)
         try:
             await runner.setup()
-            site = web.TCPSite(runner, "127.0.0.1", port)
-            await site.start()
+            await handoff_v1.listen(runner, "model", port)
             host, bound_port = runner.addresses[0]
             yield proxy, f"http://{host}:{bound_port}/v1"
         finally:

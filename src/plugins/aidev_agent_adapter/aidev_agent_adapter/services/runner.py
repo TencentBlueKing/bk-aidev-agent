@@ -13,10 +13,11 @@ from urllib.parse import urlsplit
 
 from opentelemetry import context, trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
+from . import upgrade
 from .adapter import Adapter
 from ..protocols.models import ReloadConfiguration
 from ..telemetry import progress
@@ -25,10 +26,13 @@ from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 15.0
+BIND_ACK_TIMEOUT = 2.0
 FIRST_REGISTRATION_TIMEOUT = 60.0
 RECONNECT_JITTER_RATIO = 0.25
 RUNNER_SPAN_BATCH_SIZE = 32
 MULTIPLEX_EVENT_QUEUE_SIZE = 64
+EVENT_ACK_WINDOW = 64
+EVENT_ACK_TIMEOUT = 30.0
 _PROPAGATOR = TraceContextTextMapPropagator()
 
 
@@ -44,6 +48,26 @@ class DirectConnection(connect):
 
 async def send_frame(socket, kind: str, **fields: Any) -> None:
     await socket.send(json.dumps({"type": kind, **fields}, ensure_ascii=False))
+
+
+class _EventWindow:
+    """每轮按 Channel 已持久化的连续序号推进，避免单会话占满接收队列。"""
+
+    def __init__(self, after: int):
+        self.acked = self.sent = after
+        self.progress = asyncio.Event()
+
+    def acknowledge(self, sequence: object) -> None:
+        if type(sequence) is int and self.acked < sequence <= self.sent:
+            self.acked = sequence
+            self.progress.set()
+
+    async def reserve(self, sequence: int) -> None:
+        while sequence > self.acked + EVENT_ACK_WINDOW:
+            self.progress.clear()
+            async with asyncio.timeout(EVENT_ACK_TIMEOUT):
+                await self.progress.wait()
+        self.sent = sequence
 
 
 class _MultiplexWriter:
@@ -130,6 +154,8 @@ async def _serve_multiplexed_runner(
     epoch: int,
     *,
     relay: bool,
+    session_binding: bool = True,
+    session_binding_ack: bool = False,
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict[str, Any] | None:
     writer = _MultiplexWriter(socket)
@@ -137,13 +163,62 @@ async def _serve_multiplexed_runner(
     senders: dict[str, asyncio.Task] = {}
     cancellations: set[asyncio.Task] = set()
 
+    # 每个连接只保留在途轮次。重连时从 Journal 重建，旧连接的确认不能跨代次生效。
+    windows: dict[tuple[str, str], _EventWindow] = {}
+    bindings: dict[tuple[str, str], tuple[str, asyncio.Event]] = {}
+
+    async def emit_session_bound(session_code: str, run_id: str, remote_session_id: str) -> None:
+        if session_binding_ack:
+            key = (session_code, run_id)
+            if key not in bindings or bindings[key][0] != remote_session_id:
+                bindings[key] = (remote_session_id, asyncio.Event())
+        await writer.send_control(
+            "session.bound",
+            epoch=epoch,
+            session_code=session_code,
+            run_id=run_id,
+            remote_session_id=remote_session_id,
+        )
+
+    set_bound_cb = getattr(adapter, "set_session_bound_callback", None)
+    if session_binding and callable(set_bound_cb):
+        set_bound_cb(emit_session_bound)
+
     def finish_sender(session: str, done: asyncio.Task) -> None:
         if senders.get(session) is done:
             senders.pop(session)
 
-    async def stream_session(session: str, run_id: str, after: int) -> None:
+    async def confirm_binding(session: str, run_id: str, known_id: str | None) -> None:
+        key = (session, run_id)
+        if key not in bindings:
+            # chat.resume 不经过 submit。若上一条连接在回调前断开，重新发送已持久化的 ID。
+            remote = adapter.journal.remote_session(session)
+            if not remote or remote == known_id:
+                return
+            await emit_session_bound(session, run_id, remote)
+        remote, ack = bindings[key]
+        for _ in range(2):
+            try:
+                await asyncio.wait_for(ack.wait(), BIND_ACK_TIMEOUT)
+                return
+            except TimeoutError:
+                await emit_session_bound(session, run_id, remote)
+        await asyncio.wait_for(ack.wait(), BIND_ACK_TIMEOUT)
+
+    async def stream_session(session: str, run_id: str, after: int, known_id: str | None) -> None:
+        key = (session, run_id)
+        window = windows[key] = _EventWindow(after)
         try:
             async for envelope in adapter.events(run_id, after):
+                try:
+                    await window.reserve(envelope["sequence"])
+                    if session_binding_ack and envelope["event"]["type"] in {"RUN_FINISHED", "RUN_ERROR"}:
+                        await confirm_binding(session, run_id, known_id)
+                except TimeoutError:
+                    await writer.send_control(
+                        "session.error", epoch=epoch, session_code=session, run_id=run_id, error="DeliveryTimeout"
+                    )
+                    return
                 await writer.send_event("session.event", epoch=epoch, session_code=session, **envelope)
             if relay:
                 await _send_relay_spans_multiplex(writer, epoch)
@@ -158,6 +233,11 @@ async def _serve_multiplexed_runner(
                 run_id=run_id,
                 error=type(exc).__name__,
             )
+
+        finally:
+            if windows.get(key) is window:
+                windows.pop(key)
+                bindings.pop(key, None)
 
     async def heartbeat_loop() -> None:
         if relay:
@@ -194,13 +274,22 @@ async def _serve_multiplexed_runner(
                 logger.warning("Ignoring non-object Runner control frame")
                 continue
             kind = frame.get("type")
+            if kind == "adapter.upgrade" and frame.get("epoch") == epoch:
+                target = frame.get("version")
+                try:
+                    directory = await upgrade.prepare_upgrade(target)
+                except Exception as exc:
+                    logger.warning("Adapter upgrade failed: %s", type(exc).__name__)
+                    await writer.send_control("adapter.upgrade_failed", epoch=epoch)
+                    continue
+                raise upgrade.RestartAdapter(directory, adapter.settings)
             if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
                 try:
-                    change = ReloadConfiguration.model_validate(frame).model_dump()
+                    change = ReloadConfiguration.model_validate(frame).for_runner(adapter.settings.version)
                     carrier: dict[str, str] = {}
                     _PROPAGATOR.inject(carrier, context=_PROPAGATOR.extract(frame))
                     return {**change, **carrier}
-                except ValidationError:
+                except ValueError:
                     logger.warning("Invalid configuration reload frame")
                     continue
             if kind == "credential.refresh" and frame.get("epoch") == epoch and on_credential_refresh is not None:
@@ -211,7 +300,7 @@ async def _serve_multiplexed_runner(
                 else:
                     logger.warning("Ignoring invalid credential refresh frame")
                 continue
-            if frame.get("epoch") != epoch or kind in {"event.ack", None}:
+            if frame.get("epoch") != epoch or kind is None:
                 continue
             session = frame.get("session_code")
             if not isinstance(session, str) or not session:
@@ -223,6 +312,16 @@ async def _serve_multiplexed_runner(
                 continue
             run_id = frame.get("run_id")
             if not isinstance(run_id, str) or not run_id:
+                continue
+            if kind == "event.ack":
+                window = windows.get((session, run_id))
+                if window is not None:
+                    window.acknowledge(frame.get("sequence"))
+                continue
+            if kind == "session.bound.ack":
+                pending = bindings.get((session, run_id))
+                if pending and pending[0] == frame.get("remote_session_id"):
+                    pending[1].set()
                 continue
             if kind == "chat.cancel":
                 if adapter.journal.belongs_to(run_id, session):
@@ -250,12 +349,20 @@ async def _serve_multiplexed_runner(
                 parent = _PROPAGATOR.extract(frame)
                 token = context.attach(parent)
                 try:
+                    submit_kwargs: dict[str, Any] = {}
+                    if frame.get("session_model") is not None:
+                        submit_kwargs["session_model"] = frame["session_model"]
+                    if frame.get("require_existing") is True:
+                        submit_kwargs["require_existing"] = True
+                    remote_session_id = frame.get("remote_session_id")
+                    if isinstance(remote_session_id, str) and remote_session_id:
+                        submit_kwargs["remote_session_id"] = remote_session_id
                     await adapter.submit(
                         run_id,
                         session,
                         frame["text"],
                         queued_ns=frame.get("queued_ns"),
-                        **({"require_existing": True} if frame.get("require_existing") is True else {}),
+                        **submit_kwargs,
                     )
                 except Exception as exc:
                     logger.warning("Multiplexed session submit failed: error=%s", type(exc).__name__)
@@ -272,10 +379,12 @@ async def _serve_multiplexed_runner(
             if not adapter.journal.belongs_to(run_id, session):
                 await writer.send_control("session.unknown", epoch=epoch, session_code=session, run_id=run_id)
                 continue
-            task = asyncio.create_task(stream_session(session, run_id, after))
+            task = asyncio.create_task(stream_session(session, run_id, after, frame.get("remote_session_id")))
             senders[session] = task
             task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
     finally:
+        if callable(set_bound_cb):
+            set_bound_cb(None)
         tasks = [
             task
             for task in (recv_task, heartbeat_task, writer_task, *senders.values(), *cancellations)
@@ -346,6 +455,8 @@ async def serve_runner(
                             "runner.register",
                             sandbox_id=sandbox_id,
                             session_multiplex=True,
+                            adapter_version=upgrade.CURRENT_VERSION,
+                            agent_version=adapter.settings.version,
                             **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                             **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
                             ticket=ticket_value,
@@ -375,12 +486,15 @@ async def serve_runner(
                     startup_trace = None
                     epoch = ready["epoch"]
                     relay = relay_enabled() and ready.get("span_relay") is True
+                    session_binding = ready.get("session_binding") is True
                     delay = 1
                     change = await _serve_multiplexed_runner(
                         adapter,
                         socket,
                         epoch,
                         relay=relay,
+                        session_binding=session_binding,
+                        session_binding_ack=session_binding and ready.get("session_binding_ack") is True,
                         on_credential_refresh=on_credential_refresh,
                     )
                     if change is not None:

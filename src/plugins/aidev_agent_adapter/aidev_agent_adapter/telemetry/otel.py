@@ -20,7 +20,14 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_ON, ParentBased
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags, format_span_id, format_trace_id
 
-from .platform_otlp import EngineExportStatus, MirroringSpanExporter, PlatformTraceTarget, create_platform_exporter
+from .platform_otlp import (
+    EngineExportStatus,
+    MirroringSpanExporter,
+    PlatformTraceTarget,
+    ResilientSpanExporter,
+    create_platform_exporter,
+    target_identity,
+)
 from ..enums import EngineType
 from ..protocols.models import Settings
 
@@ -31,7 +38,15 @@ RELAY_SPAN_NAMES = frozenset(
     {
         "adapter.prepare",
         "adapter.config.sync",
+        "adapter.session.load",
+        "hermes.home.prepare",
+        "hermes.prompt.refresh",
+        "hermes.gateway.ready",
+        "hermes.acp.initialize",
+        "hermes.model.rebind",
         "agent.info",
+        "adapter.skill.visibility",
+        "adapter.skill.download",
         "openclaw.lock_recover",
         "openclaw.gateway.start",
         "openclaw.gateway.wait_ready",
@@ -56,6 +71,11 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "aidev.run.outcome",
         "aidev.sandbox.agent_volume.read_only",
         "aidev.sandbox.id",
+        "aidev.skill.code",
+        "aidev.skill.version",
+        "aidev.skill.source",
+        "aidev.skill.checks",
+        "aidev.skill.visible",
         "aidev.session.code",
         "aidev.username",
         "http.request.method",
@@ -75,6 +95,8 @@ FRAMEWORK_SPANS = frozenset(
 )
 FRAMEWORK_ATTRIBUTES = frozenset({"aidev.engine", "gen_ai.tool.type", "gen_ai.tool.name"})
 _FRAMEWORK_SCOPE = InstrumentationScope("aidev_agent_adapter.engine")
+_ADAPTER_SCOPE = InstrumentationScope("aidev_agent_adapter")
+_ADAPTER_RESOURCE = Resource.create({"service.name": "aidev-agent-adapter"})
 _ENGINE_RESOURCES = {
     "openclaw": Resource.create({"service.name": "openclaw-gateway"}),
     "hermes": Resource.create({"service.name": "hermes-agent"}),
@@ -126,6 +148,28 @@ def _engine_span(record: dict) -> ReadableSpan:
     )
 
 
+def _adapter_span(record: dict) -> ReadableSpan:
+    trace_id, span_id = int(record["trace_id"], 16), int(record["span_id"], 16)
+    parent_id = int(record["parent_span_id"], 16) if record.get("parent_span_id") else 0
+    sampled = TraceFlags(TraceFlags.SAMPLED)
+    parent = SpanContext(trace_id, parent_id, is_remote=True, trace_flags=sampled) if parent_id else None
+    status_code = StatusCode[record["status"]]
+    description = record.get("status_message") or None
+    status = Status(status_code, description) if status_code is StatusCode.ERROR else Status(status_code)
+    return ReadableSpan(
+        name=record["name"],
+        context=SpanContext(trace_id, span_id, is_remote=False, trace_flags=sampled),
+        parent=parent,
+        resource=_ADAPTER_RESOURCE,
+        attributes=record["attributes"],
+        kind=SpanKind[record["kind"]],
+        status=status,
+        start_time=record["start_ns"],
+        end_time=record["end_ns"],
+        instrumentation_scope=_ADAPTER_SCOPE,
+    )
+
+
 _ENGINE_EXPORT_STATUS = "aidev.otel.export.status"
 
 
@@ -142,6 +186,7 @@ class _PlatformEngineProcessor(BatchSpanProcessor):
         mirror: Callable[[Sequence[ReadableSpan], EngineExportStatus], None],
         *,
         capacity: int = RELAY_BUFFER_SIZE,
+        target_key: tuple[str, str, str] | None = None,
     ):
         pending = threading.BoundedSemaphore(capacity)
 
@@ -152,6 +197,7 @@ class _PlatformEngineProcessor(BatchSpanProcessor):
                 pending.release(len(spans))
 
         self._pending = pending
+        self.target_key = target_key
         super().__init__(
             MirroringSpanExporter(primary, publish),
             max_queue_size=capacity,
@@ -166,6 +212,44 @@ class _PlatformEngineProcessor(BatchSpanProcessor):
         return True
 
 
+class _ExtraOtelProcessor(BatchSpanProcessor):
+    """Bounded direct OTLP processor for caller-forwarded telemetry targets."""
+
+    def __init__(
+        self,
+        primary: SpanExporter,
+        *,
+        target_key: tuple[str, str, str],
+        capacity: int = RELAY_BUFFER_SIZE,
+    ):
+        pending = threading.BoundedSemaphore(capacity)
+        self._pending = pending
+        self.target_key = target_key
+        super().__init__(
+            ResilientSpanExporter(primary, on_complete=lambda spans: pending.release(len(spans))),
+            max_queue_size=capacity,
+            max_export_batch_size=min(64, capacity),
+            schedule_delay_millis=1000,
+        )
+
+    def try_submit(self, span: ReadableSpan) -> bool:
+        context = span.get_span_context()
+        if context is None or not context.trace_flags.sampled:
+            return False
+        if not self._pending.acquire(blocking=False):
+            return False
+        try:
+            super().on_end(span)
+        except Exception:
+            self._pending.release()
+            raise
+        return True
+
+    def on_end(self, span: ReadableSpan) -> None:
+        # Direct provider callbacks and relayed spans share one bounded queue.
+        self.try_submit(span)
+
+
 class RelaySpanProcessor(SpanProcessor):
     """缓存已结束的阶段 Span，保留原始 trace_id / span_id / parent_span_id，由 Channel 代为导出。"""
 
@@ -174,6 +258,7 @@ class RelaySpanProcessor(SpanProcessor):
         self._lock = threading.Lock()
         self._run_traces: deque[str] = deque(maxlen=maxlen)
         self._platform: _PlatformEngineProcessor | None = None
+        self._extra_processors: tuple[_ExtraOtelProcessor, ...] = ()
 
     def on_start(self, span, parent_context=None) -> None:
         if span.name == "agent.run" and span.context.trace_flags.sampled:
@@ -184,15 +269,29 @@ class RelaySpanProcessor(SpanProcessor):
         with self._lock:
             self._platform = processor
 
+    def set_extra_processors(self, processors: Sequence[_ExtraOtelProcessor]) -> None:
+        with self._lock:
+            self._extra_processors = tuple(processors)
+
     def append_engine(self, record: dict) -> None:
         # Only report spans belonging to a sampled run launched by this Adapter.
+        platform_submitted_key: tuple[str, str, str] | None = None
         with self._lock:
             if record["trace_id"] not in self._run_traces:
                 return
+            extra = self._extra_processors
             if self._platform is None:
                 self._spans.append(record)
-            elif not self._platform.try_submit(_engine_span(record)):
+            elif self._platform.try_submit(_engine_span(record)):
+                platform_submitted_key = self._platform.target_key
+            else:
                 self._spans.append(_mark_engine_mirror(record, "fallback"))
+        if extra:
+            engine_span = _engine_span(record)
+            for processor in extra:
+                if platform_submitted_key is not None and processor.target_key == platform_submitted_key:
+                    continue
+                processor.try_submit(engine_span)
 
     def mirror_engine_spans(self, spans: Sequence[ReadableSpan], status: EngineExportStatus) -> None:
         with self._lock:
@@ -207,7 +306,14 @@ class RelaySpanProcessor(SpanProcessor):
         if span.name in FRAMEWORK_SPANS:
             self.append_engine(_span_record(span, allowed=FRAMEWORK_ATTRIBUTES))
         elif span.name in RELAY_SPAN_NAMES:
-            self.append(_span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True))
+            record = _span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True)
+            with self._lock:
+                self._spans.append(record)
+                extra = self._extra_processors
+            if extra:
+                adapter_span = _adapter_span(record)
+                for processor in extra:
+                    processor.try_submit(adapter_span)
 
     def append(self, record: dict) -> None:
         with self._lock:
@@ -256,13 +362,55 @@ async def platform_engine_export(target: PlatformTraceTarget | None):
         logger.warning("Agent Info OTLP initialization failed; using Channel span relay")
         yield
         return
-    processor = _PlatformEngineProcessor(primary, relay.mirror_engine_spans)
+    processor = _PlatformEngineProcessor(primary, relay.mirror_engine_spans, target_key=target_identity(target))
     relay.set_platform(processor)
     try:
         yield
     finally:
         relay.set_platform(None)
         await asyncio.to_thread(processor.shutdown)
+
+
+@asynccontextmanager
+async def extra_otel_export(
+    targets: Sequence[PlatformTraceTarget],
+    *,
+    provider: TracerProvider | None = None,
+):
+    """Attach caller-forwarded OTLP exporters for the sandbox lifetime without replacing global tracing."""
+    valid_targets = [target for target in targets if isinstance(target, PlatformTraceTarget)]
+    if not valid_targets:
+        yield
+        return
+    relay = _relay
+    processors: list[_ExtraOtelProcessor] = []
+    for target in valid_targets:
+        try:
+            primary = create_platform_exporter(target)
+        except Exception:
+            logger.warning("Caller OTLP exporter initialization failed; skipping target")
+            continue
+        processors.append(_ExtraOtelProcessor(primary, target_key=target_identity(target)))
+    if not processors:
+        yield
+        return
+    if relay is not None:
+        relay.set_extra_processors(processors)
+        try:
+            yield
+        finally:
+            relay.set_extra_processors(())
+            for processor in processors:
+                await asyncio.to_thread(processor.shutdown)
+        return
+    if provider is not None:
+        for processor in processors:
+            provider.add_span_processor(processor)
+        yield
+        return
+    for processor in processors:
+        await asyncio.to_thread(processor.shutdown)
+    yield
 
 
 def relay_enabled() -> bool:

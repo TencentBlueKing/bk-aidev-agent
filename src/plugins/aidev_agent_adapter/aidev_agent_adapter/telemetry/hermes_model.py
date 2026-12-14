@@ -1,6 +1,7 @@
 """Receive bounded metadata-only provider attempt events from the Hermes observer plugin."""
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from opentelemetry import context, trace
 
+from ..packages import handoff_v1
 from ..packages.isolation import engine_identity
 
 _MAX_PACKET = 4096
@@ -106,14 +108,32 @@ class HermesModelReceiver:
 
 
 @contextmanager
+def _observer_directory():
+    state = handoff_v1.current()
+    if state is None:
+        with tempfile.TemporaryDirectory(prefix="aidev-hm-", dir="/tmp") as directory:
+            yield Path(directory)
+        return
+    # 子进程只持有地址。每代重新创建接收器，exec 后由继承的随机值还原同一路径。
+    suffix = hashlib.sha256(state.trace_token.encode()).hexdigest()[:32]
+    directory = Path("/tmp") / f"aidev-hm-{suffix}"
+    directory.mkdir(mode=0o700)
+    try:
+        yield directory
+    finally:
+        (directory / "observer.sock").unlink(missing_ok=True)
+        directory.rmdir()
+
+
+@contextmanager
 def hermes_model_receiver(
     notify: Callable[[str, str, int, int, bool], None],
     associate: Callable[[str, str, int], None],
 ) -> Iterator[HermesModelReceiver]:
     loop = asyncio.get_running_loop()
     # A private random directory plus a short Unix-socket path even when the Agent root is deeply nested.
-    with tempfile.TemporaryDirectory(prefix="aidev-hm-", dir="/tmp") as directory:
-        pathname = Path(directory) / "observer.sock"
+    with _observer_directory() as directory:
+        pathname = directory / "observer.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
             sock.bind(str(pathname))
             if identity := engine_identity():

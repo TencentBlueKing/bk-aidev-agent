@@ -131,10 +131,11 @@ async def test_opencode_acp_connect_rewrites_mcp_to_loopback_and_emits_tool_span
         assert proc.pid == 1234
         runtime_cfg_path = Path(seen_env["OPENCODE_CONFIG"])
         assert runtime_cfg_path.is_file()
-        assert seen_env["OPENCODE_CONFIG_DIR"] == str(snapshot_dir)
+        assert seen_env["OPENCODE_CONFIG_DIR"] == str(runtime_cfg_path.parent)
         assert "XDG_CONFIG_HOME" in seen_env
         assert "XDG_DATA_HOME" in seen_env
         assert "XDG_CACHE_HOME" in seen_env
+        assert seen_env["TMPDIR"] == str(settings.root / "opencode-tmp")
         runtime_cfg = json.loads(runtime_cfg_path.read_text(encoding="utf-8"))
         proxy_url = runtime_cfg["mcp"]["servers"]["docs"]["url"]
         assert proxy_url.startswith("http://127.0.0.1:")

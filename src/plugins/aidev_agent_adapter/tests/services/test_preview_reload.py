@@ -1,11 +1,15 @@
 from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aidev_agent_adapter.protocols import models
 from aidev_agent_adapter.protocols.models import Bundle, ReloadConfiguration
+from aidev_agent_adapter.runtimes.hermes import home
 from aidev_agent_adapter.runtimes.openclaw import runner
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
+from aidev_agent_adapter.services.proxies.credentials import CredentialStore
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -157,3 +161,79 @@ async def test_rollback_reinstalls_applied_draft_without_fetch(settings, monkeyp
         monkeypatch.setenv(key, "test")
     await runner.supervise(settings, None, "openclaw", None)
     assert calls == [1, 2]
+
+
+def test_reload_preserves_credential_version_and_rejects_delayed_token():
+    store = CredentialStore("start", version=1)
+    assert store.update("refresh", version=2)
+    for version, token in [(3, "latest"), (2, "late"), (None, "legacy")]:
+        frame = ReloadConfiguration(
+            credential_version=version, access_token=token, revision="a" * 64, generation=7, proof="test"
+        ).for_runner("draft")
+        assert store.apply_reload_token(frame["access_token"], version=frame.get("credential_version")) == "latest"
+    assert store.version == 3
+
+
+async def test_dual_uid_openclaw_uses_only_engine_recovery(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "engine_identity", lambda: (123, 123))
+    monkeypatch.setattr(runner, "fast_recover_stale_gateway_lock", MagicMock(side_effect=AssertionError))
+    cli = AsyncMock(return_value="clean_start")
+    monkeypatch.setattr(runner, "recover_stale_gateway_lock", cli)
+    stack = MagicMock()
+    stack.enter_async_context = AsyncMock()
+    settings = SimpleNamespace(mounted_storage=True, ephemeral_state=False, root=tmp_path)
+    env = {"OPENCLAW_STATE_DIR": str(tmp_path)}
+    await runner._start_gateway(stack, settings, "openclaw", env)
+    cli.assert_awaited_once_with("openclaw", env)
+
+
+def test_hermes_install_runs_only_after_dropping_identity(tmp_path, monkeypatch):
+    snapshot = tmp_path / "config"
+    snapshot.mkdir()
+    monkeypatch.setattr(home, "engine_identity", lambda: (1001, 1001))
+    monkeypatch.setattr(home, "wrap_engine_command", lambda args: ["drop", *args])
+    monkeypatch.setattr(home, "_install", MagicMock(side_effect=AssertionError))
+    original = home.subprocess.run
+    run = MagicMock(side_effect=lambda args, **kwargs: original(args[1:], **kwargs))
+    monkeypatch.setattr(home.subprocess, "run", run)
+    (snapshot / "SOUL.md").write_text("sample")
+    assert (home.prepare_runtime_home(tmp_path, snapshot) / "SOUL.md").read_text() == "sample"
+    assert run.call_args.args[0][0] == "drop"
+    assert run.call_args.kwargs["env"] == {}
+    tmp_path.chmod(0o777)
+    with pytest.raises(ValueError, match="unsafe"):
+        home.prepare_runtime_home(tmp_path, snapshot)
+
+
+@pytest.mark.parametrize("permissions", [0o775, 0o777])
+def test_persistent_hermes_stages_outside_user_volume(settings, tmp_path, monkeypatch, permissions):
+    volume = tmp_path / "pv"
+    volume.mkdir()
+    volume.chmod(permissions)
+    settings.root.mkdir(mode=0o700)
+    monkeypatch.setattr(models, "USER_VOLUME", volume)
+    settings.mounted_storage = True
+    settings.config_source = "agent_info"
+    assert settings.state_root == volume
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "SOUL.md").write_text("v1")
+    monkeypatch.setattr(home, "engine_identity", lambda: (1000, 1000))
+    original = home.subprocess.run
+
+    def run(args, **kwargs):
+        assert args[0] == "drop"
+        assert Path(args[6]).is_relative_to(settings.root)
+        return original(args[1:], **kwargs)
+
+    monkeypatch.setattr(home, "wrap_engine_command", lambda args: ["drop", *args])
+    monkeypatch.setattr(home.subprocess, "run", run)
+    target = home.prepare_runtime_home(settings.state_root, snapshot, staging_root=settings.root)
+    assert target == volume / "hermes-runtime"
+    (target / "state.db").write_bytes(b"keep")
+    (snapshot / "SOUL.md").write_text("v2")
+    home.prepare_runtime_home(settings.state_root, snapshot, staging_root=settings.root)
+    assert (target / "SOUL.md").read_text() == "v2"
+    assert (target / "state.db").read_bytes() == b"keep"
+    assert not list(target.glob(".hermes-install-*"))
+    assert not list(settings.root.glob(".hermes-home-*"))

@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from opentelemetry import trace
+from opentelemetry import context, trace
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
@@ -25,9 +26,10 @@ from ..services.adapter import Adapter
 from ..services.config_sync import ConfigSynchronizer, Snapshot
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.runner import serve_runner
+from ..services.upgrade import RestartAdapter
 from ..telemetry import progress
-from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, platform_engine_export
-from ..telemetry.platform_otlp import PlatformTraceTarget
+from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export, platform_engine_export
+from ..telemetry.platform_otlp import PlatformTraceTarget, parse_extra_trace_targets
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -53,7 +55,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
     default_command_args: tuple[str, ...] = ("acp",)
     model_span_name: str | None = None
     ready_timeout: float = 30.0
-    use_reload_checkpoints: bool = False
+    prewarm_sessions: bool = False
     forward_tls_env: bool = True
     require_agent_info_for_proxy: bool = True
 
@@ -132,7 +134,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
                     snapshot = await synchronizer.sync()
                     captured = (
                         synchronizer.capture_applied(snapshot, checkpoint)
-                        if self.use_reload_checkpoints and checkpoint is not None and settings.source_revision
+                        if checkpoint is not None and settings.source_revision
                         else None
                     )
                     return Prepared(snapshot, getattr(client, "trace_target", None), captured)
@@ -191,7 +193,10 @@ class BaseRuntimeRunner(RuntimeLauncher):
             return daemon_ready_ms
         started = asyncio.get_running_loop().time()
         async with asyncio.timeout(self.ready_timeout):
-            await adapter.ready()
+            if self.prewarm_sessions:
+                await adapter.ready(prewarm_sessions=True)
+            else:
+                await adapter.ready()
         return round((asyncio.get_running_loop().time() - started) * 1000)
 
     async def serve_resident(
@@ -249,7 +254,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
 
             if prompt is None:
                 with progress.phase("runner.connect"):
-                    ready_ms = await self.ensure_resident_ready(adapter, settings, None)
+                    token = context.attach(_PROPAGATOR.extract(carrier))
+                    try:
+                        ready_ms = await self.ensure_resident_ready(adapter, settings, None)
+                    finally:
+                        context.detach(token)
                     return await self.serve_resident(
                         adapter,
                         receipt=receipt,
@@ -271,11 +280,12 @@ class BaseRuntimeRunner(RuntimeLauncher):
         """应用热重载帧并返回 (rolled_back_settings, rolled_back_preview, next_settings, next_preview)。"""
         token = change["access_token"]
         if store is not None:
-            store.update(token, bump_version=False)
+            token = store.apply_reload_token(token, version=change.get("credential_version"))
         updated = settings.model_copy(update={"access_token": SecretStr(token)})
         next_settings = updated.model_copy(
             deep=True,
             update={
+                "version": change.get("agent_version", settings.version),
                 "source_revision": change["revision"],
                 "generation": change["generation"],
             },
@@ -293,61 +303,36 @@ class BaseRuntimeRunner(RuntimeLauncher):
         prepare_fn=None,
         generation_fn=None,
     ) -> None:
-        prepare_cb = prepare_fn or (lambda selected, cfg: self.sync_snapshot(selected, cfg))
         generation_cb = generation_fn or self.run_generation_with_prepared
-        carrier = {
-            field: os.environ[name]
-            for field, name in (
-                ("traceparent", "AIDEV_STARTUP_TRACEPARENT"),
-                ("tracestate", "AIDEV_STARTUP_TRACESTATE"),
-            )
-            if name in os.environ
-        }
-        receipt: dict = {}
-        previous: tuple[Settings, Prepared] | None = None
-        prepared: Prepared | None = None
-        while True:
-            mode = "rollback" if receipt.get("reload_failed") else "reload" if receipt else "startup"
+
+        async def generation(
+            selected, cfg, _binary, prompt, receipt, carrier, *, checkpoint, restore, model_proxy=None, **kwargs
+        ):
             registration_trace: dict[str, str] = {}
-            try:
-                with startup_span(
-                    self.get_tracer(),
-                    "adapter.prepare",
-                    context=_PROPAGATOR.extract(carrier),
-                    attributes={"aidev.config.mode": mode, "aidev.config.generation": settings.generation},
-                ):
-                    if prepared is None:
-                        prepared = await prepare_cb(settings, preview)
-                    _PROPAGATOR.inject(registration_trace)
-                extra_kwargs = {"credential_store": credential_store} if credential_store is not None else {}
-                change = await generation_cb(
-                    settings, prepared, proxy, registration_trace, receipt, prompt, **extra_kwargs
-                )
-            except Exception as exc:
-                if previous is None or not receipt.get("reload_proof") or receipt.get("reload_failed"):
-                    raise
-                logger.warning(
-                    "%s configuration reload failed; restoring applied snapshot: error=%s",
-                    self.display_name,
-                    type(exc).__name__,
-                )
-                settings, prepared = previous
-                client = self.create_platform_client(settings)
-                try:
-                    self.create_synchronizer(settings, client).restore_applied(prepared.snapshot, None)
-                finally:
-                    await client.close()
-                previous = None
-                receipt["reload_failed"] = True
-                continue
-            if change is None:
-                return
-            updated, _, next_settings, _ = self.apply_reload_change(settings, preview, change, credential_store, proxy)
-            previous = updated, prepared
-            prepared = None
-            settings = next_settings
-            carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
-            receipt = {"reload_proof": change["proof"]}
+            mode = "rollback" if restore else "reload" if receipt else "startup"
+            with startup_span(
+                self.get_tracer(),
+                "adapter.prepare",
+                context=_PROPAGATOR.extract(carrier),
+                attributes={"aidev.config.mode": mode, "aidev.config.generation": selected.generation},
+            ):
+                if prepare_fn is not None and not selected.mounted_storage and restore is None:
+                    prepared = await prepare_fn(selected, cfg)
+                else:
+                    prepared = await self.sync_snapshot(selected, cfg, checkpoint=checkpoint, restore=restore)
+                _PROPAGATOR.inject(registration_trace)
+            change = await generation_cb(selected, prepared, model_proxy, registration_trace, receipt, prompt, **kwargs)
+            return change, prepared
+
+        await self.supervise_with_checkpoints(
+            settings,
+            preview,
+            self.binary_name,
+            prompt,
+            model_proxy=proxy,
+            credential_store=credential_store,
+            generation_fn=generation,
+        )
 
     async def supervise_with_checkpoints(
         self,
@@ -397,6 +382,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         restore=applied if receipt.get("reload_failed") else None,
                         **extra_kwargs,
                     )
+                except RestartAdapter:
+                    raise
                 except Exception as exc:
                     if (
                         previous is None
@@ -407,6 +394,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         raise
                     logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
                     settings, preview = previous
+                    if store.token:
+                        settings = settings.model_copy(update={"access_token": SecretStr(store.token)})
                     previous = None
                     receipt["reload_failed"] = True
                     continue
@@ -430,7 +419,13 @@ class BaseRuntimeRunner(RuntimeLauncher):
         binary = self.resolve_binary()
         self.configure_settings(settings)
 
+        raw_extra_otel = os.environ.pop("AIDEV_EXTRA_OTEL_TARGETS", None)
+        extra_otel_targets = parse_extra_trace_targets(raw_extra_otel) if prompt is None else ()
         otel_providers = self.configure_telemetry(settings, prompt)
+        tracer_provider = next(
+            (provider for provider in (otel_providers or ()) if isinstance(provider, TracerProvider)),
+            None,
+        )
         with progress.phase("adapter.init"):
             raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
             preview = (
@@ -453,6 +448,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         async with AsyncExitStack() as stack:
             for provider in otel_providers or ():
                 stack.callback(provider.shutdown)
+            await stack.enter_async_context(extra_otel_export(extra_otel_targets, provider=tracer_provider))
             proxy = await self.setup_model_proxy(stack, settings)
             await self.setup_runtime_services(stack, settings, prompt)
             credential_store = CredentialStore(settings.access_token.get_secret_value())

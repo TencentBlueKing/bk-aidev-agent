@@ -89,9 +89,26 @@ Skill 首版同步包文件，不安装包内依赖、不执行安装脚本，�
 
 ## 配置生效与引擎前提
 
-OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.32` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"` 与 `LABEL io.blueking.aidev.config-source="agent-info"`。Adapter 直接调用平台 `agent.info`（调试显式传 `version=draft`，正式会话传发布版本）获取 Prompt、模型、MCP 与 Skill 绑定，并按精确版本从只读 `/app/.storage/agent/skills/<skill_code>/<version>/` 读取 Skill 文件渲染到 `/app/agent/`。蓝鲸网关 MCP 的鉴权头在运行时从 `${AIDEV_ACCESS_TOKEN}` 取值。`0.2.32` 起，Runner 与 Channel 在注册握手阶段协商 `session_multiplex` 能力，默认在单条 Runner WSS 上按 `session_id` 多路复用管控帧与并发会话流（并向后兼容旧版 `session.open` 1+N 建连）。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`，Adapter 重新拉取配置并重启本容器内的 Gateway，等待就绪后重新注册。Channel 核对回执与最新保存的代次后恢复接流。
+OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.50` 安装，并声明 `LABEL io.blueking.aidev.preview-protocol="2"` 与 `LABEL io.blueking.aidev.config-source="agent-info"`。Adapter 直接调用平台 `agent.info`（调试显式传 `version=draft`，正式会话传发布版本）获取 Prompt、模型、MCP 与 Skill 绑定，并按精确版本从只读 `/app/.storage/agent/skills/<skill_code>/<version>/` 读取 Skill 文件渲染到 `/app/agent/`。蓝鲸网关 MCP 的鉴权头在运行时从 `${AIDEV_ACCESS_TOKEN}` 取值。`0.2.32` 起，Runner 与 Channel 在注册握手阶段协商 `session_multiplex` 能力，默认在单条 Runner WSS 上按 `session_id` 多路复用管控帧与并发会话流（并向后兼容旧版 `session.open` 1+N 建连）。Channel 暂停接收新轮次，等已接收的工具调用回传终态后，通过 Runner WSS 发送 `config.reload`，Adapter 拉取新配置，确认引擎就绪后携带新凭据和重载回执重新注册。Channel 核对回执与最新保存的代次后恢复接流。
 
-`/app/agent` 是固定目录，Adapter 在配置锁内根据 `agent.info` 直接更新目录中的受管文件。返回的 `code` 和 `app_code` 须与启动配置一致。`prompt` 优先取平台渲染后的 `collection_content`（只接受 system / developer 消息），缺失时取 inline 的 `content`，写入 `SOUL.md`；`model.llm_code` 设置默认模型；`mcps` 只渲染 `status=ready` 且有地址的条目，未全选时把 `selected_tools[].tool_name` 转为工具白名单；`skills` 按绑定版本从 agent 卷复制到 `skills/`。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
+### 配置热更新
+
+从 0.2.50 起，使用平台模型代理、本地固定目录和 Gateway 直连的 OpenClaw 常驻 Runner 优先复用同一个 Gateway。Adapter 在排空后更新文件和代理，再按下表确认生效。
+
+| 资源 | 更新与确认方式 |
+| --- | --- |
+| Prompt | 替换或移除工作区的 `SOUL.md`，OpenClaw 在下一轮组装系统上下文时读取。 |
+| 默认模型 | 更新模型代理路由、Provider 和默认模型。小鲸每轮指定的模型仍优先于默认模型。 |
+| MCP | 重新生成本代的工具过滤规则与回环代理地址。只将代理改写完成的配置原子发布给 Gateway，避免引擎读取中间地址。 |
+| Skill | 比对技能编码、版本和文件摘要。变更后调用 `skills.status` 并传 `refresh=true`，核对返回的工作区。关闭目录监听，避免双 UID 替换目录时因权限变化导致引擎退出。 |
+
+Gateway 监听 Adapter 私有运行目录中的只读配置副本。原生配置有变化时，`config.get` 返回的 `configRevisionHash` 和 `appliedConfigHash` 必须一致且区别于上一代。确认成功后，`adapter.prepare` 的 `aidev.config.mode` 为 `hot_reload`。进程已退出、环境变化、RPC 不支持或 5 秒内无法确认时，先停止旧进程，再走常规启动。新配置启动失败则恢复 Adapter 保存的上一份快照，沿用最新凭据。双 UID 下 OpenClaw 自行备份只读配置时可能提示 `last-known-good promotion failed`，回滚使用 Adapter 的独立快照。
+
+Hermes、OpenCode 和 Pi 从 `agent.info` 解析 Prompt、模型和 MCP，在 Adapter 私有目录 `<root>/runtime` 生成原生配置。Skill 按绑定版本从 `/app/.storage/agent/skills/<code>/<version>/` 复制，卷内不可见时仍按原逻辑下载同版本。Hermes 观测插件随 Adapter 提供。三者不使用 `/app/agent` 作为挂载点，也不依赖旧的 `current` 软链接。
+
+排空后，Adapter 将受管文件复制到 `hermes-runtime`、`opencode-runtime` 或 `pi-runtime`，改写本地 MCP 代理地址。Hermes 和 Pi 的正式会话沿用用户卷上的运行目录。OpenCode 的配置留在容器内，正式会话数据保存在用户卷。配置加载失败时，Adapter 从本地检查点恢复上一版并重新生成运行副本，不再拉取草稿。Hermes 和 OpenCode 重建 ACP 连接，启用托管 Gateway 的 Hermes 会一同重启该子进程。Pi 重建 RPC 进程。三者均在新连接就绪后重新注册。
+
+OpenClaw 使用本地固定目录 `/app/agent`，Adapter 在配置锁内根据 `agent.info` 直接更新目录中的受管文件。返回的 `code` 和 `app_code` 须与启动配置一致。`prompt` 优先取平台渲染后的 `collection_content`（只接受 system / developer 消息），缺失时取 inline 的 `content`，写入 `SOUL.md`；`model.llm_code` 设置默认模型；`mcps` 只渲染 `status=ready` 且有地址的条目，未全选时把 `selected_tools[].tool_name` 转为工具白名单；`skills` 按绑定版本从 agent 卷复制到 `skills/`。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
 
 OpenClaw 的 `openclaw acp` 是连接现有 Gateway 的桥接进程，并不启动 Gateway。部署方必须使用 `sync` 输出的 `OPENCLAW_CONFIG_PATH` 启动对应的专用 Gateway，并为 ACP bridge 配置相同的连接地址 / 鉴权。向 bridge 传递配置文件不能证明远端 Gateway 已使用该文件。Hermes Runner 支持上游 ACP 与受管 Gateway 子进程（`AIDEV_HERMES_MANAGED_GATEWAY=1`），配置按不可变快照同步到运行目录，并在正式持久卷模式下将 `HERMES_HOME` 落盘至 `/app/.storage/user/hermes-runtime` 且按清单替换受管 Skill。开启平台模型与 MCP 鉴权时，由 Adapter 的本地回环代理（Model Proxy / MCP Header Proxy）持有平台凭据，只接受活跃 ACP 会话的模型请求并把 W3C Trace 传给模型网关，同时将 MCP 鉴权头与引擎配置隔离。
 
@@ -139,3 +156,11 @@ OpenClaw 原生模型和工具 Span、Hermes 模型和工具事件均沿用 Chan
 将 `examples/openclaw/config.example.json` 中的平台地址、智能体、发布版本和模型入口替换为个人环境配置，挂载到沙箱内的 `/run/aidev/config.json`。凭据由部署端注入。设置 `openclaw_model_provider` 后，Adapter 从发布版本的 `prompt_setting.llm_code` 选择模型。沿用原生 MCP 配置路径。
 
 一次 demo 从标准输入读取 Chat。沙箱入口先同步配置，再启动仅监听回环地址的 Gateway 和 ACP bridge。Adapter 将 ACP 更新转换为逐行 AG-UI JSON，并在结束时关闭进程。标准输出只包含事件；可续传的外层信封由 Adapter Journal 保存。此入口用于验证单轮请求；生产 Runner 模式下由通道接入端提供单条 Runner WSS 多路复用入口（并向后兼容旧版 Session WSS）。
+
+## 沙箱内升级
+
+从 0.2.48 开始，统一入口 `aidev-agent-adapter serve --runner` 支持冷启和会话间升级。先部署支持新协议的 Channel 和 Resource，再在 system 租户 settings 或环境变量中指定 `BKAI_AGENT_ADAPTER_VERSION`。已有镜像包含 Python 虚拟环境、pip、启动进度上报模块和单一 HTTPS 私有源时，Channel 可在冷启动时加载目标 wheel。0.2.47 等不支持升级指令的存量进程需先排空并重新冷启。优先使用镜像的 `AIDEV_ADAPTER_INDEX_URL`，兼容已有的 `PIP_EXTRA_INDEX_URL`。目标版本未配置时沿用现有版本。
+
+后续仅修改 Adapter Python 代码时，发布精确版本的 wheel 后修改目标版本即可。安装使用临时私有目录，仅下载指定的 Adapter wheel，不解析额外依赖。独立进程核验版本和入口导入成功后，旧引擎与代理关闭，Runner 在同一沙箱内重新启动并注册。沙箱释放后安装目录随之清除。首次冷启需要能访问软件源。
+
+回退时指定之前支持升级的具体版本，清空配置只停止强制对齐。引擎、底层依赖、镜像内预热缓存或 OpenClaw trace bridge 发生变化时仍需构建镜像。切换后若新进程无法启动，Channel 会阻止本轮入队，需要回退目标版本并替换故障沙箱。

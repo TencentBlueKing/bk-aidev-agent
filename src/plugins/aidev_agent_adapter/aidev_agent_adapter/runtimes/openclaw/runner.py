@@ -8,10 +8,12 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import sys
 import tempfile
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -19,11 +21,16 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
+from .gateway_client import direct_gateway_enabled
+from .reload import ResidentGateway
+from .spec import OpenClawSpec
 from ..runner_base import BaseRuntimeRunner, Prepared
 from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
+from ...packages import handoff_v1
 from ...packages.isolation import (
     clear_runner_ticket,
+    engine_identity,
     grant_engine_access,
     grant_engine_readonly_access,
     harden_process,
@@ -58,8 +65,11 @@ from ...telemetry.startup import startup_span
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
+USER_VOLUME = Path("/app/.storage/user")
 GATEWAY_PORT = 18789
 GATEWAY_READY_TIMEOUT = 60
+GATEWAY_POLL_INITIAL_SECONDS = 0.05
+GATEWAY_POLL_MAX_SECONDS = 0.2
 LOCK_RECOVER_TIMEOUT = 30.0
 DEFAULT_MAX_CONCURRENT_TURNS = 10
 _LOCK_CONFIRMATION_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -115,7 +125,7 @@ def _rewrite_openclaw_mcp_urls(snapshot: Snapshot, urls: dict[str, str]) -> None
 
 
 def configure_gateway(settings: Settings) -> None:
-    """收口沙箱内 OpenClaw 运行配置：仅回环 ACP 调用、关闭热重载/后台子系统、限制并发与超时。"""
+    """收口沙箱内 OpenClaw 运行配置：仅回环 ACP 调用、禁用后台子系统、限制并发与超时。"""
     settings.native_config["gateway"] = {
         "mode": "local",
         "bind": "loopback",
@@ -175,6 +185,7 @@ def install_user_config(settings: Settings, snapshot: Snapshot, user_root: Path)
 
 async def wait_for_gateway(gateway: asyncio.subprocess.Process) -> None:
     last_status = "not probed"
+    poll_interval = GATEWAY_POLL_INITIAL_SECONDS
     async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
         try:
             async with asyncio.timeout(GATEWAY_READY_TIMEOUT):
@@ -186,7 +197,8 @@ async def wait_for_gateway(gateway: asyncio.subprocess.Process) -> None:
                         last_status = f"HTTP {response.status_code}"
                     except httpx.RequestError as exc:
                         last_status = type(exc).__name__
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(poll_interval)
+                    poll_interval = min(poll_interval * 1.5, GATEWAY_POLL_MAX_SECONDS)
                 raise RuntimeError(f"OpenClaw Gateway exited with status {gateway.returncode}")
         except TimeoutError as exc:
             raise RuntimeError(f"OpenClaw Gateway readiness timed out; last probe: {last_status}") from exc
@@ -244,6 +256,57 @@ async def _run_lock_recover(binary: str, env: dict[str, str], *extra_args: str) 
     return parsed
 
 
+def fast_recover_stale_gateway_lock(state_dir: Path, *, engine_uid: int | None = None) -> str:
+    """在控制面 UserVolumeWriter 确认单写者后，用纯 Python 毫秒级清理前代残留锁文件与 SQLite owner 租约。
+
+    相比串行拉起 2 次 Node.js CLI（`openclaw gateway recover-lock`，实测 1.95s~6.34s），本路径耗时 < 5ms。
+    """
+    state_dir = state_dir.absolute()
+    if any(part.is_symlink() for part in (state_dir, *state_dir.parents)):
+        raise ValueError("symlinked OpenClaw state directory is not allowed")
+
+    removed_locks = 0
+    tmp_root = state_dir / "tmp"
+    if tmp_root.is_dir() and not tmp_root.is_symlink():
+        candidate_dirs = [tmp_root / "openclaw"]
+        uids = {os.getuid()}
+        if engine_uid is not None:
+            uids.add(engine_uid)
+        for uid in sorted(uids):
+            candidate_dirs.append(tmp_root / f"openclaw-{uid}")
+        for lock_dir in candidate_dirs:
+            if not lock_dir.is_dir() or lock_dir.is_symlink():
+                continue
+            for entry in lock_dir.iterdir():
+                name = entry.name
+                if name != "gateway.state.lock" and not (name.startswith("state.") and name.endswith(".lock")):
+                    continue
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                entry.unlink(missing_ok=True)
+                removed_locks += 1
+
+    cleared_leases = 0
+    sqlite_path = state_dir / "state" / "openclaw.sqlite"
+    if sqlite_path.parent.is_symlink():
+        raise ValueError("symlinked OpenClaw SQLite directory")
+    if sqlite_path.is_file() and not sqlite_path.is_symlink():
+        conn = sqlite3.connect(str(sqlite_path), timeout=2.0)
+        try:
+            exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='state_leases'").fetchone()
+            if exists:
+                cur = conn.execute("DELETE FROM state_leases WHERE scope = 'gateway-owner' AND lease_key = 'global'")
+                cleared_leases = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                conn.commit()
+        finally:
+            conn.close()
+
+    if removed_locks or cleared_leases:
+        logger.info("Fast-recovered OpenClaw gateway lock (files=%d, leases=%d)", removed_locks, cleared_leases)
+        return "recovered_fast"
+    return "clean_start"
+
+
 async def recover_stale_gateway_lock(binary: str, env: dict[str, str]) -> str:
     """启动前在持久用户卷上清理前代已停止沙箱遗留的 OpenClaw Gateway 锁。"""
     inspection = await _run_lock_recover(binary, env)
@@ -297,12 +360,18 @@ async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
                 await gateway.wait()
 
 
+def _gateway_token() -> str:
+    state = handoff_v1.current()
+    if state and state.gateway:
+        return state.gateway.token
+    return secrets.token_urlsafe(32)
+
+
 class OpenClawLauncher(BaseRuntimeRunner):
     engine = EngineType.OPENCLAW
     binary_name = "openclaw"
     display_name = "OpenClaw"
     ready_timeout = GATEWAY_READY_TIMEOUT
-    use_reload_checkpoints = True
     require_agent_info_for_proxy = False
 
     def get_tracer(self):
@@ -328,25 +397,42 @@ class OpenClawLauncher(BaseRuntimeRunner):
         endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
         if endpoint:
             return configure_otel(settings, endpoint)
-        if prompt is None:
+        if prompt is None or self.uses_platform_model(settings):
             return configure_relay_otel()
         return None
 
     def prepare_environment(self, settings: Settings, binary: str) -> None:
         if settings.mounted_storage and not settings.ephemeral_state:
-            user_root = engine_writable_directory(Path("/app/.storage/user"))
-            state_dir = engine_writable_directory(user_root / "state")
+            user_volume = USER_VOLUME.absolute()
+            for part in (user_volume, *user_volume.parents):
+                if part.is_symlink():
+                    raise ValueError("symlinked engine directory is not allowed")
+            user_volume.mkdir(parents=True, exist_ok=True, mode=0o711)
+            identity = engine_identity()
+            if identity is not None:
+                # 双 UID 模式保持 /app/.storage/user 根目录归 root (0711)，避免引擎 UID 1000 接触卷根或存量残留 .aidev-adapter；
+                # 兼容存量已归 UID 1000 的旧卷，不强行破坏其属主。
+                if user_volume.stat().st_uid == os.getuid():
+                    user_volume.chmod(0o711)
+                state_dir = engine_writable_directory(user_volume / "state", boundary=user_volume)
+            else:
+                user_root = engine_writable_directory(user_volume)
+                state_dir = engine_writable_directory(user_root / "state")
         elif settings.mounted_storage and settings.ephemeral_state:
             user_local = resolve_writable_directory(
-                Path("/app/.storage/user"), settings.root / "openclaw-user", boundary=settings.root
+                USER_VOLUME, settings.root / "openclaw-user", boundary=settings.root
             )
             state_dir = engine_writable_directory(user_local / "state", boundary=settings.root)
         else:
             state_dir = engine_writable_directory(settings.root / "openclaw-state", boundary=settings.root)
+        local_tmp = engine_writable_directory(settings.root / "openclaw-tmp", boundary=settings.root)
+        local_cache = engine_writable_directory(settings.root / "openclaw-cache", boundary=settings.root)
         settings.engine_env.update(
             {
                 "OPENCLAW_STATE_DIR": str(state_dir),
-                "OPENCLAW_GATEWAY_TOKEN": secrets.token_urlsafe(32),
+                "OPENCLAW_GATEWAY_TOKEN": _gateway_token(),
+                "TMPDIR": str(local_tmp),
+                "XDG_CACHE_HOME": str(local_cache),
             }
         )
         for name in ("OPENCLAW_MODEL_KEY", "OPENCLAW_APP_AUTH"):
@@ -389,7 +475,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
     ) -> tuple[Settings, dict | None, Settings, dict | None]:
         token = change["access_token"]
         if store is not None:
-            store.update(token, bump_version=False)
+            token = store.apply_reload_token(token, version=change.get("credential_version"))
         updated = settings.model_copy(deep=True)
         updated.access_token = SecretStr(token)
         if model_proxy is None:
@@ -402,6 +488,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
         if "AIDEV_ACCESS_TOKEN" in updated.engine_env:
             updated.engine_env["AIDEV_ACCESS_TOKEN"] = token
         next_settings = updated.model_copy(deep=True)
+        next_settings.version = change.get("agent_version", settings.version)
         next_settings.source_revision = change["revision"]
         next_settings.generation = change["generation"]
         next_settings.engine_env = {
@@ -462,6 +549,7 @@ async def prepare_generation(
     preview,
     binary,
     *,
+    resident: ResidentGateway | None = None,
     checkpoint=None,
     restore=None,
     model_proxy: PlatformModelProxy | None = None,
@@ -470,17 +558,31 @@ async def prepare_generation(
     store = credential_store or CredentialStore(settings.access_token.get_secret_value())
     loop = asyncio.get_running_loop()
     sync_started = loop.time()
+    # 配置预检时旧 Gateway 仍在运行。失败只需重新绑定旧代理和凭据，不强制重启。
+    if resident is not None and restore is None:
+        resident.switch_started = False
     applied = await _LAUNCHER.sync_snapshot(settings, preview, checkpoint=checkpoint, restore=restore)
     snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
     if model_proxy is not None and snapshot.model_code:
+        # 延迟绑定至 Adapter 运行时，Gateway 启动及空闲期拒绝模型请求。
+        active_adapter: list[Adapter | None] = [None]
+
+        def _active_model_parent(trace_id: int):
+            current = active_adapter[0]
+            runtime = getattr(current, "runtime", None) if current is not None else None
+            return runtime.model_parent(trace_id) if runtime is not None else None
+
         model_proxy.route = ModelRoute(
             settings=settings,
             model=snapshot.model_code,
+            model_parent=_active_model_parent,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
         )
         stack.callback(setattr, model_proxy, "route", None)
+    else:
+        active_adapter = [None]
     mcp_routes = getattr(snapshot, "mcp_routes", None)
     if mcp_routes:
         mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store))
@@ -489,24 +591,56 @@ async def prepare_generation(
     env = {**settings.engine_env, **snapshot.environment}
     if snapshot_path := getattr(snapshot, "path", None):
         grant_engine_readonly_access(snapshot_path, boundary=settings.root)
-    if state_dir := env.get("OPENCLAW_STATE_DIR"):
-        grant_engine_access(Path(state_dir), boundary=settings.root)
     if engine_home := env.get("HOME"):
         grant_engine_access(Path(engine_home), boundary=settings.root)
+    gateway_started = loop.time()
+    reused = False
+    if resident is not None:
+        rollback = restore is not None and resident.switch_started
+        resident.switch_started = True
+        reused = await resident.prepare(snapshot, env, rollback=rollback)
+    if reused:
+        gateway = resident.process
+        mode = "gateway_adopt" if resident.adopted else "hot_reload"
+        trace.get_current_span().set_attribute("aidev.config.mode", mode)
+        resident.adopted = False
+    else:
+        gateway_stack = resident.stack if resident is not None else stack
+        gateway, gateway_started = await _start_gateway(gateway_stack, settings, binary, env)
+        if resident is not None:
+            resident.process = gateway
+    # 在 Gateway 启动加载期间同步初始化 Adapter（含本地 WAL Journal），完全隐藏初始化耗时。
+    adapter = await stack.enter_async_context(Adapter(settings, snapshot))
+    adapter._granted_snapshot_path = getattr(snapshot, "path", None)
+    active_adapter[0] = adapter
+    if not reused:
+        with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
+            await wait_for_gateway(gateway)
+    return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
+
+
+async def _start_gateway(stack, settings, binary, env):
     if settings.mounted_storage and not settings.ephemeral_state:
         with progress.phase("openclaw.lock.recover"), startup_span(tracer, "openclaw.lock_recover") as lock_span:
-            outcome = await recover_stale_gateway_lock(binary, env)
+            state_dir_env = env.get("OPENCLAW_STATE_DIR")
+            identity = engine_identity()
+            outcome = None
+            # Never open engine-writable SQLite or lock files as the privileged Adapter.
+            if state_dir_env and identity is None:
+                try:
+                    outcome = fast_recover_stale_gateway_lock(Path(state_dir_env))
+                except (sqlite3.Error, OSError, ValueError) as exc:
+                    logger.warning("Fast OpenClaw lock recovery fell back to CLI: error=%s", type(exc).__name__)
+            if outcome is None:
+                outcome = await recover_stale_gateway_lock(binary, env)
             lock_span.set_attribute("aidev.lock_recover.outcome", outcome)
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
-        adapter = await stack.enter_async_context(Adapter(settings, snapshot))
         gateway_log = stack.enter_context(
             open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
         )
-        gateway_started = loop.time()
+        started = asyncio.get_running_loop().time()
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
-    with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
-        await wait_for_gateway(gateway)
-    return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
+    return gateway, started
 
 
 async def run_generation(
@@ -517,6 +651,7 @@ async def run_generation(
     receipt,
     carrier,
     *,
+    resident: ResidentGateway | None = None,
     checkpoint=None,
     restore=None,
     model_proxy: PlatformModelProxy | None = None,
@@ -537,6 +672,7 @@ async def run_generation(
                 settings,
                 preview,
                 binary,
+                resident=resident,
                 checkpoint=checkpoint,
                 restore=restore,
                 model_proxy=model_proxy,
@@ -544,7 +680,7 @@ async def run_generation(
             )
             if prompt is None:
                 async with asyncio.timeout(GATEWAY_READY_TIMEOUT):
-                    await adapter.ready(prewarm_sessions=settings.persistent_sessions)
+                    await adapter.ready(prewarm_sessions=True)
             _PROPAGATOR.inject(registration_trace)
         logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
         refresh_credential = _LAUNCHER.make_credential_refresher(store, adapter)
@@ -575,15 +711,45 @@ async def supervise(
     model_proxy: PlatformModelProxy | None = None,
     credential_store: CredentialStore | None = None,
 ):
-    await _LAUNCHER.supervise_with_checkpoints(
-        settings,
-        preview,
-        binary,
-        prompt,
-        model_proxy=model_proxy,
-        credential_store=credential_store,
-        generation_fn=run_generation,
-    )
+    async with AsyncExitStack() as stack:
+        generation_fn = run_generation
+        if (
+            prompt is None
+            and model_proxy is not None
+            and settings.mounted_storage
+            and settings.source_revision
+            and not OpenClawSpec.agent_dir.is_symlink()
+            and direct_gateway_enabled(settings, settings.engine_env)
+        ):
+            settings.native_config["gateway"]["reload"] = {"mode": "hybrid"}
+            # 双 UID 下替换目录会短暂收紧读权限。Native fs.watch 在这段窗口可能因 EACCES 退出。
+            # 改由提交后显式调用 skills.status(refresh=true) 刷新会话快照。
+            settings.native_config.setdefault("skills", {}).setdefault("load", {})["watch"] = False
+            state = handoff_v1.current()
+            if state and state.gateway:
+                resident = state.gateway
+                if resident.root != settings.root or resident.port != GATEWAY_PORT:
+                    raise ValueError("inconsistent OpenClaw handoff")
+            else:
+                resident = ResidentGateway(settings.root, GATEWAY_PORT)
+                if state:
+                    state.gateway = resident
+                    state.stack.push_async_callback(resident.close)
+                else:
+                    stack.push_async_callback(resident.close)
+            generation_fn = partial(run_generation, resident=resident)
+        elif (state := handoff_v1.current()) and state.gateway:
+            await state.gateway.close()
+            state.gateway = None
+        await _LAUNCHER.supervise_with_checkpoints(
+            settings,
+            preview,
+            binary,
+            prompt,
+            model_proxy=model_proxy,
+            credential_store=credential_store,
+            generation_fn=generation_fn,
+        )
 
 
 async def run(config: Path, prompt: str | None) -> None:

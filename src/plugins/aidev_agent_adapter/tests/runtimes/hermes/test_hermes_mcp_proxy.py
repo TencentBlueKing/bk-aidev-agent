@@ -45,7 +45,17 @@ async def test_authenticated_mcp_snapshot_home_and_headers(settings, platform, a
             assert len(received) == 1
             assert token in received[0].headers["X-Bkapi-Authorization"]
         else:
-            assert native["url"] == settings.endpoint + "/mcp"
+            # P0-13: 即使无 headers，只要配置了 selected_tools 也必须走 mcp_proxy 强制白名单拦截，且不注入凭据头。
+            assert native["url"].startswith("http://127.0.0.1:")
+            async with httpx.AsyncClient(trust_env=False) as downstream:
+                assert (await downstream.post(native["url"], json={"id": 1})).status_code == 200
+                denied = await downstream.post(
+                    native["url"],
+                    json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "delete_all"}},
+                )
+                assert denied.status_code == 403
+            assert len(received) == 1
+            assert "X-Bkapi-Authorization" not in received[0].headers
     for folder in (home, snapshot.path):
         assert token not in (folder / "config.yaml").read_text()
     await platform.close()

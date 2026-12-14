@@ -1,0 +1,185 @@
+import asyncio
+import json
+from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from aidev_agent_adapter.exceptions import PlatformError
+from aidev_agent_adapter.protocols.models import Bundle, published_revision
+from aidev_agent_adapter.runtimes.openclaw import reload, runner
+from aidev_agent_adapter.runtimes.openclaw.gateway_client import OpenClawGatewayClient
+from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
+from aidev_agent_adapter.services.config_sync import Snapshot
+from aidev_agent_adapter.services.proxies import CredentialStore
+
+
+def control_client(monkeypatch):
+    client = OpenClawGatewayClient(url="ws://localhost", token="local", on_update=AsyncMock())
+    monkeypatch.setattr(reload, "open_gateway_connection", lambda **kwargs: nullcontext((client, None)))
+    return client
+
+
+def applied(revision, *, valid=True):
+    return {"valid": valid, "configRevisionHash": revision, "appliedConfigHash": revision}
+
+
+async def test_wait_for_current_config_and_refresh_skill_versions(tmp_path, monkeypatch):
+    live = reload.ResidentGateway(tmp_path, 18789)
+    profile = tmp_path / "openclaw.json"
+    profile.write_text("old")
+    env = {"OPENCLAW_GATEWAY_TOKEN": "local"}
+    snapshot = Snapshot(tmp_path, "r1", "openclaw", profile)
+    startup = env.copy()
+    assert not await live.prepare(snapshot, startup, rollback=False)
+    watched = Path(startup["OPENCLAW_CONFIG_PATH"])
+    live.process = SimpleNamespace(returncode=None)
+    client = control_client(monkeypatch)
+    report = {"workspaceDir": str(tmp_path), "skills": []}
+    client._request = AsyncMock(
+        side_effect=[
+            applied("old"),
+            applied("old"),
+            {**applied("new"), "appliedConfigHash": "old"},
+            applied("new"),
+            report,
+            applied("new"),
+            report,
+            applied("new"),
+            report,
+        ]
+    )
+    profile.write_text("new")
+    for version in ("1", "2", None):
+        skills = (("docs", version, "digest"),) if version else ()
+        snap = Snapshot(tmp_path, "r2", "openclaw", profile, skill_versions=skills)
+        assert await live.prepare(snap, env.copy(), rollback=False)
+        assert watched.read_text() == "new"
+    assert [call.args for call in client._request.await_args_list].count(("skills.status", {"refresh": True})) == 3
+    await live.close()
+    assert not watched.exists()
+
+
+@pytest.mark.parametrize("reason", ["rollback", "exit", "env", "missing", "invalid", "timeout", "skills"])
+async def test_unconfirmed_reload_releases_old_process_before_restart(tmp_path, monkeypatch, reason):
+    profile = tmp_path / "openclaw.json"
+    profile.write_text("old")
+    live = reload.ResidentGateway(tmp_path, 18789)
+    snapshot = Snapshot(tmp_path, "r1", "openclaw", profile)
+    env = {"OPENCLAW_GATEWAY_TOKEN": "local"}
+    assert not await live.prepare(snapshot, env.copy(), rollback=False)
+    stopped = Mock()
+    live.stack.callback(stopped)
+    live.process = SimpleNamespace(returncode=1 if reason == "exit" else None)
+    if reason == "env":
+        env["HOME"] = "different"
+    client = control_client(monkeypatch)
+    client._request = AsyncMock(return_value=applied("old"))
+    if reason == "missing":
+        client._request.return_value = {"valid": True}
+    if reason == "invalid":
+        client._request.return_value = applied("old", valid=False)
+    if reason == "skills":
+        client._request.side_effect = [applied("old"), {"workspaceDir": "/another", "skills": []}]
+        snapshot = Snapshot(tmp_path, "r2", "openclaw", profile, skill_versions=(("docs", "1", "sha"),))
+    if reason == "timeout":
+        profile.write_text("changed")
+        monkeypatch.setattr(reload, "RELOAD_TIMEOUT", 0.01)
+    assert not await live.prepare(snapshot, env, rollback=reason == "rollback")
+    stopped.assert_called_once()
+    if reason in {"rollback", "exit", "env"}:
+        client._request.assert_not_awaited()
+    assert Path(env["OPENCLAW_CONFIG_PATH"]).read_text() == profile.read_text()
+    assert live.process is None
+    await live.close()
+
+
+@pytest.mark.parametrize("published,missing", [(False, False), (True, False), (False, True)])
+async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
+    settings, tmp_path, monkeypatch, published, missing
+):
+    settings.version = "1.0.0" if published else "draft"
+    settings.source_revision = "a" * 64
+    settings.mounted_storage = True
+    settings.generation = 1
+    settings.root.mkdir()
+    settings.engine_env["OPENCLAW_GATEWAY_TOKEN"] = "local"
+    settings.openclaw_model_provider = "demo"
+    settings.native_config["models"] = {"providers": {"demo": {"baseUrl": "http://localhost/v1"}}}
+    runner.configure_gateway(settings)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", tmp_path / "agent")
+    monkeypatch.setenv("AIDEV_OPENCLAW_DIRECT_GATEWAY", "1")
+    bundle = Bundle(agent_code="app", version=settings.version, prompt="Old", model_code="one")
+
+    async def fetch(client, *args, **kwargs):
+        assert client.settings.version == bundle.version
+        return bundle
+
+    monkeypatch.setattr(runner.PlatformClient, "fetch", fetch)
+    if missing:
+        monkeypatch.setattr(
+            runner.PlatformClient, "download_bound_skill", AsyncMock(side_effect=PlatformError("Skill unavailable"))
+        )
+    proxy = SimpleNamespace(route=None)
+    store = CredentialStore("initial")
+    callbacks = []
+    processes = []
+    registrations = []
+    client = control_client(monkeypatch)
+    client._request = AsyncMock(side_effect=[applied("one"), applied("two")])
+
+    @asynccontextmanager
+    async def process(binary, env, stream):
+        processes.append(Path(env["OPENCLAW_CONFIG_PATH"]))
+        yield SimpleNamespace(returncode=None, wait=asyncio.Event().wait)
+        callbacks.append("stop")
+
+    async def register(adapter, **kwargs):
+        registrations.append(kwargs["receipt"])
+        profile = json.loads(processes[-1].read_text())
+        assert profile["skills"]["load"]["watch"] is False
+        assert profile["gateway"]["reload"]["mode"] == "hybrid"
+        assert not callbacks
+        if len(registrations) == 1:
+            assert proxy.route.model == "one"
+            if missing:
+                bundle.skills = [{"skill_code": "missing", "version": "1.0.0", "id": 10}]
+            bundle.prompt = "New"
+            bundle.model_code = "two"
+            bundle.mcp_servers = {
+                "docs": {"url": "https://mcp.example.test", "headers": {"X-Test": "test-credential-content"}}
+            }
+            change = {"revision": "b" * 64, "generation": 2, "proof": "receipt", "access_token": "fresh"}
+            if published:
+                bundle.version = "1.1.0"
+                change.update(agent_version=bundle.version, revision=published_revision(bundle.version, 2))
+            return change
+        if missing:
+            assert (tmp_path / "agent" / "SOUL.md").read_text() == "Old"
+            assert proxy.route.model == "one"
+            assert proxy.route.token_provider() == "fresh"
+            return
+        assert (tmp_path / "agent" / "SOUL.md").read_text() == "New"
+        assert profile["agents"]["defaults"]["model"] == "demo/two"
+        assert profile["mcp"]["servers"]["docs"]["url"].startswith("http://127.0.0.1:")
+        assert "test-credential-content" not in str(profile)
+        assert proxy.route.model == "two"
+        assert proxy.route.token_provider() == "fresh"
+
+    monkeypatch.setattr(runner, "_managed_gateway", process)
+    monkeypatch.setattr(runner, "Adapter", lambda *args: nullcontext(AsyncMock()))
+    monkeypatch.setattr(runner, "wait_for_gateway", AsyncMock())
+    monkeypatch.setattr(runner, "recover_stale_gateway_lock", AsyncMock(return_value="clean_start"))
+    monkeypatch.setattr(runner._LAUNCHER, "serve_resident", register)
+    await runner.supervise(settings, None, "openclaw", None, model_proxy=proxy, credential_store=store)
+    expected = {"reload_proof": "receipt"}
+    if missing:
+        expected["reload_failed"] = True
+        runner.PlatformClient.download_bound_skill.assert_awaited_once()
+    assert registrations == [{}, expected]
+    assert len(processes) == 1
+    assert callbacks == ["stop"]
+    assert proxy.route is None
+    runner.wait_for_gateway.assert_awaited_once()
+    runner.recover_stale_gateway_lock.assert_awaited_once()

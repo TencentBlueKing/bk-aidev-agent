@@ -2,23 +2,25 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
-import re
 from typing import TYPE_CHECKING, Any
+
+from opentelemetry import trace
 
 from ..api.base import origin
 from ..enums import EngineType
 from ..exceptions import PlatformError
-from ..protocols.models import Bundle
+from ..packages.turn_model import SAFE_MODEL_CODE
+from ..protocols.models import Bundle, published_revision
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_target
 
 if TYPE_CHECKING:
     from ..api.bk_aidev import PlatformAPI
 
 logger = logging.getLogger(__name__)
-_SAFE_MODEL_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _STANDARD_PLATFORM_MODEL_ENGINES = frozenset({EngineType.HERMES, EngineType.OPENCODE, EngineType.PI})
 
 
@@ -121,6 +123,12 @@ class PlatformConfigService:
             actual_generation = data.get("config_generation")
             if type(actual_generation) is not int or actual_generation != settings.generation:
                 raise PlatformError("Agent Info draft generation does not match the requested configuration")
+        elif settings.generation and settings.source_revision == published_revision(
+            settings.version, settings.generation
+        ):
+            actual_generation = data.get("config_generation")
+            if type(actual_generation) is not int or actual_generation != settings.generation:
+                raise PlatformError("Agent Info published version does not match the requested configuration")
         prompt = self._parse_agent_info_prompt(data.get("prompt")) if settings.include_prompt else None
         servers = self._parse_agent_info_mcps(data.get("mcps"))
         names = list(servers) if settings.mcp_names is None else settings.mcp_names
@@ -182,7 +190,7 @@ class PlatformConfigService:
             )
             if not valid_engine or not isinstance(model_code, str) or not model_code.strip():
                 raise PlatformError("platform model selection requires a bound model")
-            if not _SAFE_MODEL_CODE_RE.fullmatch(model_code):
+            if not SAFE_MODEL_CODE.fullmatch(model_code):
                 raise PlatformError("invalid platform model code")
         self.trace_target = parse_platform_trace_target(data.get("otel_info"))
         return Bundle(
@@ -239,7 +247,7 @@ class PlatformConfigService:
                 or not model_code.strip()
             ):
                 raise PlatformError("platform model selection requires a bound model")
-            if not _SAFE_MODEL_CODE_RE.fullmatch(model_code):
+            if not SAFE_MODEL_CODE.fullmatch(model_code):
                 raise PlatformError("invalid platform model code")
         return Bundle(
             model_code=model_code,
@@ -285,9 +293,32 @@ class PlatformConfigService:
         server["headers"] = headers
         return server
 
+    async def download_bound_skill(self, skill: dict, span: trace.Span) -> bytes:
+        skill_id = skill.get("id")
+        if not isinstance(skill_id, int) or skill_id <= 0:
+            raise PlatformError("Skill id required for download")
+        detail = await self.api.download_bound_skill(skill_id, skill["version"], self.settings.version, span=span)
+        if any(detail.get(key) != skill[key] for key in ("id", "skill_code", "version")):
+            raise PlatformError("Skill download identity mismatch")
+        encoded = detail.get("archive_base64")
+        limit = self.settings.max_download_bytes
+        if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3):
+            raise PlatformError("Skill archive missing or exceeds size limit")
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise PlatformError("Invalid Skill archive encoding") from None
+        if len(content) > limit:
+            raise PlatformError("Skill download exceeds size limit")
+        return self._verified_content(detail, content)
+
     async def download(self, skill: dict) -> bytes:
         content = await self.api.download_bytes(skill.get("url", ""))
+        return self._verified_content(skill, content)
+
+    @staticmethod
+    def _verified_content(skill: dict, content: bytes) -> bytes:
         digest = skill.get("file_md5")
-        if not digest or hashlib.md5(content, usedforsecurity=False).hexdigest() != digest.lower():
+        if not isinstance(digest, str) or hashlib.md5(content, usedforsecurity=False).hexdigest() != digest.lower():
             raise PlatformError("Skill checksum missing or mismatched")
         return content

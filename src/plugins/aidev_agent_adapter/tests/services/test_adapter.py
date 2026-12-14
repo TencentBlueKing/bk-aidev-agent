@@ -19,8 +19,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 
-async def collect(adapter, run_id="r1", thread_id="t1", text="hello", after=0):
-    await adapter.submit(run_id, thread_id, text)
+async def collect(adapter, run_id="r1", thread_id="t1", text="hello", after=0, **submit_kwargs):
+    await adapter.submit(run_id, thread_id, text, **submit_kwargs)
     return [event async for event in adapter.events(run_id, after)]
 
 
@@ -375,10 +375,14 @@ async def test_published_agent_loads_existing_acp_session_after_adapter_restart(
     monkeypatch.setattr(models, "USER_VOLUME", tmp_path / "user")
     monkeypatch.setattr(adapter_service, "SESSION_VOLUME", tmp_path / "sessions")
     assert not settings.source_revision
+    bound_ids: list[str] = []
     async with Adapter(settings, snapshot) as initial:
+        initial.set_session_bound_callback(lambda _sc, _rid, rsid: bound_ids.append(rsid))
         assert (await collect(initial))[-1]["event"]["type"] == "RUN_FINISHED"
         original = initial.journal.remote_session("t1")
         assert original
+        assert bound_ids == [original]
+        assert not (tmp_path / "user" / ".aidev-adapter").exists()
 
     settings.root = tmp_path / "second-container"
     async with Adapter(settings, snapshot) as restarted:
@@ -387,10 +391,10 @@ async def test_published_agent_loads_existing_acp_session_after_adapter_restart(
         )
         monkeypatch.setattr(restarted, "_ensure_connected", AsyncMock(return_value=connection))
         monkeypatch.setattr(restarted, "_prompt", AsyncMock(return_value=SimpleNamespace(stop_reason="end_turn")))
-        attempt = await collect(restarted, run_id="before-dispatch")
+        attempt = await collect(restarted, run_id="before-dispatch", require_existing=True, remote_session_id=original)
         assert attempt[-1]["event"]["code"] == "ACP_NOT_DISPATCHED"
         assert restarted.journal.remote_session("t1") == original
-        events = await collect(restarted, run_id="after-restart")
+        events = await collect(restarted, run_id="after-restart", require_existing=True, remote_session_id=original)
         assert events[-1]["event"]["type"] == "RUN_FINISHED"
         connection.new_session.assert_not_awaited()
         assert connection.load_session.await_count == 2

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """第三方框架智能体蓝鲸插件入口：同步调用 Channel Gateway APIGW 正式会话接口。"""
 
-import re
 import uuid
 from typing import Any
 
@@ -11,8 +10,7 @@ from bkoauth.client import oauth_client
 from django.conf import settings
 
 from bk_plugin.services.channel_gateway import ChannelGatewayServingClient
-
-_SAFE_SESSION_CODE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+from bk_plugin.services.session_validator import SessionCodeValidator
 
 
 class AssistantInputs(InputsModel):
@@ -75,8 +73,8 @@ class Assistant(Plugin):
             raise PermissionError(f"无法获取执行人 {executor} 的 access_token")
 
         raw_session_code = (inputs.session_code or "").strip()
-        if raw_session_code and (not _SAFE_SESSION_CODE_RE.fullmatch(raw_session_code) or ".." in raw_session_code):
-            raise ValueError("session_code 格式非法")
+        if raw_session_code:
+            SessionCodeValidator.validate_session_code(raw_session_code)
         session_code = raw_session_code or f"session_{uuid.uuid4().hex}"
         execute_kwargs = inputs.execute_kwargs or {}
         version = str(execute_kwargs.get("version") or "").strip()
