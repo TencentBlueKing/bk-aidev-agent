@@ -186,6 +186,8 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
             await adapter.ready()
             # 验证物化后的 mcp.json 已改写为本地回环代理且不含密钥
             pi_home = settings.state_root / "pi-runtime"
+            command = adapter._build_command(pi_home)
+            assert command[command.index("--extension") + 1] == str(pi_home / "aidev-context.js")
             mat_mcp = json.loads((pi_home / "mcp.json").read_text(encoding="utf-8"))
             assert mat_mcp["mcpServers"]["docs"]["url"].startswith("http://127.0.0.1:")
             assert "secret-tok" not in (pi_home / "mcp.json").read_text(encoding="utf-8")

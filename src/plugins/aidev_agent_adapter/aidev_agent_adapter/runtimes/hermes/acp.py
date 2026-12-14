@@ -88,7 +88,8 @@ class HermesACP(ACPRuntime):
         # 保持回环代理的模型白名单不变，只请求平台指定的 provider 和模型。
         target = f"custom:bkaidev:{snapshot.model_code}"
         expected = (target, snapshot.model_code)
-        if self._session_model(response) in expected:
+        # 托管 Gateway 会话还会保存上一进程的代理端口。即使模型同名，也需重新绑定当前 provider。
+        if not settings.hermes_gateway_command and self._session_model(response) in expected:
             return
         updated = await connection.set_config_option(config_id="model", session_id=session_id, value=target)
         if self._session_model(updated) not in expected:

@@ -14,15 +14,18 @@ def model_options(model):
     return [{"id": "model", "name": "Model", "type": "select", "currentValue": model, "options": []}]
 
 
+@pytest.mark.parametrize("managed", [True, False])
 @pytest.mark.parametrize("current", ["custom:bkaidev:previous", "custom:bkaidev:target", "target"])
 @pytest.mark.parametrize("accepted", [True, False])
-async def test_hermes_restores_model_before_dispatch(settings, tmp_path, monkeypatch, current, accepted):
+async def test_hermes_restores_model_before_dispatch(settings, tmp_path, monkeypatch, managed, current, accepted):
     settings.engine = "hermes"
+    if managed:
+        settings.hermes_gateway_command = ["hermes", "gateway"]
     settings.platform_model = True
     settings.source_revision = "draft"
     snapshot = Snapshot(tmp_path, "revision", "hermes", model_code="target")
     target = "custom:bkaidev:target"
-    change = current == "custom:bkaidev:previous"
+    change = managed or current == "custom:bkaidev:previous"
     session = "existing-session"
     conn = SimpleNamespace(
         load_session=AsyncMock(return_value=LoadSessionResponse(configOptions=model_options(current))),
@@ -43,7 +46,7 @@ async def test_hermes_restores_model_before_dispatch(settings, tmp_path, monkeyp
             conn.set_config_option.assert_awaited_once_with(config_id="model", session_id=session, value=target)
         else:
             conn.set_config_option.assert_not_awaited()
-        if change and not accepted:
+        if change and not accepted and current == "custom:bkaidev:previous":
             assert events[-1]["code"] == "ACP_NOT_DISPATCHED"
             prompt.assert_not_awaited()
         else:

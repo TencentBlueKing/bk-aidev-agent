@@ -31,7 +31,7 @@ from opentelemetry.trace import Status, StatusCode
 from .spec import PiSpec
 from ..assets import runtime_files
 from ...packages.isolation import wrap_engine_command
-from ...packages.storage import PROJECT_WORKSPACE, engine_writable_directory
+from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, engine_writable_directory
 from ...protocols.models import Settings
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 _SAFE_MODEL_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _SAFE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_CONTEXT_HOOK = "aidev-context.js"
 _MAX_TRACED_TOOLS = 256
 _MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024
 _MAX_PROMPT_BYTES = 1024 * 1024
@@ -61,7 +62,8 @@ _PI_RUN_DURATION = _METER.create_histogram(
 def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """只替换受管配置，保留 PI_CODING_AGENT_DIR 中的 sessions。"""
     home = engine_writable_directory(root / "pi-runtime", boundary=root, recursive=False)
-    with runtime_files(home, snapshot_path, PiSpec().managed_files()) as stage:
+    with runtime_files(home, snapshot_path, [*PiSpec().managed_files(), _CONTEXT_HOOK]) as stage:
+        atomic_write_private(stage / _CONTEXT_HOOK, Path(__file__).with_name(_CONTEXT_HOOK).read_bytes())
         mcp = stage / "mcp.json"
         if mcp_urls and mcp.is_file():
             data = json.loads(mcp.read_text(encoding="utf-8"))
@@ -388,6 +390,7 @@ class PiAdapter:
             if not _SAFE_MODEL_CODE_RE.fullmatch(self.snapshot.model_code):
                 raise ValueError("invalid Pi model code")
             cmd.extend(["--provider", "bkaidev", "--model", self.snapshot.model_code])
+            cmd.extend(["--extension", str(pi_home / _CONTEXT_HOOK)])
         agents_md = pi_home / "AGENTS.md"
         if agents_md.is_file() and agents_md.read_text(encoding="utf-8").strip():
             cmd.extend(["--append-system-prompt", str(agents_md)])
