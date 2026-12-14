@@ -1,7 +1,9 @@
 """Install a staged Hermes snapshot as the engine UID. Keep this helper stdlib-only."""
 
 import json
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -64,5 +66,15 @@ def install(home: Path, stage: Path, backup: Path, names: list[str]) -> None:
         raise
 
 
+def install_from_snapshot(home: Path, source: Path, names: list[str]) -> None:
+    # The engine UID owns the PV. Stage and back up on that filesystem for atomic renames.
+    with tempfile.TemporaryDirectory(prefix=".hermes-install-", dir=home) as directory:
+        stage = Path(directory) / "next"
+        backup = Path(directory) / "previous"
+        backup.mkdir()
+        shutil.copytree(source, stage, symlinks=True)
+        install(home, stage, backup, names)
+
+
 if __name__ == "__main__":
-    install(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:])
+    install_from_snapshot(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:])

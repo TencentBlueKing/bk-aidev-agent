@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aidev_agent_adapter.protocols import models
 from aidev_agent_adapter.protocols.models import Bundle, ReloadConfiguration
 from aidev_agent_adapter.runtimes.hermes import home
 from aidev_agent_adapter.runtimes.openclaw import runner
@@ -201,3 +203,37 @@ def test_hermes_install_runs_only_after_dropping_identity(tmp_path, monkeypatch)
     tmp_path.chmod(0o777)
     with pytest.raises(ValueError, match="unsafe"):
         home.prepare_runtime_home(tmp_path, snapshot)
+
+
+@pytest.mark.parametrize("permissions", [0o775, 0o777])
+def test_persistent_hermes_stages_outside_user_volume(settings, tmp_path, monkeypatch, permissions):
+    volume = tmp_path / "pv"
+    volume.mkdir()
+    volume.chmod(permissions)
+    settings.root.mkdir(mode=0o700)
+    monkeypatch.setattr(models, "USER_VOLUME", volume)
+    settings.mounted_storage = True
+    settings.config_source = "agent_info"
+    assert settings.state_root == volume
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "SOUL.md").write_text("v1")
+    monkeypatch.setattr(home, "engine_identity", lambda: (1000, 1000))
+    original = home.subprocess.run
+
+    def run(args, **kwargs):
+        assert args[0] == "drop"
+        assert Path(args[6]).is_relative_to(settings.root)
+        return original(args[1:], **kwargs)
+
+    monkeypatch.setattr(home, "wrap_engine_command", lambda args: ["drop", *args])
+    monkeypatch.setattr(home.subprocess, "run", run)
+    target = home.prepare_runtime_home(settings.state_root, snapshot, staging_root=settings.root)
+    assert target == volume / "hermes-runtime"
+    (target / "state.db").write_bytes(b"keep")
+    (snapshot / "SOUL.md").write_text("v2")
+    home.prepare_runtime_home(settings.state_root, snapshot, staging_root=settings.root)
+    assert (target / "SOUL.md").read_text() == "v2"
+    assert (target / "state.db").read_bytes() == b"keep"
+    assert not list(target.glob(".hermes-install-*"))
+    assert not list(settings.root.glob(".hermes-home-*"))

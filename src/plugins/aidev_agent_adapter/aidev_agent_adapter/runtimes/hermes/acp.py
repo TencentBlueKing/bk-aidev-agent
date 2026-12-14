@@ -42,7 +42,7 @@ class HermesACP(ACPRuntime):
                 runtime_mcp_config(snapshot.mcp_routes, lambda: settings.access_token.get_secret_value())
             )
             with startup_span(tracer, "hermes.home.prepare"):
-                home = prepare_runtime_home(settings.state_root, snapshot.path, urls)
+                home = prepare_runtime_home(settings.state_root, snapshot.path, urls, staging_root=settings.root)
             tmp_dir = engine_writable_directory(settings.root / "hermes-tmp", boundary=settings.root, recursive=False)
             cache_dir = engine_writable_directory(
                 settings.root / "hermes-cache", boundary=settings.root, recursive=False
