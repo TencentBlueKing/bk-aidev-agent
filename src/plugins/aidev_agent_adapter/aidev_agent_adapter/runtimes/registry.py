@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from .base import RuntimeLauncher
+from .hermes.resident import HermesGateway
 from .hermes.runner import HermesLauncher
 from .openclaw.reload import ResidentGateway
 from .openclaw.runner import OpenClawLauncher
@@ -45,10 +46,13 @@ async def run_from_env() -> None:
     """从 PaaS 沙箱环境变量读取引导配置与 Runner 票据，按引擎类型路由启动常驻 Runner。"""
     harden_process()
     profile = json.loads(os.environ.get("AIDEV_ADAPTER_CONFIG", "{}"))
-    if profile.get("engine") == EngineType.OPENCLAW and os.environ.get("SANDBOX_ID"):
+    managed_hermes = (
+        profile.get("engine") == EngineType.HERMES and os.environ.get("AIDEV_HERMES_MANAGED_GATEWAY") == "1"
+    )
+    if (managed_hermes or profile.get("engine") == EngineType.OPENCLAW) and os.environ.get("SANDBOX_ID"):
         async with handoff_v1.lifetime() as (state, incoming):
             if incoming:
-                state.gateway = ResidentGateway.adopt(incoming)
+                state.gateway = HermesGateway.adopt(incoming) if managed_hermes else ResidentGateway.adopt(incoming)
                 state.stack.push_async_callback(state.gateway.close)
             await _run_from_env()
     else:
@@ -80,7 +84,11 @@ async def _run_from_env() -> None:
         directory = change.directory
         state = handoff_v1.current()
         if state and state.gateway:
-            if state.gateway.live and (directory / "aidev_agent_adapter/packages/handoff_v1.py").is_file():
+            package = directory / "aidev_agent_adapter"
+            compatible = (package / "packages/handoff_v1.py").is_file()
+            if isinstance(state.gateway, HermesGateway):
+                compatible = compatible and (package / "runtimes/hermes/resident.py").is_file()
+            if state.gateway.live and compatible:
                 with state.transfer(environment) as inherited:
                     upgrade.restart(directory, inherited)
                     return

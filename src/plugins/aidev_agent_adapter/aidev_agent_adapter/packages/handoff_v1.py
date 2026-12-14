@@ -83,13 +83,15 @@ async def lifetime():
 
 async def listen(server: web.AppRunner, name: str, port: int = 0) -> None:
     state = current()
-    if state is None or port:
+    if state is None:
         await web.TCPSite(server, "127.0.0.1", port).start()
         return
     # aiohttp 关闭自己的副本时仍保留原监听端口，防止换代期间被其他进程占用。
     if name not in state.listeners:
         sock = state.stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
-        sock.bind(("127.0.0.1", 0))
+        sock.bind(("127.0.0.1", port))
         sock.listen()
         state.listeners[name] = sock
+    if port and state.listeners[name].getsockname()[1] != port:
+        raise ValueError("incompatible inherited listener")
     await web.SockSite(server, state.listeners[name].dup()).start()

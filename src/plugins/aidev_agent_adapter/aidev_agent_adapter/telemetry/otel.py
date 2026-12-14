@@ -38,6 +38,12 @@ RELAY_SPAN_NAMES = frozenset(
     {
         "adapter.prepare",
         "adapter.config.sync",
+        "adapter.session.load",
+        "hermes.home.prepare",
+        "hermes.prompt.refresh",
+        "hermes.gateway.ready",
+        "hermes.acp.initialize",
+        "hermes.model.rebind",
         "agent.info",
         "adapter.skill.visibility",
         "adapter.skill.download",

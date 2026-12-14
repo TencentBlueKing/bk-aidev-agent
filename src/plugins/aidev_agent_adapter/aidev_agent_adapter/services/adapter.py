@@ -26,7 +26,7 @@ from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
 from ..runtimes.specs import create_acp_runtime
-from ..telemetry.startup import runtime_attributes
+from ..telemetry.startup import runtime_attributes, startup_span
 
 logger = logging.getLogger(__name__)
 SESSION_VOLUME = Path("/app/.storage/session")
@@ -412,12 +412,15 @@ class Adapter:
                 new_session = None
                 if thread_id not in self._sessions:
                     if saved_session:
-                        loaded = await connection.load_session(
-                            session_id=saved_session,
-                            cwd=str(self.working_directory),
-                            mcp_servers=[],
-                            _meta={"sessionKey": f"acp-bridge:{saved_session}", "requireExisting": True},
-                        )
+                        with startup_span(
+                            trace.get_tracer(__name__), "adapter.session.load", include_runtime_identity=False
+                        ):
+                            loaded = await connection.load_session(
+                                session_id=saved_session,
+                                cwd=str(self.working_directory),
+                                mcp_servers=[],
+                                _meta={"sessionKey": f"acp-bridge:{saved_session}", "requireExisting": True},
+                            )
                         await self.runtime.after_session_load(
                             connection, saved_session, loaded, self.settings, self.snapshot
                         )

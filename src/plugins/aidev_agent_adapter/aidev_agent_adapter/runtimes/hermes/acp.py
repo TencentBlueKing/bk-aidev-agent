@@ -4,18 +4,22 @@ import logging
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 
-from opentelemetry import context
+from opentelemetry import context, trace
 
 from .gateway import managed_gateway, refresh_prompts, watch_gateway
 from .home import prepare_runtime_home
 from .mcp_proxy import runtime_mcp_config
 from .otel_plugin import SOCKET_ENV
+from .resident import HermesGateway
 from ..acp import ACPRuntime
+from ...packages import handoff_v1
 from ...packages.storage import engine_writable_directory
 from ...telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
 from ...telemetry.hermes_tools import HermesToolSpans
+from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
 
 
 @dataclass
@@ -37,7 +41,8 @@ class HermesACP(ACPRuntime):
             urls = await stack.enter_async_context(
                 runtime_mcp_config(snapshot.mcp_routes, lambda: settings.access_token.get_secret_value())
             )
-            home = prepare_runtime_home(settings.state_root, snapshot.path, urls)
+            with startup_span(tracer, "hermes.home.prepare"):
+                home = prepare_runtime_home(settings.state_root, snapshot.path, urls)
             tmp_dir = engine_writable_directory(settings.root / "hermes-tmp", boundary=settings.root, recursive=False)
             cache_dir = engine_writable_directory(
                 settings.root / "hermes-cache", boundary=settings.root, recursive=False
@@ -57,13 +62,20 @@ class HermesACP(ACPRuntime):
             gateway = None
             if settings.hermes_gateway_command:
                 env.pop("HERMES_TUI_GATEWAY_URL", None)
-                # 恢复的会话默认沿用旧系统提示。新文件就位后，在 Gateway 读取 profile 前标记刷新。
-                if settings.config_source == "agent_info" and (home / "state.db").is_file():
-                    await refresh_prompts(settings.hermes_gateway_command[0], cwd, env)
-                gateway = await stack.enter_async_context(
-                    managed_gateway(settings.hermes_gateway_command, home=home, cwd=cwd, environment=env)
-                )
-            connection, process = await stack.enter_async_context(start_acp(env))
+                state = handoff_v1.current()
+                if state is not None and settings.config_source == "agent_info":
+                    if state.gateway is None:
+                        state.gateway = HermesGateway()
+                        state.stack.push_async_callback(state.gateway.close)
+                    gateway = await state.gateway.prepare(settings.hermes_gateway_command, home, cwd, env, snapshot)
+                else:
+                    if settings.config_source == "agent_info" and (home / "state.db").is_file():
+                        await refresh_prompts(settings.hermes_gateway_command[0], cwd, env)
+                    gateway = await stack.enter_async_context(
+                        managed_gateway(settings.hermes_gateway_command, home=home, cwd=cwd, environment=env)
+                    )
+            with startup_span(tracer, "hermes.acp.initialize"):
+                connection, process = await stack.enter_async_context(start_acp(env))
             if gateway is not None:
                 if gateway.returncode is not None:
                     raise RuntimeError("Hermes gateway exited before ACP registration")
@@ -91,7 +103,8 @@ class HermesACP(ACPRuntime):
         # 托管 Gateway 会话还会保存上一进程的代理端口。即使模型同名，也需重新绑定当前 provider。
         if not settings.hermes_gateway_command and self._session_model(response) in expected:
             return
-        updated = await connection.set_config_option(config_id="model", session_id=session_id, value=target)
+        with startup_span(tracer, "hermes.model.rebind", include_runtime_identity=False):
+            updated = await connection.set_config_option(config_id="model", session_id=session_id, value=target)
         if self._session_model(updated) not in expected:
             raise RuntimeError("Hermes did not apply the configured session model")
 

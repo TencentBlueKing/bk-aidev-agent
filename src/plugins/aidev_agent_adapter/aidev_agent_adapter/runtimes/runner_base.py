@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from opentelemetry import trace
+from opentelemetry import context, trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
@@ -254,7 +254,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
 
             if prompt is None:
                 with progress.phase("runner.connect"):
-                    ready_ms = await self.ensure_resident_ready(adapter, settings, None)
+                    token = context.attach(_PROPAGATOR.extract(carrier))
+                    try:
+                        ready_ms = await self.ensure_resident_ready(adapter, settings, None)
+                    finally:
+                        context.detach(token)
                     return await self.serve_resident(
                         adapter,
                         receipt=receipt,
