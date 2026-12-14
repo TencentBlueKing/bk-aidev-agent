@@ -210,9 +210,15 @@ async def _serve_multiplexed_runner(
         window = windows[key] = _EventWindow(after)
         try:
             async for envelope in adapter.events(run_id, after):
-                await window.reserve(envelope["sequence"])
-                if session_binding_ack and envelope["event"]["type"] in {"RUN_FINISHED", "RUN_ERROR"}:
-                    await confirm_binding(session, run_id, known_id)
+                try:
+                    await window.reserve(envelope["sequence"])
+                    if session_binding_ack and envelope["event"]["type"] in {"RUN_FINISHED", "RUN_ERROR"}:
+                        await confirm_binding(session, run_id, known_id)
+                except TimeoutError:
+                    await writer.send_control(
+                        "session.error", epoch=epoch, session_code=session, run_id=run_id, error="DeliveryTimeout"
+                    )
+                    return
                 await writer.send_event("session.event", epoch=epoch, session_code=session, **envelope)
             if relay:
                 await _send_relay_spans_multiplex(writer, epoch)

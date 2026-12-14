@@ -19,6 +19,7 @@ def gateway_headers(app_code: str, tenant_id: str, access_token: str, app_secret
 
 
 class ReloadConfiguration(BaseModel):
+    credential_version: int | None = Field(default=None, ge=1, strict=True)
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     generation: int = Field(gt=0, strict=True)
     agent_version: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[^\s/\\]+$")

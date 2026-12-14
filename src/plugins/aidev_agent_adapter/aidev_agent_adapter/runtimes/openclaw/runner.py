@@ -288,6 +288,8 @@ def fast_recover_stale_gateway_lock(state_dir: Path, *, engine_uid: int | None =
 
     cleared_leases = 0
     sqlite_path = state_dir / "state" / "openclaw.sqlite"
+    if sqlite_path.parent.is_symlink():
+        raise ValueError("symlinked OpenClaw SQLite directory")
     if sqlite_path.is_file() and not sqlite_path.is_symlink():
         conn = sqlite3.connect(str(sqlite_path), timeout=2.0)
         try:
@@ -622,11 +624,11 @@ async def _start_gateway(stack, settings, binary, env):
         with progress.phase("openclaw.lock.recover"), startup_span(tracer, "openclaw.lock_recover") as lock_span:
             state_dir_env = env.get("OPENCLAW_STATE_DIR")
             identity = engine_identity()
-            engine_uid = identity[0] if identity is not None else None
             outcome = None
-            if state_dir_env:
+            # Never open engine-writable SQLite or lock files as the privileged Adapter.
+            if state_dir_env and identity is None:
                 try:
-                    outcome = fast_recover_stale_gateway_lock(Path(state_dir_env), engine_uid=engine_uid)
+                    outcome = fast_recover_stale_gateway_lock(Path(state_dir_env))
                 except (sqlite3.Error, OSError, ValueError) as exc:
                     logger.warning("Fast OpenClaw lock recovery fell back to CLI: error=%s", type(exc).__name__)
             if outcome is None:

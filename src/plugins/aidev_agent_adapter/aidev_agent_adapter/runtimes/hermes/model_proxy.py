@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import httpx
 import yaml
 
+from ...packages.isolation import engine_identity
 from ...packages.storage import engine_writable_directory
 from ...protocols.models import Settings
 from ...services.proxies.model_proxy import (
@@ -31,6 +32,8 @@ class HermesModelProxy(PlatformModelProxy):
 def model_proxy_port(settings: Settings) -> int:
     if not settings.persistent_sessions:
         return 0
+    if engine_identity() is not None:
+        return 18791
     # Hermes saves the resolved provider URL with the session, including its loopback port.
     config = (
         engine_writable_directory(settings.state_root / "hermes-runtime", boundary=settings.state_root) / "config.yaml"

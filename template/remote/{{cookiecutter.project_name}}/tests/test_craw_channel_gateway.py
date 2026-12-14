@@ -634,3 +634,14 @@ def test_run_initialization_is_forwarded_without_persisting():
     assert json.loads(frames[0][5:]) == event
     writer.assert_called_once()
     assert writer.call_args.args[0].type == "RUN_FINISHED"
+
+
+def test_missing_terminal_on_none_eof():
+    response = _FakeResponse(200, [])
+    response.raw = Mock()
+    response.raw.read1.side_effect = [b'{"type":"RUN_STARTED"}\n', None]
+    events = ChannelGatewayServingClient()._iter_serving_events(response)
+    assert next(events)["type"] == "RUN_STARTED"
+    with pytest.raises(ChannelGatewayError, match="终态"):
+        next(events)
+    assert response.closed

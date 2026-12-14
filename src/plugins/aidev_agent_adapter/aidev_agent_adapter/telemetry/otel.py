@@ -233,10 +233,21 @@ class _ExtraOtelProcessor(BatchSpanProcessor):
         )
 
     def try_submit(self, span: ReadableSpan) -> bool:
+        context = span.get_span_context()
+        if context is None or not context.trace_flags.sampled:
+            return False
         if not self._pending.acquire(blocking=False):
             return False
-        self.on_end(span)
+        try:
+            super().on_end(span)
+        except Exception:
+            self._pending.release()
+            raise
         return True
+
+    def on_end(self, span: ReadableSpan) -> None:
+        # Direct provider callbacks and relayed spans share one bounded queue.
+        self.try_submit(span)
 
 
 class RelaySpanProcessor(SpanProcessor):

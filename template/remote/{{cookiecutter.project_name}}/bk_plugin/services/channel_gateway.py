@@ -38,7 +38,7 @@ def _iter_ndjson(response: requests.Response):
     """read1 不等待凑满缓冲区。只扫描新到的字节，换行前也限制帧长。"""
     read1 = getattr(response.raw, "read1", None)
     if read1 is not None:
-        chunks = iter(lambda: read1(8192, decode_content=True), b"")
+        chunks = iter(lambda: read1(8192, decode_content=True) or b"", b"")
     else:
         # 兼容旧版 urllib3，非 chunked 响应避免等待填满 8 KiB。
         chunks = response.iter_content(chunk_size=8192 if response.raw is None or response.raw.chunked else 1)
@@ -58,7 +58,7 @@ def _iter_ndjson(response: requests.Response):
                 pending.clear()
                 start = newline + 1
         if pending:
-            yield bytes(pending)
+            yield bytes(pending).removesuffix(b"\r")
     except HTTPError as exc:
         raise requests.ConnectionError("NDJSON stream interrupted") from exc
 
@@ -505,6 +505,9 @@ class ChannelGatewayServingClient:
                 event = frame.get("event", frame)
                 if isinstance(event, dict) and event.get("type"):
                     yield event
+                    if event["type"] in {"RUN_FINISHED", "RUN_ERROR"}:
+                        return
+            raise ChannelGatewayError("Channel Gateway 未返回执行终态", status_code=502)
         except ValueError as exc:
             raise ChannelGatewayError("上游响应帧超过大小限制", status_code=502) from exc
         except requests.RequestException as exc:

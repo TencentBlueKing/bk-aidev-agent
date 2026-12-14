@@ -358,3 +358,24 @@ def test_resilient_span_exporter_suppresses_wire_logs_and_backs_off(caplog):
     primary.export.assert_called_once()
     assert "might echo caller token" not in caplog.text
     assert "Extra OTLP transport unavailable; backing off" in caplog.text
+
+
+def test_extra_processor_direct_and_relay_share_capacity():
+    exporter = Mock()
+    exporter.export.return_value = SpanExportResult.SUCCESS
+    processor = otel._ExtraOtelProcessor(exporter, target_key=("test", "test", "test"), capacity=1)
+    provider = TracerProvider()
+    provider.add_span_processor(processor)
+    try:
+        with provider.get_tracer("test").start_as_current_span("agent.run"):
+            pass
+        assert provider.force_flush()
+        span = exporter.export.call_args.args[0][0]
+        assert processor.try_submit(span)
+        assert provider.force_flush()
+        assert exporter.export.call_count == 2
+        assert processor._pending.acquire(blocking=False)
+        assert not processor._pending.acquire(blocking=False)
+        processor._pending.release()
+    finally:
+        provider.shutdown()

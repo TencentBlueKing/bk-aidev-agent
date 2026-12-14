@@ -80,6 +80,6 @@ async def test_lost_ack_does_not_hold_sender_forever(monkeypatch):
             for i in range(1, 65):
                 assert (await ws.outgoing.get())["sequence"] == i
             error = await ws.outgoing.get()
-            assert (error["type"], error["error"]) == ("session.error", "TimeoutError")
+            assert (error["type"], error["error"]) == ("session.error", "DeliveryTimeout")
     finally:
         await stop(task)
