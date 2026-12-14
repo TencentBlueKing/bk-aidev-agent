@@ -6,13 +6,73 @@ from logging import getLogger
 from typing import Any, ClassVar, Optional
 
 from .base import BaseMessageQueueHandler
+from .control import ControlInbox, ControlInputError, encode_input
 from .single_process_mixin import SingleProcessMixin
 from .telemetry import record_message_publish_metrics
 
 logger = getLogger(__name__)
 
 
-class InMemoryQueueMessageHandler(SingleProcessMixin, BaseMessageQueueHandler):
+class InMemoryControlMixin:
+    def acquire_producer(self, thread_id: str) -> bool:
+        with self._global_lock:
+            if thread_id in self._producer_owners:
+                return False
+            self._producer_owners.add(thread_id)
+            return True
+
+    def release_producer(self, thread_id: str) -> None:
+        with self._global_lock:
+            self._producer_owners.discard(thread_id)
+
+    def has_active_producer(self, thread_id: str) -> bool:
+        with self._global_lock:
+            return thread_id in self._producer_owners
+
+    def open_control(self, thread_id: str, run_id: str) -> None:
+        with self._global_lock:
+            if thread_id in self._control_inboxes:
+                raise ControlInputError("RUN_ALREADY_ACTIVE")
+            self._control_inboxes[thread_id] = ControlInbox(run_id)
+
+    def publish_current_control(
+        self, thread_id: str, message_id: str, content: str, *, configuration: dict | None = None
+    ) -> str:
+        with self._global_lock:
+            inbox = self.__dict__.get("_control_inboxes", {}).get(thread_id)
+            if inbox is None:
+                raise ControlInputError("NO_ACTIVE_RUN")
+            inbox.publish(encode_input(inbox.run_id, message_id, content, configuration=configuration))
+        return "received"
+
+    def publish_control(
+        self, thread_id: str, run_id: str, message_id: str, content: str, *, configuration: dict | None = None
+    ) -> str:
+        payload = encode_input(run_id, message_id, content, configuration=configuration)
+        with self._global_lock:
+            inbox = self.__dict__.get("_control_inboxes", {}).get(thread_id)
+            if inbox is None:
+                raise ControlInputError("NO_ACTIVE_RUN")
+            inbox.publish(payload)
+        return "received"
+
+    def drain_control(self, thread_id: str, run_id: str, *, close: bool = False) -> list[dict]:
+        with self._global_lock:
+            inbox = self.__dict__.get("_control_inboxes", {}).get(thread_id)
+            if inbox is None or inbox.run_id != run_id:
+                raise ControlInputError("NO_ACTIVE_RUN")
+            return inbox.drain(close=close)
+
+    def release_control(self, thread_id: str, run_id: str) -> None:
+        with self._global_lock:
+            inboxes = self.__dict__.get("_control_inboxes", {})
+            inbox = inboxes.get(thread_id)
+            if inbox is not None and inbox.run_id == run_id:
+                inbox.accepting = False
+                del inboxes[thread_id]
+
+
+class InMemoryQueueMessageHandler(InMemoryControlMixin, SingleProcessMixin, BaseMessageQueueHandler):
     """基于内存的消息处理器（单进程版本）
 
     使用 Python 内置的 queue.Queue 作为存储，支持与 RabbitMQ 版本相同的消息流转机制。
@@ -58,6 +118,8 @@ class InMemoryQueueMessageHandler(SingleProcessMixin, BaseMessageQueueHandler):
         self._queue_locks: dict[str, threading.Lock] = {}
         # 全局锁：用于创建新队列时的同步
         self._global_lock = threading.Lock()
+        self._producer_owners: set[str] = set()
+        self._control_inboxes: dict[str, ControlInbox] = {}
         # 兼容旧 stop() 的 session 级取消；run-scoped 取消由 Helper 的 Event 管理。
         self._cancel_requested: set[str] = set()
         self._cancel_lock = threading.Lock()

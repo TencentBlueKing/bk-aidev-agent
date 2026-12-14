@@ -141,7 +141,7 @@ class BaseSessionWriter(ABC):
         # 用于内存去重，避免重复回写
         self._written_message_ids: set[str] = set()
         # 用于追踪正在流式输出的消息，累积内容
-        # key: message_id, value: {"content": str}
+        # key: message_id, value: {"role": str, "content": str, ...}
         self._streaming_messages: dict[str, dict] = {}
         # 用于追踪 thinking/reasoning 内容
         # key: "thinking", value: {"content": str}
@@ -365,9 +365,15 @@ class BaseSessionWriter(ABC):
         if not message_id or message_id in self._written_message_ids:
             return
 
-        # 初始化消息内容追踪，标记是否为审批通知（以 activity 回写）
-        is_approval_notice = message_id.startswith("approval_notice_")
-        self._streaming_messages[message_id] = {"content": "", "is_approval_notice": is_approval_notice}
+        self._streaming_messages[message_id] = {
+            "role": event.role,
+            "content": "",
+            "is_approval_notice": event.role == PromptRole.ASSISTANT.value
+            and message_id.startswith("approval_notice_"),
+        }
+        if event.role == PromptRole.USER.value:
+            source = event.raw_event if isinstance(event.raw_event, dict) else {}
+            self._streaming_messages[message_id]["input_id"] = (source.get("data") or {}).get("input_id")
 
     def handle_text_message_content(self, event: TextMessageContentEvent) -> None:
         """处理文本消息内容事件，累积内容
@@ -380,14 +386,14 @@ class BaseSessionWriter(ABC):
             return
 
         # 累积内容
-        if message_id in self._streaming_messages:
-            self._streaming_messages[message_id]["content"] += event.delta or ""
+        message = self._streaming_messages.get(message_id)
+        if message is not None:
+            message["content"] += event.delta or ""
 
     def handle_text_message_end(self, event: TextMessageEndEvent) -> None:
         """处理文本消息结束事件
 
-        注意：实际的消息回写由 handle_model_end 完成，
-        这里只负责记录消息结束状态，避免重复处理。
+        user 消息在此写入；assistant 仍由 handle_model_end 完成回写。
 
         Args:
             event: TEXT_MESSAGE_END 事件
@@ -395,6 +401,20 @@ class BaseSessionWriter(ABC):
         message_id = event.message_id
         if not message_id:
             return
+
+        message = self._streaming_messages.get(message_id)
+        if message is None or message.get("role") != PromptRole.USER.value:
+            return
+        self._streaming_messages.pop(message_id)
+        if message_id in self._written_message_ids:
+            return
+        properties = {"message_id": message_id}
+        if message["input_id"] is not None:
+            properties.update(steering=True, input_id=message["input_id"])
+        errors_before = self._write_error_count
+        self._create_session_content(message_id, PromptRole.USER.value, message["content"], "success", properties)
+        if self._write_error_count == errors_before:
+            self._written_message_ids.add(message_id)
 
     def handle_thinking_message_start(self, event: BaseEvent) -> None:
         """处理 thinking 消息开始事件
@@ -497,6 +517,13 @@ class BaseSessionWriter(ABC):
             self._content_ids_by_message_id[message_id] = created_id
         self._written_message_ids.add(message_id)
 
+    def _get_streaming_messages_by_role(self, role: str) -> dict[str, dict]:
+        return {
+            message_id: message
+            for message_id, message in self._streaming_messages.items()
+            if message.get("role", PromptRole.ASSISTANT.value) == role
+        }
+
     def handle_run_finished(self, event: BaseEvent) -> None:
         """处理运行结束事件，回写所有累积的消息内容
 
@@ -525,9 +552,10 @@ class BaseSessionWriter(ABC):
         # 获取 thinking 内容
         thinking_content = self._thinking_content.strip() if self._thinking_content else ""
 
+        assistant_messages = self._get_streaming_messages_by_role(PromptRole.ASSISTANT.value)
         # 判断是否有 assistant 内容已流式输出或已通过 handle_model_end 回写
         has_assistant_output = (
-            any(mid not in self._written_message_ids for mid in self._streaming_messages) or self._model_end_written
+            any(mid not in self._written_message_ids for mid in assistant_messages) or self._model_end_written
         )
 
         # 取消 + 无 AI 输出：回写已有内容 + 补写"用户已取消" + status=error
@@ -536,7 +564,7 @@ class BaseSessionWriter(ABC):
             return
 
         # 正常回写或取消+有AI输出（正常回写即可）
-        for message_id, message_data in list(self._streaming_messages.items()):
+        for message_id, message_data in list(assistant_messages.items()):
             if message_id in self._written_message_ids:
                 continue
 
@@ -578,7 +606,7 @@ class BaseSessionWriter(ABC):
             self._written_message_ids.add(message_id)
 
         # 如果没有流式消息但有 thinking 内容，也需要回写
-        if not self._streaming_messages and thinking_content:
+        if not assistant_messages and thinking_content:
             fallback_message_id = str(uuid.uuid4())
 
             # 回写 reasoning
@@ -759,7 +787,7 @@ class BaseSessionWriter(ABC):
                         self._written_message_ids.discard(reasoning_message_id)
 
             # 2. 回写未写入的流式 assistant 消息（如有部分内容）
-            for message_id, message_data in list(self._streaming_messages.items()):
+            for message_id, message_data in self._get_streaming_messages_by_role(PromptRole.ASSISTANT.value).items():
                 if message_id in self._written_message_ids:
                     continue
                 content = message_data.get("content", "")
@@ -1058,7 +1086,7 @@ class BaseSessionWriter(ABC):
             self._written_message_ids.add(reasoning_message_id)
 
         # 回写未写入的流式 assistant 消息（如有部分内容）
-        for message_id, message_data in list(self._streaming_messages.items()):
+        for message_id, message_data in self._get_streaming_messages_by_role(PromptRole.ASSISTANT.value).items():
             if message_id in self._written_message_ids:
                 continue
             content = message_data.get("content", "")

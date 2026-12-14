@@ -41,6 +41,7 @@ from aidev_agent.core.ag_ui.utils import (
 )
 from aidev_agent.core.citations import uses_citations
 from aidev_agent.core.nodes.model import convert_chat_history_to_messages
+from aidev_agent.core.nodes.steering import SteeringController, SteeringRun
 from aidev_agent.core.tools.a2a_tools.types import AgentBackendType, AgentSpec
 from aidev_agent.core.tools.ptc.session import PtcSessionManager
 from aidev_agent.core.tools.runtime_tools import RuntimeBackendResolver
@@ -59,6 +60,7 @@ from aidev_agent.packages.interrupt_manager import (
 from aidev_agent.packages.interrupt_manager.processor import InterruptProcessor
 from aidev_agent.packages.interrupt_manager.types import ProcessorContext
 from aidev_agent.packages.langchain_core.models.llm_gateway import ChatModel, ChatModelRunnable
+from aidev_agent.packages.langchain_core.models.steering import GatewayRunModelProvider
 from aidev_agent.packages.langgraph.streaming.streaming_protocol import AgentStreamAdapter
 from aidev_agent.packages.resource_manager.registry import resource_manager
 from aidev_agent.pydantic_models import (
@@ -78,6 +80,9 @@ from aidev_agent.services.common_agent import CommonAgentProtocol, CommonQAAgent
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_agent.services.event_handlers.base import BaseSessionWriter
 from aidev_agent.services.messages_handler import GeneratorStreamingHelper
+from aidev_agent.services.messages_handler.control import RunControlChannel, control_run_id
+from aidev_agent.services.messages_handler.factory import message_handler_factory
+from aidev_agent.services.resume_events import resume_events_for, uses_resume_event_stream
 from aidev_agent.services.sandbox_pv_files import (
     SESSION_VOLUME_PATH,
     SandboxFileInvalidArgumentError,
@@ -1073,7 +1078,18 @@ class ChatCompletionAgent(BaseModel):
             execute_kwargs.agent_code or self.memory_agent_code or ((self.agent_info or {}).get("agent_code") or "")
         )
         # U-06（48）：恢复到 294ff5d55——_get_agent 在 _execute 内构建，双参签名（无 agent_e/cfg）。
-        agent_e, cfg = self._get_agent(messages, execute_kwargs=execute_kwargs)
+        controller = (
+            SteeringController(GatewayRunModelProvider(self.chat_model, support_vision=self.support_vision))
+            if execute_kwargs.enable_steering
+            and execute_kwargs.stream
+            and not execute_kwargs.resume
+            and not execute_kwargs.legacy_streaming
+            else None
+        )
+        if controller is None:
+            agent_e, cfg = self._get_agent(messages, execute_kwargs=execute_kwargs)
+        else:
+            agent_e, cfg = self._get_agent(messages, execute_kwargs=execute_kwargs, steering_controller=controller)
         cfg.setdefault("configurable", {})
         cfg["configurable"]["thread_id"] = self.thread_id
         cfg["configurable"]["execute_kwargs"] = execute_kwargs
@@ -1094,9 +1110,7 @@ class ChatCompletionAgent(BaseModel):
         if execute_kwargs.stream:
             if execute_kwargs.legacy_streaming:
                 return self._stream_with_legacy(agent_e, cfg, state, messages)
-            return self._stream(agent_e, cfg, state, messages, execute_kwargs)
-
-        from aidev_agent.services.resume_events import uses_resume_event_stream
+            return self._stream(agent_e, cfg, state, messages, execute_kwargs, steering_controller=controller)
 
         if uses_resume_event_stream(self.resource_manager, execute_kwargs):
             return self._invoke_resume_with_events(agent_e, cfg, state, messages, execute_kwargs)
@@ -1314,6 +1328,7 @@ class ChatCompletionAgent(BaseModel):
         state: dict[str, Any],
         messages: list[BaseMessage],
         execute_kwargs: ExecuteKwargs,
+        steering_controller=None,
     ) -> Generator[Any, None, None]:
         logger.info(
             "[ToolApproval] _stream: resume=%s, thread_id=%s",
@@ -1463,6 +1478,7 @@ class ChatCompletionAgent(BaseModel):
             resume=bool(execute_kwargs.resume),
             attach_only=execute_kwargs.stream_mode == "attach",
             total_timeout=execute_kwargs.invoke_timeout,
+            steering_controller=steering_controller,
         )
 
     def _stream_with_queue(
@@ -1476,6 +1492,7 @@ class ChatCompletionAgent(BaseModel):
         resume: bool = False,
         attach_only: bool = False,
         total_timeout: int | float | None = None,
+        steering_controller=None,
     ) -> Generator[Any, None, None]:
         """使用队列处理器缓存流式请求，支持断点续传。
 
@@ -1485,8 +1502,6 @@ class ChatCompletionAgent(BaseModel):
 
         恢复事件的 Trace 上下文在入口同步捕获；队列和 producer 仍延迟到消费时启动。
         """
-        from aidev_agent.services.resume_events import resume_events_for
-
         resume_items = (agent_input.forwarded_props or {}).get("command", {}).get("resume") or []
         observer = (
             resume_events_for(
@@ -1518,6 +1533,7 @@ class ChatCompletionAgent(BaseModel):
                 resume=resume,
                 total_timeout=total_timeout,
                 producer_observer=observer,
+                steering_controller=steering_controller,
             )
             yield from helper.stream(
                 producer,
@@ -1541,6 +1557,7 @@ class ChatCompletionAgent(BaseModel):
         resume: bool,
         total_timeout: int | float | None = None,
         producer_observer=None,
+        steering_controller=None,
     ) -> Generator[Any, None, None]:
         """构造「resume 感知」的生产者生成器（方案 B 兜底入口）。
 
@@ -1569,11 +1586,33 @@ class ChatCompletionAgent(BaseModel):
                     finally:
                         run_coro_sync(self._aclose_chat_models)
                     return
-            yield from async_to_sync_generator(
-                agui_entry.run(agent_input),
-                async_finalizer=self._aclose_chat_models,
-                total_timeout=total_timeout,
-            )
+            handler = message_handler_factory.get()
+            steering = steering_controller is not None and steering_controller.attached
+            steering = steering and isinstance(handler, RunControlChannel)
+            runtime = None
+            if steering:
+                runtime = SteeringRun(
+                    handler,
+                    agent_input.thread_id,
+                    agent_input.run_id,
+                    lambda: GeneratorStreamingHelper.is_cancelled(agent_input.thread_id, run_id=agent_input.run_id),
+                    control_id=control_run_id(agent_input.run_id, uuid.uuid4().hex),
+                )
+                handler.open_control(runtime.thread_id, runtime.control_id)
+                steering_controller.run = runtime
+            try:
+                yield from async_to_sync_generator(
+                    agui_entry.run(agent_input),
+                    async_finalizer=self._aclose_chat_models,
+                    total_timeout=total_timeout,
+                )
+            finally:
+                if runtime is not None:
+                    steering_controller.run = None
+                    try:
+                        handler.release_control(runtime.thread_id, runtime.control_id)
+                    except Exception:
+                        logger.exception("Failed to release run input channel")
 
         return _gen()
 
@@ -1652,7 +1691,7 @@ class ChatCompletionAgent(BaseModel):
             )
 
     def _get_agent(
-        self, messages: list[BaseMessage], *, execute_kwargs: ExecuteKwargs
+        self, messages: list[BaseMessage], *, execute_kwargs: ExecuteKwargs, steering_controller=None
     ) -> tuple[Runnable, RunnableConfig]:
         """
         由于在流式的时候，Response 立即返回会导致 trace 断掉，所以在_get_agent中添加 execute_kwargs
@@ -1675,6 +1714,7 @@ class ChatCompletionAgent(BaseModel):
             )
         with recording_span("agent.chat.graph.build", attributes={"agent.session.code": self.thread_id}):
             return self.agent_cls.get_agent_executor(
+                steering_controller=steering_controller,
                 ptc_settings=self.ptc_settings,
                 ptc_session_manager=self._get_ptc_session_manager(),
                 personal_memory_runtime=personal_memory_runtime,

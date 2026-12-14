@@ -21,6 +21,13 @@ from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableBinding, RunnableConfig, RunnableLambda, RunnableSequence
+from langchain_core.tools import BaseTool, StructuredTool
+from langchain_openai import ChatOpenAI
+from openai import RateLimitError
+from pydantic import PrivateAttr
+
 from aidev_agent.core.nodes.model.model_chain import (
     _build_model_chain,
     _extract_query_text_and_images,
@@ -31,12 +38,6 @@ from aidev_agent.core.nodes.model.pydantic_models import (
     ProcessorContext,
 )
 from aidev_agent.core.nodes.model.quality_gate import QualityGate
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_core.runnables import RunnableBinding, RunnableConfig, RunnableLambda, RunnableSequence
-from langchain_core.tools import BaseTool, StructuredTool
-from langchain_openai import ChatOpenAI
-from openai import RateLimitError
-from pydantic import PrivateAttr
 
 # ---------------------------------------------------------------------------
 # 辅助函数
@@ -75,6 +76,32 @@ def _make_response_queue_llm(responses):
 
 class TestModelChain:
     """测试 _build_model_chain 生成的 LCEL 链（独立于 build_model_node）"""
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_invocation_uses_context_model_snapshot(self, mock_context_assembly, asynchronous):
+        original = _make_response_queue_llm([AIMessage(content="original")])
+        selected = _make_response_queue_llm([AIMessage(content="selected")])
+        chain = _build_model_chain(
+            llm=original,
+            context_assembly=mock_context_assembly,
+            max_retries=1,
+            quality_gate=QualityGate(enable_judge_response=False),
+            use_structured_response=False,
+            enable_parallel_tool_calls=False,
+            use_tool_call_promotion=False,
+        )
+        ctx = ProcessorContext(
+            state={"messages": []},
+            config=RunnableConfig(),
+            store=Mock(),
+            llm=selected,
+            messages=[],
+            model_chain_state=ModelChainState(max_retries=1),
+            response=None,
+        )
+        result = await chain.ainvoke(ctx) if asynchronous else chain.invoke(ctx)
+        assert result.response.content == "selected"
+        assert original._invoke_count[0] == 0
 
     @pytest.fixture
     def mock_context_assembly(self):

@@ -12,6 +12,7 @@ from aidev_agent.enums import FineGrainedScoreType, IndependentQueryMode
 
 class ExecuteKwargs(BaseModel):
     stream: bool = False
+    enable_steering: bool = True
     stream_mode: Literal["start", "attach"] = Field(
         default="start",
         description="流式请求模式：start 可创建生产者，attach 仅回放/接管已有流",
@@ -1101,6 +1102,8 @@ class AgentExecutorKwargs(BaseModel):
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="allow", arbitrary_types_allowed=True)
+
+    steering_controller: Optional[Any] = Field(default=None, exclude=True)
 
     ptc_settings: PtcSettings = Field(default_factory=PtcSettings)
     ptc_session_manager: Optional[Any] = Field(default=None, exclude=True)

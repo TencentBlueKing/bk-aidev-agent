@@ -47,6 +47,7 @@ class CustomEventNames(str, Enum):
     Exit = "exit"
     OnToolNodeFinish = "on_tool_node_finish"
     OnToolNodeImmediate = "on_tool_node_immediate"
+    OnUserMessage = "on_user_message"
 
 
 class SessionPersistenceEventNames(str, Enum):

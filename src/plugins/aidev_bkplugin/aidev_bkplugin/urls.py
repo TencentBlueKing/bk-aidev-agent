@@ -6,6 +6,7 @@ from rest_framework.routers import DefaultRouter
 from .views.agent import AgentAccessViewSet, AgentInfoViewSet
 from .views.chat import ChatCompletionViewSet
 from .views.chat_group import ChatGroupViewSet
+from .views.chat_steer import ChatSteerViewSet
 from .views.flow_agent import FlowAgentViewSet
 from .views.llm import LLMViewSet
 from .views.session import (
@@ -20,6 +21,7 @@ _router = DefaultRouter()
 _router.register("agent", AgentInfoViewSet, "agent_info")
 _router.register("agent/access", AgentAccessViewSet, "agent_access")
 _router.register("chat_completion", ChatCompletionViewSet, "chat_completion")
+_router.register("chat_steer", ChatSteerViewSet, "chat_steer")
 _router.register("flow_agent", FlowAgentViewSet, "flow_agent")
 _router.register("session", ChatSessionViewSet, "chat_session")
 _router.register("session_content", ChatSessionContentViewSet, "chat_session_content")

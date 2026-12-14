@@ -64,6 +64,7 @@ from aidev_agent.core.nodes.knowledge import make_knowledge_node
 from aidev_agent.core.nodes.model import ModelNodeSettings
 from aidev_agent.core.nodes.model import build_model_node as std_make_model_node
 from aidev_agent.core.nodes.pv import _PAAS_RUNTIME_PREFIX, add_pv_info, make_pv_node
+from aidev_agent.core.nodes.steering import build_input_gate
 from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
 from aidev_agent.core.tools.a2a_tools import AgentBackendResolver, get_agent_tools
 from aidev_agent.core.tools.a2a_tools import BkAiBackend as BkAiA2ABackend
@@ -659,6 +660,7 @@ class ReActAgentBuilder:
 
     def set_bkai_options(self, options: AgentExecutorKwargs) -> "ReActAgentBuilder":
         """将 BkAi 平台通用配置（AgentExecutorKwargs）映射到 builder 内部状态。"""
+        self._steering_controller = options.steering_controller
         self._ptc_settings = options.ptc_settings
         self._ptc_session_manager = options.ptc_session_manager
         if options.personal_memory_runtime is not None:
@@ -971,8 +973,12 @@ class ReActAgentBuilder:
         node_options.extra_template_middlewares[:0] = sdk_template_middlewares
 
         # 创建模型节点
+        controller = getattr(self, "_steering_controller", None)
+        model_llm = (
+            controller.model_provider if controller is not None and controller.model_provider is not None else llm
+        )
         model_node_kwargs: dict[str, Any] = {
-            "llm": llm,
+            "llm": model_llm,
             "non_thinking_llm": non_thinking_llm,
             "judge_llm": judge_llm,
             "tools": tools,
@@ -1495,36 +1501,39 @@ class ReActAgentBuilder:
         if knowledge_node:
             graph.add_node("knowledge", knowledge_node)
 
-        # 添加模型节点
+        controller = getattr(self, "_steering_controller", None)
+        model_entry = "steer" if controller is not None else "model"
+        if controller is not None:
+            controller.attached = True
+            graph.add_node("steer", build_input_gate(controller))
+            graph.add_edge("model", "steer")
+            graph.add_conditional_edges(
+                "steer",
+                lambda state: (
+                    self._should_continue(state) if isinstance(state["messages"][-1], AIMessage) else "model"
+                ),
+                {"model": "model", "pv_node": "pv_node" if tool_node else end_node, "end": end_node},
+            )
         graph.add_node("model", model_node)
 
         # 根据是否有知识库节点,连接不同的边
         if knowledge_node:
             # 有知识库: START → knowledge → model
             graph.add_edge(start_node, "knowledge")
-            graph.add_edge("knowledge", "model")
+            graph.add_edge("knowledge", model_entry)
         else:
             # 无知识库: START → model
-            graph.add_edge(start_node, "model")
+            graph.add_edge(start_node, model_entry)
 
         # 如果有工具，添加工具节点和条件路由
         if tool_node:
             graph.add_node("pv_node", pv_node)
             graph.add_node("tools", tool_node)
-            # model → (should_continue) → pv_node / end
-            graph.add_conditional_edges(
-                "model",
-                self._should_continue,
-                {
-                    "pv_node": "pv_node",
-                    "end": end_node,
-                },
-            )
-            # pv_node →(Send 分派)→ tools → model (形成 ReAct 循环)
+            if controller is None:
+                graph.add_conditional_edges("model", self._should_continue, {"pv_node": "pv_node", "end": end_node})
             graph.add_conditional_edges("pv_node", self._make_dispatch_route(end_node))
-            graph.add_edge("tools", "model")
-        else:
-            # 无工具时直接结束
+            graph.add_edge("tools", model_entry)
+        elif controller is None:
             graph.add_edge("model", end_node)
 
         compile_graph = graph.compile(
