@@ -1,0 +1,27 @@
+[project]
+name = "aidev-rag"
+version = "0.1.0"
+description = "AIDev 知识库智能切块与图生文 SDK"
+authors = [{name = "blueking"}]
+license = {text = "MIT"}
+readme = "readme.md"
+requires-python = ">=3.11,<3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=7.4,<9",
+    "ruff==0.14.10",
+]
+
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+[tool.pdm.build]
+includes = ["aidev_rag"]
+source-includes = ["tests", "Makefile"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
