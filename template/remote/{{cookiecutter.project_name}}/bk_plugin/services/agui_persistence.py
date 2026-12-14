@@ -115,7 +115,7 @@ def persist_agui_event(writer: Any, raw: dict[str, Any], pending_tools: dict[str
     event_type = raw.get("type")
     if event_type == "RAW" and isinstance(raw.get("event"), dict) and raw["event"].get("type") == "heartbeat":
         return
-    if event_type == "CUSTOM" and raw.get("name") == "sandbox.operation":
+    if event_type == "CUSTOM" and raw.get("name") == "run.initialization":
         return
     if event_type == "TOOL_CALL_START":
         tool_call_id = str(raw.get("toolCallId") or raw.get("tool_call_id") or "").strip()

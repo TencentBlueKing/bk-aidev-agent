@@ -616,11 +616,11 @@ def test_serving_client_forwards_caller_otel_targets(monkeypatch):
     ]
 
 
-def test_sandbox_operation_is_forwarded_without_persisting():
+def test_run_initialization_is_forwarded_without_persisting():
     writer = Mock()
     event = {
         "type": "CUSTOM",
-        "name": "sandbox.operation",
+        "name": "run.initialization",
         "value": {
             "runId": "r",
             "threadId": "s",
