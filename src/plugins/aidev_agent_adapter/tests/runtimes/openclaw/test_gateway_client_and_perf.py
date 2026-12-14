@@ -455,3 +455,22 @@ async def test_gateway_terminal_failure_and_next_turn(adapter, failure):
         if not disconnected:
             assert requests[0] == requests[1]
         await adapter.close()
+
+
+@pytest.mark.parametrize(
+    ("prompt", "provider", "endpoint", "expected"),
+    [
+        ("hi", "aidev", "", "relay"),
+        ("hi", "", "", None),
+        (None, "", "", "relay"),
+        ("hi", "aidev", "http://localhost:4318", "direct"),
+    ],
+)
+def test_openclaw_telemetry_modes(monkeypatch, prompt, provider, endpoint, expected):
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    if endpoint:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+    monkeypatch.setattr(openclaw_runner, "configure_relay_otel", lambda: "relay")
+    monkeypatch.setattr(openclaw_runner, "configure_otel", lambda *_: "direct")
+    settings = SimpleNamespace(openclaw_model_provider=provider)
+    assert OpenClawLauncher().configure_telemetry(settings, prompt) == expected

@@ -397,7 +397,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
         endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
         if endpoint:
             return configure_otel(settings, endpoint)
-        if prompt is None:
+        if prompt is None or self.uses_platform_model(settings):
             return configure_relay_otel()
         return None
 
