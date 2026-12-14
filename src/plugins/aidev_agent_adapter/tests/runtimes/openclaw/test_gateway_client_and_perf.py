@@ -397,7 +397,7 @@ def test_prepare_environment_routes_tmp_and_cache_to_local_root(tmp_path: Path):
     assert direct_gateway_enabled(settings, settings.engine_env) is False
 
 
-@pytest.mark.parametrize("failure", ["error", "ack_error", 1000, 1001])
+@pytest.mark.parametrize("failure", ["error", "aborted", "timeout", "ack_error", "ack_timeout", 1000, 1001])
 async def test_gateway_terminal_failure_and_next_turn(adapter, failure):
     """收到明确错误仍可续聊，远端正常关连接时不能复用死连接。"""
     requests = []
@@ -412,17 +412,18 @@ async def test_gateway_terminal_failure_and_next_turn(adapter, failure):
                 continue
             requests.append(req["params"]["sessionKey"])
             first = len(requests) == 1
-            reply["payload"]["status"] = "error" if first and failure == "ack_error" else "started"
+            ack_failure = first and failure in ("ack_error", "ack_timeout")
+            reply["payload"]["status"] = failure.removeprefix("ack_") if ack_failure else "started"
             await ws.send(json.dumps(reply))
             if first and isinstance(failure, int):
                 await ws.close(code=failure)
                 return
-            if first and failure == "ack_error":
+            if ack_failure:
                 continue
             payload = {
                 "sessionKey": requests[-1],
                 "runId": req["params"]["idempotencyKey"],
-                "state": "error" if first else "final",
+                "state": failure if first else "final",
             }
             if first:
                 payload["errorMessage"] = "private upstream detail"

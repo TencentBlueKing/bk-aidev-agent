@@ -448,9 +448,7 @@ class OpenClawGatewayClient:
             status = str(ack.get("status") or "").strip().lower() if isinstance(ack, dict) else ""
             if status == "ok":
                 self._resolve_turn(turn, PromptResponse(stop_reason="end_turn"))
-            elif status == "timeout":
-                self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
-            elif status == "error":
+            elif status in {"error", "timeout"}:
                 raise EngineExecutionError
             return await turn.future
         finally:
@@ -593,20 +591,11 @@ class OpenClawGatewayClient:
         if state == "final":
             self._resolve_turn(turn, PromptResponse(stop_reason="max_tokens" if stop_max else "end_turn"))
             return
-        error_msg = payload.get("errorMessage") if isinstance(payload.get("errorMessage"), str) else None
-        if state == "aborted":
-            if error_msg:
-                await self._on_update(
-                    turn.session_id,
-                    AgentMessageChunk(
-                        session_update="agent_message_chunk",
-                        content=TextContentBlock(type="text", text=f"[OpenClaw interruption] {error_msg}"),
-                    ),
-                )
+        if state == "aborted" and not payload.get("errorMessage"):
             self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
             return
-        if state == "error" and not turn.future.done():
-            # 不透传上游错误正文，也不能将已知的失败解释为正常结束。
+        if state in {"error", "aborted", "timeout"} and not turn.future.done():
+            # 带错误的中止与主动取消分开处理，原始错误不能进入消息流和回放。
             turn.future.set_exception(EngineExecutionError())
 
     async def _handle_agent_event(self, payload: dict[str, Any]) -> None:
