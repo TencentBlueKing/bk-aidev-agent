@@ -93,7 +93,7 @@ OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.50` 安装，�
 
 ### 配置热更新
 
-从 0.2.50 起，使用平台模型代理、直接挂载目录和 Gateway 直连的 OpenClaw 常驻 Runner 优先复用同一个 Gateway。Adapter 在排空后更新文件和代理，再按下表确认生效。
+从 0.2.50 起，使用平台模型代理、本地固定目录和 Gateway 直连的 OpenClaw 常驻 Runner 优先复用同一个 Gateway。Adapter 在排空后更新文件和代理，再按下表确认生效。
 
 | 资源 | 更新与确认方式 |
 | --- | --- |
@@ -104,9 +104,11 @@ OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.50` 安装，�
 
 Gateway 监听 Adapter 私有运行目录中的只读配置副本。原生配置有变化时，`config.get` 返回的 `configRevisionHash` 和 `appliedConfigHash` 必须一致且区别于上一代。确认成功后，`adapter.prepare` 的 `aidev.config.mode` 为 `hot_reload`。进程已退出、环境变化、RPC 不支持或 5 秒内无法确认时，先停止旧进程，再走常规启动。新配置启动失败则恢复 Adapter 保存的上一份快照，沿用最新凭据。双 UID 下 OpenClaw 自行备份只读配置时可能提示 `last-known-good promotion failed`，回滚使用 Adapter 的独立快照。
 
-Hermes、OpenCode 和 Pi 在同一沙箱内切换版本目录。Hermes 和 OpenCode 重建 ACP 连接，启用托管 Gateway 的 Hermes 会一同重启该子进程。Pi 重建 RPC 进程。三者均在新连接就绪后重新注册。
+Hermes、OpenCode 和 Pi 从 `agent.info` 解析 Prompt、模型和 MCP，在 Adapter 私有目录 `<root>/runtime` 生成原生配置。Skill 按绑定版本从 `/app/.storage/agent/skills/<code>/<version>/` 复制，卷内不可见时仍按原逻辑下载同版本。Hermes 观测插件随 Adapter 提供。三者不使用 `/app/agent` 作为挂载点，也不依赖旧的 `current` 软链接。
 
-`/app/agent` 是固定目录，Adapter 在配置锁内根据 `agent.info` 直接更新目录中的受管文件。返回的 `code` 和 `app_code` 须与启动配置一致。`prompt` 优先取平台渲染后的 `collection_content`（只接受 system / developer 消息），缺失时取 inline 的 `content`，写入 `SOUL.md`；`model.llm_code` 设置默认模型；`mcps` 只渲染 `status=ready` 且有地址的条目，未全选时把 `selected_tools[].tool_name` 转为工具白名单；`skills` 按绑定版本从 agent 卷复制到 `skills/`。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
+排空后，Adapter 将受管文件复制到 `hermes-runtime`、`opencode-runtime` 或 `pi-runtime`，改写本地 MCP 代理地址。Hermes 和 Pi 的正式会话沿用用户卷上的运行目录。OpenCode 的配置留在容器内，正式会话数据保存在用户卷。配置加载失败时，Adapter 从本地检查点恢复上一版并重新生成运行副本，不再拉取草稿。Hermes 和 OpenCode 重建 ACP 连接，启用托管 Gateway 的 Hermes 会一同重启该子进程。Pi 重建 RPC 进程。三者均在新连接就绪后重新注册。
+
+OpenClaw 使用本地固定目录 `/app/agent`，Adapter 在配置锁内根据 `agent.info` 直接更新目录中的受管文件。返回的 `code` 和 `app_code` 须与启动配置一致。`prompt` 优先取平台渲染后的 `collection_content`（只接受 system / developer 消息），缺失时取 inline 的 `content`，写入 `SOUL.md`；`model.llm_code` 设置默认模型；`mcps` 只渲染 `status=ready` 且有地址的条目，未全选时把 `selected_tools[].tool_name` 转为工具白名单；`skills` 按绑定版本从 agent 卷复制到 `skills/`。工具工作区为 `/app/workspace`。调试沙箱把引擎状态和每个会话的产物放在容器本地；释放后，平台仍保留已写入的对话记录。独立 CLI 的 `sync` / `watch` 负责生成快照，其调用方负责切换引擎。
 
 OpenClaw 的 `openclaw acp` 是连接现有 Gateway 的桥接进程，并不启动 Gateway。部署方必须使用 `sync` 输出的 `OPENCLAW_CONFIG_PATH` 启动对应的专用 Gateway，并为 ACP bridge 配置相同的连接地址 / 鉴权。向 bridge 传递配置文件不能证明远端 Gateway 已使用该文件。Hermes Runner 支持上游 ACP 与受管 Gateway 子进程（`AIDEV_HERMES_MANAGED_GATEWAY=1`），配置按不可变快照同步到运行目录，并在正式持久卷模式下将 `HERMES_HOME` 落盘至 `/app/.storage/user/hermes-runtime` 且按清单替换受管 Skill。开启平台模型与 MCP 鉴权时，由 Adapter 的本地回环代理（Model Proxy / MCP Header Proxy）持有平台凭据，只接受活跃 ACP 会话的模型请求并把 W3C Trace 传给模型网关，同时将 MCP 鉴权头与引擎配置隔离。
 

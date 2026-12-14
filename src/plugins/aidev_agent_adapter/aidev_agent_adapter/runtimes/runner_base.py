@@ -56,7 +56,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
     model_span_name: str | None = None
     ready_timeout: float = 30.0
     prewarm_sessions: bool = False
-    use_reload_checkpoints: bool = False
     forward_tls_env: bool = True
     require_agent_info_for_proxy: bool = True
 
@@ -135,7 +134,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
                     snapshot = await synchronizer.sync()
                     captured = (
                         synchronizer.capture_applied(snapshot, checkpoint)
-                        if self.use_reload_checkpoints and checkpoint is not None and settings.source_revision
+                        if checkpoint is not None and settings.source_revision
                         else None
                     )
                     return Prepared(snapshot, getattr(client, "trace_target", None), captured)
@@ -300,63 +299,36 @@ class BaseRuntimeRunner(RuntimeLauncher):
         prepare_fn=None,
         generation_fn=None,
     ) -> None:
-        prepare_cb = prepare_fn or (lambda selected, cfg: self.sync_snapshot(selected, cfg))
         generation_cb = generation_fn or self.run_generation_with_prepared
-        carrier = {
-            field: os.environ[name]
-            for field, name in (
-                ("traceparent", "AIDEV_STARTUP_TRACEPARENT"),
-                ("tracestate", "AIDEV_STARTUP_TRACESTATE"),
-            )
-            if name in os.environ
-        }
-        receipt: dict = {}
-        previous: tuple[Settings, Prepared] | None = None
-        prepared: Prepared | None = None
-        while True:
-            mode = "rollback" if receipt.get("reload_failed") else "reload" if receipt else "startup"
+
+        async def generation(
+            selected, cfg, _binary, prompt, receipt, carrier, *, checkpoint, restore, model_proxy=None, **kwargs
+        ):
             registration_trace: dict[str, str] = {}
-            try:
-                with startup_span(
-                    self.get_tracer(),
-                    "adapter.prepare",
-                    context=_PROPAGATOR.extract(carrier),
-                    attributes={"aidev.config.mode": mode, "aidev.config.generation": settings.generation},
-                ):
-                    if prepared is None:
-                        prepared = await prepare_cb(settings, preview)
-                    _PROPAGATOR.inject(registration_trace)
-                extra_kwargs = {"credential_store": credential_store} if credential_store is not None else {}
-                change = await generation_cb(
-                    settings, prepared, proxy, registration_trace, receipt, prompt, **extra_kwargs
-                )
-            except Exception as exc:
-                if previous is None or not receipt.get("reload_proof") or receipt.get("reload_failed"):
-                    raise
-                logger.warning(
-                    "%s configuration reload failed; restoring applied snapshot: error=%s",
-                    self.display_name,
-                    type(exc).__name__,
-                )
-                settings, prepared = previous
-                if credential_store is not None and credential_store.token:
-                    settings = settings.model_copy(update={"access_token": SecretStr(credential_store.token)})
-                client = self.create_platform_client(settings)
-                try:
-                    self.create_synchronizer(settings, client).restore_applied(prepared.snapshot, None)
-                finally:
-                    await client.close()
-                previous = None
-                receipt["reload_failed"] = True
-                continue
-            if change is None:
-                return
-            updated, _, next_settings, _ = self.apply_reload_change(settings, preview, change, credential_store, proxy)
-            previous = updated, prepared
-            prepared = None
-            settings = next_settings
-            carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
-            receipt = {"reload_proof": change["proof"]}
+            mode = "rollback" if restore else "reload" if receipt else "startup"
+            with startup_span(
+                self.get_tracer(),
+                "adapter.prepare",
+                context=_PROPAGATOR.extract(carrier),
+                attributes={"aidev.config.mode": mode, "aidev.config.generation": selected.generation},
+            ):
+                if prepare_fn is not None and not selected.mounted_storage and restore is None:
+                    prepared = await prepare_fn(selected, cfg)
+                else:
+                    prepared = await self.sync_snapshot(selected, cfg, checkpoint=checkpoint, restore=restore)
+                _PROPAGATOR.inject(registration_trace)
+            change = await generation_cb(selected, prepared, model_proxy, registration_trace, receipt, prompt, **kwargs)
+            return change, prepared
+
+        await self.supervise_with_checkpoints(
+            settings,
+            preview,
+            self.binary_name,
+            prompt,
+            model_proxy=proxy,
+            credential_store=credential_store,
+            generation_fn=generation,
+        )
 
     async def supervise_with_checkpoints(
         self,

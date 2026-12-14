@@ -154,18 +154,39 @@ class ConfigSynchronizer:
         self.platform = platform
         self.spec = get_runtime_spec(settings.engine)
         self.mounted_layout = settings.mounted_storage and self.spec.agent_dir is not None
+        # 沙箱与独立 CLI 的快照布局分离。引擎可写的 home、缓存、旧 current
+        # 都不是配置同步器的资产，不能递归接管整个 settings.root。
         root = settings.root
+        self.direct_layout = settings.mounted_storage
         if self.mounted_layout:
             agent_dir = self.spec.agent_dir
             if agent_dir.is_symlink():
+                # 仅保留旧 OpenClaw 镜像的入口兼容。新镜像使用普通目录。
+                self.direct_layout = False
                 root = agent_dir.parent / ".agent-config"
                 if settings.ephemeral_state or not root.is_dir() or agent_dir.readlink() != root / "current":
                     raise ValueError("unsupported agent workspace layout for this sandbox")
             else:
                 # Keep the workspace inode stable; the Runner drains a generation before reconfiguring it.
                 root = agent_dir
-        self.direct_layout = self.mounted_layout and root == self.spec.agent_dir
-        reclaim_adapter_directory(root, exclude_names=_ENGINE_RUNTIME_SUBDIRS)
+        elif self.direct_layout:
+            root = settings.root / "runtime"
+        if any(parent.is_symlink() for parent in root.absolute().parents):
+            raise ValueError("symlinked configuration parent is not allowed")
+        excluded = set() if self.direct_layout else set(_ENGINE_RUNTIME_SUBDIRS)
+        if self.mounted_layout and self.direct_layout and not root.is_symlink():
+            # 旧 .revisions 布局由 _install_agent_files 在锁内整体替换。
+            # 不沿链接收回权限，也不允许任意目标混入白名单。
+            legacy = root / ".revisions"
+            if not legacy.is_symlink() and legacy.is_dir():
+                links = {
+                    name
+                    for name in self._mounted_names()
+                    if (root / name).is_symlink() and (root / name).readlink() == Path(".revisions/current") / name
+                }
+                if links:
+                    excluded.update(links | {".revisions"})
+        reclaim_adapter_directory(root, exclude_names=excluded)
         self.root = private_directory(root)
         self._lock = asyncio.Lock()
 
@@ -265,7 +286,7 @@ class ConfigSynchronizer:
     @staticmethod
     def _skill_visible(directory: Path) -> bool:
         manifest = directory / "SKILL.md"
-        for path in (directory.parent.parent, directory.parent, directory, manifest):
+        for path in (AGENT_VOLUME, directory.parent.parent, directory.parent, directory, manifest):
             if path.is_symlink():
                 raise PlatformError("unexpected symlink in agent volume skills")
         try:
@@ -385,7 +406,7 @@ class ConfigSynchronizer:
                     final,
                     revision,
                     self.settings.engine,
-                    final / self.spec.mounted_config_name,
+                    final / self.spec.mounted_config_name if self.mounted_layout else None,
                     bundle.model_code,
                     routes,
                     skill_versions=tuple(
@@ -411,7 +432,7 @@ class ConfigSynchronizer:
         """Replace just the managed entries under the sync lock. Keep the old files until commit."""
         names = self._mounted_names()
         revisions = self.root / ".revisions"
-        if revisions.exists() or revisions.is_symlink():
+        if self.mounted_layout and (revisions.exists() or revisions.is_symlink()):
             # Only retire the layout installed by the previous adapter image.
             if (
                 revisions.is_symlink()
@@ -426,7 +447,9 @@ class ConfigSynchronizer:
             names.append(".revisions")
         for name in names:
             target = self.root / name
-            if target.is_symlink() and target.readlink() != Path(".revisions/current") / name:
+            if target.is_symlink() and (
+                ".revisions" not in names or target.readlink() != Path(".revisions/current") / name
+            ):
                 raise ValueError("unexpected symlink in managed agent configuration")
         with tempfile.TemporaryDirectory(prefix=".previous-", dir=self.root) as tmp:
             backup = Path(tmp)
@@ -500,6 +523,8 @@ class ConfigSynchronizer:
         return snapshot
 
     def _mounted_names(self) -> list[str]:
+        if not self.mounted_layout:
+            return [*self.spec.managed_files(), "manifest.json"]
         return [*self.spec.mounted_resources, self.spec.mounted_config_name, "mcp.json", "manifest.json", "AGENTS.md"]
 
     def _activate_revision(self, final: Path) -> None:
@@ -563,7 +588,8 @@ class ConfigSynchronizer:
                 (stage / "plugins").mkdir(mode=0o700, exist_ok=True)
             skills_dir = stage / "skills"
         else:
-            (stage / "workspace").mkdir(mode=0o700)
+            if not self.direct_layout:
+                (stage / "workspace").mkdir(mode=0o700)
             if bundle.prompt and bundle.prompt.strip():
                 write_private(self.spec.prompt_path(stage), bundle.prompt)
             skills_dir = self.spec.skills_dir(stage)

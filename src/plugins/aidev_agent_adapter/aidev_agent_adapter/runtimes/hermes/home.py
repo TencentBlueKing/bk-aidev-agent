@@ -1,33 +1,21 @@
 """Materialize Hermes' mutable runtime home from an immutable configuration snapshot."""
 
 import json
-import shutil
 import tempfile
 from pathlib import Path
 
 import yaml
 
 from .spec import HermesSpec
+from ..assets import copy_resource
 from ...packages.isolation import grant_engine_access
 from ...packages.storage import engine_writable_directory
 
 
-def _copy(source: Path, destination: Path) -> None:
-    if source.is_symlink():
-        raise ValueError("unexpected Hermes snapshot symlink")
-    if source.is_dir():
-        destination.mkdir(mode=0o700)
-        for child in source.iterdir():
-            _copy(child, destination / child.name)
-    elif source.is_file():
-        shutil.copyfile(source, destination, follow_symlinks=False)
-        destination.chmod(source.stat().st_mode & 0o700)
-    elif source.exists():
-        raise ValueError("unexpected Hermes snapshot file type")
-
-
 def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """Keep state.db/session state across generations; never let Hermes write to the source."""
+    if snapshot.is_symlink():
+        raise ValueError("unexpected Hermes snapshot symlink")
     home = engine_writable_directory(root / "hermes-runtime", boundary=root, recursive=False)
     names = HermesSpec().managed_files()
     with tempfile.TemporaryDirectory(prefix=".hermes-home-", dir=root) as directory:
@@ -35,7 +23,7 @@ def prepare_runtime_home(root: Path, snapshot: Path, mcp_urls: dict[str, str] | 
         stage.mkdir()
         backup.mkdir()
         for name in names:
-            _copy(snapshot / name, stage / name)
+            copy_resource(snapshot / name, stage / name)
         config_path = stage / "config.yaml"
         if mcp_urls and config_path.exists():
             config = yaml.safe_load(config_path.read_text())

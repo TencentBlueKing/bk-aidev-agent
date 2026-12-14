@@ -153,7 +153,9 @@ class Adapter:
         if self._connection is not None:
             return
         engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
-        if self._granted_snapshot_path != self.snapshot.path:
+        # Hermes / OpenCode 仅消费运行副本，沙箱的渲染目录保持 Adapter 私有。
+        reads_snapshot = not self.settings.mounted_storage or self.settings.engine == EngineType.OPENCLAW
+        if reads_snapshot and self._granted_snapshot_path != self.snapshot.path:
             grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
             self._granted_snapshot_path = self.snapshot.path
         if not self.settings.mounted_storage:

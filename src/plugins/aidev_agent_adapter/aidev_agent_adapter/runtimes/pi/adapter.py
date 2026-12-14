@@ -4,10 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
-import os
 import re
-import shutil
-import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -31,8 +28,10 @@ from opentelemetry import context as otel_context
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Status, StatusCode
 
-from ...packages.isolation import grant_engine_access, wrap_engine_command
-from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, engine_writable_directory, write_private
+from .spec import PiSpec
+from ..assets import runtime_files
+from ...packages.isolation import wrap_engine_command
+from ...packages.storage import PROJECT_WORKSPACE, engine_writable_directory
 from ...protocols.models import Settings
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
@@ -59,59 +58,20 @@ _PI_RUN_DURATION = _METER.create_histogram(
 )
 
 
-def _copy_tree(source: Path, destination: Path) -> None:
-    if source.is_symlink():
-        raise ValueError("unexpected Pi snapshot symlink")
-    if source.is_dir():
-        destination.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for child in source.iterdir():
-            _copy_tree(child, destination / child.name)
-    elif source.is_file():
-        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_private(destination, source.read_bytes())
-        destination.chmod(source.stat().st_mode & 0o700)
-
-
 def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str] | None = None) -> Path:
-    """将只读配置快照物化到可写的 PI_CODING_AGENT_DIR，保留 sessions/ 并改写鉴权 MCP 地址。"""
+    """只替换受管配置，保留 PI_CODING_AGENT_DIR 中的 sessions。"""
     home = engine_writable_directory(root / "pi-runtime", boundary=root, recursive=False)
-    for name in ("models.json", "settings.json", "AGENTS.md"):
-        src = snapshot_path / name
-        if src.is_file() and not src.is_symlink():
-            dst = home / name
-            atomic_write_private(dst, src.read_bytes())
-            grant_engine_access(dst, boundary=root)
-
-    mcp_src = snapshot_path / "mcp.json"
-    if mcp_src.is_file() and not mcp_src.is_symlink():
-        data = json.loads(mcp_src.read_text(encoding="utf-8"))
-        servers = data.get("mcpServers")
-        if mcp_urls and isinstance(servers, dict):
+    with runtime_files(home, snapshot_path, PiSpec().managed_files()) as stage:
+        mcp = stage / "mcp.json"
+        if mcp_urls and mcp.is_file():
+            data = json.loads(mcp.read_text(encoding="utf-8"))
+            servers = data.get("mcpServers", {})
             for name, proxy_url in mcp_urls.items():
                 entry = servers.get(name)
                 if isinstance(entry, dict):
                     entry["url"] = proxy_url
                     entry.pop("headers", None)
-        mcp_dst = home / "mcp.json"
-        atomic_write_private(mcp_dst, json.dumps(data, ensure_ascii=False, indent=2))
-        grant_engine_access(mcp_dst, boundary=root)
-
-    skills_dst = home / "skills"
-    skills_src = snapshot_path / "skills"
-    staged = Path(tempfile.mkdtemp(dir=home, prefix=".skills-"))
-    try:
-        os.chmod(staged, 0o700)
-        if skills_src.is_dir() and not skills_src.is_symlink():
-            _copy_tree(skills_src, staged)
-        if skills_dst.is_symlink():
-            skills_dst.unlink()
-        elif skills_dst.exists():
-            shutil.rmtree(skills_dst)
-        os.replace(staged, skills_dst)
-    except Exception:
-        shutil.rmtree(staged, ignore_errors=True)
-        raise
-    grant_engine_access(skills_dst, boundary=root)
+            mcp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return home
 
 

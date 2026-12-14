@@ -370,7 +370,6 @@ class OpenClawLauncher(BaseRuntimeRunner):
     binary_name = "openclaw"
     display_name = "OpenClaw"
     ready_timeout = GATEWAY_READY_TIMEOUT
-    use_reload_checkpoints = True
     require_agent_info_for_proxy = False
 
     def get_tracer(self):
