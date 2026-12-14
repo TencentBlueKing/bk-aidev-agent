@@ -31,6 +31,26 @@ class ModelRoute:
     extra_headers: dict[str, str] = field(default_factory=dict)
     span_name: str | None = None
     model_parent: Callable[[int], Context | None] | None = None
+    expected_prompt: str | None = field(default=None, repr=False)
+
+
+def _system_prompt_matches(messages: object, expected: str) -> bool:
+    """只在系统指令中匹配本代 Prompt，历史回复和用户输入不能作为生效证据。"""
+    if not isinstance(messages, list):
+        return False
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in ("system", "developer"):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                part["text"]
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            )
+        if isinstance(content, str) and expected in content:
+            return True
+    return False
 
 
 def upstream_chat_url(settings: Settings) -> str:
@@ -115,7 +135,9 @@ class PlatformModelProxy:
             hint = _PROPAGATOR.extract({"traceparent": request.headers.get("traceparent", "")}, context=Context())
             parent = route.model_parent(trace.get_current_span(hint).get_span_context().trace_id)
             if parent is None:
-                raise web.HTTPForbidden()
+                # OpenClaw 会把 403 记为供应商鉴权失败，连带冷却下一轮。
+                # 本地缺少可绑定的轮次时仍拒绝请求，不读取凭据或访问上游。
+                raise web.HTTPBadRequest(text="No matching active turn")
         elif route.trace_parent is not None:
             # 绑定活跃 turn 上下文：空闲期拒绝沙箱内旁路模型调用，且不盲信子进程伪造 traceparent。
             parent = route.trace_parent("")
@@ -125,6 +147,13 @@ class PlatformModelProxy:
             incoming = {key: request.headers[key] for key in ("traceparent", "tracestate") if key in request.headers}
             parent = _PROPAGATOR.extract(incoming) if incoming else None
 
+        if route.expected_prompt and parent is not None:
+            span = trace.get_current_span(parent)
+            if span.is_recording():
+                # 仅记录本轮最近一次请求的布尔结果。不改写、不记录消息或提示词。
+                span.set_attribute(
+                    "aidev.config.prompt_matched", _system_prompt_matches(body.get("messages"), route.expected_prompt)
+                )
         token = route.token_provider() if route.token_provider is not None else settings.access_token.get_secret_value()
         headers = gateway_headers(settings.agent_app_code, settings.tenant_id, token)
         headers["Authorization"] = "Bearer " + token

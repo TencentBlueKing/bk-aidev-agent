@@ -44,9 +44,13 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
         adapter.ready.assert_awaited_once()
         if not kwargs["receipt"]:
             assert proxy.route.model == "one"
+            if settings.engine == "hermes":
+                assert proxy.route.expected_prompt == "before"
             return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}
         assert kwargs["receipt"] == {"reload_proof": "proof"}
         assert proxy.route.model == "two"
+        if settings.engine == "hermes":
+            assert proxy.route.expected_prompt == "after"
         assert proxy.route.token_provider() == "fresh"
         snapshot = adapter.snapshot
         assert snapshot.mcp_routes.keys() == {"docs"}

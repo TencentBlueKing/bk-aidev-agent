@@ -5,7 +5,7 @@ import stat
 import httpx
 import pytest
 from aidev_agent_adapter.runtimes.openclaw.acp import OpenClawACP
-from aidev_agent_adapter.runtimes.openclaw.runner import _rewrite_openclaw_mcp_urls
+from aidev_agent_adapter.runtimes.openclaw.runner import _configure_proxy_profile, _rewrite_openclaw_mcp_urls
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import (
     DEFAULT_SESSION_HEADER,
@@ -49,6 +49,47 @@ async def test_common_model_proxy_forwards_openai_request_with_trace_and_credent
     assert resp.status_code == 200
     assert "traceparent" in captured["headers"]
     assert captured["headers"]["authorization"] == f"Bearer {settings.access_token.get_secret_value()}"
+
+
+@pytest.mark.parametrize(
+    ("messages", "matched"),
+    [
+        ([{"role": "system", "content": "Framework\nNew greeting\nTools"}], True),
+        ([{"role": "developer", "content": [{"type": "text", "text": "New greeting"}]}], True),
+        (
+            [
+                {"role": "system", "content": "Old greeting"},
+                {"role": "assistant", "content": "New greeting"},
+                {"role": "user", "content": "New greeting"},
+            ],
+            False,
+        ),
+        ([{"role": "system", "content": [{"type": "image", "text": "New greeting"}]}], False),
+        ([], False),
+    ],
+)
+async def test_model_request_verifies_current_system_prompt_without_exporting_text(settings, messages, matched):
+    tracer = TracerProvider().get_tracer(__name__)
+    forwarded = []
+
+    def upstream(request):
+        forwarded.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={})
+
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions") as (proxy, url),
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        httpx.AsyncClient() as caller,
+    ):
+        proxy.client = client
+        with tracer.start_as_current_span("agent.run") as span:
+            parent = trace.set_span_in_context(span)
+            proxy.route = ModelRoute(settings, "demo", trace_parent=lambda _: parent, expected_prompt="New greeting")
+            assert "New greeting" not in repr(proxy.route)
+            response = await caller.post(f"{url}/chat/completions", json={"model": "demo", "messages": messages})
+            assert response.status_code == 200
+            assert dict(span.attributes) == {"aidev.config.prompt_matched": matched}
+        assert forwarded == [messages]
 
 
 async def test_common_mcp_proxy_injects_headers_without_leaking_to_engine():
@@ -161,6 +202,48 @@ def test_rewrite_openclaw_mcp_urls_atomically_replaces_existing_configs(tmp_path
     assert stat.S_IMODE(mcp_json.stat().st_mode) == 0o600
 
 
+@pytest.mark.parametrize("skills", [{}, {"workshop": {"autonomous": {"mode": "auto", "channelNotices": True}}}])
+def test_openclaw_platform_proxy_disables_only_autonomous_workshop(settings, skills):
+    settings.openclaw_model_provider = "bkaidev"
+    settings.native_config = {
+        "models": {"providers": {"bkaidev": {}}},
+        "skills": {**skills, "entries": {"demo": {"enabled": True}}},
+    }
+    _configure_proxy_profile(settings, "http://127.0.0.1:18791/v1")
+    configured = settings.native_config["skills"]
+    assert configured["workshop"]["autonomous"]["mode"] == "off"
+    assert configured["entries"]["demo"]["enabled"] is True
+    if skills:
+        assert configured["workshop"]["autonomous"]["channelNotices"] is True
+
+
+@pytest.mark.parametrize("upstream_status", [200, 401, 403])
+async def test_openclaw_idle_call_does_not_impersonate_provider_auth_failure(settings, upstream_status):
+    runtime = OpenClawACP()
+    tracer = TracerProvider().get_tracer(__name__)
+    calls = []
+
+    def upstream(request):
+        calls.append(request.url)
+        return httpx.Response(upstream_status, json={})
+
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url),
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        httpx.AsyncClient() as caller,
+    ):
+        proxy.client = client
+        proxy.route = ModelRoute(settings=settings, model="demo", model_parent=runtime.model_parent)
+        endpoint = f"{url}/chat/completions"
+        idle = await caller.post(endpoint, json={"model": "demo"})
+        assert idle.status_code == 400
+        assert not calls
+        with tracer.start_as_current_span("turn"), runtime.turn("session"):
+            response = await caller.post(endpoint, json={"model": "demo"})
+        assert response.status_code == upstream_status
+        assert len(calls) == 1
+
+
 async def test_openclaw_concurrent_proxy_only_propagates_verified_turns(settings):
     runtime = OpenClawACP()
     tracer = TracerProvider().get_tracer(__name__)
@@ -182,7 +265,7 @@ async def test_openclaw_concurrent_proxy_only_propagates_verified_turns(settings
             res = await caller.post(f"{url}/chat/completions", json={"model": "demo"}, headers=headers)
             return res.status_code
 
-        assert await invoke({}) == 403
+        assert await invoke({}) == 400
         a, b = {}, {}
         with tracer.start_as_current_span("a", context=Context()), runtime.turn("a"):
             TraceContextTextMapPropagator().inject(a)
@@ -201,7 +284,7 @@ async def test_openclaw_concurrent_proxy_only_propagates_verified_turns(settings
             None,
             None,
         ]
-        assert await invoke(a) == 403
+        assert await invoke(a) == 400
 
 
 async def test_openclaw_session_model_is_private_to_each_turn(adapter, monkeypatch):
@@ -246,9 +329,9 @@ async def test_openclaw_session_model_is_private_to_each_turn(adapter, monkeypat
             for key in ("first", "second", "first"):
                 response = await caller.post(f"{url}/chat/completions", json={"model": "default"}, headers=running[key])
                 assert response.status_code == 200
-            for model, headers in (("default", {}), ("selected", running["first"])):
+            for model, headers, status in (("default", {}, 400), ("selected", running["first"], 403)):
                 response = await caller.post(f"{url}/chat/completions", json={"model": model}, headers=headers)
-                assert response.status_code == 403
+                assert response.status_code == status
             assert seen == [("selected", "selected"), ("default", "default"), ("selected", "selected")]
             with pytest.raises(ValueError):
                 await adapter.submit("first", "first", "hello", session_model="changed")

@@ -92,6 +92,14 @@ def _configure_proxy_profile(settings: Settings, address: str) -> None:
         raise ValueError("OpenClaw platform model proxy requires configured provider")
     provider["baseUrl"] = address
     provider["apiKey"] = "local-proxy"
+    # Workshop 会在会话空闲后自行调用模型，此时没有可绑定的平台轮次。
+    # 仅关闭自主复盘，保留已配置的 Skill 和用户轮次内的调用。
+    section = settings.native_config
+    for key in ("skills", "workshop", "autonomous"):
+        section = section.setdefault(key, {})
+        if not isinstance(section, dict):
+            raise ValueError("Invalid OpenClaw skills.workshop.autonomous configuration")
+    section["mode"] = "off"
     headers = provider.get("headers")
     if isinstance(headers, dict):
         for key in list(headers):
@@ -577,6 +585,7 @@ async def prepare_generation(
             settings=settings,
             model=snapshot.model_code,
             model_parent=_active_model_parent,
+            expected_prompt=snapshot.expected_prompt,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
         )

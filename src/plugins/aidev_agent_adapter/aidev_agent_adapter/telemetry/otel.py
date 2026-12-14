@@ -63,6 +63,7 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "aidev.api.error_code",
         "aidev.config.generation",
         "aidev.config.mode",
+        "aidev.config.prompt_matched",
         "aidev.engine",
         "aidev.engine.code",
         "aidev.engine.version",
