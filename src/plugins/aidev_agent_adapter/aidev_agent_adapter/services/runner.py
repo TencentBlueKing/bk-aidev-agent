@@ -31,6 +31,8 @@ FIRST_REGISTRATION_TIMEOUT = 60.0
 RECONNECT_JITTER_RATIO = 0.25
 RUNNER_SPAN_BATCH_SIZE = 32
 MULTIPLEX_EVENT_QUEUE_SIZE = 64
+EVENT_ACK_WINDOW = 64
+EVENT_ACK_TIMEOUT = 30.0
 _PROPAGATOR = TraceContextTextMapPropagator()
 
 
@@ -46,6 +48,26 @@ class DirectConnection(connect):
 
 async def send_frame(socket, kind: str, **fields: Any) -> None:
     await socket.send(json.dumps({"type": kind, **fields}, ensure_ascii=False))
+
+
+class _EventWindow:
+    """每轮按 Channel 已持久化的连续序号推进，避免单会话占满接收队列。"""
+
+    def __init__(self, after: int):
+        self.acked = self.sent = after
+        self.progress = asyncio.Event()
+
+    def acknowledge(self, sequence: object) -> None:
+        if type(sequence) is int and self.acked < sequence <= self.sent:
+            self.acked = sequence
+            self.progress.set()
+
+    async def reserve(self, sequence: int) -> None:
+        while sequence > self.acked + EVENT_ACK_WINDOW:
+            self.progress.clear()
+            async with asyncio.timeout(EVENT_ACK_TIMEOUT):
+                await self.progress.wait()
+        self.sent = sequence
 
 
 class _MultiplexWriter:
@@ -142,6 +164,7 @@ async def _serve_multiplexed_runner(
     cancellations: set[asyncio.Task] = set()
 
     # 每个连接只保留在途轮次。重连时从 Journal 重建，旧连接的确认不能跨代次生效。
+    windows: dict[tuple[str, str], _EventWindow] = {}
     bindings: dict[tuple[str, str], tuple[str, asyncio.Event]] = {}
 
     async def emit_session_bound(session_code: str, run_id: str, remote_session_id: str) -> None:
@@ -183,8 +206,11 @@ async def _serve_multiplexed_runner(
         await asyncio.wait_for(ack.wait(), BIND_ACK_TIMEOUT)
 
     async def stream_session(session: str, run_id: str, after: int, known_id: str | None) -> None:
+        key = (session, run_id)
+        window = windows[key] = _EventWindow(after)
         try:
             async for envelope in adapter.events(run_id, after):
+                await window.reserve(envelope["sequence"])
                 if session_binding_ack and envelope["event"]["type"] in {"RUN_FINISHED", "RUN_ERROR"}:
                     await confirm_binding(session, run_id, known_id)
                 await writer.send_event("session.event", epoch=epoch, session_code=session, **envelope)
@@ -203,7 +229,9 @@ async def _serve_multiplexed_runner(
             )
 
         finally:
-            bindings.pop((session, run_id), None)
+            if windows.get(key) is window:
+                windows.pop(key)
+                bindings.pop(key, None)
 
     async def heartbeat_loop() -> None:
         if relay:
@@ -266,7 +294,7 @@ async def _serve_multiplexed_runner(
                 else:
                     logger.warning("Ignoring invalid credential refresh frame")
                 continue
-            if frame.get("epoch") != epoch or kind in {"event.ack", None}:
+            if frame.get("epoch") != epoch or kind is None:
                 continue
             session = frame.get("session_code")
             if not isinstance(session, str) or not session:
@@ -278,6 +306,11 @@ async def _serve_multiplexed_runner(
                 continue
             run_id = frame.get("run_id")
             if not isinstance(run_id, str) or not run_id:
+                continue
+            if kind == "event.ack":
+                window = windows.get((session, run_id))
+                if window is not None:
+                    window.acknowledge(frame.get("sequence"))
                 continue
             if kind == "session.bound.ack":
                 pending = bindings.get((session, run_id))

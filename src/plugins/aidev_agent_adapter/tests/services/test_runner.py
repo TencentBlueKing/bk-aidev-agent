@@ -451,7 +451,7 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
             submitted.set()
 
         async def events(self, _run_id, _after):
-            yield {"event": {"type": "RUN_FINISHED"}}
+            yield {"sequence": 1, "event": {"type": "RUN_FINISHED"}}
 
     def on_refresh(token: str, version: int) -> bool:
         order.append(("refresh", (token, version)))

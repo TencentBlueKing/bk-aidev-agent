@@ -373,7 +373,7 @@ async def test_runner_rebinds_before_terminal_after_reconnect_and_lost_ack(monke
             pass
 
         async def events(self, *_):
-            yield {"runId": "run", "event": {"type": "RUN_FINISHED"}}
+            yield {"runId": "run", "sequence": 1, "event": {"type": "RUN_FINISHED"}}
 
     async def send(payload):
         frame = json.loads(payload)
