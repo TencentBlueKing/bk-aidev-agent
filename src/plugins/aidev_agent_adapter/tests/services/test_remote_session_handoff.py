@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -107,11 +107,6 @@ async def test_acp_adapter_emits_session_bound_and_resumes_across_fresh_containe
         adapter1.set_session_bound_callback(_on_bound)
         adapter1._connection = conn1
         adapter1._process = SimpleNamespace(returncode=None)
-        adapter1.__dict__["runtime"] = SimpleNamespace(
-            turn=lambda _sid: nullcontext(),
-            prompt_metadata=dict,
-            observe_update=lambda *_args: None,
-        )
 
         await adapter1.submit("run-1", "sess-01", "hello")
         events1 = [env async for env in adapter1.events("run-1", 0)]
@@ -132,11 +127,6 @@ async def test_acp_adapter_emits_session_bound_and_resumes_across_fresh_containe
     async with Adapter(s2, snap) as adapter2:
         adapter2._connection = conn2
         adapter2._process = SimpleNamespace(returncode=None)
-        adapter2.__dict__["runtime"] = SimpleNamespace(
-            turn=lambda _sid: nullcontext(),
-            prompt_metadata=dict,
-            observe_update=lambda *_args: None,
-        )
 
         await adapter2.submit(
             "run-2",

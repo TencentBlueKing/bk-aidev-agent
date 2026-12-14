@@ -412,11 +412,14 @@ class Adapter:
                 new_session = None
                 if thread_id not in self._sessions:
                     if saved_session:
-                        await connection.load_session(
+                        loaded = await connection.load_session(
                             session_id=saved_session,
                             cwd=str(self.working_directory),
                             mcp_servers=[],
                             _meta={"sessionKey": f"acp-bridge:{saved_session}", "requireExisting": True},
+                        )
+                        await self.runtime.after_session_load(
+                            connection, saved_session, loaded, self.settings, self.snapshot
                         )
                         self._sessions[thread_id] = saved_session
                     else:

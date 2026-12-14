@@ -44,6 +44,27 @@ _POLL_INITIAL_DELAY = 0.05
 _POLL_MAX_DELAY = 0.2
 
 
+async def refresh_prompts(binary: str, cwd: Path, environment: dict[str, str]) -> None:
+    """由 Hermes 自己更新当前 profile 的刷新代次，保留会话 ID 和历史。"""
+    process = await asyncio.create_subprocess_exec(
+        *wrap_engine_command([binary, "sessions", "refresh-prompts"]),
+        cwd=cwd,
+        env=environment,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(10):
+            if await process.wait() != 0:
+                raise RuntimeError("Hermes prompt refresh failed")
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+
 async def _wait_ready(process: asyncio.subprocess.Process, home: Path) -> None:
     delay = _POLL_INITIAL_DELAY
     while process.returncode is None:
