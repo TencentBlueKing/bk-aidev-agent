@@ -21,6 +21,8 @@ import json
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+import requests
+from aidev_agent.api.constants import AUTHORIZATION_HEADER, TENANT_HEADER
 from aidev_agent.config import settings
 from aidev_agent.packages.langchain_core.tools.base import (
     MCPExceptionWrapper,
@@ -274,7 +276,6 @@ def test_make_structured_tool_post_request_success(mock_session_class, sample_po
 @patch("aidev_agent.packages.langchain_core.tools.base.requests.Session")
 def test_make_structured_tool_http_error(mock_session_class, sample_weather_tool_data):
     """测试 HTTP 错误的场景：工具应抛出 ToolException 并携带错误信息"""
-    import requests
 
     mock_response = Mock()
     mock_response.content.decode.return_value = "API error occurred"
@@ -309,8 +310,9 @@ def test_make_structured_tool_timeout_error(mock_session_class, sample_weather_t
     assert "timeout" in str(exc_info.value).lower()
 
 
+@pytest.mark.parametrize("use_proxy", [True, False])
 @patch("aidev_agent.packages.langchain_core.tools.base.requests.Session")
-def test_make_structured_tool_path_params(mock_session_class, sample_path_param_tool_data):
+def test_make_structured_tool_path_params(mock_session_class, sample_path_param_tool_data, use_proxy):
     """测试路径参数的处理"""
     # Mock 响应
     mock_response = Mock()
@@ -323,6 +325,8 @@ def test_make_structured_tool_path_params(mock_session_class, sample_path_param_
     mock_session_class.return_value = mock_session
 
     # 创建工具
+    if use_proxy:
+        sample_path_param_tool_data.update(url="https://gw.example/tool/call/", use_proxy=True)
     tool = Tool.model_validate(sample_path_param_tool_data)
     structured_tool = make_structured_tool(tool)
 
@@ -334,7 +338,11 @@ def test_make_structured_tool_path_params(mock_session_class, sample_path_param_
     mock_session.request.assert_called_once()
     call_args = mock_session.request.call_args
     # 验证 URL 中的路径参数被正确替换
-    assert "users/123" in call_args[0][1]
+    if use_proxy:
+        assert call_args.args[1] == sample_path_param_tool_data["url"]
+        assert json.loads(call_args.kwargs["headers"]["X-BKAIDEV-Tool-Path"]) == {"user_id": "123"}
+    else:
+        assert "users/123" in call_args.args[1]
 
 
 @patch("aidev_agent.packages.langchain_core.tools.base.requests.Session")
@@ -1276,6 +1284,41 @@ def _extract_auth_header(tool) -> str | None:
     return header.get("X-Bkapi-Authorization")
 
 
+@pytest.mark.parametrize("media_type", ["application/json", "Application/JSON; charset=utf-8"])
+def test_construct_tool_uses_agent_identity_for_proxied_null_tool(sample_weather_tool_data, media_type):
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": True}, credential_type="null")
+    tool = rm.construct_tool("weather-query")
+    assert json.loads(_extract_auth_header(tool)) == {"bk_app_code": "dummy_app", "bk_app_secret": "dummy_credential"}
+    response = Mock(headers={"content-type": media_type})
+    response.json.return_value = {"result": True, "data": {"weather": "sunny"}}
+    with patch("requests.Session.request", return_value=response) as send:
+        assert tool.invoke({"query__sheng": "广东", "query__place": "深圳"}) == {"weather": "sunny"}
+    assert send.call_args.args[1] == sample_weather_tool_data["url"]
+
+
+@pytest.mark.parametrize(
+    "use_proxy,executor_tenant,expected",
+    [
+        (True, "executor", "executor"),
+        (True, "", "agent"),
+        (False, "executor", None),
+    ],
+)
+def test_construct_tool_tenant_header(sample_weather_tool_data, use_proxy, executor_tenant, expected):
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": use_proxy}, credential_type="null")
+    rm.tenant_id = "agent"
+    tool = rm.construct_tool("weather-query", executor_info={"tenant_id": executor_tenant})
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = {"result": True, "data": {}}
+    with patch("requests.Session.request", return_value=response) as send:
+        tool.invoke({"query__sheng": "广东", "query__place": "深圳"})
+    headers = send.call_args.kwargs["headers"] or {}
+    if expected is None:
+        assert TENANT_HEADER not in headers
+    else:
+        assert headers[TENANT_HEADER] == expected
+
+
 def test_construct_tool_skips_header_when_credential_type_is_null(sample_weather_tool_data):
     """credential_type=null 的工具不注入 X-Bkapi-Authorization。"""
     rm = _rm_with_mocked_client(sample_weather_tool_data, credential_type="null")
@@ -1335,7 +1378,7 @@ def test_construct_tool_injects_expected_authorization_header(
     - 仅显式 username / 仅 self.username 回退 / 显式 username 覆盖 self.username；
     - executor_info.access_token 优先，其他字段被忽略。
     """
-    rm = _rm_with_mocked_client(sample_weather_tool_data)
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "url": "https://api.example.com/weather/"})
     rm.username = self_username
 
     tool = rm.construct_tool("weather-query", **kwargs)
@@ -1343,3 +1386,102 @@ def test_construct_tool_injects_expected_authorization_header(
     auth_header = _extract_auth_header(tool)
     assert auth_header is not None
     assert json.loads(auth_header) == expected_auth
+
+
+@pytest.mark.parametrize("payload", [None, [], {"result": True}, {"result": False, "data": {}}])
+def test_proxy_rejects_invalid_response(sample_weather_tool_data, payload):
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": True}, credential_type="null")
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = payload
+    with patch("requests.Session.request", return_value=response), pytest.raises(ToolException, match="工具代理"):
+        rm.construct_tool("weather-query").invoke({"query__sheng": "广东", "query__place": "深圳"})
+
+
+def test_proxy_from_detail_accepts_null_business_result(sample_weather_tool_data):
+    rm = _rm_with_mocked_client(sample_weather_tool_data)
+    detail = Tool.model_validate({**sample_weather_tool_data, "credential_type": "null", "use_proxy": True})
+    tool = rm.construct_tool_from_detail(detail, executor_info={"access_token": "test-token", "tenant_id": "tenant"})
+    response = Mock(headers={"content-type": "application/json; charset=utf-8"})
+    response.json.return_value = {"result": True, "data": None}
+    with patch("requests.Session.request", return_value=response) as send:
+        assert tool.invoke({"query__sheng": "广东", "query__place": "深圳"}) is None
+    assert send.call_args.kwargs["headers"][TENANT_HEADER] == "tenant"
+    assert json.loads(_extract_auth_header(tool)) == {"access_token": "test-token"}
+    rm.get_client.assert_not_called()
+
+
+@pytest.mark.parametrize("headers", [{}, {"content-type": "application/json"}])
+@pytest.mark.parametrize("method,status", [("head", 200), ("HEAD", 204), ("head", 403), ("get", 200)])
+def test_proxy_empty_response(sample_path_param_tool_data, headers, method, status):
+    rm = _rm_with_mocked_client(sample_path_param_tool_data)
+    detail = Tool.model_validate(
+        dict(sample_path_param_tool_data, method=method, use_proxy=True, credential_type="null")
+    )
+    tool = rm.construct_tool_from_detail(detail)
+    response = requests.Response()
+    response.status_code = status
+    response.headers.update(headers)
+    response._content = b""
+    args = {"path__user_id": "123"}
+    with patch("requests.Session.request", return_value=response):
+        if status == 403:
+            with pytest.raises(ToolException, match="HTTPError"):
+                tool.invoke(args)
+        elif method == "get":
+            with pytest.raises(ToolException, match="工具代理"):
+                tool.invoke(args)
+        else:
+            assert tool.invoke(args) == ""
+
+
+def test_proxy_detail_reused_by_executors(sample_path_param_tool_data):
+    rm = _rm_with_mocked_client(sample_path_param_tool_data)
+    extra = {
+        "header": {AUTHORIZATION_HEADER.lower(): "old", TENANT_HEADER.upper(): "old", "X-Trace": "trace"},
+        "query": {"limit": 1},
+        "body": {"mode": "brief"},
+        "path": {"region": "south"},
+    }
+    detail = Tool.model_validate(dict(sample_path_param_tool_data, use_proxy=True, credential_type="null", extra=extra))
+    original = detail.model_dump()
+    tools = [
+        rm.construct_tool_from_detail(detail, executor_info={"access_token": user, "tenant_id": user})
+        for user in ("first", "second")
+    ]
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = {"result": True, "data": "ok"}
+    with patch("requests.Session.request", return_value=response) as send:
+        for tool, user in zip(tools, ("first", "second")):
+            assert tool.invoke({"path__user_id": user}) == "ok"
+    assert detail.model_dump() == original
+    assert send.call_count == 2
+    for call, user in zip(send.call_args_list, ("first", "second")):
+        assert call.kwargs["params"] == extra["query"]
+        assert call.kwargs["json"] == extra["body"]
+        headers = call.kwargs["headers"]
+        assert set(headers) == {AUTHORIZATION_HEADER, TENANT_HEADER, "X-Trace", "X-BKAIDEV-Tool-Path"}
+        assert headers["X-Trace"] == "trace"
+        assert headers[TENANT_HEADER] == user
+        assert json.loads(headers[AUTHORIZATION_HEADER]) == {"access_token": user}
+        assert json.loads(headers["X-BKAIDEV-Tool-Path"]) == {"region": "south", "user_id": user}
+
+
+@pytest.mark.parametrize("use_proxy", [False, True])
+def test_blueapps_always_calls_direct_url(sample_path_param_tool_data, use_proxy):
+    rm = _rm_with_mocked_client({**sample_path_param_tool_data, "use_proxy": use_proxy}, credential_type="blueapps")
+    tool = rm.construct_tool("get-user")
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = {"result": True, "data": "direct"}
+    with patch("requests.Session.request", return_value=response) as send:
+        assert tool.invoke({"path__user_id": "123"}) == response.json.return_value
+    assert send.call_args.args[1] == "https://api.example.com/users/123"
+    headers = send.call_args.kwargs["headers"]
+    assert AUTHORIZATION_HEADER in headers
+    assert "X-BKAIDEV-Tool-Path" not in headers
+
+
+@pytest.mark.parametrize("use_proxy", [False, True])
+def test_blueapps_rejects_platform_proxy_url(sample_weather_tool_data, use_proxy):
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": use_proxy}, credential_type="blueapps")
+    with pytest.raises(ValueError, match="blueapps"):
+        rm.construct_tool("weather-query")

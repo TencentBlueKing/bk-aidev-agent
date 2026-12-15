@@ -33,7 +33,7 @@ from aidev_agent.api.paas_client import BkPaaSSandboxApi
 from aidev_agent.api.utils import resolve_app_tenant_id
 from aidev_agent.config import settings
 from aidev_agent.enums import CredentialType
-from aidev_agent.packages.langchain_core.tools import Tool, ToolExtra, make_structured_tool
+from aidev_agent.packages.langchain_core.tools import Tool, make_structured_tool
 from aidev_agent.packages.langchain_core.tools.base import (
     MCPExceptionWrapper,
     McpToolFetchFailure,
@@ -637,9 +637,23 @@ class BaseResourceManager(abc.ABC):
         client = self.get_client()
         operation = getattr(client.api, operation_name)
         result = operation(path_params={"tool_code": tool_code}, **kwargs)
-        result["data"]["tool_cn_name"] = result["data"]["tool_name"]
-        if result["data"].get("credential_type", "") != CredentialType.NULL.value:
-            tool = Tool.model_validate(result["data"])
+        return self.construct_tool_from_detail(
+            Tool.model_validate(result["data"]), username=username, executor_info=executor_info, ssl_verify=ssl_verify
+        )
+
+    def construct_tool_from_detail(
+        self,
+        tool: Tool,
+        *,
+        username: str | None = None,
+        executor_info: dict | None = None,
+        ssl_verify: bool = True,
+        builtin_fields: dict | None = None,
+    ) -> StructuredTool:
+        """平台内调试和已部署智能体共用工具身份装配逻辑。"""
+        # 参数构建会改写嵌套的 property，身份和参数都应只属于当前工具实例。
+        tool = tool.model_copy(deep=True)
+        if tool.use_proxy or tool.credential_type != CredentialType.NULL.value:
             # 归一化用户名来源：显式 username > self.username；
             resolved_username = username or self.username or None
             app_code = (executor_info or {}).get("app_code") or self.app_code
@@ -657,17 +671,25 @@ class BaseResourceManager(abc.ABC):
                 if resolved_username:
                     auth_info["bk_username"] = resolved_username
 
-            tool.extra = ToolExtra(header={AUTHORIZATION_HEADER: json.dumps(auth_info)})
+            headers = {AUTHORIZATION_HEADER: json.dumps(auth_info)}
+            tenant_id = (executor_info or {}).get("tenant_id") or self.tenant_id
+            if tenant_id:
+                headers[TENANT_HEADER] = tenant_id
+            extra = tool.extra or {}
+            reserved = {AUTHORIZATION_HEADER.lower(), TENANT_HEADER.lower()}
+            custom_headers = {
+                key: value for key, value in (extra.get("header") or {}).items() if key.lower() not in reserved
+            }
+            tool.extra = {**extra, "header": {**custom_headers, **headers}}
 
             _logger.info(
-                f"[credential] construct_tool: tool_code={tool_code}, "
+                f"[credential] construct_tool: tool_code={tool.tool_code}, "
                 f"app_code={self.app_code}, rm_type={type(self).__name__}, "
                 f"has_executor_info={bool(executor_info)}, "
                 f"has_access_token={bool(access_token)}, "
                 f"username={resolved_username or ''}"
             )
-            return make_structured_tool(tool, ssl_verify=ssl_verify)
-        return make_structured_tool(Tool.model_validate(result["data"]), ssl_verify=ssl_verify)
+        return make_structured_tool(tool, ssl_verify=ssl_verify, builtin_fields=builtin_fields)
 
     def construct_mcp(
         self,

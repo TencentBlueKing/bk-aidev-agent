@@ -24,6 +24,7 @@ import re
 from hashlib import md5
 from logging import getLogger
 from typing import Any, Dict, List, Optional, Type
+from urllib.parse import urlsplit
 
 import requests
 from langchain_core.prompts import jinja2_formatter
@@ -36,6 +37,7 @@ from typing_extensions import Annotated
 
 from aidev_agent.api.constants import AUTHORIZATION_HEADER
 from aidev_agent.config import settings
+from aidev_agent.enums import CredentialType
 from aidev_agent.utils.executor_identity import approver_authorization
 
 from .enums import FieldType, FuncType
@@ -179,6 +181,8 @@ class ToolExtra(BaseModel):
 class Tool(BaseModel):
     """工具定义"""
 
+    use_proxy: bool = False
+    credential_type: str | None = None
     tool_id: int | None = None
     tool_code: str
     tool_name: str
@@ -210,9 +214,13 @@ class ApiWrapper:
         timeout: int | None = None,
         tool_code: str = "",
         ssl_verify: bool = True,
+        use_proxy: bool = False,
+        unwrap_proxy_response: bool = False,
     ):
         self.session = requests.Session()
         self.session.verify = ssl_verify
+        self._use_proxy = use_proxy
+        self._unwrap_proxy_response = unwrap_proxy_response
         self._tool_code = tool_code
         self._method = http_method
         self._url = url
@@ -269,6 +277,9 @@ class ApiWrapper:
             if approver_auth is not None:
                 headers = {**headers, AUTHORIZATION_HEADER: approver_auth}
 
+        if self._use_proxy and self._path:
+            headers = {**headers, "X-BKAIDEV-Tool-Path": json.dumps(self._path)}
+
         # LLM填充url模版
         self._url = self._build_dynamic_url()
 
@@ -282,13 +293,26 @@ class ApiWrapper:
                 timeout=self._timeout,
             )
             resp.raise_for_status()
+            if self._unwrap_proxy_response and self._method.upper() == "HEAD" and 200 <= resp.status_code < 300:
+                return ""
+            media_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+            if media_type != "application/json":
+                if self._unwrap_proxy_response:
+                    raise ToolException("工具代理未返回 JSON")
+                return resp.text
             try:
-                if resp.headers.get("content-type", "") == "application/json":
-                    return resp.json()
-                else:
-                    return resp.text
-            except JSONDecodeError:
+                payload = resp.json()
+            except JSONDecodeError as error:
+                if self._unwrap_proxy_response:
+                    raise ToolException("工具代理返回无效 JSON") from error
                 return resp.content
+            if not self._unwrap_proxy_response:
+                return payload
+            if not isinstance(payload, dict) or payload.get("result") is not True or "data" not in payload:
+                raise ToolException("工具代理响应格式错误或调用失败")
+            return payload["data"]
+        except ToolException:
+            raise
         except requests.HTTPError as err:
             _logger.exception(f"failed to run tool: {err}")
             raise ToolException(f"[HTTPError]: {err.response.content.decode()}")
@@ -453,6 +477,13 @@ def make_structured_tool(
         inject_context: 是否注入上下文（包括 RunnableConfig 和 State），允许在工具中访问运行时配置和图状态
         ssl_verify: 是否校验 HTTPS 证书
     """
+    use_proxy = tool.use_proxy
+    if tool.credential_type == CredentialType.BLUEAPPS.value:
+        use_proxy = False
+        # 平台代理地址不包含上游 URL，不能据此恢复直连地址。
+        if re.search(r"/bkaidev/scene/tool_proxy/tool_proxy/[^/]+/call/?$", urlsplit(tool.url).path):
+            raise ValueError("blueapps 工具必须提供直连地址，不能使用工具代理地址")
+
     default_values: dict[str, dict[str, Any]] = {
         "header": {},
         "query": {},
@@ -504,6 +535,8 @@ def make_structured_tool(
         builtin_fields=builtin_fields,
         extra=tool.extra,
         tool_code=tool.tool_code,
+        use_proxy=use_proxy,
+        unwrap_proxy_response=use_proxy and tool.credential_type == CredentialType.NULL.value,
         ssl_verify=ssl_verify,
     )
 
