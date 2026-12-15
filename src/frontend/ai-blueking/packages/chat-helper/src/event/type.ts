@@ -27,6 +27,8 @@ import {
   type FunctionCallType,
   type IMessageApi,
   type IMessageArtifact,
+  type IMessageProperty,
+  type IUserMessage,
   type MessageRole,
   type MessageStatus,
 } from '../message/type';
@@ -45,6 +47,8 @@ export enum CustomEventName {
   KnowledgeRagStart = 'knowledge_rag_start',
   KnowledgeRagTextContent = 'knowledge_rag_text_content',
   ReferenceDocument = 'reference_document',
+  RunInputStatus = 'run_input_status',
+  SteerAccepted = 'steer_accepted',
   TempMessage = 'temp_message',
   ApprovalResult = 'approval_result',
 }
@@ -165,6 +169,8 @@ export interface IArtifactsGeneratedCustomValue {
 }
 
 export interface IBaseEvent {
+  /** 后端透传的原始事件（可选） */
+  rawEvent?: unknown;
   /** 事件时间，毫秒时间戳；RUN_FINISHED 会转成 ISO 字符串写入消息 createdAt */
   timestamp?: number;
   type: EventType;
@@ -187,8 +193,39 @@ export interface ICustomEvent extends IBaseEvent {
     | IKnowledgeRagResultCustomValue
     | IKnowledgeRagTextContentCustomValue
     | IReferenceDocumentCustomValue
+    | IRunInputStatusCustomValue
+    | ISteerAcceptedCustomValue
     | ITempMessageCustomValue
     | IApprovalResultCustomValue;
+}
+
+/**
+ * 后端运行中接收/落库用户改道输入的状态事件数据
+ */
+export interface IRunInputStatusCustomValue {
+  generation?: string;
+  input_id?: string;
+  message_id?: string;
+  persisted?: boolean;
+  run_id?: string;
+  status?: string;
+}
+
+/**
+ * Steering 指令被后端吸收时的自定义事件数据
+ */
+export interface ISteerAcceptedCustomValue {
+  message: IMessageApi;
+}
+
+/**
+ * 待插入（尚未被后端吸收）的 Steering 指令项
+ */
+export interface ISteerItem {
+  content: IUserMessage['content'];
+  messageId: string;
+  property?: IMessageProperty;
+  sessionCode: string;
 }
 
 export type IEvent =

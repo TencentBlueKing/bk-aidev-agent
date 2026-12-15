@@ -168,3 +168,23 @@ export const SearchIcon = h(
     }),
   ],
 );
+/**
+ * 调整方向（Steering）图标 —— 待插入指令列表项前缀
+ * 来源 Figma node I1821:35952;1764:15583 aidev/调整方向，原始 viewBox 为 14×14
+ */
+export const SteerDirectionIcon = h(
+  'svg',
+  {
+    ...commonSVGProps,
+    viewBox: '0 0 14 14',
+    class: {
+      [commonSVGProps.class]: true,
+      'ai-steer-direction-icon': true,
+    },
+  },
+  [
+    h('path', {
+      d: 'M2.625 6.5625C2.625 8.25387 3.99613 9.625 5.6875 9.625H11.1943L9.75293 8.18457L10.3721 7.56543L12.8691 10.0625L10.3721 12.5596L9.75293 11.9404L11.1943 10.5H5.6875C3.51288 10.5 1.75 8.73712 1.75 6.5625V1.75H2.625V6.5625ZM9.1875 6.5625H5.25V5.6875H9.1875V6.5625ZM11.375 3.9375H5.25V3.0625H11.375V3.9375Z',
+    }),
+  ],
+);

@@ -24,7 +24,9 @@
  * IN THE SOFTWARE.
  */
 
-import type { IMessage } from '../message/type';
+import type { IResume } from '../event/type';
+import type { IRequestConfig } from '../http/fetch';
+import type { IMessage, IMessageProperty, IUserMessage } from '../message/type';
 
 export interface ISupportUpload {
   vision: boolean;
@@ -271,3 +273,38 @@ export interface ILlmItemApi {
  * - attach: 仅接管/回放已有流，不允许新建生产者
  */
 export type StreamMode = 'start' | 'attach';
+
+/**
+ * agent.steer 参数
+ */
+export interface ISteerParams {
+  config?: IRequestConfig;
+  content: IUserMessage['content'];
+  model?: string;
+  property?: IMessageProperty;
+  reasoningEffort?: ReasoningEffort | null;
+  sessionCode: string;
+  url?: string;
+}
+
+/**
+ * agent.streamRequest 公开参数
+ */
+export interface IStreamRequestOptions {
+  config?: IRequestConfig;
+  input?: string;
+  /** 内部静默重连，不重置重连计数 */
+  isReconnect?: boolean;
+  lastMessageId?: string;
+  model?: string;
+  /**
+   * 本轮思考深度。小鲸不读会话档位，start 时必须显式传入。
+   * 未传时回落到当前会话的 effectiveReasoningEffort；null 表示模型不支持。
+   */
+  reasoningEffort?: ReasoningEffort | null;
+  resume?: IResume;
+  sessionCode: string;
+  /** start 可启动新一轮执行；attach 仅接管/回放已有流 */
+  streamMode?: StreamMode;
+  url?: string;
+}
