@@ -41,7 +41,9 @@ sinceVersion: 3.2.0
 
 运行中已提交、尚未被后端吸收的 Agent Steering 指令列表。由 [ChatContainer](/components/setup/chat-container) 在 `pendingSteers` 非空时挂到输入框 `#interrupt` 槽，业务也可单独使用。
 
-等待插入的指令只读，由业务层在收到吸收回执后移除。失败条目可提供 `retry` 与 `dismiss` 回调，显示「发送失败」「重试」「移除」。
+等待插入的指令只读，由业务层在收到吸收回执后移除。失败条目提供 `retry` 时，以 BKUI 危险色 `#ea3636` 显示「发送失败」，并显示「重试」按钮。提供 `dismiss` 时还会显示「移除」。设置 `retryDisabled` 后，「重试」变灰且无法点击，「移除」仍可用。
+
+在 ai-blueking 的 ChatBot 中，流程智能体（`agent_type=flow`）不显示此列表。生成中即使输入了内容，也只显示停止按钮。
 
 ## 核心能力
 

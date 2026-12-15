@@ -153,8 +153,8 @@
     width: 100%;
     max-height: 180px; // 最多显示 5 条（5 * 36px），超出滚动
     overflow-y: auto;
-    background: #fafbfd;
-    border: 1px solid #dcdee5;
+    background: variables.$color-bg-light;
+    border: 1px solid variables.$color-border;
     border-bottom: none;
     border-radius: 16px 16px 0 0;
 
@@ -163,7 +163,7 @@
     }
 
     &::-webkit-scrollbar-thumb {
-      background: #dcdee5;
+      background: variables.$color-border;
       border-radius: 99px;
     }
 
@@ -189,7 +189,7 @@
       padding: 0 12px;
 
       & + & > div {
-        border-top: 1px solid #eaebf0;
+        border-top: 1px solid variables.$color-border-light;
       }
     }
 
@@ -198,7 +198,7 @@
       width: 14px;
       height: 14px;
       font-size: 14px;
-      color: #979ba5;
+      color: variables.$color-text-secondary;
     }
 
     &__file-icon {
@@ -214,19 +214,23 @@
     }
 
     &__failure {
-      color: #b34e43;
+      color: #ea3636;
     }
 
     &__action {
       padding: 0 4px;
-      color: #3a84ff;
+      color: variables.$color-primary;
       cursor: pointer;
       background: transparent;
       border: none;
 
       &:disabled {
-        color: #979ba5;
+        color: #c4c6cc;
         cursor: not-allowed;
+      }
+
+      &:hover:not(:disabled) {
+        color: #1768ef;
       }
     }
 
@@ -237,7 +241,7 @@
       text-overflow: ellipsis;
       font-size: var(--ai-font-size, 12px);
       line-height: var(--ai-line-height-compact, 20px);
-      color: #4d4f56;
+      color: variables.$color-text;
       white-space: nowrap;
     }
   }

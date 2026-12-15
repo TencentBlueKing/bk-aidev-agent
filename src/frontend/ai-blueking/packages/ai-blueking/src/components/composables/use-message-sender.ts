@@ -43,6 +43,7 @@ interface FailedSteer {
 }
 
 export interface UseMessageSenderReturn {
+  isSteerEnabled: ComputedRef<boolean>;
   failedSteers: ComputedRef<FailedSteer[]>;
   cite: Ref<string>;
   userInput: ShallowRef<string | TagSchema>;
@@ -77,11 +78,18 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
 
   const userInput = shallowRef<string | TagSchema>([[]]);
   const cite = shallowRef('');
+  // info 可能在生成中才返回，输入框、提交和重试都应读取最新的智能体类型。
+  const isFlowAgent = computed(() => chatHelper.value?.agent?.info?.value?.agentType === 'flow');
+  const isSteerEnabled = computed(() => !isFlowAgent.value && (enableSteer?.() ?? true));
   const getSessionCode = () => chatHelper.value?.session.current?.value?.sessionCode;
   const failedSteerEntries = shallowRef<Array<FailedSteer & { helper: IChatHelper; sessionCode: string }>>([]);
-  const failedSteers = computed(() =>
-    failedSteerEntries.value.filter(entry => entry.helper === chatHelper.value && entry.sessionCode === getSessionCode()),
-  );
+  const failedSteers = computed(() => {
+    // 非 flow 手动关闭改道时仍可在生成结束后重试已有的失败消息。
+    if (isFlowAgent.value) return [];
+    return failedSteerEntries.value.filter(
+      entry => entry.helper === chatHelper.value && entry.sessionCode === getSessionCode(),
+    );
+  });
   let failedSteerSeq = 0;
   let draftVersion = 0;
   let helperLifecycleVersion = 0;
@@ -438,6 +446,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
     property?: IUserMessage['property'],
   ) => {
     if (
+      isFlowAgent.value ||
       chatHelper.value !== helper ||
       capturedHelperVersion !== helperLifecycleVersion ||
       capturedSessionRevision !== getSessionRevision(sessionCode)
@@ -462,7 +471,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
       if (retrying || !manager || sessionCode !== getSessionCode()) {
         return;
       }
-      if (helper.agent.isChatting.value && enableSteer?.() === false) {
+      if (isFlowAgent.value || (helper.agent.isChatting.value && !isSteerEnabled.value)) {
         return;
       }
       retrying = true;
@@ -501,6 +510,10 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
         return;
       }
 
+      const helper = chatHelper.value;
+      // flow 生成中仅允许停止，避免残留的发送事件另起一轮普通对话。
+      if (isFlowAgent.value && helper?.agent?.isChatting?.value) return;
+
       const extra: Record<string, unknown> = {};
       if (cite.value) extra.cite = cite.value;
       if (selectedShortcut.value) extra.command = selectedShortcut.value.id;
@@ -515,9 +528,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
 
       // 生成中（含「请求中」尚未首包返回阶段）且开启 steer 时，改为提交改道指令（chat_steer/）；失败回填输入框
       // agent.isChatting 已覆盖 chat() 保存消息 → streamRequest → 流式收尾/停止的全程，避免误读未复位的 manager 状态
-      const isSteerEnabled = enableSteer ? enableSteer() : true;
-      const helper = chatHelper.value;
-      if (isSteerEnabled && helper?.agent?.isChatting?.value) {
+      if (isSteerEnabled.value && helper?.agent?.isChatting?.value) {
         if (!chatBusinessManager.value) {
           throw new Error('[ChatBot] Cannot steer message: chatBusinessManager not initialized');
         }
@@ -606,6 +617,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
   };
 
   return {
+    isSteerEnabled,
     failedSteers,
     userInput,
     cite,

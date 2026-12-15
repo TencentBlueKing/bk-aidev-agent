@@ -701,6 +701,61 @@ describe('useMessageSender', () => {
   });
 
   describe('agent steering', () => {
+    it('flow 生成中不改道、不另发普通消息且保留草稿，结束后可以正常发送', async () => {
+      const params = createParams({ enableSteer: () => true });
+      const { agent, session } = params.chatHelper.value!;
+      (session.current as any).value = { sessionCode: 's1' };
+      agent.info.value = { agentType: 'flow' };
+      agent.isChatting.value = true;
+      const manager = params.chatBusinessManager.value!;
+      const sender = useMessageSender(params);
+      sender.userInput.value = '草稿';
+      await sender.handleSendMessage('草稿', []);
+
+      expect(sender.isSteerEnabled.value).toBe(false);
+      expect(manager.steerMessage).not.toHaveBeenCalled();
+      expect(manager.sendMessage).not.toHaveBeenCalled();
+      expect(sender.userInput.value).toBe('草稿');
+      agent.isChatting.value = false;
+      await sender.handleSendMessage('草稿', []);
+      expect(manager.sendMessage).toHaveBeenCalledWith('草稿', 's1', {});
+    });
+
+    it.each(['single', 'claw', undefined])('agentType 为 %s 时生成中仍允许改道', async agentType => {
+      const params = createParams();
+      const { agent, session } = params.chatHelper.value!;
+      (session.current as any).value = { sessionCode: 's1' };
+      agent.info.value = { agentType };
+      agent.isChatting.value = true;
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('补充', []);
+      expect(sender.isSteerEnabled.value).toBe(true);
+      expect(params.chatBusinessManager.value!.steerMessage).toHaveBeenCalledWith('补充', 's1', {});
+    });
+
+    it('迟到的 flow 信息隐藏失败条目，并阻止已保存的重试回调', async () => {
+      const params = createParams();
+      const { agent, session } = params.chatHelper.value!;
+      (session.current as any).value = { sessionCode: 's1' };
+      agent.isChatting.value = true;
+      const manager = params.chatBusinessManager.value!;
+      vi.mocked(manager.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
+      const sender = useMessageSender(params);
+      const sending = sender.handleSendMessage('A', []);
+      sender.userInput.value = '新草稿';
+      await sending;
+      const { retry } = sender.failedSteers.value[0];
+
+      agent.info.value = { agentType: 'flow' };
+      expect(sender.failedSteers.value).toEqual([]);
+      await retry();
+      agent.isChatting.value = false;
+      await retry();
+      expect(manager.steerMessage).toHaveBeenCalledTimes(1);
+      expect(manager.sendMessage).not.toHaveBeenCalled();
+      expect(sender.userInput.value).toBe('新草稿');
+    });
+
     it('生成中且启用 steer 时走 steerMessage 并清空输入框，不调用 sendMessage', async () => {
       const params = createParams();
       (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };

@@ -159,7 +159,7 @@ export interface ChatBotProps {
   // === 功能开关 ===
   /** 是否启用消息选择 */
   enableSelection?: boolean;
-  /** 是否启用运行中 Agent Steering（生成中回车提交改道指令，默认 true）；关闭时保持生成中不可发送 */
+  /** 是否允许生成中回车提交改道指令（默认 true）。关闭时或智能体类型为 flow 时，生成中仅可停止。 */
   enableSteer?: boolean;
   /**
    * 是否启用所有轮次消息的顶层折叠及过程状态栏（默认 true，与 ChatContainer 一致）

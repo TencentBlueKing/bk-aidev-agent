@@ -910,7 +910,7 @@ describe('ChatInput', () => {
       expect(onSendMessage).not.toHaveBeenCalled();
     });
 
-    it('未开启 sendWhileStreaming 时 Streaming 状态下按 Enter 不触发发送', async () => {
+    it('未开启 sendWhileStreaming 时有输入仍保持停止态，回车和发送事件均不提交', async () => {
       const onSendMessage = vi.fn();
 
       wrapper = mount(ChatInput, {
@@ -921,8 +921,12 @@ describe('ChatInput', () => {
         },
       });
 
-      await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
-
+      for (const messageStatus of [MessageStatus.Streaming, MessageStatus.Pending, MessageStatus.Fetching]) {
+        await wrapper.setProps({ messageStatus });
+        expect(wrapper.findComponent({ name: 'InputAttachment' }).props('messageState')).toBe(messageStatus);
+        await wrapper.find('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+        await wrapper.find('.send-btn').trigger('click');
+      }
       expect(onSendMessage).not.toHaveBeenCalled();
     });
 

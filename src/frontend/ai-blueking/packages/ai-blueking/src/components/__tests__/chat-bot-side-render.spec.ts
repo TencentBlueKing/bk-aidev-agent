@@ -47,6 +47,7 @@ vi.mock('../composables/use-chatbot-init', () => ({
 
 vi.mock('../composables/use-message-sender', () => ({
   useMessageSender: () => ({
+    isSteerEnabled: ref(true),
     failedSteers: ref([]),
     userInput: ref(''),
     cite: ref(''),

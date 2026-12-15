@@ -11,6 +11,7 @@ import { ref } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AGUIProtocol, CustomEventName, EventType, InterruptReason, RunFinishedOutcomeType, ApprovalInterruptTicketStatus } from '../event';
+import { transferAgentInfoApi2AgentInfo } from '../http/transform/agent';
 import { useMessage } from '../message';
 import { MessageRole, MessageStatus, UserOperation } from '../message/type';
 import { SessionStatus } from '../session/type';
@@ -564,6 +565,37 @@ describe('agent.steer & pendingSteers', () => {
     callbacks.onMessage({ type: EventType.RunStarted, runId: 1, threadId: sessionCode });
     return callbacks;
   };
+
+  it('agent_type 为 flow 时直接调用 steer 也不会入队或发请求', async () => {
+    const harness = createHarness();
+    await startRunningStream(harness);
+    harness.agent.info.value = transferAgentInfoApi2AgentInfo({ agent_name: '流程', agent_type: 'flow' });
+
+    await expect(harness.agent.steer({ sessionCode: 's1', content: '补充' })).rejects.toThrow(/flow/i);
+    expect(harness.agent.pendingSteers.value).toEqual([]);
+    expect(harness.steerHttp).not.toHaveBeenCalled();
+  });
+
+  it.each([EventType.RunStarted, EventType.RunFinished])(
+    '排队后才确认是 flow，收到 %s 不发改道也不另起一轮',
+    async type => {
+      const harness = createHarness();
+      await harness.agent.streamRequest({ sessionCode: 's1' });
+      const callbacks = harness.lastStreamCallbacks();
+      callbacks.onStart();
+      const queued = harness.agent.steer({ sessionCode: 's1', content: '排队中' });
+      expect(harness.agent.pendingSteers.value).toHaveLength(1);
+      harness.agent.info.value = { agentType: 'flow' };
+      callbacks.onMessage({ type, runId: 1, threadId: 's1' });
+      if (type === EventType.RunFinished) callbacks.onDone();
+
+      await expect(queued).rejects.toThrow(/flow/i);
+      expect(harness.agent.pendingSteers.value).toEqual([]);
+      expect(harness.steerHttp).not.toHaveBeenCalled();
+      expect(harness.plusMessageHttp).not.toHaveBeenCalled();
+      expect(harness.streamRequest).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('RUN_STARTED 尚未到来时先进入 pendingSteers 展示，收到 RUN_STARTED 后再发 chat_steer 请求', async () => {
     const harness = createHarness();

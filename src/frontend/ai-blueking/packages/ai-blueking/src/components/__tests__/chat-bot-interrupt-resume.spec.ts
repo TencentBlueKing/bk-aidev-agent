@@ -62,6 +62,7 @@ vi.mock('../composables/use-interrupt-resume', () => ({
 
 vi.mock('../composables/use-message-sender', () => ({
   useMessageSender: () => ({
+    isSteerEnabled: ref(true),
     failedSteers: ref([]),
     userInput: ref(''),
     cite: ref(''),

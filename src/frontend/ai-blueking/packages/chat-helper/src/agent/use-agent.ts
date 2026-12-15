@@ -127,6 +127,7 @@ const generateMessageId = (): string => {
 
 export const STEER_RUN_ENDED_CODE = 'STEER_RUN_ENDED';
 export const STEER_HITL_BLOCKED_MESSAGE = 'Cannot continue steer fallback while an interrupt is pending';
+const STEER_FLOW_BLOCKED_MESSAGE = 'Flow agents do not support steering';
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -271,6 +272,7 @@ const buildChatCompletionData = ({
  */
 export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
   const info = ref<IAgentInfo | null>(null);
+  const isFlowAgent = () => info.value?.agentType === 'flow';
   const isInfoLoading = ref(false);
   const isChatting = ref(false);
   const models = ref<ILlmItem[]>([]);
@@ -1657,6 +1659,11 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
           }
         }
 
+        // 排队期间才确认是流程智能体时，也不能降级为新一轮对话。
+        if (isFlowAgent()) {
+          rejectFallbackTasks([head, ...siblingTasks], new Error(STEER_FLOW_BLOCKED_MESSAGE));
+          continue;
+        }
         // 旧轮若以活跃 HITL 中断（用户提问/待审批）收尾，禁止绕过门控直接开无 resume 的 chat_completion
         if (hasActiveHitlGate(head.boundTurnId)) {
           const hitlError = new Error(STEER_HITL_BLOCKED_MESSAGE);
@@ -1864,6 +1871,12 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
         return fallbackPromise;
       }
 
+      // 等待 RUN_STARTED 时 agent/info/ 可能才返回，发出请求前再次确认。
+      if (isFlowAgent()) {
+        removePendingSteer(messageId);
+        throw new Error(STEER_FLOW_BLOCKED_MESSAGE);
+      }
+
       const data = buildChatCompletionData({
         sessionCode,
         model,
@@ -2020,6 +2033,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     url,
     config,
   }: ISteerParams): Promise<ISteerItem> => {
+    if (isFlowAgent()) throw new Error(STEER_FLOW_BLOCKED_MESSAGE);
     const messageId = generateMessageId();
     const item: ISteerItem = {
       messageId,

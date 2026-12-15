@@ -305,7 +305,7 @@ export interface AIBluekingProps {
   models?: ILlmItem[] | IModelOption[];
   /** 是否启用选中文本弹窗（与 info conversationSettings.enableWordSelectionPopup 联动） */
   enablePopup?: boolean;
-  /** 是否启用运行中 Agent Steering（生成中回车提交改道指令，默认 true）；关闭时保持生成中不可发送 */
+  /** 是否允许生成中回车提交改道指令（默认 true）。关闭时或智能体类型为 flow 时，生成中仅可停止。 */
   enableSteer?: boolean;
   /** 接口错误时是否自动弹出 Message 提示，默认 true；设为 false 可自行通过 sdk-error 事件处理（统一错误出口控制） */
   errorToast?: boolean;
