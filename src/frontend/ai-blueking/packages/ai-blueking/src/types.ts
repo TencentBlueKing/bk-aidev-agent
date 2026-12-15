@@ -23,6 +23,7 @@ export type {
   MaybeRequestValue,
   MessageRole,
   MessageStatus,
+  PageTool,
   RequestData,
   RequestHeaders,
 } from '@blueking/chat-helper';
@@ -35,7 +36,7 @@ import { type h, type MaybeRefOrGetter, type VNode } from 'vue';
 import type { CreateSessionOptions } from './manager/business/types';
 // 从 Manager 导入类型
 import type { PositionAndSize } from './manager/types';
-import type { ILlmItem, MaybeRequestValue, RequestData, RequestHeaders } from '@blueking/chat-helper';
+import type { ILlmItem, MaybeRequestValue, PageTool, RequestData, RequestHeaders } from '@blueking/chat-helper';
 // 导入 chat-helper 类型用于扩展
 import type {
   IAgentCommand,
@@ -423,6 +424,10 @@ export interface AIBluekingProps {
    * 未配置时按浏览器时区展示
    */
   timezone?: string;
+  /**
+   * Host-registered page tools for this 小鲸 instance. Default off: omit or [].
+   */
+  pageTools?: PageTool[];
 }
 
 /**
@@ -482,7 +487,13 @@ export interface IAgentInfoData {
  */
 export interface IChatHelper {
   /** Agent 模块 - 管理 agent 信息和聊天 */
-  agent: IAgentModule;
+  agent: IAgentModule & {
+    pageTools?: {
+      dispose?: () => void;
+      register: (tools: PageTool[]) => () => void;
+      revoke?: () => void;
+    };
+  };
   /** HTTP 模块 */
   http: unknown;
   /** Message 模块 - 管理消息 */

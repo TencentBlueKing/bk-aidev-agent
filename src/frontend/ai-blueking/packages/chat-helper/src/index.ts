@@ -36,6 +36,7 @@ export * from './event';
 export * from './http';
 export * from './mediator';
 export * from './message';
+export * from './page-tools';
 export * from './session';
 export * from './type';
 

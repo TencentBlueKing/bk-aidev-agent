@@ -35,6 +35,52 @@
       v-show="!collapsed"
       class="ai-toolcall-render-content"
     >
+      <div
+        v-if="pageConfirm"
+        class="ai-toolcall-page-confirm"
+      >
+        <div class="ai-toolcall-page-confirm-title">{{ pageConfirm.title }}</div>
+        <div class="ai-toolcall-page-confirm-meta">{{ pageConfirm.target }} · {{ pageConfirm.scope }}</div>
+        <ul
+          v-if="pageConfirm.diffs.length"
+          class="ai-toolcall-page-confirm-diffs"
+        >
+          <li
+            v-for="diff in pageConfirm.diffs"
+            :key="diff.field"
+          >
+            <span class="diff-field">{{ diff.field }}</span>
+            <span class="diff-from">{{ formatDiffValue(diff.from) }}</span>
+            <span class="diff-arrow">→</span>
+            <span class="diff-to">{{ formatDiffValue(diff.to) }}</span>
+          </li>
+        </ul>
+        <div
+          v-if="pageConfirm.status === 'pending'"
+          class="ai-toolcall-page-confirm-actions"
+        >
+          <button
+            type="button"
+            class="confirm-btn"
+            @click.stop="toolCall?.onPageConfirm?.()"
+          >
+            {{ t('确认') }}
+          </button>
+          <button
+            type="button"
+            class="deny-btn"
+            @click.stop="toolCall?.onPageDeny?.()"
+          >
+            {{ t('拒绝') }}
+          </button>
+        </div>
+        <div
+          v-else
+          class="ai-toolcall-page-confirm-status"
+        >
+          {{ pageConfirm.status === 'confirmed' ? t('已确认') : t('已拒绝') }}
+        </div>
+      </div>
       <DescPanel
         :desc="toolCall?.function.description"
         :title="t('描述')"
@@ -51,7 +97,7 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, shallowRef } from 'vue';
+  import { computed, shallowRef, watch } from 'vue';
 
   import { MessageStatus } from '../../../ag-ui/types/constants';
   import { useCommonTippyInject } from '../../../composables/use-common';
@@ -70,6 +116,31 @@
   }>();
   const collapsed = shallowRef(true);
   const commonTippyOptions = useCommonTippyInject();
+  const pageConfirm = computed(() => props.toolCall?.pageConfirm);
+
+  watch(
+    () => props.toolCall?.pageConfirm?.status,
+    status => {
+      if (status === 'pending') {
+        collapsed.value = false;
+      }
+    },
+    { immediate: true },
+  );
+
+  const formatDiffValue = (value: unknown): string => {
+    if (value === undefined || value === null || value === '') {
+      return '—';
+    }
+    if (typeof value === 'string') {
+      return value;
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  };
 
   function handleToggle() {
     collapsed.value = !collapsed.value;
@@ -208,6 +279,65 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+    }
+  }
+
+  .ai-toolcall-page-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 12px;
+    color: #313238;
+    background: #f5f7fa;
+    border-radius: 4px;
+
+    &-title {
+      font-weight: 600;
+    }
+
+    &-meta {
+      color: #979ba5;
+    }
+
+    &-diffs {
+      margin: 0;
+      padding-left: 16px;
+    }
+
+    .diff-field {
+      margin-right: 8px;
+      font-weight: 500;
+    }
+
+    .diff-from,
+    .diff-to {
+      word-break: break-all;
+    }
+
+    .diff-arrow {
+      margin: 0 4px;
+      color: #979ba5;
+    }
+
+    &-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .confirm-btn,
+    .deny-btn {
+      padding: 4px 12px;
+      font-size: 12px;
+      cursor: pointer;
+      background: #fff;
+      border: 1px solid #c4c6cc;
+      border-radius: 2px;
+    }
+
+    .confirm-btn {
+      color: #fff;
+      background: #3a84ff;
+      border-color: #3a84ff;
     }
   }
 </style>

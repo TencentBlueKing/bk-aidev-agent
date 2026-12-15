@@ -608,9 +608,20 @@ export interface IToolApi {
   parameters: unknown; // JSON Schema for the tool parameters
 }
 
+export interface IPageToolConfirm {
+  diffs: { field: string; from?: unknown; to?: unknown }[];
+  scope: string;
+  status: 'confirmed' | 'denied' | 'pending';
+  target: string;
+  title: string;
+}
+
 export interface IToolCall {
   function: IFunctionCall;
   id: string;
+  onPageConfirm?: () => void;
+  onPageDeny?: () => void;
+  pageConfirm?: IPageToolConfirm;
   type: MessageType.Function;
 }
 

@@ -23,6 +23,10 @@ export default defineConfig(({ mode }) => {
           find: '@blueking/chat-x',
           replacement: resolve(__dirname, '../../chat-x/src'),
         },
+        {
+          find: '@blueking/chat-helper',
+          replacement: resolve(__dirname, '../../chat-helper/src'),
+        },
       ],
     },
     server: {

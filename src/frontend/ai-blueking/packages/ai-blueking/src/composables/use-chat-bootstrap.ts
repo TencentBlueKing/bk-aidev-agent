@@ -7,15 +7,16 @@
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
  */
 
-import { type ComputedRef, type MaybeRefOrGetter, type Ref, computed, ref, toValue, watch } from 'vue';
+import { type ComputedRef, type MaybeRefOrGetter, type Ref, computed, onBeforeUnmount, ref, toValue, watch } from 'vue';
 
 import { AGUIProtocol, useChatHelper } from '@blueking/chat-helper';
 
 import { runAgentBootstrap } from '../bootstrap/agent-bootstrap';
 import { buildRequestDataFromOptions } from '../utils/build-request-data';
+import { disposeHelperPageTools, syncHelperPageTools } from './use-page-tools-host';
 
 import type { IChatHelper, IRequestOptions } from '../types';
-import type { IAgentInfo, ISession } from '@blueking/chat-helper';
+import type { IAgentInfo, ISession, PageTool } from '@blueking/chat-helper';
 
 /**
  * Bootstrap 阶段枚举
@@ -53,6 +54,8 @@ export interface ChatBootstrapOptions {
     onMessage?: (event: unknown) => void;
     onStart?: () => void;
   };
+  /** Host-registered page tools (helper-instance-isolated). Default off. */
+  pageTools?: MaybeRefOrGetter<PageTool[] | undefined>;
 }
 
 /**
@@ -139,7 +142,8 @@ export interface ChatBootstrapReturn {
  */
 export function useChatBootstrap(options: ChatBootstrapOptions): ChatBootstrapReturn {
   // ==================== 配置处理 ====================
-  const { url: urlOption, requestOptions, autoInit = true, protocolCallbacks, enableModelSelect = true } = options;
+  const { url: urlOption, requestOptions, autoInit = true, protocolCallbacks, enableModelSelect = true, pageTools } =
+    options;
 
   // 获取初始 URL 值
   const initialUrl = toValue(urlOption);
@@ -323,6 +327,21 @@ export function useChatBootstrap(options: ChatBootstrapOptions): ChatBootstrapRe
       }
     },
   );
+
+  let disposePageTools: (() => void) | undefined;
+  const applyPageTools = () => {
+    disposePageTools?.();
+    disposePageTools = syncHelperPageTools(chatHelper, toValue(pageTools));
+  };
+  watch(
+    () => [toValue(pageTools), toValue(urlOption), currentSession.value?.sessionCode] as const,
+    applyPageTools,
+    { deep: true, immediate: true },
+  );
+  onBeforeUnmount(() => {
+    disposePageTools?.();
+    disposeHelperPageTools(chatHelper);
+  });
 
   // ==================== 自动初始化 ====================
   if (autoInit) {

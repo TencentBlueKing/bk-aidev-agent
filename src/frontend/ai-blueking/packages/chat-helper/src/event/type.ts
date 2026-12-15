@@ -356,8 +356,8 @@ export type IRunFinishedOutcome =
  * 返回最终结果 result
  */
 export interface IRunFinishedEvent extends IBaseEvent {
-  result?: IResume;
-  runId: number;
+  result?: IResume | { kind?: string; pendingCallIds?: string[]; error?: string; runId?: string };
+  runId: number | string;
   threadId: string;
   type: EventType.RunFinished;
   outcome?: IRunFinishedOutcome;
@@ -373,7 +373,7 @@ export interface IRunFinishedEvent extends IBaseEvent {
 export interface IRunStartedEvent extends IBaseEvent {
   input?: unknown;
   parentRunId?: string;
-  runId: number;
+  runId: number | string;
   threadId: string;
   type: EventType.RunStarted;
 }

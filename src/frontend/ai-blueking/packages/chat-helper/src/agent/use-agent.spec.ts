@@ -493,3 +493,84 @@ describe('getLlms', () => {
     expect(harness.getLlmsHttp).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('useAgent page tools transport', () => {
+  const readTool = {
+    name: 'page_read_form',
+    description: 'read',
+    parameters: { type: 'object', properties: {} },
+    effect: 'read' as const,
+    canRun: () => true,
+    execute: async () => ({ ok: true, data: { name: '值班助手' } }),
+  };
+
+  it('omits tools from the body when none are registered', async () => {
+    const harness = createHarness();
+    await harness.agent.streamRequest({ sessionCode: 's1', input: 'hi' });
+    const body = harness.lastStreamCallbacks()?.data as Record<string, unknown>;
+    expect(body).not.toHaveProperty('tools');
+    expect(body.execute_kwargs).toMatchObject({ persist_input: true });
+    expect(body.input).toBe('hi');
+  });
+
+  it('sends stripped declarations and continues without an extra user message', async () => {
+    const harness = createHarness();
+    harness.agent.pageTools.register([readTool]);
+    await harness.agent.streamRequest({ sessionCode: 's1', input: '核对表单' });
+    const first = harness.lastStreamCallbacks();
+    expect(first?.data.tools).toEqual([
+      { name: 'page_read_form', description: 'read', parameters: { type: 'object', properties: {} } },
+    ]);
+    expect(JSON.stringify(first?.data.tools).includes('execute')).toBe(false);
+
+    first?.onMessage?.({ type: EventType.RunStarted, threadId: 's1', runId: 'run-1' });
+    first?.onMessage?.({
+      type: EventType.ToolCallStart,
+      toolCallId: 'c1',
+      toolCallName: 'page_read_form',
+    });
+    first?.onMessage?.({ type: EventType.ToolCallArgs, toolCallId: 'c1', delta: '{"fields":["name"]}' });
+    first?.onMessage?.({ type: EventType.ToolCallEnd, toolCallId: 'c1' });
+    first?.onMessage?.({
+      type: EventType.RunFinished,
+      runId: 'run-1',
+      threadId: 's1',
+      result: { kind: 'page_tools', pendingCallIds: ['c1'] },
+    });
+    first?.onDone?.();
+    await flush();
+    await flush();
+
+    expect(harness.streamRequest).toHaveBeenCalledTimes(2);
+    const cont = harness.lastStreamCallbacks()?.data as Record<string, unknown>;
+    expect(cont).not.toHaveProperty('input');
+    expect(cont.execute_kwargs).toMatchObject({ persist_input: false });
+    expect(cont.run_id).toBe('run-1');
+    expect(cont.messages).toEqual([
+      expect.objectContaining({ role: 'tool', toolCallId: 'c1' }),
+    ]);
+    const users = harness.mediator.message!.list.value.filter(item => item.role === MessageRole.User);
+    expect(users).toHaveLength(1);
+  });
+
+  it('does not execute on attach replay', async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const harness = createHarness();
+    harness.agent.pageTools.register([{ ...readTool, execute }]);
+    await harness.agent.streamRequest({ sessionCode: 's1', streamMode: 'attach' });
+    const cb = harness.lastStreamCallbacks();
+    cb?.onMessage?.({ type: EventType.RunStarted, threadId: 's1', runId: 'run-1' });
+    cb?.onMessage?.({ type: EventType.ToolCallStart, toolCallId: 'c1', toolCallName: 'page_read_form' });
+    cb?.onMessage?.({ type: EventType.ToolCallEnd, toolCallId: 'c1' });
+    cb?.onMessage?.({
+      type: EventType.RunFinished,
+      runId: 'run-1',
+      threadId: 's1',
+      result: { kind: 'page_tools', pendingCallIds: ['c1'] },
+    });
+    cb?.onDone?.();
+    await flush();
+    expect(execute).not.toHaveBeenCalled();
+    expect(harness.streamRequest).toHaveBeenCalledTimes(1);
+  });
+});

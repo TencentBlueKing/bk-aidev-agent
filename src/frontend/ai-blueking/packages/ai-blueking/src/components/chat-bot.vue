@@ -136,6 +136,7 @@
     modelSelectionManager: undefined,
     renderMode: RenderMode.Chat,
     asideCollapsed: undefined,
+    pageTools: undefined,
   });
 
   /** 侧栏默认宽度 560px；min 是侧栏下限。主栏下限由 ChatContainer 的 mainMin（默认 400）和浮窗 minWidth 共同保住 */

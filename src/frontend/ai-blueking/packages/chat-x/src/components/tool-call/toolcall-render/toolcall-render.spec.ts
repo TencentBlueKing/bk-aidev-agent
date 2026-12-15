@@ -456,5 +456,36 @@ describe('ToolcallRender', () => {
 
       expect(wrapper.find('.ai-toolcall-render').exists()).toBe(true);
     });
+
+    it('shows redacted page-tool confirm UI and emits confirm/deny', async () => {
+      const onPageConfirm = vi.fn();
+      const onPageDeny = vi.fn();
+      wrapper = mount(ToolcallRender, {
+        props: {
+          toolCall: {
+            id: 'tool-1',
+            type: MessageContentType.Function,
+            function: { name: 'page_patch_form', arguments: '{}' },
+            pageConfirm: {
+              title: '写入表单',
+              target: 'page_patch_form',
+              scope: '/examples/page-tools',
+              status: 'pending',
+              diffs: [{ field: 'name', from: '', to: '值班助手' }],
+            },
+            onPageConfirm,
+            onPageDeny,
+          } as ToolCall,
+          status: MessageStatus.Pending,
+        },
+      });
+
+      expect(wrapper.find('.ai-toolcall-page-confirm').exists()).toBe(true);
+      expect(wrapper.find('.diff-to').text()).toBe('值班助手');
+      await wrapper.find('.confirm-btn').trigger('click');
+      expect(onPageConfirm).toHaveBeenCalledTimes(1);
+      await wrapper.find('.deny-btn').trigger('click');
+      expect(onPageDeny).toHaveBeenCalledTimes(1);
+    });
   });
 });
