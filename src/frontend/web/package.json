@@ -39,20 +39,18 @@
     "koa-send": ">=4.0.0"
   },
   "dependencies": {
-    "@blueking/ai-blueking": "3.2.0-beta.5",
-    "@blueking/chat-helper": "3.2.0-beta.3",
-    "@blueking/chat-x": "3.2.0-beta.3",
-    "bkui-vue": "^2.0.2-beta.81",
     "express": "^5.1.0",
-    "express-rate-limit": "^7.5.1",
-    "vue": "^3.3.4",
-    "x-mavon-editor": "^0.0.20"
+    "express-rate-limit": "^7.5.1"
   },
   "devDependencies": {
+    "@blueking/ai-blueking": "3.2.0-beta.7",
+    "@blueking/chat-helper": "3.2.0-beta.7",
+    "@blueking/chat-x": "3.2.0-beta.7",
     "@koa/router": "^12.0.0",
     "@types/koa": "^3.0.2",
     "@types/koa-send": "^4.1.6",
     "@types/koa__router": "^12.0.5",
+    "bkui-vue": "^2.0.2-beta.81",
     "esbuild": "^0.20.2",
     "koa": "^2.14.0",
     "koa-mount": "^4.2.0",
@@ -60,7 +58,9 @@
     "less": "^4.2.0",
     "monaco-editor-vue3": "^0.1.6",
     "shiki": "^2.5.0",
-    "vitepress": "^1.6.3"
+    "vitepress": "^1.6.3",
+    "vue": "^3.3.4",
+    "x-mavon-editor": "^0.0.20"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
