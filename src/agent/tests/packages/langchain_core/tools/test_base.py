@@ -21,7 +21,8 @@ import json
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from aidev_agent.api.constants import TENANT_HEADER
+import requests
+from aidev_agent.api.constants import AUTHORIZATION_HEADER, TENANT_HEADER
 from aidev_agent.config import settings
 from aidev_agent.packages.langchain_core.tools.base import (
     MCPExceptionWrapper,
@@ -275,7 +276,6 @@ def test_make_structured_tool_post_request_success(mock_session_class, sample_po
 @patch("aidev_agent.packages.langchain_core.tools.base.requests.Session")
 def test_make_structured_tool_http_error(mock_session_class, sample_weather_tool_data):
     """测试 HTTP 错误的场景：工具应抛出 ToolException 并携带错误信息"""
-    import requests
 
     mock_response = Mock()
     mock_response.content.decode.return_value = "API error occurred"
@@ -1408,3 +1408,59 @@ def test_proxy_from_detail_accepts_null_business_result(sample_weather_tool_data
     assert send.call_args.kwargs["headers"][TENANT_HEADER] == "tenant"
     assert json.loads(_extract_auth_header(tool)) == {"access_token": "test-token"}
     rm.get_client.assert_not_called()
+
+
+@pytest.mark.parametrize("headers", [{}, {"content-type": "application/json"}])
+@pytest.mark.parametrize("method,status", [("head", 200), ("HEAD", 204), ("head", 403), ("get", 200)])
+def test_proxy_empty_response(sample_path_param_tool_data, headers, method, status):
+    rm = _rm_with_mocked_client(sample_path_param_tool_data)
+    detail = Tool.model_validate(
+        dict(sample_path_param_tool_data, method=method, use_proxy=True, credential_type="null")
+    )
+    tool = rm.construct_tool_from_detail(detail)
+    response = requests.Response()
+    response.status_code = status
+    response.headers.update(headers)
+    response._content = b""
+    args = {"path__user_id": "123"}
+    with patch("requests.Session.request", return_value=response):
+        if status == 403:
+            with pytest.raises(ToolException, match="HTTPError"):
+                tool.invoke(args)
+        elif method == "get":
+            with pytest.raises(ToolException, match="工具代理"):
+                tool.invoke(args)
+        else:
+            assert tool.invoke(args) == ""
+
+
+def test_proxy_detail_reused_by_executors(sample_path_param_tool_data):
+    rm = _rm_with_mocked_client(sample_path_param_tool_data)
+    extra = {
+        "header": {AUTHORIZATION_HEADER.lower(): "old", TENANT_HEADER.upper(): "old", "X-Trace": "trace"},
+        "query": {"limit": 1},
+        "body": {"mode": "brief"},
+        "path": {"region": "south"},
+    }
+    detail = Tool.model_validate(dict(sample_path_param_tool_data, use_proxy=True, credential_type="null", extra=extra))
+    original = detail.model_dump()
+    tools = [
+        rm.construct_tool_from_detail(detail, executor_info={"access_token": user, "tenant_id": user})
+        for user in ("first", "second")
+    ]
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = {"result": True, "data": "ok"}
+    with patch("requests.Session.request", return_value=response) as send:
+        for tool, user in zip(tools, ("first", "second")):
+            assert tool.invoke({"path__user_id": user}) == "ok"
+    assert detail.model_dump() == original
+    assert send.call_count == 2
+    for call, user in zip(send.call_args_list, ("first", "second")):
+        assert call.kwargs["params"] == extra["query"]
+        assert call.kwargs["json"] == extra["body"]
+        headers = call.kwargs["headers"]
+        assert set(headers) == {AUTHORIZATION_HEADER, TENANT_HEADER, "X-Trace", "X-BKAIDEV-Tool-Path"}
+        assert headers["X-Trace"] == "trace"
+        assert headers[TENANT_HEADER] == user
+        assert json.loads(headers[AUTHORIZATION_HEADER]) == {"access_token": user}
+        assert json.loads(headers["X-BKAIDEV-Tool-Path"]) == {"region": "south", "user_id": user}

@@ -292,6 +292,8 @@ class ApiWrapper:
                 timeout=self._timeout,
             )
             resp.raise_for_status()
+            if self._unwrap_proxy_response and self._method.upper() == "HEAD" and 200 <= resp.status_code < 300:
+                return ""
             media_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
             if media_type != "application/json":
                 if self._unwrap_proxy_response:

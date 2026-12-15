@@ -33,7 +33,7 @@ from aidev_agent.api.paas_client import BkPaaSSandboxApi
 from aidev_agent.api.utils import resolve_app_tenant_id
 from aidev_agent.config import settings
 from aidev_agent.enums import CredentialType
-from aidev_agent.packages.langchain_core.tools import Tool, ToolExtra, make_structured_tool
+from aidev_agent.packages.langchain_core.tools import Tool, make_structured_tool
 from aidev_agent.packages.langchain_core.tools.base import (
     MCPExceptionWrapper,
     McpToolFetchFailure,
@@ -651,6 +651,8 @@ class BaseResourceManager(abc.ABC):
         builtin_fields: dict | None = None,
     ) -> StructuredTool:
         """平台内调试和已部署智能体共用工具身份装配逻辑。"""
+        # 参数构建会改写嵌套的 property，身份和参数都应只属于当前工具实例。
+        tool = tool.model_copy(deep=True)
         if tool.use_proxy or tool.credential_type != CredentialType.NULL.value:
             # 归一化用户名来源：显式 username > self.username；
             resolved_username = username or self.username or None
@@ -673,7 +675,12 @@ class BaseResourceManager(abc.ABC):
             tenant_id = (executor_info or {}).get("tenant_id") or self.tenant_id
             if tenant_id:
                 headers[TENANT_HEADER] = tenant_id
-            tool.extra = ToolExtra(header=headers)
+            extra = tool.extra or {}
+            reserved = {AUTHORIZATION_HEADER.lower(), TENANT_HEADER.lower()}
+            custom_headers = {
+                key: value for key, value in (extra.get("header") or {}).items() if key.lower() not in reserved
+            }
+            tool.extra = {**extra, "header": {**custom_headers, **headers}}
 
             _logger.info(
                 f"[credential] construct_tool: tool_code={tool.tool_code}, "
