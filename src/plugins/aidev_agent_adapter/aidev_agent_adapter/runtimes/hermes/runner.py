@@ -79,6 +79,7 @@ class HermesLauncher(BaseRuntimeRunner):
             settings,
             snapshot.model_code,
             adapter.runtime.trace_parent,
+            expected_prompt=snapshot.expected_prompt,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
         )

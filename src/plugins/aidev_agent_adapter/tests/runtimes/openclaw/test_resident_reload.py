@@ -143,6 +143,7 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
         assert not callbacks
         if len(registrations) == 1:
             assert proxy.route.model == "one"
+            assert proxy.route.expected_prompt == "Old"
             if missing:
                 bundle.skills = [{"skill_code": "missing", "version": "1.0.0", "id": 10}]
             bundle.prompt = "New"
@@ -157,10 +158,12 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
             return change
         if missing:
             assert (tmp_path / "agent" / "SOUL.md").read_text() == "Old"
+            assert proxy.route.expected_prompt == "Old"
             assert proxy.route.model == "one"
             assert proxy.route.token_provider() == "fresh"
             return
         assert (tmp_path / "agent" / "SOUL.md").read_text() == "New"
+        assert proxy.route.expected_prompt == "New"
         assert profile["agents"]["defaults"]["model"] == "demo/two"
         assert profile["mcp"]["servers"]["docs"]["url"].startswith("http://127.0.0.1:")
         assert "test-credential-content" not in str(profile)

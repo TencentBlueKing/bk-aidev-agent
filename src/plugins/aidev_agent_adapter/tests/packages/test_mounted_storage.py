@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from aidev_agent_adapter.runtimes.openclaw import spec as openclaw_spec
-from aidev_agent_adapter.runtimes.openclaw.runner import configure_gateway
+from aidev_agent_adapter.runtimes.openclaw.runner import _configure_proxy_profile, configure_gateway
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
 from aidev_agent_adapter.services import adapter as adapter_module
 from aidev_agent_adapter.services import config_sync
@@ -163,7 +163,7 @@ async def test_artifact_directories_separate_sessions(adapter, tmp_path, monkeyp
 
 
 @pytest.mark.skipif(shutil.which("openclaw") is None, reason="requires OpenClaw CLI from the sandbox image")
-@pytest.mark.parametrize("channel_profile", [False, True], ids=["minimal", "channel"])
+@pytest.mark.parametrize("channel_profile", [None, "channel", "proxy"], ids=["minimal", "channel", "proxy"])
 async def test_generated_gateway_config_passes_openclaw_cli(
     settings, platform, api_data, sandbox_layout, channel_profile
 ):
@@ -185,6 +185,8 @@ async def test_generated_gateway_config_passes_openclaw_cli(
         }
         settings.openclaw_model_provider = "bkaidev"
         api_data["agent"]["model"]["llm_code"] = "aidev-chat-auto"
+        if channel_profile == "proxy":
+            _configure_proxy_profile(settings, "http://127.0.0.1:18791/v1")
     configure_gateway(settings)
     snapshot = await ConfigSynchronizer(settings, platform).sync()
     await platform.close()

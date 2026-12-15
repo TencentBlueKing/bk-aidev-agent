@@ -138,6 +138,8 @@ class Snapshot:
     model_code: str | None = None
     mcp_routes: dict = field(default_factory=dict, repr=False, compare=False)
     skill_versions: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
+    # 仅在内存中随快照换代和回滚，不从引擎可写的运行目录读取预期值。
+    expected_prompt: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def workspace(self) -> Path:
@@ -400,6 +402,7 @@ class ConfigSynchronizer:
                     for name, server in bundle.mcp_servers.items()
                     if server.get("headers") or server.get("selected_tools") is not None
                 }
+            expected_prompt = (bundle.prompt or "").strip() or None
             if self.direct_layout:
                 self._install_agent_files(stage)
                 return Snapshot(
@@ -409,6 +412,7 @@ class ConfigSynchronizer:
                     final / self.spec.mounted_config_name if self.mounted_layout else None,
                     bundle.model_code,
                     routes,
+                    expected_prompt=expected_prompt,
                     skill_versions=tuple(
                         sorted(
                             (skill["skill_code"], skill["version"], digest) for skill, _, digest in volume_skills or []
@@ -423,7 +427,15 @@ class ConfigSynchronizer:
                 stage.rename(final)
             self._activate_revision(final)
             engine_config = self.spec.agent_dir / self.spec.mounted_config_name if self.mounted_layout else None
-            return Snapshot(final, revision, self.settings.engine, engine_config, bundle.model_code, routes)
+            return Snapshot(
+                final,
+                revision,
+                self.settings.engine,
+                engine_config,
+                bundle.model_code,
+                routes,
+                expected_prompt=expected_prompt,
+            )
         finally:
             if stage.exists():
                 shutil.rmtree(stage)
