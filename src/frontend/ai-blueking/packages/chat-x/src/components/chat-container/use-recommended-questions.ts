@@ -25,7 +25,7 @@
  */
 import { computed, onScopeDispose, shallowRef, watch } from 'vue';
 
-import { MessageRole, MessageStatus } from '../../ag-ui/types';
+import { type Message, MessageRole, MessageStatus } from '../../ag-ui/types';
 import { type GetRecommendedQuestions, normalizeRecommendedQuestions } from '../ai-questions/recommended-questions';
 import { isMessageGenerating } from '../chat-message/message-process/message-process-status';
 
@@ -38,6 +38,13 @@ const answerStatuses = new Set([
   MessageStatus.Error,
 ]);
 
+// 重建消息对象时 uid 可能变化，优先按业务 messageId 关联。缺失或空串时才使用 uid，避免回填 id 打断推荐。
+const getMessageKey = (message?: Message) => {
+  if (!message) return;
+  const { messageId } = message;
+  return messageId != null && messageId !== '' ? messageId : message.uid ?? message.id;
+};
+
 export function useRecommendedQuestions(options: {
   getGroups: () => MessageGroup[];
   getProvider: () => GetRecommendedQuestions | undefined;
@@ -49,7 +56,6 @@ export function useRecommendedQuestions(options: {
   let pendingUser: number | string | undefined;
   let submittedUserIndex = -1;
 
-  // 分组会重建，用户消息的服务端 id 也可能在流结束后才回填。用消息自身的 uid 关联本轮问答。
   const turn = computed(() => {
     const provider = options.getProvider();
     if (!provider) return;
@@ -70,7 +76,7 @@ export function useRecommendedQuestions(options: {
       if (last.pause || options.isWaitingForUser?.() || tail?.role === MessageRole.Pause) return;
       if (tail?.role === MessageRole.Interrupt && tail.content?.outcome?.type === 'interrupt') return;
     }
-    const userKey = userMessage.uid ?? userMessage.messageId ?? userMessage.id;
+    const userKey = getMessageKey(userMessage);
     const answer =
       !generating && last.type === MessageRole.Assistant
         ? last.messages.findLast(message => message.role === MessageRole.Assistant)
@@ -90,7 +96,7 @@ export function useRecommendedQuestions(options: {
   const beginSend = () => {
     dismiss();
     // 建连前就失败时可能从未进入 Streaming。只为这次本地发送新增的提问兜底，
-    // 期间临时用户消息可能被服务端消息替换，不能提前锁定它的 uid。
+    // 期间临时用户消息可能被服务端消息替换，不能提前锁定它的标识。
     if (options.getProvider()) submittedUserIndex = options.getGroups().length;
   };
 
@@ -98,10 +104,7 @@ export function useRecommendedQuestions(options: {
     [
       () => turn.value?.userKey,
       () => turn.value?.generating,
-      () => {
-        const answer = turn.value?.assistantMessage;
-        return answer?.uid ?? answer?.messageId ?? answer?.id;
-      },
+      () => getMessageKey(turn.value?.assistantMessage),
     ],
     async () => {
       const current = turn.value;

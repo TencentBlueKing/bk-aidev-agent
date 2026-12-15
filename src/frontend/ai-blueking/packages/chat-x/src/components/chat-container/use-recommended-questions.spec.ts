@@ -102,6 +102,45 @@ describe('末轮推荐问题', () => {
     expect(provider).toHaveBeenCalledTimes(1);
   });
 
+  it('回填用户消息时重建对象，仍接收同一轮的在途推荐', async () => {
+    const pending = Promise.withResolvers<string[]>();
+    chat = setup(() => pending.promise);
+    await chat.transition(MessageStatus.Streaming);
+    await chat.transition(MessageStatus.Complete);
+    await chat.transition(MessageStatus.Complete, [{ ...question(), id: 'server-user' }, chat.messages.value[1]]);
+    pending.resolve(['继续追问']);
+    await flushPromises();
+    expect(chat.recommendedQuestions.value).toEqual(['继续追问']);
+    expect(chat.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('重建相同 messageId 的助手消息时保留已展示的推荐，换成另一条回答后收起', async () => {
+    chat = setup();
+    const user = question();
+    await chat.transition(MessageStatus.Streaming, [user, { ...answer(), messageId: 0 }]);
+    await chat.transition(MessageStatus.Complete);
+    expect(chat.recommendedQuestions.value).toEqual(['原因是什么？']);
+    await chat.transition(MessageStatus.Complete, [user, { ...answer(), messageId: 0, id: 'server-answer' }]);
+    expect(chat.recommendedQuestions.value).toEqual(['原因是什么？']);
+    await chat.transition(MessageStatus.Complete, [user, answer('other')]);
+    expect(chat.recommendedQuestions.value).toEqual([]);
+    expect(chat.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('messageId 为空时用 uid 区分回答，避免不同回答共用推荐', async () => {
+    chat = setup();
+    const user = question();
+    const reply = answer('');
+    await chat.transition(MessageStatus.Streaming, [user, reply]);
+    await chat.transition(MessageStatus.Complete);
+    reply.id = 'server-answer';
+    await chat.transition(MessageStatus.Complete, [user, reply]);
+    expect(chat.recommendedQuestions.value).toEqual(['原因是什么？']);
+    await chat.transition(MessageStatus.Complete, [user, { ...answer(''), id: reply.id }]);
+    expect(chat.recommendedQuestions.value).toEqual([]);
+    expect(chat.provider).toHaveBeenCalledTimes(1);
+  });
+
   it.each([MessageStatus.Error, MessageStatus.Complete])('失败消息在容器回到 %s 时也获取推荐', async status => {
     chat = setup(async () => [' ', '一', '二', '三', '四']);
     await chat.transition(MessageStatus.Streaming);
