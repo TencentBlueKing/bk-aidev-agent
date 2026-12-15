@@ -52,6 +52,26 @@ describe('SteerPendingList', () => {
     expect(dismiss).toHaveBeenCalledOnce();
   });
 
+  it('重试禁用时仍显示失败提示且允许移除', async () => {
+    const retry = vi.fn();
+    const dismiss = vi.fn();
+    const wrapper = mount(SteerPendingList, {
+      props: {
+        items: [{ messageId: 'failed', content: '补充说明', retry, dismiss }],
+        retryDisabled: true,
+      },
+    });
+
+    expect(wrapper.get('.ai-steer-pending-list__failure').text()).toBe('发送失败');
+    const [retryButton, dismissButton] = wrapper.findAll('button');
+    expect(retryButton.element.disabled).toBe(true);
+    expect(dismissButton.element.disabled).toBe(false);
+    await retryButton.trigger('click');
+    await dismissButton.trigger('click');
+    expect(retry).not.toHaveBeenCalled();
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
   it('超过 5 条时标记可滚动', () => {
     const items: SteerPendingItem[] = Array.from({ length: 6 }, (_, i) => ({
       messageId: `s-${i}`,

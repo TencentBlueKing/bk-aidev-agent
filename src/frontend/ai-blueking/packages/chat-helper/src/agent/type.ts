@@ -92,8 +92,8 @@ export interface IAgentCommandComponentApi {
 
 export interface IAgentInfo {
   agentName?: string;
-  /** Agent 类型：single 为普通智能体，claw 为 Claw 智能体 */
-  agentType?: 'claw' | 'single' | string;
+  /** Agent 类型：single 为普通智能体，claw 为 Claw 智能体，flow 为流程智能体 */
+  agentType?: 'claw' | 'flow' | 'single' | string;
   /** 后端 agent_sdk_version，如 2.2.2rc17；用于上传等接口兼容分流 */
   agentSdkVersion?: string;
   relatedSkills?: IRelatedSkill[];
@@ -119,8 +119,8 @@ export interface IAgentInfo {
 
 export interface IAgentInfoApi {
   agent_name: string;
-  /** Agent 类型：single 为普通智能体，claw 为 Claw 智能体 */
-  agent_type?: 'claw' | 'single' | string;
+  /** Agent 类型：single 为普通智能体，claw 为 Claw 智能体，flow 为流程智能体 */
+  agent_type?: 'claw' | 'flow' | 'single' | string;
   agent_sdk_version?: string;
   related_skills?: IRelatedSkillApi[];
   resources?: IAgentResourceItem[];

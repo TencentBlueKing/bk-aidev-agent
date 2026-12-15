@@ -41,7 +41,7 @@
       :pending-steers="visibleSteers"
       :placeholder="props.placeholder"
       :resize-props="effectiveResizeProps"
-      :send-while-streaming="props.enableSteer"
+      :send-while-streaming="isSteerEnabled"
       :shortcut-id="selectedShortcut?.id"
       :shortcuts="filteredShortcuts"
       :size="props.size"
@@ -231,6 +231,7 @@
 
   // 2. 消息发送（先于 shortcuts，解决循环依赖）
   const {
+    isSteerEnabled,
     failedSteers,
     userInput,
     cite,
@@ -294,7 +295,7 @@
     isInitialized,
   });
 
-  const visibleSteers = computed(() => [...(props.enableSteer ? pendingSteers.value : []), ...failedSteers.value]);
+  const visibleSteers = computed(() => [...(isSteerEnabled.value ? pendingSteers.value : []), ...failedSteers.value]);
 
   // 5. 分支会话（须在工具栏动作之前，fork 作为内置 tool 处理）
   const { forkFromMessages, handleForkSourceClick } = useForkSession({
