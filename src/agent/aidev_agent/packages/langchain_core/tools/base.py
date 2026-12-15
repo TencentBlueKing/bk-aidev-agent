@@ -24,6 +24,7 @@ import re
 from hashlib import md5
 from logging import getLogger
 from typing import Any, Dict, List, Optional, Type
+from urllib.parse import urlsplit
 
 import requests
 from langchain_core.prompts import jinja2_formatter
@@ -476,6 +477,13 @@ def make_structured_tool(
         inject_context: 是否注入上下文（包括 RunnableConfig 和 State），允许在工具中访问运行时配置和图状态
         ssl_verify: 是否校验 HTTPS 证书
     """
+    use_proxy = tool.use_proxy
+    if tool.credential_type == CredentialType.BLUEAPPS.value:
+        use_proxy = False
+        # 平台代理地址不包含上游 URL，不能据此恢复直连地址。
+        if re.search(r"/bkaidev/scene/tool_proxy/tool_proxy/[^/]+/call/?$", urlsplit(tool.url).path):
+            raise ValueError("blueapps 工具必须提供直连地址，不能使用工具代理地址")
+
     default_values: dict[str, dict[str, Any]] = {
         "header": {},
         "query": {},
@@ -527,8 +535,8 @@ def make_structured_tool(
         builtin_fields=builtin_fields,
         extra=tool.extra,
         tool_code=tool.tool_code,
-        use_proxy=tool.use_proxy,
-        unwrap_proxy_response=tool.use_proxy and tool.credential_type == CredentialType.NULL.value,
+        use_proxy=use_proxy,
+        unwrap_proxy_response=use_proxy and tool.credential_type == CredentialType.NULL.value,
         ssl_verify=ssl_verify,
     )
 

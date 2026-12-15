@@ -1378,7 +1378,7 @@ def test_construct_tool_injects_expected_authorization_header(
     - 仅显式 username / 仅 self.username 回退 / 显式 username 覆盖 self.username；
     - executor_info.access_token 优先，其他字段被忽略。
     """
-    rm = _rm_with_mocked_client(sample_weather_tool_data)
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "url": "https://api.example.com/weather/"})
     rm.username = self_username
 
     tool = rm.construct_tool("weather-query", **kwargs)
@@ -1464,3 +1464,24 @@ def test_proxy_detail_reused_by_executors(sample_path_param_tool_data):
         assert headers[TENANT_HEADER] == user
         assert json.loads(headers[AUTHORIZATION_HEADER]) == {"access_token": user}
         assert json.loads(headers["X-BKAIDEV-Tool-Path"]) == {"region": "south", "user_id": user}
+
+
+@pytest.mark.parametrize("use_proxy", [False, True])
+def test_blueapps_always_calls_direct_url(sample_path_param_tool_data, use_proxy):
+    rm = _rm_with_mocked_client({**sample_path_param_tool_data, "use_proxy": use_proxy}, credential_type="blueapps")
+    tool = rm.construct_tool("get-user")
+    response = Mock(headers={"content-type": "application/json"})
+    response.json.return_value = {"result": True, "data": "direct"}
+    with patch("requests.Session.request", return_value=response) as send:
+        assert tool.invoke({"path__user_id": "123"}) == response.json.return_value
+    assert send.call_args.args[1] == "https://api.example.com/users/123"
+    headers = send.call_args.kwargs["headers"]
+    assert AUTHORIZATION_HEADER in headers
+    assert "X-BKAIDEV-Tool-Path" not in headers
+
+
+@pytest.mark.parametrize("use_proxy", [False, True])
+def test_blueapps_rejects_platform_proxy_url(sample_weather_tool_data, use_proxy):
+    rm = _rm_with_mocked_client({**sample_weather_tool_data, "use_proxy": use_proxy}, credential_type="blueapps")
+    with pytest.raises(ValueError, match="blueapps"):
+        rm.construct_tool("weather-query")
