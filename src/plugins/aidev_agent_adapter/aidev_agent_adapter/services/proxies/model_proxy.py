@@ -11,7 +11,7 @@ from opentelemetry import trace
 from opentelemetry.context import Context, get_value
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-from .model_fallback import failure_reason, resolve_fallback
+from .model_fallback import FALLBACK_CANDIDATE_STATUSES, failure_reason, resolve_fallback
 from ...api.base import _is_blocked_local_host
 from ...packages import handoff_v1
 from ...packages.turn_model import SESSION_MODEL
@@ -269,7 +269,7 @@ class PlatformModelProxy:
                     raise web.HTTPBadGateway()
                 chunks = upstream.aiter_bytes()
                 prefix = bytearray()
-                if can_switch and status in (429, 502, 503, 504):
+                if can_switch and status in FALLBACK_CANDIDATE_STATUSES:
                     # 只检查小型错误响应。大响应和不允许降级的错误原样转发。
                     can_switch = False
                     async for chunk in chunks:

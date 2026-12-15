@@ -14,6 +14,10 @@ if TYPE_CHECKING:
     from .model_proxy import ModelRoute
 
 
+RETRYABLE_SERVER_STATUSES = (500, 502, 503, 504)
+FALLBACK_CANDIDATE_STATUSES = (429, *RETRYABLE_SERVER_STATUSES)
+
+
 def failure_reason(status: int, content: bytes) -> str | None:
     try:
         payload = json.loads(content)
@@ -29,7 +33,7 @@ def failure_reason(status: int, content: bytes) -> str | None:
             and error.get("reason") in ("queue_full", "queue_busy", "wait_timeout")
         ):
             return "model_overloaded"
-    elif status in (502, 503, 504):
+    elif status in RETRYABLE_SERVER_STATUSES:
         if error.get("type") == "provider_quota_unavailable" or code in ("42901", "42902"):
             return None
         return f"http_{status}"

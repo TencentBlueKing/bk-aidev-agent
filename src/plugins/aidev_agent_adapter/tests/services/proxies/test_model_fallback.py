@@ -36,7 +36,8 @@ def catalog(**properties):
     return httpx.Response(200, json={"data": [{"id": "backup", "property": properties}]})
 
 
-async def test_same_turn_fallback_trace_and_no_sticky_override(settings, monkeypatch):
+@pytest.mark.parametrize("status", [500, 503])
+async def test_same_turn_fallback_trace_and_no_sticky_override(settings, monkeypatch, status):
     provider = TracerProvider()
     relay = RelaySpanProcessor()
     provider.add_span_processor(relay)
@@ -61,7 +62,7 @@ async def test_same_turn_fallback_trace_and_no_sticky_override(settings, monkeyp
         assert request.headers["authorization"] == "Bearer current"
         calls.append((model, request.headers["traceparent"]))
         if len(calls) == 1:
-            return httpx.Response(503, json={"error": {"message": "private"}})
+            return httpx.Response(status, json={"error": {"message": "private"}})
         return httpx.Response(200, content=b"data: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
 
     with tracer.start_as_current_span("turn") as span:
@@ -73,9 +74,9 @@ async def test_same_turn_fallback_trace_and_no_sticky_override(settings, monkeyp
     records = relay.drain(10)
     attempts = [s for s in records if s["name"] == "adapter.model.request"]
     (switch,) = [s for s in records if s["name"] == "adapter.model.fallback"]
-    assert switch["attributes"] == {"aidev.reason": "http_503", "gen_ai.request.model": "backup"}
+    assert switch["attributes"] == {"aidev.reason": f"http_{status}", "gen_ai.request.model": "backup"}
     assert attempts[0]["status"] == "ERROR" and attempts[1]["status"] != "ERROR"
-    assert [s["attributes"]["http.response.status_code"] for s in attempts] == [503, 200, 200]
+    assert [s["attributes"]["http.response.status_code"] for s in attempts] == [status, 200, 200]
     assert all(s["parent_span_id"] == format(span.get_span_context().span_id, "016x") for s in attempts)
     assert [tp.split("-")[2] for _, tp in calls] == [s["span_id"] for s in attempts]
     assert "private" not in str(records)
@@ -94,12 +95,14 @@ async def test_same_turn_fallback_trace_and_no_sticky_override(settings, monkeyp
         (400, {}, False),
         (401, {}, False),
         (403, {}, False),
-        (500, {}, False),
+        (500, {}, True),
+        (500, {"type": "provider_quota_unavailable"}, False),
+        (500, {"code": 42901}, False),
         (502, {}, True),
         (504, {}, True),
     ],
 )
-async def test_only_capacity_failures_switch_once(settings, status, error, switch):
+async def test_only_eligible_failures_switch_once(settings, status, error, switch):
     seen = []
 
     def handler(request):
