@@ -15,7 +15,7 @@ from .model_fallback import FALLBACK_CANDIDATE_STATUSES, failure_reason, resolve
 from ...api.base import _is_blocked_local_host
 from ...packages import handoff_v1
 from ...packages.turn_model import SESSION_MODEL
-from ...protocols.models import Settings, gateway_headers
+from ...protocols.models import GenerationOptions, Settings, gateway_headers
 
 DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
 _PROPAGATOR = TraceContextTextMapPropagator()
@@ -34,6 +34,7 @@ class ModelRoute:
     model_parent: Callable[[int], Context | None] | None = None
     expected_prompt: str | None = field(default=None, repr=False)
     fallback_model: str | None = None
+    generation_options: GenerationOptions = field(default_factory=GenerationOptions)
 
     def auth_headers(self) -> dict[str, str]:
         token = (
@@ -176,6 +177,13 @@ class PlatformModelProxy:
                 )
         # 引擎只可请求已配置的入口；只从本地活跃轮次取覆盖值，不信任引擎的请求头或模型名。
         selected = get_value(SESSION_MODEL, parent) if route.model_parent and parent is not None else None
+        # 同一请求的主备尝试共享入口快照。避免同时发送两种互斥的长度字段。
+        options = route.generation_options
+        if options.temperature is not None:
+            body["temperature"] = options.temperature
+        if options.max_tokens is not None:
+            body.pop("max_completion_tokens", None)
+            body["max_tokens"] = options.max_tokens
         model = selected or route.model
         can_switch = not selected and bool(route.fallback_model or route.refresh_draft)
         engine_span = (

@@ -23,7 +23,7 @@ from ..enums import EngineType
 from ..exceptions import PlatformError
 from ..packages.isolation import engine_identity, reclaim_adapter_directory
 from ..packages.storage import directory_fd, private_directory, write_private
-from ..protocols.models import Bundle, Settings
+from ..protocols.models import Bundle, GenerationOptions, Settings
 from ..runtimes.base import NAME
 from ..runtimes.hermes.spec import observer_revision
 from ..runtimes.specs import get_runtime_spec
@@ -141,6 +141,7 @@ class Snapshot:
     # 仅在内存中随快照换代和回滚，不从引擎可写的运行目录读取预期值。
     expected_prompt: str | None = field(default=None, repr=False, compare=False)
     fallback_model: str | None = None
+    generation_options: GenerationOptions = field(default_factory=GenerationOptions)
 
     @property
     def workspace(self) -> Path:
@@ -366,6 +367,8 @@ class ConfigSynchronizer:
             identity["resource_revision"] = shared.name
         if bundle.model_code:
             identity["model"] = [self.settings.openclaw_model_provider, bundle.model_code]
+        if options := bundle.generation_options.model_dump(exclude_none=True):
+            identity["generation_options"] = options
         if bundle.fallback_model:
             identity["fallback_model"] = bundle.fallback_model
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
@@ -417,6 +420,7 @@ class ConfigSynchronizer:
                     routes,
                     expected_prompt=expected_prompt,
                     fallback_model=bundle.fallback_model,
+                    generation_options=bundle.generation_options,
                     skill_versions=tuple(
                         sorted(
                             (skill["skill_code"], skill["version"], digest) for skill, _, digest in volume_skills or []
@@ -440,6 +444,7 @@ class ConfigSynchronizer:
                 routes,
                 expected_prompt=expected_prompt,
                 fallback_model=bundle.fallback_model,
+                generation_options=bundle.generation_options,
             )
         finally:
             if stage.exists():

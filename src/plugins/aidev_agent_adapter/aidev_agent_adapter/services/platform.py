@@ -14,7 +14,7 @@ from ..api.base import origin
 from ..enums import EngineType
 from ..exceptions import PlatformError
 from ..packages.turn_model import SAFE_MODEL_CODE
-from ..protocols.models import Bundle, published_revision
+from ..protocols.models import Bundle, GenerationOptions, published_revision
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_target
 
 if TYPE_CHECKING:
@@ -198,6 +198,7 @@ class PlatformConfigService:
             )
         model_code = None
         fallback_model = None
+        options = GenerationOptions()
         uses_standard_platform_model = settings.platform_model or settings.hermes_platform_model
         if settings.openclaw_model_provider or uses_standard_platform_model:
             model_data = data.get("model") or {}
@@ -216,10 +217,12 @@ class PlatformConfigService:
             if not SAFE_MODEL_CODE.fullmatch(model_code):
                 raise PlatformError("invalid platform model code")
             fallback_model = self._fallback(model_data, model_code)
+            options = GenerationOptions.model_validate(model_data)
         self.trace_target = parse_platform_trace_target(data.get("otel_info"))
         return Bundle(
             model_code=model_code,
             fallback_model=fallback_model,
+            generation_options=options,
             agent_code=settings.agent_code,
             version=settings.version,
             prompt=prompt,

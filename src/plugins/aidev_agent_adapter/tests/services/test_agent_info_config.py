@@ -17,6 +17,7 @@ from aidev_agent_adapter.packages.storage import resolve_writable_directory
 from aidev_agent_adapter.protocols.models import Settings
 from aidev_agent_adapter.runtimes.openclaw import runner
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
+from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
 from aidev_agent_adapter.services import adapter as adapter_module
 from aidev_agent_adapter.services import config_sync
 from aidev_agent_adapter.services.adapter import Adapter
@@ -734,5 +735,36 @@ async def test_published_fallback_follows_snapshot_without_exposing_to_engine(tm
         data["model"]["fallback_model"] = None
         second = await sync.sync()
         assert first.revision != second.revision and second.fallback_model is None
+        data["model"].update(temperature=0.0, max_tokens=10)
+        third = await sync.sync()
+        assert third.revision != second.revision
+        assert third.generation_options.temperature == 0.0
+        assert third.generation_options.max_tokens == 10
+        assert second.generation_options.temperature is None
+        assert second.generation_options.max_tokens is None
+        assert (await sync.sync()).revision == third.revision
+    finally:
+        await client.close()
+
+
+async def test_pi_routes_generation_options_from_snapshot_without_persisting(tmp_path):
+    settings = _build_settings(tmp_path).model_copy(
+        update={"engine": EngineType.PI, "openclaw_model_provider": None, "platform_model": True}
+    )
+    model = {"llm_code": "primary", "fallback_model": "backup", "temperature": 0.9, "max_tokens": 10}
+
+    def fetch(request):
+        return httpx.Response(200, json={"data": _agent_info(model=model, skills=[], mcps=[])})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(fetch))
+    try:
+        snapshot = await ConfigSynchronizer(settings, client).sync()
+        route = PiLauncher().build_model_route(settings, snapshot, SimpleNamespace(), CredentialStore("test"))
+        assert route.model == "primary"
+        assert route.fallback_model == "backup"
+        assert route.generation_options.model_dump() == {"temperature": 0.9, "max_tokens": 10}
+        for name in ("manifest.json", "models.json", "settings.json"):
+            content = (snapshot.path / name).read_text()
+            assert all(key not in content for key in ("temperature", "max_tokens", "backup"))
     finally:
         await client.close()

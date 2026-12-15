@@ -5,6 +5,7 @@ import httpx
 import pytest
 from aidev_agent_adapter.api.bk_aidev import PlatformAPI
 from aidev_agent_adapter.packages.turn_model import SESSION_MODEL
+from aidev_agent_adapter.protocols.models import GenerationOptions
 from aidev_agent_adapter.services.proxies import ModelRoute, model_proxy, serve_model_proxy
 from aidev_agent_adapter.telemetry.otel import RelaySpanProcessor
 from opentelemetry import context, trace
@@ -14,7 +15,7 @@ URL = "https://llm.example/v1"
 
 
 @asynccontextmanager
-async def proxy_client(settings, handler, *, fallback="backup", selected=None, parent=None):
+async def proxy_client(settings, handler, *, fallback="backup", selected=None, parent=None, **kwargs):
     async with serve_model_proxy(URL + "/chat/completions", session_header=None) as (proxy, address):
         await proxy.client.aclose()
         proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -24,12 +25,33 @@ async def proxy_client(settings, handler, *, fallback="backup", selected=None, p
             settings,
             "primary",
             fallback_model=fallback,
+            **kwargs,
             model_parent=(lambda _: parent) if parent is not None else None,
             extra_headers={"X-Model-Name": "primary"},
             token_provider=lambda: "current",
         )
         async with httpx.AsyncClient(base_url=address + "/", trust_env=False) as client:
             yield client
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.9])
+async def test_snapshot_overrides_engine_for_both_attempts(settings, temperature):
+    requests = []
+
+    def handler(request):
+        if request.method == "GET":
+            return catalog()
+        requests.append(json.loads(request.content))
+        return httpx.Response(500 if len(requests) == 1 else 200)
+
+    options = GenerationOptions(temperature=temperature, max_tokens=10)
+    async with proxy_client(settings, handler, generation_options=options) as client:
+        response = await client.post(
+            "chat/completions",
+            json={"model": "primary", "temperature": 1, "max_tokens": 8192, "max_completion_tokens": 8192},
+        )
+    assert response.status_code == 200
+    assert requests == [{"model": name, "temperature": temperature, "max_tokens": 10} for name in ("primary", "backup")]
 
 
 def catalog(**properties):
