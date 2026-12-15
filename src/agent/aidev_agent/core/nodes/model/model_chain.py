@@ -45,6 +45,7 @@ except ImportError:  # OpenTelemetry is an optional SDK extra.
     record_model_rate_limit = None
     record_model_retry = None
 
+from .basic_middleware import is_steering_input
 from .pydantic_models import (
     RETRYABLE_EXCEPTIONS,
     ProcessorContext,
@@ -102,13 +103,13 @@ def _extract_query_text_and_images(query: Any) -> tuple[Any, list[dict[str, Any]
 
 
 def _attach_images_to_last_human_message(messages: list[BaseMessage], image_contents: list[dict[str, Any]]) -> None:
-    """将图片内容挂载到最后一条 HumanMessage，避免丢失多模态输入。"""
+    """将图片内容挂载到最后一条非引导 HumanMessage，避免丢失多模态输入。"""
 
     if not image_contents:
         return
 
     for idx in range(len(messages) - 1, -1, -1):
-        if not isinstance(messages[idx], HumanMessage):
+        if not isinstance(messages[idx], HumanMessage) or is_steering_input(messages[idx]):
             continue
 
         human_message = messages[idx]

@@ -29,6 +29,7 @@ from openai import RateLimitError
 from pydantic import PrivateAttr
 
 from aidev_agent.core.nodes.model.model_chain import (
+    _attach_images_to_last_human_message,
     _build_model_chain,
     _extract_query_text_and_images,
     build_llm_with_tools,
@@ -988,3 +989,14 @@ class TestToolSelectionMovedToAssembly:
         # 每次尝试仍按同一工具集重建绑定
         assert llm.bind_tools.call_count == 4
         assert all(call.args[0] is tools for call in llm.bind_tools.call_args_list)
+
+
+def test_images_stay_with_original_query_after_steering():
+    messages = [
+        HumanMessage(content="解读图片"),
+        HumanMessage(content="明天天气怎么样", additional_kwargs={"steering_input": "weather"}),
+    ]
+    image = {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}
+    _attach_images_to_last_human_message(messages, [image])
+    assert messages[0].content == [{"type": "text", "text": "解读图片"}, image]
+    assert messages[1].content == "明天天气怎么样"

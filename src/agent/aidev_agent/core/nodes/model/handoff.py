@@ -62,7 +62,7 @@ from aidev_agent.packages.opentelemetry.context_obs import (
 )
 from aidev_agent.pydantic_models import HandoffSettings
 
-from .basic_middleware import extract_tool_calls_from_messages
+from .basic_middleware import is_steering_input, render_scratchpad
 from .handoff_ledger import (
     HANDOFF_READ_TOOL_NAME,
     HANDOFF_TOOL_NAMES,
@@ -448,11 +448,18 @@ def _snapshot_view(ctx: ProcessorContext) -> Callable[[], None]:
 def _set_handoff_view(ctx: ProcessorContext, summary: str, ledger: List[BaseMessage], start: int) -> None:
     """交接视图：交接文本作为首条用户消息，ledger[start:] 保持原始消息结构。
 
-    尾部按最后一条用户消息拆分：之前进入 chat_history，之后的 AI/Tool 进入 agent_scratchpad；
+    尾部按最后一条非引导用户消息拆分：之前进入 chat_history，之后的 AI/Tool 进入 agent_scratchpad；
     尾部没有用户消息时交接文本即为 query，工具循环照常以原始消息继续。
     """
     tail = [message for message in ledger[start:] if not isinstance(message, SystemMessage)]
-    last_human = next((index for index in range(len(tail) - 1, -1, -1) if isinstance(tail[index], HumanMessage)), -1)
+    last_human = next(
+        (
+            index
+            for index in range(len(tail) - 1, -1, -1)
+            if isinstance(tail[index], HumanMessage) and not is_steering_input(tail[index])
+        ),
+        -1,
+    )
     if last_human < 0:
         history: List[BaseMessage] = []
         query: Any = summary
@@ -463,7 +470,7 @@ def _set_handoff_view(ctx: ProcessorContext, summary: str, ledger: List[BaseMess
     structured = isinstance(ctx.variables.get("agent_scratchpad"), str)
     ctx.variables["chat_history"] = history
     ctx.variables["query"] = query
-    ctx.variables["agent_scratchpad"] = extract_tool_calls_from_messages(tool_messages) if structured else tool_messages
+    ctx.variables["agent_scratchpad"] = render_scratchpad(tool_messages, structured)
     ctx.metadata["tool_messages"] = tool_messages
     ctx.metadata["_handoff_applied"] = True
 

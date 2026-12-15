@@ -2,6 +2,9 @@
 """测试 ContextAssembly 变量处理中间件。"""
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.prompts import ChatPromptTemplate
+
 from aidev_agent.core.nodes.model.basic_middleware import (
     BaseVariablesMiddleware,
     DeepSeekR1VariablesMiddleware,
@@ -14,8 +17,6 @@ from aidev_agent.core.nodes.model.token_compression import (
     CompressionState,
     KnowledgeCompressionMiddleware,
 )
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.prompts import ChatPromptTemplate
 
 
 class FakeLLM:
@@ -62,6 +63,37 @@ class FakeKnowledgeCompressor:
     reason="测试已修复",
 )
 class TestVariablesMiddleware:
+    @pytest.mark.parametrize("structured", [False, True])
+    def test_steer_keeps_original_query_and_tool_result(self, structured):
+        messages = [
+            HumanMessage(content="解读这个文件"),
+            AIMessage(content="", tool_calls=[{"name": "execute", "args": {}, "id": "read"}]),
+            ToolMessage(content="文件正文", tool_call_id="read"),
+            HumanMessage(content="明天天气怎么样", additional_kwargs={"steering_input": "weather"}),
+        ]
+        ctx = ProcessorContext(
+            state={"messages": messages}, config={}, chat_prompt_template=ChatPromptTemplate.from_messages([])
+        )
+        pipeline = MiddlewarePipeline()
+        pipeline.use(BaseVariablesMiddleware())
+        pipeline.use(
+            SpecialVariablesMiddleware(
+                use_structured_response=structured, use_general_knowledge_on_miss=False, rejection_message=""
+            )
+        )
+        pipeline.execute(ctx)
+
+        assert ctx.variables["query"] == "解读这个文件"
+        assert ctx.variables["chat_history"] == []
+        scratchpad = ctx.variables["agent_scratchpad"]
+        if not structured:
+            assert scratchpad[:2] == messages[1:3]
+            scratchpad = scratchpad[-1].content
+        else:
+            assert scratchpad.index("文件正文") < scratchpad.index("明天天气怎么样")
+        assert "明天天气怎么样" in scratchpad and "继续完成" in scratchpad
+        assert messages[-1].content == "明天天气怎么样"
+
     def test_tool_calling_agent_scratchpad_is_messages(self):
         pipeline = MiddlewarePipeline()
         pipeline.use(BaseVariablesMiddleware())

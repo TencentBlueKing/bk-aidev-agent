@@ -45,7 +45,7 @@ class SteeringController:
                     id=f"steer-skip-{call['id']}",
                     tool_call_id=call["id"],
                     name=call["name"],
-                    content="Not executed: the user redirected this run before tool dispatch.",
+                    content="Not executed: new user input arrived before dispatch. Reassess whether this tool is needed.",
                     additional_kwargs={"steering_skipped": True},
                 )
                 for call in calls
@@ -86,6 +86,7 @@ class SteeringController:
                 )
             )
         return ({"messages": [*results, *messages]} if inputs else {}), events
+
 
 def build_input_gate(controller: SteeringController):
     def gate(state, config: RunnableConfig):
