@@ -6,7 +6,7 @@ description: >
   场景驱动的快速参考，每个场景给出组件组合和最小代码示例。
 aiSummary: >
   用例食谱提供 11 个常见场景的快速实现指南，每个场景包含所需组件列表和最小代码。
-  场景覆盖基础对话、流式输出、工具调用、知识库检索、推理展示、快捷指令、
+  场景覆盖基础对话、流式输出与推荐追问、工具调用、知识库检索、推理展示、快捷指令、
   划词选择、文件上传、图片预览、多选导出、自定义消息类型。
 relatedComponents: []
 sinceVersion: '1.0.0'
@@ -81,6 +81,35 @@ sinceVersion: '1.0.0'
   />
 </template>
 ```
+
+#### 回答结束后推荐追问
+
+使用 `ChatContainer` 时，在已有的发送回调和整轮 `messageStatus` 之外，再提供一个返回 `Promise<string[]>` 的函数。下面用本地数据模拟成功与失败时的不同推荐。
+
+```vue
+<script setup lang="ts">
+  import { ChatContainer, MessageStatus, type GetRecommendedQuestions } from '@blueking/chat-x';
+
+  const getRecommendedQuestions: GetRecommendedQuestions = async ({ userMessage, assistantMessage }) => {
+    if (assistantMessage.status === MessageStatus.Error) {
+      return typeof userMessage.content === 'string' ? [userMessage.content] : [];
+    }
+    return ['哪些接口受到了影响？', '告警持续了多久？', '下一步怎么排查？'];
+  };
+</script>
+
+<template>
+  <ChatContainer
+    v-model="input"
+    :messages="messages"
+    :message-status="messageStatus"
+    :on-send-message="onSend"
+    :get-recommended-questions="getRecommendedQuestions"
+  />
+</template>
+```
+
+SSE 期间保持 `messageStatus` 为 `Streaming`，整轮完成或失败后再更新状态。点击推荐会直接调用 `onSend`。可查看[交互演示](./components/feedback/recommended-questions#体验连续追问)和[业务接口接入方式](./components/setup/chat-container#推荐问题)。
 
 ### 工具调用
 

@@ -26,6 +26,7 @@
 
 import ScrollBtn from './ai-buttons/scroll-btn/scroll-btn.vue';
 import AiLoading from './ai-loading/ai-loading.vue';
+import RecommendedQuestions from './ai-questions/recommended-questions.vue';
 import AiSelection from './ai-selection/ai-selection.vue';
 import ShortcutBtn from './ai-shortcut/shortcut-btn/shortcut-btn.vue';
 import ShortcutBtns from './ai-shortcut/shortcut-btns/shortcut-btns.vue';
@@ -35,6 +36,7 @@ import commonErrorContent from './chat-content/common-error-content/common-error
 import ContentRender from './chat-content/content-render/content-render.vue';
 import ChatInput from './chat-input/chat-input.vue';
 import { ModelSelector } from './chat-input/model-selector';
+export type { GetRecommendedQuestions } from './ai-questions/recommended-questions';
 export * from './chat-content';
 export type {
   IModelCapability,
@@ -86,6 +88,7 @@ export {
   MessageTools,
   MessageUserFeedback,
   ModelSelector,
+  RecommendedQuestions,
   ScrollBtn,
   SelectionFooter,
   ShortcutBtn,

@@ -86,6 +86,7 @@
 - **DeleteTool 删除确认按钮** — 消息删除二次确认工具。 → `components/delete-tool.md`
 - **MessageTime 消息时间** — 按「今天 / 昨天 / 今年内 / 跨年」四档格式展示消息创建时间。 → `components/message-time.md`
 - **MessageTools 消息工具栏** — 消息悬浮工具栏，组合复制、删除、反馈等工具按钮。 → `components/message-tools.md`
+- **RecommendedQuestions 推荐问题** — 展示最多三个推荐问题，选择后通过 select 事件返回问题文本。 → `components/recommended-questions.md`
 - **ScrollBtn 滚动按钮** — 停止生成或返回底部等滚动/状态按钮。 → `components/scroll-btn.md`
 - **ToolBtn 工具按钮** — 工具栏图标按钮。 → `components/tool-btn.md`
 - **UserFeedback 用户反馈** — 用户反馈弹层，提交踩/反馈原因。 → `components/user-feedback.md`

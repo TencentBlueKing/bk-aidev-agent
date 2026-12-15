@@ -146,6 +146,8 @@
             messageStatus,
             messageGroups,
             selectedUserMessages,
+            recommendedQuestions,
+            selectRecommendedQuestion,
             messageToolsStatus,
             isShareMode,
             commonTippyOptions,
@@ -180,8 +182,17 @@
             :render-mode="renderMode"
             :update-tools="updateTools"
             :user-message-tools="userMessageTools"
-            @stop-streaming="emits('stopStreaming')"
+            @stop-streaming="handleStopStreaming"
           >
+            <template
+              v-if="recommendedQuestions.length"
+              #afterLastTurn
+            >
+              <RecommendedQuestions
+                :questions="recommendedQuestions"
+                @select="selectRecommendedQuestion"
+              />
+            </template>
             <template #group="{ group }">
               <slot
                 name="group"
@@ -255,7 +266,7 @@
               :model-value="modelValue"
               :models="models"
               :on-send-message="handleSendMessage"
-              :on-stop-sending="onStopSending"
+              :on-stop-sending="onStopSending && handleStopSending"
               :on-upload="onUpload"
               :placeholder="placeholder"
               :send-disabled-tip="pendingApprovalTipText"
@@ -338,6 +349,8 @@
   import { t } from '../../lang/lang';
   import { collectMessageArtifacts } from '../../utils';
   import ToolBtn from '../ai-buttons/tool-btn/tool-btn.vue';
+  import type { GetRecommendedQuestions } from '../ai-questions/recommended-questions';
+  import RecommendedQuestions from '../ai-questions/recommended-questions.vue';
   import ShortcutRender from '../ai-shortcut/shortcut-render/shortcut-render.vue';
   import ContentRender from '../chat-content/content-render/content-render.vue';
   import ChatInput, { type ChatInputEmits, type ChatInputProps } from '../chat-input/chat-input.vue';
@@ -354,6 +367,7 @@
   import SelectionFooter from '../selection-footer/selection-footer.vue';
   import { scrollLocateTarget } from './locate-message-scroll';
   import { type ChatContainerResizeProps, useAsideResizeProps } from './use-aside-resize-props';
+  import { useRecommendedQuestions } from './use-recommended-questions';
 
   import type { OnArtifactClick } from '../../ag-ui/types/file';
   import type {
@@ -379,6 +393,8 @@
     commonTippyOptions?: AITippyProps;
     /** 是否启用左侧消息定位器；提问超过 4 条时贴在主栏左侧，可预览并定位到历史问答 */
     enableMessageMinimap?: boolean;
+    /** 在末轮回答成功或失败后静默获取推荐问题，未传入时关闭。 */
+    getRecommendedQuestions?: GetRecommendedQuestions;
     // 用于获取侧边栏组件的渲染
     getSideRenderComponent?: (createElement: typeof h, props?: Record<string, unknown>) => undefined | VNode;
     // 用于获取侧边栏 tab 的渲染
@@ -416,7 +432,9 @@
       onUserAction?: MessageContainerProps['onUserAction'];
       onUserInputConfirm?: (message: Message, content: UserMessage['content'], docSchema: TagSchema) => Promise<void>;
       onUserShortcutConfirm?: (message: Message, formModel: Record<string, unknown>) => Promise<void>;
+      recommendedQuestions: string[];
       selectedUserMessages: Message[];
+      selectRecommendedQuestion: typeof selectRecommendedQuestion;
     }) => null | undefined | VNode;
     group: (props: { group: MessageGroup }) => unknown;
     interruptQuestion: UserQuestionCardSlots['question'];
@@ -705,6 +723,26 @@
     }
     return props.messageStatus;
   });
+  const { recommendedQuestions, beginSend, dismiss: dismissRecommendations } = useRecommendedQuestions({
+    getGroups: () => messageGroups.value,
+    // 末条用户消息合成的 Fetching 只用于输入框占位，不能将分批加载的历史当成一次真实生成。
+    getStatus: () => props.messageStatus,
+    isWaitingForUser: () => !!(activeUserQuestionInterrupt.value || pendingApprovalTipText.value),
+    getProvider: () => {
+      if (!props.getRecommendedQuestions || (!props.onSendMessage && !slots.default)) return;
+      if (props.chatLoading || renderMode.value === RenderMode.Share || isShareMode.value) return;
+      return props.getRecommendedQuestions;
+    },
+  });
+  // 首段文字前取消，宿主可能以 Error 消息收尾。两个停止入口都须在转发前取消本轮推荐。
+  const handleStopStreaming = () => {
+    dismissRecommendations();
+    emits('stopStreaming');
+  };
+  const handleStopSending = async () => {
+    dismissRecommendations();
+    return props.onStopSending?.();
+  };
   const handleShortcutRenderClose = () => {
     selectedShortcut.value = null;
     emits('shortcutClose');
@@ -731,6 +769,7 @@
    * @param docSchema - 富文本结构
    */
   const handleSendMessage = async (content: UserMessage['content'], docSchema: TagSchema) => {
+    beginSend();
     const activeQuestion = activeUserQuestionInterrupt.value;
     return props.onSendMessage?.(
       content,
@@ -742,6 +781,11 @@
           }
         : undefined,
     );
+  };
+  const selectRecommendedQuestion = (question: string) => {
+    if (!recommendedQuestions.value.includes(question)) return;
+    // 直接发送推荐原文，避免把输入框草稿中的标签或附件一同提交。
+    return handleSendMessage(question, [[]]);
   };
 
   /**

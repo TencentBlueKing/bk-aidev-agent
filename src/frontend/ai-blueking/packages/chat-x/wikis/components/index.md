@@ -19,6 +19,7 @@ aiSummary: >
 | 场景 | 推荐入口 |
 | ---- | -------- |
 | 接入完整聊天界面 | [ChatContainer](./setup/chat-container.md) |
+| 在最后一轮回答后推荐追问 | [ChatContainer 推荐问题](./setup/chat-container.md#推荐问题)、[RecommendedQuestions](./feedback/recommended-questions.md) |
 | 自定义聊天布局 | [MessageContainer](./setup/message-container.md) + [ChatInput](./input/chat-input.md) |
 | 渲染一条消息 | [MessageRender](./message/message-render.md) |
 | 渲染消息正文内容 | [ContentRender](./rendering/content-render.md) |
@@ -123,6 +124,7 @@ aiSummary: >
 | ---- | ---- |
 | [MessageTools](./feedback/message-tools.md) | 消息工具栏。 |
 | [MessageTime](./feedback/message-time.md) | 消息时间，四档格式展示。 |
+| [RecommendedQuestions](./feedback/recommended-questions.md) | 展示最多三个推荐问题，选择后返回问题文本。 |
 | [ToolBtn](./feedback/tool-btn.md) | 工具栏图标按钮。 |
 | [DeleteTool](./feedback/delete-tool.md) | 删除确认按钮。 |
 | [MessageUserFeedback](./feedback/user-feedback.md) | 用户反馈弹层。 |

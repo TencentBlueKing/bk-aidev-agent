@@ -25,7 +25,7 @@
  */
 import { type Ref, defineComponent, h, nextTick } from 'vue';
 
-import { type ComponentMountingOptions, type VueWrapper, mount } from '@vue/test-utils';
+import { type ComponentMountingOptions, type VueWrapper, flushPromises, mount } from '@vue/test-utils';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +58,7 @@ type ChatContainerMountProps = ChatContainerProps & {
 };
 
 type MockMessageGroup = {
-  messages: Array<{ id?: string }>;
+  messages: Array<{ id?: Message['id'] }>;
   type?: string;
   uid?: string;
 };
@@ -600,7 +600,12 @@ vi.mock('../chat-message/message-container/message-container.vue', () => ({
             'data-has-default-slot': slots.default ? 'true' : 'false',
             'data-render-mode': props.renderMode,
           },
-          [slots.codeHeader?.({ language: 'text', token: [] }), ...groupNodes, ...messageNodes],
+          [
+            slots.codeHeader?.({ language: 'text', token: [] }),
+            ...groupNodes,
+            ...messageNodes,
+            slots.afterLastTurn?.(),
+          ],
         );
       };
     },
@@ -739,6 +744,97 @@ describe('ChatContainer', () => {
 
   afterEach(() => {
     wrapper?.unmount();
+  });
+
+  describe('推荐问题', () => {
+    const mountStreamingTurn = (
+      extraMessages: Message[] = [],
+      slots?: ComponentMountingOptions<typeof ChatContainer>['slots'],
+    ) => {
+      const user = createUserMessage('u', '查看异常');
+      const answer = createAssistantMessage('a', '订单接口超时');
+      mockMessageGroupsRef.value = [
+        { type: MessageRole.User, messages: [user] },
+        { type: MessageRole.Assistant, messages: [answer, ...extraMessages] },
+      ];
+      const getRecommendedQuestions = vi.fn(async () => ['如何排查？', '查看趋势']);
+      const onSendMessage = vi.fn();
+      const onStopSending = vi.fn();
+      wrapper = mount(ChatContainer, {
+        props: {
+          ...defaultProps,
+          messages: [user, answer, ...extraMessages],
+          messageStatus: MessageStatus.Streaming,
+          modelValue: '用户草稿',
+          getRecommendedQuestions,
+          onSendMessage,
+          onStopSending,
+        },
+        slots,
+      });
+      return { getRecommendedQuestions, onSendMessage, onStopSending };
+    };
+
+    it('只在流结束后展示，连续点击只发送一次所选原文，不带草稿内容', async () => {
+      const { getRecommendedQuestions, onSendMessage } = mountStreamingTurn();
+      expect(getRecommendedQuestions).not.toHaveBeenCalled();
+      expect(wrapper.find('.ai-recommended-questions').exists()).toBe(false);
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      await flushPromises();
+      const buttons = wrapper.findAll('.ai-recommended-questions button');
+      expect(buttons.map(button => button.text())).toEqual(['如何排查？', '查看趋势']);
+      await Promise.all([buttons[1].trigger('click'), buttons[0].trigger('click')]);
+      expect(onSendMessage).toHaveBeenCalledTimes(1);
+      expect(onSendMessage).toHaveBeenCalledWith('查看趋势', [[]], undefined);
+      expect(wrapper.find('.ai-recommended-questions').exists()).toBe(false);
+    });
+
+    it('自定义消息列表也可通过作用域插槽读取并发送推荐', async () => {
+      const { onSendMessage } = mountStreamingTurn([], {
+        default: ({ recommendedQuestions, selectRecommendedQuestion }) => {
+          const first = recommendedQuestions[0];
+          return first
+            ? h('button', { class: 'custom-question', onClick: () => selectRecommendedQuestion(first) }, first)
+            : null;
+        },
+      } as ComponentMountingOptions<typeof ChatContainer>['slots']);
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      await flushPromises();
+      expect(wrapper.find('.mock-message-container').exists()).toBe(false);
+      await wrapper.get('.custom-question').trigger('click');
+      expect(onSendMessage).toHaveBeenCalledWith('如何排查？', [[]], undefined);
+      expect(wrapper.find('.custom-question').exists()).toBe(false);
+    });
+
+    it.each(['输入框', '消息列表'])('从%s主动停止后即使追加 Error 也不请求', async source => {
+      const { getRecommendedQuestions, onStopSending } = mountStreamingTurn();
+      if (source === '输入框') {
+        await wrapper.getComponent({ name: 'ChatInput' }).props('onStopSending')();
+        expect(onStopSending).toHaveBeenCalledOnce();
+      } else {
+        wrapper.getComponent({ name: 'MessageContainer' }).vm.$emit('stopStreaming');
+        expect(wrapper.emitted('stopStreaming')).toHaveLength(1);
+      }
+      const cancelled = { ...createAssistantMessage('cancel', '已取消'), status: MessageStatus.Error };
+      mockMessageGroupsRef.value[1].messages.push(cancelled);
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      expect(getRecommendedQuestions).not.toHaveBeenCalled();
+    });
+
+    it.each(['审批', '提问', '分享', '多选', '加载历史'])('%s期间结束的回答不会触发推荐', async mode => {
+      const interrupts =
+        mode === '审批'
+          ? [createApprovalInterruptMessage('ticket', APPROVAL_STATUS.PENDING)]
+          : mode === '提问'
+            ? [createUserQuestionInterruptMessage('question')]
+            : [];
+      const { getRecommendedQuestions } = mountStreamingTurn(interrupts);
+      if (mode === '分享') await wrapper.setProps({ renderMode: RenderMode.Share });
+      if (mode === '多选') getChatContainerExposed(wrapper).enterShareMode();
+      if (mode === '加载历史') await wrapper.setProps({ chatLoading: true });
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      expect(getRecommendedQuestions).not.toHaveBeenCalled();
+    });
   });
 
   describe('渲染测试', () => {
