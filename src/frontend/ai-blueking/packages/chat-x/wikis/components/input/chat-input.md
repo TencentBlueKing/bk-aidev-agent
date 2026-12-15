@@ -36,6 +36,7 @@ sinceVersion: 1.0.0
   const inputCite = ref('');
   const inputPlaceholder = ref('');
   const inputStreaming = ref('');
+  const inputSteer = ref('改成 ToC 口径');
   const inputBlocked = ref('这条消息暂时不能发送');
   const inputShortcut = ref('');
   const inputUpload = ref('');
@@ -325,7 +326,7 @@ const menuSources: IInputMenuItem[] = [
 
 ## 发送状态（messageStatus）
 
-`messageStatus` 控制底部按钮渲染，但**输入框为空且没有附件时始终置灰禁用**，无论传入什么值。
+`messageStatus` 控制底部按钮渲染，但**输入框为空且没有附件时始终置灰禁用**（生成中的停止按钮除外），无论传入什么值。
 
 | `messageStatus`                      | 有内容或已有附件                                       | 空且无附件               |
 | ------------------------------------ | ------------------------------------------------------ | ------------------------ |
@@ -333,13 +334,26 @@ const menuSources: IInputMenuItem[] = [
 | `streaming` / `pending` / `fetching` | 蓝色停止按钮（Loading 图标），点击触发 `onStopSending` | 蓝色停止按钮（仍可点击） |
 | `disabled`                           | 灰色禁用，点击无效                                     | 灰色禁用                 |
 
-内部由 `messageState` 计算：`pending` / `streaming` / `fetching` 直接沿用传入状态（保证停止按钮始终可用）；否则**已有上传附件即视为可发送**（纯附件消息无需文字）；再否则输入为空或仅空白字符时强制为 `disabled`。`fetching` 时按 Enter **不会**触发发送，避免请求中重复提交。
+内部由 `messageState` 计算：`pending` / `streaming` / `fetching` / `stop-loading` 默认直接沿用传入状态（保证停止按钮始终可用）；否则**已有上传附件即视为可发送**（纯附件消息无需文字）；再否则输入为空或仅空白字符时强制为 `disabled`。`fetching` 时按 Enter **不会**触发发送，避免请求中重复提交。
+
+开启 `sendWhileStreaming` 后，`streaming` / `pending` / `fetching` 且输入框有文字或附件时，`messageState` 会切成 `complete`，右下角变成发送按钮，点击或回车走 `onSendMessage`（业务侧据此提交 Agent Steering）。输入清空后立刻回到停止按钮。`stop-loading` / `disabled` 即使有内容也保持停止，不发送。停止态与可改道态集合抽到 `send-status.ts`（`STOP_MESSAGE_STATUSES` / `STEERABLE_MESSAGE_STATUSES` / `isComposerSendBlocked`），与 [ChatContainer](/components/setup/chat-container) 失败改道重试按钮共用同一套门控。
 
 <div class="demo">
   <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">messageStatus = "streaming"，显示停止按钮（无论输入框是否为空）</p>
   <ChatInputComp
     v-model="inputStreaming"
     message-status="streaming"
+    :on-send-message="handleSendMessage"
+    :on-stop-sending="handleStopSending"
+  />
+</div>
+
+<div class="demo">
+  <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">sendWhileStreaming + streaming：有内容时显示发送按钮</p>
+  <ChatInputComp
+    v-model="inputSteer"
+    message-status="streaming"
+    send-while-streaming
     :on-send-message="handleSendMessage"
     :on-stop-sending="handleStopSending"
   />
@@ -464,6 +478,7 @@ const handleSendMessage = async (
 - 文件自动去重（基于 `name + size + lastModified` 复合键），不会重复上传
 - 上传成功后将响应 `path` 保存为附件的 `outputId`（`id` 缺省时也以 `path` 回填）。**展示名始终取本地 `File.name`（编辑态回填时取 `filename`），选中即可见、不等上传返回，上传完成后也不会跳变**；`artifact` 标签的 `label` 与 `@` 菜单条目名同源于此。具有 `outputId` 的文件立即进入 `@` / `+` 的「会话产物」菜单和容器预览侧栏；发送时保留 `outputId`，已发送附件与助手产物共用引用、预览和下载能力。仅有 `id`、URL 或文件名的旧附件不作为会话产物收集。
 - 取消附件时立即从 UI 移除，并触发 `deleteFile` 事件（模板使用 `@delete-file`），参数为 `Partial<UploadFile>`。业务方可根据 `file.id` 调用删除接口；组件不等待接口结果，成功或失败均不恢复附件。上传中 / 上传失败的附件也会触发事件，此时 `id` 可能为空，由业务方决定是否调用接口。发送后清空列表不会触发此事件。
+- 待发送附件列表变化时触发 `uploadFilesChange`（模板使用 `@upload-files-change`），参数为当前 `Partial<UploadFile>[]` 快照：文件入队成功（`handleUpload` 接受后）以及用户删除导致列表长度变化时发出。发送成功后自动清空列表不会触发此事件。[ChatContainer](/components/setup/chat-container) 会原样转发该事件。
 - **上传中或存在失败附件时禁止发送**（点击、Enter、`triggerSendMessage` 均拦截）。失败附件需用户删除后才能再发；不要把附件 Pending 映射成 `MessageStatus.Pending`
 - 拖拽只响应从系统拖入的文件（编辑器内部标签拖动不会误触发），悬停时框体切换为蓝色描边 + 浅蓝底
 - 发送成功后待发送列表自动清空；文件加入列表后光标自动回到输入区
@@ -710,6 +725,7 @@ const defaultFiles: UploadFile[] = [
 | inputMaxHeight     | `number`                                             | `280`    | -    | 框体最大高度（px），有文件时自动叠加文件预览区高度                   |
 | defaultUploadFiles | `UploadFile[]`                                       | -        | -    | 预设已上传的文件列表                                                 |
 | sendDisabledTip    | `string`                                             | -        | -    | 阻塞发送时的 tooltip；传入后点击、Enter 与 `triggerSendMessage()` 均不发送 |
+| sendWhileStreaming | `boolean`                                            | `false`  | -    | 生成中（`streaming` / `pending` / `fetching`）有输入内容或附件时切为发送按钮并允许 `onSendMessage`；空输入或 `stop-loading` 仍为停止 |
 | supportUpload      | `boolean`                                            | `true`   | -    | 是否开启上传能力（内置「文件」菜单项、拖拽与粘贴）                   |
 | accept             | `string`                                             | `DEFAULT_UPLOAD_ACCEPT` | - | 「文件」项 / 拖拽 / 粘贴的过滤类型，同时用于入队后的扩展名校验；空字符串表示不限制 |
 | tippyOptions       | `AITippyProps`                                       | -        | -    | 透传给 AddMenuBtn、InputAttachment、ModelSelector 的 tooltip 配置    |
@@ -727,6 +743,7 @@ const defaultFiles: UploadFile[] = [
 | selectShortcut    | `(shortcut: Shortcut)`                                                | 点击底部快捷指令按钮                                         |
 | deleteShortcut    | -                                                                     | 点击已选快捷指令旁的关闭按钮                                 |
 | deleteFile        | `(file: Partial<UploadFile>)`                                         | 用户取消附件；携带文件 `id`、状态等信息，UI 立即移除，不等待删除接口 |
+| uploadFilesChange | `(files: Partial<UploadFile>[])`                                      | 待发送附件列表变化；入队成功或删除导致长度变化时发出当前快照，发送后清空不触发 |
 
 ### Slots
 
@@ -767,7 +784,7 @@ const defaultFiles: UploadFile[] = [
 
 ## 类型定义
 
-> `MessageStatus` 完整取值见 [常量枚举](../../types/constants)。与输入区相关：`pending` / `streaming` / `fetching` → 停止按钮；`complete` / `completed` / `error` / `stop` → 发送；`disabled` → 置灰。
+> `MessageStatus` 完整取值见 [常量枚举](../../types/constants)。与输入区相关：`pending` / `streaming` / `fetching` / `stop-loading` → 停止按钮；`complete` / `completed` / `error` / `stop` → 发送；`disabled` → 置灰。开启 `sendWhileStreaming` 且 `streaming` / `pending` / `fetching` 有内容时内部切为发送。
 
 ```typescript
 import type { Component } from 'vue';

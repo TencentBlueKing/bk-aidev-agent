@@ -355,6 +355,7 @@ function sidebarComponents() {
         { text: 'InputAttachment 输入附件区（内部）', link: 'input/input-attachment' },
         { text: 'ModelSelector 模型选择器', link: 'input/model-selector' },
         { text: 'InputInfoAlert 输入提示条（内部）', link: 'input/input-info-alert' },
+        { text: 'SteerPendingList 改道待插入列表', link: 'input/steer-pending-list' },
         { text: 'FileUploadBtn 文件上传按钮（内部）', link: 'input/file-upload-btn' },
         { text: 'ShortcutRender 快捷指令表单', link: 'input/shortcut-render' },
         { text: 'ShortcutBtn 快捷指令按钮', link: 'input/shortcut-btn' },

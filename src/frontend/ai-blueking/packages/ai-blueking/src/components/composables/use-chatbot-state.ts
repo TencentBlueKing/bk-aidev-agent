@@ -18,7 +18,7 @@ import type { ShortcutManager } from '../../manager/business/shortcut-manager';
 import { buildMenuSources } from '../../utils';
 import type { IChatHelper, IHostResourceItem, IHostSkillItem } from '../../types';
 import type { ChatBotProps } from '../types';
-import type { IInputMenuItem, IToolBtn, Message, Shortcut } from '@blueking/chat-x';
+import type { IInputMenuItem, IToolBtn, Message, Shortcut, SteerPendingItem } from '@blueking/chat-x';
 
 const CLAW_HIDDEN_MESSAGE_TOOLS: IToolBtn[] = [{ id: 'rebuild', hidden: true }];
 const CLAW_HIDDEN_UPDATE_TOOLS: IToolBtn[] = [{ id: 'delete', hidden: true }];
@@ -62,6 +62,7 @@ export interface UseChatbotStateReturn {
   messageStatus: ComputedRef<MessageStatus>;
   messageToolsStatus: ComputedRef<MessageToolsStatus | undefined>;
   openingRemark: ComputedRef<string>;
+  pendingSteers: ComputedRef<SteerPendingItem[]>;
   // stopLoading: ComputedRef<boolean>;
 }
 
@@ -79,6 +80,11 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
   const messageStatus = computed(() => {
     const agent = (props.chatHelper || chatHelper.value)?.agent;
     return agent?.isChatting?.value ? MessageStatus.Streaming : MessageStatus.Complete;
+  });
+
+  const pendingSteers = computed<SteerPendingItem[]>(() => {
+    const agent = (props.chatHelper || chatHelper.value)?.agent;
+    return (agent?.pendingSteers?.value ?? []) as SteerPendingItem[];
   });
 
   const messageToolsStatus = computed(() => {
@@ -179,6 +185,7 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
     currentSession,
     isWelcomeState,
     openingRemark,
+    pendingSteers,
     effectiveMenuSources,
     effectiveSupportUpload,
     chatbotStyle,

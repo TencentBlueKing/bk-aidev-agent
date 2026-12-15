@@ -55,8 +55,15 @@ export const useAgent = (fetchClient: FetchClient) => {
     return fetchClient.get<ILlmItemApi[]>('llms/', query, config).then(transferLlmListApi2LlmItems);
   };
 
+  /**
+   * 提交运行中的 Agent Steering 改道指令（普通 JSON 请求，不新开 SSE）
+   */
+  const steer = (data: Record<string, unknown>, url?: string, config?: IRequestConfig): Promise<unknown> =>
+    fetchClient.post<unknown>(url || 'chat_steer/', data, config);
+
   return {
     getAgentInfo,
     getLlms,
+    steer,
   };
 };

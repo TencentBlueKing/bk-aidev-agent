@@ -49,6 +49,8 @@ export interface IRequestConfig {
   mode?: 'cors' | 'no-cors' | 'same-origin';
   params?: Record<string, unknown>;
   responseType?: 'arrayBuffer' | 'blob' | 'formData' | 'json' | 'stream' | 'text';
+  /** 命中时跳过全局错误处理器（仍正常 reject 给调用方处理） */
+  skipGlobalErrorHandler?: boolean | ((error: IRequestError) => boolean);
   timeout?: number;
   url?: string;
   transformRequest?: (data: unknown, headers?: Record<string, string>) => unknown;
@@ -169,6 +171,11 @@ export class FetchClient {
 
   /** 判断是否应忽略该错误 */
   private shouldIgnoreError(error: IRequestError): boolean {
+    const skip = error.config?.skipGlobalErrorHandler;
+    if (typeof skip === 'function' ? skip(error) : skip) {
+      return true;
+    }
+
     // 同时匹配相对路径和完整 URL
     const url = error.config?.url || '';
     const baseURL = error.config?.baseURL || '';

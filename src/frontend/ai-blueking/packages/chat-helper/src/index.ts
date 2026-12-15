@@ -27,6 +27,7 @@ import { useAgent } from './agent';
 import { useHttp } from './http';
 import { useMediator } from './mediator';
 import { useMessage } from './message';
+import { lookupTranscriptController } from './message/transcript-internal';
 import { useSession } from './session';
 
 import type { IUseChatHelperOptions } from './type';
@@ -58,6 +59,7 @@ export const useChatHelper = (options: IUseChatHelperOptions) => {
   mediator.registerMessage(message);
   mediator.registerAgent(agent);
   mediator.registerSession(session);
+  lookupTranscriptController(message.list)?.bindSelection();
 
   // 重置所有模块
   const reset = (options: IUseChatHelperOptions) => {

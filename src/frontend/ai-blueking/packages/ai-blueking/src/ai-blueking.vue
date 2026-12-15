@@ -81,6 +81,7 @@
             :chat-helper="chatHelper"
             :enable-message-collapse="props.enableMessageCollapse"
             :enable-model-select="props.enableModelSelect"
+            :enable-steer="props.enableSteer"
             :error-toast="false"
             :execution-tab-visible="props.executionTabVisible"
             :get-side-render-component="props.getSideRenderComponent"
