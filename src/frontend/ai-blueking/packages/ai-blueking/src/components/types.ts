@@ -21,7 +21,7 @@ import type {
   IShortcut,
   OnCustomTabChange,
 } from '../types';
-import type { IAgentInfo, ILlmItem, ISession } from '@blueking/chat-helper';
+import type { IAgentInfo, ILlmItem, ISession, PageTool } from '@blueking/chat-helper';
 import type { RenderMode, TagSchema } from '@blueking/chat-x';
 import type { AiSizeMode, IModelOption, IToolBtn, Message, MessageSlotProps } from '@blueking/chat-x';
 import type { TippyOptions } from 'vue-tippy';
@@ -271,6 +271,11 @@ export interface ChatBotProps {
   useAgentName?: boolean;
   /** ResizeLayout 配置（执行情况 / 文件产物侧面板拖拽）；ChatBot 默认 initialDivide 560px，可覆盖 */
   resizeProps?: AsideResizeProps;
+  /**
+   * Host-registered page tools for this ChatBot instance. Default off: omit or [].
+   * Functions stay on the page; the wire only sends {name, description, parameters}.
+   */
+  pageTools?: PageTool[];
 }
 
 export type { GetSideRenderComponent, GetSideTabRenderComponent, IHostResourceItem, IHostSkillItem, OnCustomTabChange };

@@ -79,4 +79,5 @@ export const defaultProps = {
   defaultChatInputPosition: undefined as 'bottom' | undefined,
   errorToast: true,
   ignoreErrors: (): Array<RegExp | string> => [],
+  pageTools: undefined,
 };

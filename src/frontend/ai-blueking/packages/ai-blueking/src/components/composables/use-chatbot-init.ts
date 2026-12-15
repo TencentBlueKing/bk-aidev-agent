@@ -13,6 +13,7 @@ import type { ComputedRef, Ref } from 'vue';
 import { AGUIProtocol, useChatHelper } from '@blueking/chat-helper';
 
 import { runAgentBootstrap } from '../../bootstrap/agent-bootstrap';
+import { disposeHelperPageTools, syncHelperPageTools } from '../../composables/use-page-tools-host';
 import { ChatBusinessManager, ModelSelectionManager, SessionBusinessManager, ShortcutManager } from '../../manager';
 import { buildRequestDataFromOptions, normalizeUrl, toError } from '../../utils';
 
@@ -136,6 +137,7 @@ export function useChatbotInit(params: UseChatbotInitParams): UseChatbotInitRetu
   const destroyChatHelper = (helper: IChatHelper | null) => {
     if (!helper) return;
     try {
+      disposeHelperPageTools(helper);
       helper.agent.abortChat();
       helper.agent.clearLongPollTimer?.();
     } catch {
@@ -333,8 +335,19 @@ export function useChatbotInit(params: UseChatbotInitParams): UseChatbotInitRetu
 
   watch([() => props.url, () => props.chatHelper], () => initialize(), { immediate: true });
 
+  let disposePageTools: (() => void) | undefined;
+  watch(
+    () => [chatHelper.value, props.pageTools, props.sessionCode, props.url] as const,
+    () => {
+      disposePageTools?.();
+      disposePageTools = syncHelperPageTools(chatHelper.value, props.pageTools);
+    },
+    { deep: true, immediate: true },
+  );
+
   onBeforeUnmount(() => {
     abortInFlightInit();
+    disposePageTools?.();
     destroyChatHelper(chatHelper.value);
   });
 

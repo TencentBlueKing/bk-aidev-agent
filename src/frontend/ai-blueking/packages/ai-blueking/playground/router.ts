@@ -115,6 +115,12 @@ const router = createRouter({
       component: () => import('./views/SetInputContentView.vue'),
       meta: { title: 'setInputContent 写入输入', group: 'example' },
     },
+    {
+      path: '/examples/page-tools',
+      name: 'PageTools',
+      component: () => import('./views/PageToolsView.vue'),
+      meta: { title: '页面工具 Page Tools', group: 'example' },
+    },
   ],
 });
 

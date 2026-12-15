@@ -5,9 +5,10 @@ kind: component
 domain: agent
 exportSymbol: ToolCallRender
 exportStatus: public
-description: 渲染 assistant toolCalls，展示工具调用状态、参数和结果。
+description: 渲染 assistant toolCalls，展示工具调用状态、参数、结果，以及页面工具写入确认。
 aiSummary: >
   渲染 assistant toolCalls，展示工具调用状态、参数和结果。
+  当 toolCall.pageConfirm 存在时，详情区展示标题、目标、范围与脱敏 diff，pending 时确认/拒绝。
   源码位置：src/components/tool-call/toolcall-render/toolcall-render.vue。
 relatedComponents:
   - slug: desc-panel
@@ -109,6 +110,24 @@ sinceVersion: 1.0.0
     },
   };
 
+  // 页面工具写入确认 —— 详情区自动展开，展示脱敏 diff 与确认/拒绝
+  const pageConfirmToolCall = {
+    id: 'call_page_1',
+    type: 'function',
+    function: {
+      name: 'page_patch_form',
+      arguments: JSON.stringify({ name: '值班助手' }),
+      description: '在确认后写入助手名称和欢迎语，不会提交表单',
+    },
+    pageConfirm: {
+      title: '写入表单',
+      target: 'page_patch_form',
+      scope: '/examples/page-tools',
+      status: 'pending',
+      diffs: [{ field: 'name', from: '', to: '值班助手' }],
+    },
+  };
+
   // 无 description —— 详情面板"描述"区块为空
   const noDescToolCall = {
     id: 'call_5',
@@ -132,7 +151,7 @@ sinceVersion: 1.0.0
 
 - **源码位置**：`src/components/tool-call/toolcall-render/toolcall-render.vue`
 - **能力域**：Agent 能力
-- **能力说明**：渲染 assistant toolCalls，展示工具调用状态、参数和结果。
+- **能力说明**：渲染 assistant toolCalls，展示工具调用状态、参数、结果，以及页面工具写入确认。
 
 
 
@@ -154,6 +173,7 @@ sinceVersion: 1.0.0
 │   └── ChevronRightIcon（.ai-chevron-right-icon，10×10px；v-if 非进行中，展开时 rotate(90deg)）
 │
 └── .ai-toolcall-render-content（v-show，默认折叠，子项 gap: 8px）
+      ├── .ai-toolcall-page-confirm（v-if="toolCall.pageConfirm"）← 页面工具确认
       ├── DescPanel（title="描述"，desc=function.description）← 始终渲染
       ├── DescPanel（title="参数"，desc=function.arguments）← 始终渲染
       └── ToolMessage（v-if="toolCall?.toolMessage"）← 有结果时渲染
@@ -285,13 +305,47 @@ const callType = fn?.function_type ?? (fn?.mcpName ? 'mcp' : 'function');
 >
 > **关键词联动**：接入 `useKeywordMatch` 后，若上层正在搜索关键词且用户未手动点过头部（`superCollapsed` 为 `null`），面板会按「命中关键词则展开」自动切换；用户一旦点击，`superCollapsed` 接管并固定为手动选择的状态。
 
-详情面板由三块区域构成：
+详情面板由四块区域构成：
 
-| 区块     | 数据来源               | 渲染方式                                             | 渲染条件                     |
-| -------- | ---------------------- | ---------------------------------------------------- | ---------------------------- |
-| 描述     | `function.description` | `DescPanel`（纯文本 / key-value 列表）               | **始终渲染**，无值则显示空白 |
-| 参数     | `function.arguments`   | `DescPanel`（JSON 对象 → key-value；其他 → 纯文本）  | **始终渲染**，无值则显示空白 |
-| 工具结果 | `toolCall.toolMessage` | `ToolMessage` 组件（`v-if="toolCall?.toolMessage"`） | 仅当 `toolMessage` 存在时    |
+| 区块         | 数据来源                 | 渲染方式                                                                 | 渲染条件                           |
+| ------------ | ------------------------ | ------------------------------------------------------------------------ | ---------------------------------- |
+| 页面工具确认 | `toolCall.pageConfirm`   | 标题、目标、范围、脱敏 diff；pending 时确认/拒绝按钮                     | 仅当 `pageConfirm` 存在时          |
+| 描述         | `function.description`   | `DescPanel`（纯文本 / key-value 列表）                                   | **始终渲染**，无值则显示空白       |
+| 参数         | `function.arguments`     | `DescPanel`（JSON 对象 → key-value；其他 → 纯文本）                      | **始终渲染**，无值则显示空白       |
+| 工具结果     | `toolCall.toolMessage`   | `ToolMessage` 组件（`v-if="toolCall?.toolMessage"`）                     | 仅当 `toolMessage` 存在时          |
+
+`pageConfirm.status === 'pending'` 时详情面板会自动展开。确认/拒绝走 `toolCall.onPageConfirm` / `onPageDeny`，不使用 `v-html`。
+
+## 页面工具确认
+
+当 `toolCall.pageConfirm` 存在时，详情区顶部渲染确认卡片：标题、目标工具名、作用范围，以及字段级 diff。写入类页面工具必须人工确认后才执行；拒绝后保持页面原值。
+
+```typescript
+const pageConfirmToolCall: ToolCall = {
+  id: 'call_page_1',
+  type: 'function',
+  function: {
+    name: 'page_patch_form',
+    arguments: JSON.stringify({ name: '值班助手' }),
+    description: '在确认后写入助手名称和欢迎语',
+  },
+  pageConfirm: {
+    title: '写入表单',
+    target: 'page_patch_form',
+    scope: '/examples/page-tools',
+    status: 'pending',
+    diffs: [{ field: 'name', from: '', to: '值班助手' }],
+  },
+  onPageConfirm: () => {},
+  onPageDeny: () => {},
+};
+```
+
+**渲染效果**
+
+<div class="demo">
+  <ToolcallRenderComp :tool-call="pageConfirmToolCall" status="pending" />
+</div>
 
 ## 调用耗时
 
@@ -469,6 +523,15 @@ type ToolCall = {
   type: 'function'; // MessageContentType.Function
   function: FunctionCall;
   toolMessage?: Partial<ToolMessage>; // 有值时在详情面板底部内联渲染 ToolMessage
+  pageConfirm?: {
+    title: string;
+    target: string;
+    scope: string;
+    status: 'pending' | 'confirmed' | 'denied';
+    diffs: { field: string; from?: unknown; to?: unknown }[];
+  };
+  onPageConfirm?: () => void;
+  onPageDeny?: () => void;
 };
 
 // FunctionCallType —— 调用类型

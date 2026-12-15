@@ -105,6 +105,7 @@
             :update-tools="props.updateTools"
             :url="normalizedUrl"
             :use-agent-name="props.useAgentName"
+            :page-tools="props.pageTools"
             @agent-action="(tool, messages) => emit('agent-action', tool, messages)"
             @cancel-share="handleCancelShare"
             @confirm-share="(messages: Message[], source) => handleConfirmShare(messages, source)"

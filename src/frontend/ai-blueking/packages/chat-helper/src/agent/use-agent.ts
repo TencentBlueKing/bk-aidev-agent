@@ -37,10 +37,12 @@ import {
   type IResume,
 } from '../event';
 import { MessageRole, MessageStatus, UserOperation } from '../message';
+import { createPageToolRuntime } from '../page-tools/runtime';
 
 import type { IRequestConfig, IRequestError, ISSEProtocol } from '../http';
 import type { IMediatorModule } from '../mediator';
 import type { IInterruptMessage, IMessageProperty, IUserMessage, IUserOperationPayload } from '../message/type';
+import type { PageTool, PageToolConfirmState, PageToolWireResult } from '../page-tools/types';
 import type { IAgentInfo, ILlmItem, ILlmListQuery, ReasoningEffort, StreamMode } from './type';
 import { SessionStatus } from '../session/type';
 
@@ -130,6 +132,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
   let reconnectWaitResolve: ((continued: boolean) => void) | null = null;
   /** 进行中的模型列表请求；相同查询且未传 config 时复用，避免初始化并发打两次 llms/ */
   let pendingLlms: { key: string; promise: Promise<ILlmItem[]> } | null = null;
+  const pageRuntime = createPageToolRuntime();
   let activeStreamContext: {
     sessionCode: string;
     model?: string;
@@ -368,6 +371,43 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     return 'reconnected';
   };
 
+  const attachPageConfirm = (toolCallId: string, confirmState: PageToolConfirmState | undefined) => {
+    const messages = mediator.message?.list.value;
+    if (!messages) {
+      return;
+    }
+    for (const message of messages) {
+      if (message.role !== MessageRole.Assistant || !message.toolCalls) {
+        continue;
+      }
+      const toolCall = message.toolCalls.find(item => item.id === toolCallId);
+      if (!toolCall) {
+        continue;
+      }
+      toolCall.pageConfirm = confirmState;
+      toolCall.onPageConfirm = () => pageRuntime.confirm(toolCallId);
+      toolCall.onPageDeny = () => pageRuntime.deny(toolCallId);
+    }
+  };
+
+  const pushLocalToolResults = (results: PageToolWireResult[]) => {
+    for (const result of results) {
+      let ok = false;
+      try {
+        ok = (JSON.parse(result.content) as { ok?: boolean })?.ok === true;
+      } catch {
+        ok = false;
+      }
+      mediator.message?.plusMessage({
+        role: MessageRole.Tool,
+        content: result.content,
+        status: ok ? MessageStatus.Complete : MessageStatus.Error,
+        toolCallId: result.toolCallId,
+        error: ok ? undefined : result.content,
+      });
+    }
+  };
+
   const streamRequest = async ({
     sessionCode,
     model,
@@ -380,6 +420,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     isReconnect = false,
     /** start 可启动新一轮执行；attach 仅接管/回放已有流 */
     streamMode = 'start',
+    pageToolContinue,
   }: {
     sessionCode: string;
     model?: string;
@@ -396,6 +437,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     /** 内部静默重连，不重置重连计数 */
     isReconnect?: boolean;
     streamMode?: StreamMode;
+    pageToolContinue?: { messages: PageToolWireResult[]; runId: string };
   }): Promise<void> => {
     // 同会话新一轮 start 必须等在途 stop 落定，避免新 producer 在取消标记生效前启动。
     // attach（切会话/静默重连）不等待。
@@ -452,7 +494,8 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     if (usedProtocol instanceof AGUIProtocol) {
       usedProtocol.injectMessageModule(mediator.message);
     }
-    if (input) {
+    if (input && !pageToolContinue) {
+      pageRuntime.resetContinueCount();
       // 列表新增一个用户消息
       mediator.message?.list.value.push({
         role: MessageRole.User,
@@ -485,6 +528,36 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
       usedProtocol.onError?.call(usedProtocol, error);
     };
 
+    const settlePageToolsThenFinish = async () => {
+      if (streamMode === 'attach' || !pageRuntime.aggregator.hasSuccessfulFinish()) {
+        finishSuccessfully();
+        return;
+      }
+      const runId = pageRuntime.aggregator.currentRunId;
+      const results = await pageRuntime.runPending({
+        sessionCode,
+        isActive: isActiveStream,
+        attachConfirm: attachPageConfirm,
+        abortSignal: chatAbortController?.signal,
+      });
+      if (!isActiveStream() || manualAbort) {
+        return;
+      }
+      if (!results.length) {
+        finishSuccessfully();
+        return;
+      }
+      pushLocalToolResults(results);
+      streamRequest({
+        sessionCode,
+        model,
+        url,
+        config,
+        reasoningEffort: resolvedReasoningEffort,
+        pageToolContinue: { messages: results, runId },
+      });
+    };
+
     // 事件代理
     const onDone = () => {
       if (!isActiveStream()) {
@@ -492,6 +565,11 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
       }
       // 用户 abort：本地状态已在 abortChat 结算，勿走 completion/poll
       if (manualAbort) {
+        pageRuntime.resetBatch();
+        return;
+      }
+      if (streamMode !== 'attach' && pageRuntime.aggregator.hasSuccessfulFinish()) {
+        void settlePageToolsThenFinish();
         return;
       }
       if (runFinished) {
@@ -588,6 +666,10 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
       if (typedEvent?.type === EventType.RunFinished || typedEvent?.type === EventType.RunError) {
         runFinished = true;
       }
+      // attach replay / 旧流不得执行页面工具
+      if (streamMode !== 'attach') {
+        pageRuntime.ingestEvent(typedEvent);
+      }
       usedProtocol.onMessage?.call(usedProtocol, event);
     };
 
@@ -599,6 +681,8 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
       usedProtocol.onStart?.call(usedProtocol);
     };
 
+    const declarations = streamMode === 'start' ? pageRuntime.freezeDeclarations() : [];
+    const isToolContinue = Boolean(pageToolContinue?.messages.length);
     // 发起聊天（controller / 回调必须在 ...config 之后，防止被覆盖）
     void mediator.http?.fetchClient
       .streamRequest({
@@ -607,7 +691,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
         data: {
           session_code: sessionCode,
           model,
-          input,
+          ...(isToolContinue ? {} : { input }),
           // 只在新开一轮时带上。attach 是接管已有流，不能改写这一轮的档位。
           // 小鲸不传则后端不读会话档位和偏好，所以 null 也要显式带上。
           ...(streamMode === 'start' && resolvedReasoningEffort !== undefined
@@ -616,10 +700,14 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
           execute_kwargs: {
             stream: true,
             stream_mode: streamMode,
-            persist_input: !!input,
+            persist_input: isToolContinue ? false : !!input,
             last_message_id: lastMessageId,
             resume,
           },
+          ...(declarations.length ? { tools: declarations } : {}),
+          ...(isToolContinue
+            ? { messages: pageToolContinue!.messages, run_id: pageToolContinue!.runId }
+            : {}),
         },
         ...config,
         controller: chatAbortController,
@@ -762,6 +850,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     isChatting.value = false;
     clearReconnectTimer(false);
     clearLongPollTimer();
+    pageRuntime.resetBatch();
     // 先失效世代：此后该连接的 onMessage/onDone/onError 与重连尝试都会直接返回
     activeStreamId += 1;
     openStreamId = null;
@@ -775,6 +864,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
    * 会使当前流世代失效，避免 abort 后的 onDone 误触发 finishSuccessfully / pollResumeSession
    */
   const abortChat = () => {
+    pageRuntime.resetBatch();
     manualAbort = true;
     // 先失效世代，再 abort：FetchClient 同步触发的 onDone 会因 isActiveStream=false 直接返回
     activeStreamId += 1;
@@ -892,6 +982,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
 
   const reset = (protocol: ISSEProtocol) => {
     abortChat();
+    pageRuntime.resetContinueCount();
     // 重置状态（保留 manualAbort=true，避免 abort 异步 onDone 误触发重连；下次 streamRequest 会复位）
     usedProtocol = protocol || new AGUIProtocol();
     info.value = null;
@@ -924,6 +1015,14 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     clearLongPollTimer,
     userOperationStreamRequest,
     streamRequest,
+    pageTools: {
+      register: (tools: PageTool[]) => pageRuntime.register(tools),
+      dispose: () => pageRuntime.dispose(),
+      revoke: () => pageRuntime.revoke(),
+      confirm: (toolCallId: string) => pageRuntime.confirm(toolCallId),
+      deny: (toolCallId: string) => pageRuntime.deny(toolCallId),
+      freezeDeclarations: () => pageRuntime.freezeDeclarations(),
+    },
   };
 };
 

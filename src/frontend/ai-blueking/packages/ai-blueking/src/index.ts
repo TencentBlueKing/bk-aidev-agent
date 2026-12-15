@@ -90,6 +90,9 @@ export type {
   ISession,
   MessageRole,
   MessageStatus,
+  PageContext,
+  PageTool,
+  SafeResult,
 } from '@blueking/chat-helper';
 
 // 重导出 AG-UI SDK（高级用法）

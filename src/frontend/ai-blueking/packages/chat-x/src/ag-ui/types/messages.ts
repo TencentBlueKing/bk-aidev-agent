@@ -204,6 +204,15 @@ export type Tool = {
 export type ToolCall = {
   function: FunctionCall;
   id: string;
+  onPageConfirm?: () => void;
+  onPageDeny?: () => void;
+  pageConfirm?: {
+    diffs: { field: string; from?: unknown; to?: unknown }[];
+    scope: string;
+    status: 'confirmed' | 'denied' | 'pending';
+    target: string;
+    title: string;
+  };
   toolMessage?: Partial<ToolMessage>;
   type: MessageContentType.Function;
 };

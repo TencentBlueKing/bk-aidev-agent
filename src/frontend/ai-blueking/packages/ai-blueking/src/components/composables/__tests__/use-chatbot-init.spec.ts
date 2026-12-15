@@ -27,6 +27,11 @@ vi.mock('@blueking/chat-helper', async () => {
         chat: vi.fn().mockResolvedValue(undefined),
         resendMessage: vi.fn().mockResolvedValue(undefined),
         handleRole: vi.fn(),
+        pageTools: {
+          register: vi.fn().mockReturnValue(() => undefined),
+          revoke: vi.fn(),
+          dispose: vi.fn(),
+        },
       },
       session: {
         getSessions: vi.fn().mockResolvedValue(undefined),
@@ -701,6 +706,29 @@ describe('useChatbotInit', () => {
 
       expect(result.initError.value).toBeNull();
       wrapper.unmount();
+    });
+  });
+
+  describe('pageTools host registry', () => {
+    it('registers tools on the helper instance and revokes on unmount', async () => {
+      const tools = [
+        {
+          name: 'page_read_form',
+          description: 'read',
+          parameters: { type: 'object', properties: {} },
+          effect: 'read' as const,
+          canRun: () => true,
+          execute: async () => ({ ok: true }),
+        },
+      ];
+      const { wrapper } = withSetupReactive({
+        url: 'https://api.example.com',
+        pageTools: tools,
+      });
+      await flushPromises();
+      expect(mockHelper.agent.pageTools.register).toHaveBeenCalledWith(tools);
+      wrapper.unmount();
+      expect(mockHelper.agent.pageTools.revoke).toHaveBeenCalled();
     });
   });
 });
