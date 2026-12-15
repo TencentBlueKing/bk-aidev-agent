@@ -388,6 +388,7 @@ function sidebarComponents() {
       items: [
         { text: 'MessageTools 消息工具栏', link: 'feedback/message-tools' },
         { text: 'MessageTime 消息时间', link: 'feedback/message-time' },
+        { text: 'RecommendedQuestions 推荐问题', link: 'feedback/recommended-questions' },
         { text: 'ToolBtn 工具按钮（内部）', link: 'feedback/tool-btn' },
         { text: 'DeleteTool 删除确认（内部）', link: 'feedback/delete-tool' },
         { text: 'MessageUserFeedback 用户反馈', link: 'feedback/user-feedback' },

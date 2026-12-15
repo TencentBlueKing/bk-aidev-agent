@@ -26,7 +26,7 @@
 
 import type { Component, h, VNode } from 'vue';
 
-import { type Checkbox, type Form, type Input, type Radio, type Select, type Switcher } from 'bkui-vue';
+import type { Checkbox, Form, Input, Radio, Select, Switcher } from 'bkui-vue';
 
 export type BaseShortcutComponent<T extends keyof ShortcutComponentProps> = OldShortcut & {
   formItemProps?: InstanceType<typeof Form.FormItem>['$props'];
@@ -82,7 +82,8 @@ export interface Shortcut {
   name: string;
 }
 
-export type ShortcutComponent =
+// 兼容历史消息将默认值和选项写在 props 内的形式，具体控件仍由下方联合类型约束。
+export type ShortcutComponent = { props?: { default?: unknown; options?: unknown[] } } & (
   | CheckboxGroupShortcutComponent
   | InputShortcutComponent
   | NumberShortcutComponent
@@ -90,7 +91,8 @@ export type ShortcutComponent =
   | SelectShortcutComponent
   | SwitcherShortcutComponent
   | TextareaShortcutComponent
-  | TextShortcutComponent;
+  | TextShortcutComponent
+);
 
 export type ShortcutComponentProps = {
   checkboxGroup: InstanceType<typeof Checkbox.Group>['$props'];

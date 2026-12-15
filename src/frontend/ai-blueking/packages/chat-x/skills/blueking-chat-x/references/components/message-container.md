@@ -4,7 +4,7 @@
 
 负责按传入的 `messageGroups` 渲染、滚动控制、工具栏和消息插槽透传。 每一轮助手组默认展示过程状态栏：生成中为「处理中」，终态按最后一条显示已完成 / 失败 / 已停止 / 已禁用，默认保留最后一条 assistant 或更早的 flow_agent / 第三方审批及后续全部消息。enableMessageCollapse 为 false 时展示全部消息并隐藏过程状态栏和耗时。 不渲染消息定位器。expose getScrollElement 与 locate，供定位器判断可视区并滚动。visibleMessageGroups 是当前实际渲染的分组，分享态不含 Loading，定位器使用同一规则、不回读这份 expose。 源码位置：src/components/chat-message/message-container/message-container.vue。
 
-**关联**：chat-container（消息定位器由 ChatContainer 挂载；本组件提供滚动容器与 locate）、message-render（按组渲染每条消息时委托 MessageRender）、chat-input（常与 ChatInput 组合构成完整对话界面）、loading-message（末尾为用户消息时自动追加 Loading 消息组）、interrupt-message（透传 onInterruptResume；末条 interrupt 消息不触发组 hover）
+**关联**：chat-container（消息定位器由 ChatContainer 挂载；本组件提供滚动容器与 locate）、recommended-questions（ChatContainer 通过 afterLastTurn 插槽在最后一轮下方展示推荐问题）、message-render（按组渲染每条消息时委托 MessageRender）、chat-input（常与 ChatInput 组合构成完整对话界面）、loading-message（末尾为用户消息时自动追加 Loading 消息组）、interrupt-message（透传 onInterruptResume；末条 interrupt 消息不触发组 hover）
 
 ---
 
@@ -709,6 +709,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 | 插槽名           | 参数                                                                                                        | 说明                                                                                     |
 | ---------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| afterLastTurn    | — | 在最后一轮消息下方渲染一次，位于底部滚动锚点之前。`ChatContainer` 通过该插槽展示[推荐问题](/components/setup/chat-container#推荐问题)。 |
 | answeredQuestion | `{ item, index, status }`                                                                                   | 自定义 UserQuestion 已回答回显，透传给 MessageRender → InterruptMessageRender            |
 | codeHeader       | `{ language: string; token: Token[] }`                                                                      | 代码块头部，透传给默认 MessageRender                                                      |
 | default          | `MessageSlotProps`：`{ message, messageTools, messageToolsStatus, tippyOptions, onAction, onForkSourceClick, onInputConfirm, onShortcutConfirm, onInterruptResume }` | 自定义单条消息渲染；字段与 MessageRender props 对齐，可 `<MessageRender v-bind="slotProps" />`，回调已绑定当前消息。终态折叠时只传入当前可见消息；消息分组外层容器与 `#group` 未覆盖时的过程状态栏、工具栏仍由容器管理 |

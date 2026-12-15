@@ -26,7 +26,7 @@
 
 import { defineComponent, h, nextTick } from 'vue';
 
-import { type VueWrapper, flushPromises, mount } from '@vue/test-utils';
+import { type ComponentMountingOptions, type VueWrapper, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types';
@@ -35,9 +35,11 @@ import { MessageToolsStatus } from '../../../types/tool';
 import MessageContainer from './message-container.vue';
 
 import type { AssistantMessage, Message, ToolMessage, UserMessage } from '../../../ag-ui/types';
+import type { MessageGroup } from '../../../composables/use-message-group';
 
 // 定位器点击会关闭自动贴底，提升到模块级以便断言
 const autoScrollEnabled = vi.hoisted(() => ({ value: true }));
+const toScrollBottom = vi.hoisted(() => vi.fn());
 
 // Mock composables
 vi.mock('../../../composables', () => ({
@@ -48,7 +50,7 @@ vi.mock('../../../composables', () => ({
     autoScrollEnabled,
     isScrollBottom: { value: true },
     jumpToBottom: vi.fn(),
-    toScrollBottom: vi.fn(),
+    toScrollBottom,
     scrollBottomHeight: { value: 0 },
     toScrollTop: vi.fn(),
     debouncedShowScrollBottomBtn: { value: false },
@@ -221,16 +223,6 @@ const createToolMessage = (
   duration: 100,
 });
 
-type MessageGroup = {
-  checked: boolean;
-  isHover: boolean;
-  messages: Message[];
-  pause?: boolean;
-  startTime?: number;
-  type: string;
-  uid: string;
-};
-
 const buildGroups = (messages: Message[]): MessageGroup[] => {
   const groups: MessageGroup[] = [];
 
@@ -300,6 +292,7 @@ describe('MessageContainer', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    autoScrollEnabled.value = true;
   });
 
   afterEach(() => {
@@ -307,6 +300,28 @@ describe('MessageContainer', () => {
   });
 
   describe('渲染测试', () => {
+    it.each([true, false])('末轮扩展内容只出现一次，遵循自动跟随状态 %s', async enabled => {
+      const messages = [
+        createUserMessage('u1', '第一轮'),
+        createAssistantMessage('a1', '回答一'),
+        createUserMessage('u2', '第二轮'),
+        createAssistantMessage('a2', '回答二'),
+      ];
+      autoScrollEnabled.value = enabled;
+      wrapper = mount(MessageContainer, {
+        props: { ...defaultProps, messages, messageGroups: buildGroups(messages) },
+        slots: { afterLastTurn: () => h('button', '继续追问') } as ComponentMountingOptions<
+          typeof MessageContainer
+        >['slots'],
+      });
+      await nextTick();
+      const turns = wrapper.findAll('.ai-message-turn');
+      expect(turns[0].text()).not.toContain('继续追问');
+      expect(turns[1].get('.ai-after-last-turn').text()).toBe('继续追问');
+      expect(wrapper.findAll('.ai-after-last-turn')).toHaveLength(1);
+      expect(toScrollBottom).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    });
+
     it('应该正确渲染空消息列表', () => {
       wrapper = mount(MessageContainer, {
         props: defaultProps,

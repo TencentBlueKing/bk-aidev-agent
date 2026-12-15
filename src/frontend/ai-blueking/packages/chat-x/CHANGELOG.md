@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-14 21:50:00
+
+小鲸支持在最后一轮 AI 回答下方展示推荐问题。点击任意一条即可继续提问。
+
+### Added
+
+- [ChatContainer](./wikis/components/setup/chat-container.md#推荐问题) 新增可选回调 `getRecommendedQuestions({ userMessage, assistantMessage })`，返回 `Promise<string[]>`。整轮回答成功或失败后静默请求一次，按返回顺序展示前三个非空问题。等待、空结果和请求失败均不显示占位或提示。
+- 内置列表通过 `onSendMessage` 直接发送选中的问题并收起推荐。新一轮生成、重新生成或切换会话后，旧请求的结果会被忽略。主动停止、等待用户确认和打开历史会话时不请求推荐。
+- 导出 [RecommendedQuestions](./wikis/components/feedback/recommended-questions.md) 组件和 `GetRecommendedQuestions` 类型。独立使用时传入 `questions`，通过 `select` 接收所选问题的完整文本。
+- 自定义消息列表可从 `ChatContainer` 的 `#default` 插槽获取 `recommendedQuestions` 和 `selectRecommendedQuestion`。`MessageContainer` 新增 `#afterLastTurn` 插槽，在最后一轮消息与工具栏下方渲染一次。
+
+### Fixed
+
+- 补齐快捷指令回填时 `props.default`、`props.options` 和 `useMessageGroup` 消息分组的类型声明，修复组件库构建时生成声明文件失败的问题。
+
 ## 2026-11-17 11:30:00
 
 修复提问吸附后「在对话中定位」被挡住，以及分享态分叉点仍可点击。

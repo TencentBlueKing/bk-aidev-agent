@@ -12,6 +12,8 @@ aiSummary: >
 relatedComponents:
   - slug: chat-container
     relation: 消息定位器由 ChatContainer 挂载；本组件提供滚动容器与 locate
+  - slug: recommended-questions
+    relation: ChatContainer 通过 afterLastTurn 插槽在最后一轮下方展示推荐问题
   - slug: message-render
     relation: 按组渲染每条消息时委托 MessageRender
   - slug: chat-input
@@ -1239,6 +1241,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 | 插槽名           | 参数                                                                                                        | 说明                                                                                     |
 | ---------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| afterLastTurn    | — | 在最后一轮消息下方渲染一次，位于底部滚动锚点之前。`ChatContainer` 通过该插槽展示[推荐问题](/components/setup/chat-container#推荐问题)。 |
 | answeredQuestion | `{ item, index, status }`                                                                                   | 自定义 UserQuestion 已回答回显，透传给 MessageRender → InterruptMessageRender            |
 | codeHeader       | `{ language: string; token: Token[] }`                                                                      | 代码块头部，透传给默认 MessageRender                                                      |
 | default          | `MessageSlotProps`：`{ message, messageTools, messageToolsStatus, tippyOptions, onAction, onForkSourceClick, onInputConfirm, onShortcutConfirm, onInterruptResume }` | 自定义单条消息渲染；字段与 MessageRender props 对齐，可 `<MessageRender v-bind="slotProps" />`，回调已绑定当前消息。终态折叠时只传入当前可见消息；消息分组外层容器与 `#group` 未覆盖时的过程状态栏、工具栏仍由容器管理 |

@@ -111,6 +111,13 @@
           </div>
         </slot>
       </div>
+      <div
+        v-if="turnIndex === messageTurns.length - 1 && $slots.afterLastTurn"
+        class="ai-after-last-turn"
+        @vue:mounted="handleAfterLastTurnMounted"
+      >
+        <slot name="afterLastTurn" />
+      </div>
     </div>
     <div
       ref="messageContainerBottomRef"
@@ -238,6 +245,8 @@
   defineEmits<MessageContainerEmits>();
 
   defineSlots<{
+    /** 仅在末轮消息及工具栏之后渲染，不参与消息分组、复制或折叠。 */
+    afterLastTurn?: () => unknown;
     // 中断消息「已回答内容」回显的自定义 slot，透传给内部 MessageRender
     answeredQuestion: UserQuestionAnsweredCardSlots['answer'];
     // 代码块头部，透传给默认 MessageRender
@@ -279,10 +288,13 @@
   const messageContainerRef = useTemplateRef<HTMLElement>('messageContainerRef');
   const messageContainerBottomRef = useTemplateRef<HTMLElement>('messageContainerBottomRef');
 
-  const { autoScrollEnabled, jumpToBottom, toScrollBottom, debouncedShowScrollBottomBtn } = useContainerScrollProvider(
-    messageContainerRef,
-    messageContainerBottomRef,
-  );
+  const { autoScrollEnabled, isScrollBottom, jumpToBottom, toScrollBottom, debouncedShowScrollBottomBtn } =
+    useContainerScrollProvider(messageContainerRef, messageContainerBottomRef);
+
+  const handleAfterLastTurnMounted = () => {
+    // 异步内容撑高列表时，只有原本停留在底部的用户才跟随。
+    if (autoScrollEnabled.value && isScrollBottom.value) toScrollBottom();
+  };
 
   /**
    * 定位器点击：只滚消息容器（不用 scrollIntoView，避免带动 window），
@@ -518,6 +530,10 @@
 
     .ai-message-turn {
       width: 100%;
+    }
+
+    .ai-after-last-turn {
+      padding: 8px 0;
     }
 
     .message-group {

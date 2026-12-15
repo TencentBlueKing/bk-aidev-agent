@@ -12,10 +12,17 @@
     >
       Image
     </button>
+    <button
+      :class="{ active: page === 'questions' }"
+      @click="page = 'questions'"
+    >
+      推荐问题
+    </button>
   </div>
   <!-- <ChatBot v-if="page === 'chat'" /> -->
   <chatBotNew v-if="page === 'chat'" />
   <ImageDemo v-else-if="page === 'image'" />
+  <RecommendedQuestionsDemo v-else-if="page === 'questions'" />
 </template>
 
 <script setup lang="ts">
@@ -24,8 +31,9 @@
   import chatBotNew from './chat-bot-new.vue';
   // import ChatBot from './chat-bot.vue';
   import ImageDemo from './image-play/index.vue';
+  import RecommendedQuestionsDemo from './recommended-questions-demo.vue';
 
-  const page = ref<'chat' | 'image'>('chat');
+  const page = ref<'chat' | 'image' | 'questions'>('chat');
 </script>
 
 <style>

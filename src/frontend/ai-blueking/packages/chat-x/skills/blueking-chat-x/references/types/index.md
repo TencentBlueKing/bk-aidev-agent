@@ -27,6 +27,7 @@
 | `src/types/input-menu.ts` | `IInputMenuItem` 等 | 本页引入示例 + [ChatInput](/components/input/chat-input) |
 | `src/types/input.ts` | `TagSchema` / `UploadFile` | 本页引入示例 |
 | `src/types/tool.ts` | `IToolBtn` | 本页引入示例 |
+| `src/components/ai-questions/recommended-questions.ts` | `GetRecommendedQuestions` 接收本轮提问和最终回答，返回 `Promise<string[]>` | [推荐问题](/components/setup/chat-container#推荐问题) |
 | `src/types/message-slot.ts` | `MessageSlotProps`：MessageContainer `#default` / ChatContainer `#message` 作用域，字段与 MessageRender props 对齐 | [MessageContainer](/components/setup/message-container)、[ChatContainer](/components/setup/chat-container) |
 | `src/types/custom.ts` | `CustomTab` | [自定义侧栏](/ai/custom-side-tab) |
 | `src/types/shortcut.ts` | `Shortcut` | 本页引入示例 |
@@ -48,6 +49,9 @@ import type {
   BaseMessage,
   MessageMap,
   MessageType,
+
+  // 推荐问题获取回调
+  GetRecommendedQuestions,
 
   // 工具调用
   ToolCall,

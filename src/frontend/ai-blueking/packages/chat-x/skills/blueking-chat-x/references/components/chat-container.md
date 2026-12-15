@@ -2,9 +2,9 @@
 
 > 能力域：对话搭建 ｜ 导入：`import { ChatContainer } from '@blueking/chat-x'` ｜ since 1.0.0
 
-完整对话容器，组合消息列表、输入区、模型选择、快捷指令、文件产物预览、分享选择和自定义 Tab。 透传 models / selectedModel；支持 welcomeTitle 与 #welcome。 侧栏展开/折叠由外部 v-model:asideCollapsed 严格受控（传入后以外部值为准，内部展开动作仅发 update 事件），不再依赖执行数据或文件产物有无；无数据时侧栏照常展开并展示空态。 侧栏固定从右侧展开（无 placement prop），且不再内置折叠按钮。 「文件产物」Tab 常驻挂载。 enableMessageMinimap（默认 true）把内部消息定位器挂在主栏左侧；提问超过 4 条且未替换默认消息槽时展示，hover 预览问答，点击只滚动消息列表。 源码位置：src/components/chat-container/chat-container.vue。
+完整对话容器，组合消息列表、输入区、模型选择、快捷指令、文件产物预览、分享选择和自定义 Tab。 透传 models / selectedModel；支持 welcomeTitle 与 #welcome。 侧栏展开/折叠由外部 v-model:asideCollapsed 严格受控（传入后以外部值为准，内部展开动作仅发 update 事件），不再依赖执行数据或文件产物有无；无数据时侧栏照常展开并展示空态。 侧栏固定从右侧展开（无 placement prop），且不再内置折叠按钮。 「文件产物」Tab 常驻挂载。 enableMessageMinimap（默认 true）把内部消息定位器挂在主栏左侧；提问超过 4 条且未替换默认消息槽时展示，hover 预览问答，点击只滚动消息列表。 传入 getRecommendedQuestions 后，整轮回答结束时静默获取最多三个推荐问题，用户选中后直接发送。 源码位置：src/components/chat-container/chat-container.vue。
 
-**关联**：message-container（默认消息列表；expose getScrollElement 与 locate，供定位器判断可视区并滚动）、use-message-minimap（消息定位器的轮次划分与可视区计算）、chat-input（对话输入与快捷指令入口）、model-selector（透传 models / selectedModel，在输入区展示模型选择器）、shortcut-render（快捷指令表单浮层）、file-artifact-panel（侧栏默认文件产物面板）、selection-footer（多选分享底部操作栏）
+**关联**：message-container（默认消息列表；expose getScrollElement 与 locate，供定位器判断可视区并滚动）、recommended-questions（在末轮回答下方展示可直接发送的推荐问题）、use-message-minimap（消息定位器的轮次划分与可视区计算）、chat-input（对话输入与快捷指令入口）、model-selector（透传 models / selectedModel，在输入区展示模型选择器）、shortcut-render（快捷指令表单浮层）、file-artifact-panel（侧栏默认文件产物面板）、selection-footer（多选分享底部操作栏）
 
 ---
 
@@ -60,6 +60,7 @@ ai-chat-container（:data-ai-size="size"）
     └── main（主内容区）
         ├── MessageMinimap（enableMessageMinimap 且内置 MessageContainer 已挂载；贴左缘，不占位）
         ├── #default（有消息时；未自定义时为 MessageContainer，#group / #message 可再自定义组内内容）
+        │   └── #afterLastTurn → RecommendedQuestions（末轮回答结束且有推荐时）
         ├── 欢迎页（无消息时 .ai-welcome-content）
         │   └── #welcome（默认：Banner + welcomeTitle + openingRemark；自定义则整块替换）
         ├── SelectionFooter（分享模式）
@@ -478,6 +479,50 @@ ai-chat-container（:data-ai-size="size"）
 
 `messageStatus` 为 `streaming` 时，底部固定区域显示「停止生成」按钮，点击后触发 `@stop-streaming` 事件：
 
+## 推荐问题
+
+在已有对话上配置 `getRecommendedQuestions`，容器会在最后一轮回答下方展示最多三个[推荐问题](/components/feedback/recommended-questions)。内置列表需要同时传入 `onSendMessage`。用户点击后整组推荐立即收起，并直接发送所选问题。
+
+```vue
+<script setup lang="ts">
+  import { ChatContainer, type GetRecommendedQuestions } from '@blueking/chat-x';
+  import { fetchRecommendedQuestions } from './api';
+
+  // 沿用现有对话的 inputValue、messages、messageStatus 和 handleSendMessage。
+  const getRecommendedQuestions: GetRecommendedQuestions = ({ userMessage, assistantMessage }) =>
+    fetchRecommendedQuestions({
+      question: userMessage.content,
+      answer: assistantMessage.content,
+    });
+</script>
+
+<template>
+  <ChatContainer
+    v-model="inputValue"
+    :messages="messages"
+    :message-status="messageStatus"
+    :on-send-message="handleSendMessage"
+    :get-recommended-questions="getRecommendedQuestions"
+  />
+</template>
+```
+
+回调接收本轮的用户消息 `userMessage` 和最终助手消息 `assistantMessage`，返回 `Promise<string[]>`。接口若带有响应包装，请在回调内取出问题数组。容器过滤空白字符串后按原顺序展示前三条。可用[交互示例](/components/feedback/recommended-questions#体验连续追问)体验正常回答、失败和慢请求。
+
+- 让 `messageStatus` 跟随整轮生成状态。SSE 期间保持 `Streaming`，等整轮完成或报错后再更新为 `Complete` 或 `Error`。即使一轮包含多段文本、工具调用，也只在结束后请求一次。
+- 主动停止、等待审批或等待用户回答时不请求。加载已有历史消息时不补拉推荐，分享和多选时隐藏推荐。
+- 请求期间不显示加载提示，用户可以继续提问。接口报错或没有有效问题时不占位。新一轮开始、重新生成或切换会话后，旧请求返回的结果会被忽略。
+- 点击推荐时，容器调用 `onSendMessage(question, [[]], undefined)`，只发送所选问题的完整文本。推荐列表不会写入 `messages`，也不会随回答一起复制或分享。
+
+替换 `ChatContainer` 的 `#default` 插槽时，可在自定义列表末尾使用作用域内的 `recommendedQuestions` 和 `selectRecommendedQuestion` 保留推荐交互。
+
+```vue
+<template #default="{ messages, recommendedQuestions, selectRecommendedQuestion }">
+  <MyMessageList :messages="messages" />
+  <RecommendedQuestions :questions="recommendedQuestions" @select="selectRecommendedQuestion" />
+</template>
+```
+
 ## 待审批阻塞发送
 
 当会话中存在待审批的 AI Dev 工具审批中断时，`ChatContainer` 会在输入框上方展示提示，并禁用发送按钮。用户需要在审批卡片中点击「取消审批」或等待状态变化后，才能继续发送新消息。
@@ -781,6 +826,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 | 属性名                    | 类型                                                                                     | 默认值    | 说明                                                                                                                                 |
 | ------------------------- | ---------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | chatLoading               | `boolean`                                                                                | —         | 整体加载状态，`true` 时显示 Loading 遮罩                                                                                             |
+| getRecommendedQuestions   | `GetRecommendedQuestions` | — | [推荐问题](#推荐问题)获取回调，返回 `Promise<string[]>`。不传时关闭该功能。 |
 | enableMessageCollapse     | `boolean`                                                                                | `true`    | 继承自 MessageContainer，是否启用所有轮次消息的顶层折叠及过程状态栏。关闭时展示全部消息并隐藏状态栏和耗时，工具栏和消息内部的折叠行为不变 |
 | enableMessageMinimap      | `boolean`                                                                                | `true`    | 是否在主栏左侧挂[消息定位器](#消息定位器)。提问超过 4 条且使用默认消息列表时展示；hover 预览问答，点击只滚动消息列表。替换 `#default` 后不出现 |
 | commonTippyOptions        | `AITippyProps`                                                                           | —         | 通用 Tippy 配置，注入到所有使用 `v-overflow-tips` 的子组件。原样透传，仅全屏态强制把 `appendTo` 改为全屏容器；未传 `appendTo` 时不注入该字段，各浮层沿用自身默认挂载点 |
@@ -833,7 +879,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 | ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | menu-item | `{ item: IInputMenuItem; active: boolean }` | 自定义主输入框和消息编辑态的菜单行内容，示例见 [ChatInput](/components/input/chat-input#自定义菜单项内容) |
 | codeHeader        | `{ language: string; token: Token[] }`                                                       | 代码块头部自定义操作区域，经 MessageContainer 透传给默认 MessageRender                                   |
-| default           | `{ messages, messageStatus, messageGroups, selectedUserMessages, messageToolsStatus, isShareMode, commonTippyOptions, handleAgentAction, onAgentFeedback, onForkSourceClick, onInterruptResume, onUserAction, onUserInputConfirm, onUserShortcutConfirm }` | 自定义消息列表区域；未提供时渲染默认 `MessageContainer`。替换后没有内置滚动容器，[消息定位器](#消息定位器)不会出现 |
+| default           | `{ messages, messageStatus, messageGroups, selectedUserMessages, messageToolsStatus, isShareMode, commonTippyOptions, handleAgentAction, onAgentFeedback, onForkSourceClick, onInterruptResume, onUserAction, onUserInputConfirm, onUserShortcutConfirm, recommendedQuestions, selectRecommendedQuestion }` | 自定义消息列表区域，含[推荐问题](#推荐问题)和选择回调。未提供时渲染默认 `MessageContainer`。替换后没有内置滚动容器，[消息定位器](#消息定位器)不会出现 |
 | group             | `{ group: MessageGroup }`                                                                    | 自定义单个消息组，透传至 MessageContainer `#group`；替换默认 Checkbox、消息列表与工具栏                  |
 | interruptQuestion | `{ question, qIndex, answer, setAnswer, confirm }`                                           | 自定义 UserQuestion 单题渲染，透传至 UserQuestionCard `#question`                                        |
 | message           | `MessageSlotProps`（同 MessageContainer `#default`）                                          | 自定义单条消息，会接管全部角色；不需要自定义的消息用 `<MessageRender v-bind="slotProps" />` 保持默认渲染与工具栏回调 |

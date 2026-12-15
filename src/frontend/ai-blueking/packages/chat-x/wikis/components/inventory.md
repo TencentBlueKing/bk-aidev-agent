@@ -30,6 +30,7 @@ aiSummary: >
 | [DeleteTool 删除确认按钮](/components/feedback/delete-tool) | 工具与反馈 | `src/components/message-tools/delete-tool/delete-tool.vue` | 内部 | 已覆盖 |
 | [MessageTime 消息时间](/components/feedback/message-time) | 工具与反馈 | `src/components/message-tools/message-time/message-time.vue` | 公开 | 已覆盖 |
 | [MessageTools 消息工具栏](/components/feedback/message-tools) | 工具与反馈 | `src/components/message-tools/message-tools.vue` | 公开 | 已覆盖 |
+| [RecommendedQuestions 推荐问题](/components/feedback/recommended-questions) | 工具与反馈 | `src/components/ai-questions/recommended-questions.vue` | 公开 | 已覆盖 |
 | [ScrollBtn 滚动按钮](/components/feedback/scroll-btn) | 工具与反馈 | `src/components/ai-buttons/scroll-btn/scroll-btn.vue` | 公开 | 已覆盖 |
 | [ToolBtn 工具按钮](/components/feedback/tool-btn) | 工具与反馈 | `src/components/ai-buttons/tool-btn/tool-btn.vue` | 内部 | 已覆盖 |
 | [MessageUserFeedback 用户反馈](/components/feedback/user-feedback) | 工具与反馈 | `src/components/message-tools/user-feedback/user-feedback.vue` | 公开（`MessageUserFeedback`） | 已覆盖 |

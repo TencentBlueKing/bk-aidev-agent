@@ -219,6 +219,8 @@ const assistantMessage: Message = {
 - 文件产物预览侧栏与自定义 Tab
 - 多选与分享模式
 
+需要在回答下方提供追问入口时，参考[推荐问题接入示例](./components/setup/chat-container#推荐问题)。内置列表会在整轮回答结束后静默获取推荐，用户点击后通过已有的 `onSendMessage` 发送问题。
+
 ### 方式二：自定义组合（进阶）
 
 如需完全控制布局，可单独使用 `MessageContainer` + `ChatInput` + `useMessageGroup`。
@@ -328,6 +330,7 @@ const assistantMessage: Message = {
 | `ChatContainer`    | 完整对话布局（推荐入口） | [ChatContainer](./components/setup/chat-container)       |
 | `MessageContainer` | 消息列表容器             | [MessageContainer](./components/setup/message-container) |
 | `MessageRender`    | 单条消息渲染             | [MessageRender](./components/message/message-render)       |
+| `RecommendedQuestions` | 展示最多三个推荐问题，选中时返回完整文本 | [RecommendedQuestions](./components/feedback/recommended-questions) |
 
 ### 输入交互
 
@@ -373,6 +376,9 @@ import type {
   ActivityMessage,
   GuideMessage,
   SystemMessage,
+
+  // 推荐问题获取回调
+  GetRecommendedQuestions,
 
   // 快捷指令
   Shortcut,
