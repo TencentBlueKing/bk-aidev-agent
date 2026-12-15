@@ -67,6 +67,10 @@ for raw in sys.stdin:
         if msg == "hang":
             continue
         emit({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "plan"}})
+        if msg == "thinking_only":
+            emit({"type": "message_end", "message": {"role": "assistant", "stopReason": "length"}})
+            emit({"type": "agent_end"})
+            continue
         emit({"type": "tool_execution_start", "toolCallId": "call-1", "toolName": "read", "args": {"path": "README.md"}})
         emit({"type": "tool_execution_update", "toolCallId": "call-1", "partialResult": "reading"})
         emit({"type": "tool_execution_end", "toolCallId": "call-1", "result": {"ok": True}, "isError": False})
@@ -228,6 +232,13 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
             await adapter.submit("run-agent-end", "thread-a", "agent_end_only")
             events_end = [item["event"] async for item in adapter.events("run-agent-end")]
             assert events_end[-1]["type"] == "RUN_FINISHED"
+
+            assert events_end[-1]["result"]["stopReason"] == "end_turn"
+            await adapter.submit("run-limit", "thread-a", "thinking_only")
+            limited = [item["event"] async for item in adapter.events("run-limit")]
+            assert limited[-1]["type"] == "RUN_FINISHED"
+            assert limited[-1]["result"]["stopReason"] == "max_tokens"
+            assert not any(e["type"] == "TEXT_MESSAGE_CONTENT" for e in limited)
 
             # 验证 message_end(stopReason=error) 立即发出 RUN_ERROR 收口
             await adapter.submit("run-msg-err", "thread-a", "message_end_error")

@@ -161,6 +161,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
             trace_parent=trace_parent,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
+            fallback_model=snapshot.fallback_model,
+            generation_options=snapshot.generation_options,
             span_name=self.model_span_name,
         )
 

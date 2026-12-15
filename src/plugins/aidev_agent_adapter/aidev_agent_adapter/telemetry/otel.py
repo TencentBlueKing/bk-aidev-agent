@@ -37,6 +37,8 @@ OTEL_PLUGIN_DIR = Path("/app/runtime/node_modules/openclaw/dist/extensions/diagn
 RELAY_SPAN_NAMES = frozenset(
     {
         "adapter.prepare",
+        "adapter.model.request",
+        "adapter.model.fallback",
         "adapter.config.sync",
         "adapter.session.load",
         "hermes.home.prepare",
@@ -60,6 +62,7 @@ RELAY_SPAN_NAMES = frozenset(
 RELAY_ATTRIBUTE_KEYS = frozenset(
     {
         "aidev.agent.code",
+        "gen_ai.request.model",
         "aidev.api.error_code",
         "aidev.config.generation",
         "aidev.config.mode",

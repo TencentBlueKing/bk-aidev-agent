@@ -91,6 +91,7 @@ class _PiEventTranslator:
         self.tool_spans: dict[str, trace.Span] = {}
         self._traced_tool_count = 0
         self.done = False
+        self.stop_reason = "end_turn"
 
     def _emit(self, event) -> None:
         if not self.done:
@@ -233,10 +234,16 @@ class _PiEventTranslator:
                 err_msg = str(message.get("errorMessage") or "Pi model error")
                 self.finish(error="pi_model_error", error_message=err_msg)
                 return True
+            if isinstance(message, dict) and message.get("role", "assistant") == "assistant":
+                reason = message.get("stopReason")
+                if reason == "aborted":
+                    self.finish(error="cancelled", error_message="Pi turn aborted")
+                    return True
+                self.stop_reason = "max_tokens" if reason in ("length", "max_tokens") else "end_turn"
             return False
 
         if kind in ("agent_end", "agent_settled"):
-            self.finish(stop_reason="end_turn")
+            self.finish(stop_reason=self.stop_reason)
             return True
 
         return False

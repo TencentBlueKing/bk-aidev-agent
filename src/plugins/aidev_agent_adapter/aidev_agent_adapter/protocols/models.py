@@ -131,10 +131,21 @@ class Settings(BaseModel):
         return value
 
 
+class GenerationOptions(BaseModel):
+    """只保存在本代内存快照，未指定的参数沿用引擎请求。"""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, gt=0)
+
+
 class Bundle(BaseModel):
+    generation_options: GenerationOptions = Field(default_factory=GenerationOptions)
     agent_code: str
     version: str
     model_code: str | None = None
+    fallback_model: str | None = None
     prompt: str | None = None
     mcp_servers: dict[str, dict[str, Any]] = Field(default_factory=dict, repr=False)
     skills: list[dict[str, Any]] = Field(default_factory=list, repr=False)

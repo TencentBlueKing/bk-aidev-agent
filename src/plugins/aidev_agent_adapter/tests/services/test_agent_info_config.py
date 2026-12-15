@@ -17,6 +17,7 @@ from aidev_agent_adapter.packages.storage import resolve_writable_directory
 from aidev_agent_adapter.protocols.models import Settings
 from aidev_agent_adapter.runtimes.openclaw import runner
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
+from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
 from aidev_agent_adapter.services import adapter as adapter_module
 from aidev_agent_adapter.services import config_sync
 from aidev_agent_adapter.services.adapter import Adapter
@@ -702,5 +703,68 @@ async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, arc
             assert spans["adapter.skill.download"].parent.span_id == item.context.span_id
             assert not item.attributes["aidev.skill.visible"]
             assert item.status.is_ok == (mode == "download")
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize("value,expected", [(None, None), ("", None), ("primary", None), ("backup", "backup")])
+async def test_bound_fallback(tmp_path, value, expected):
+    bundle = await _fetch_bundle(tmp_path, _agent_info(model={"llm_code": "primary", "fallback_model": value}))
+    assert bundle.fallback_model == expected
+
+
+async def test_reject_invalid_fallback(tmp_path):
+    with pytest.raises(PlatformError, match="invalid fallback"):
+        await _fetch_bundle(tmp_path, _agent_info(model={"llm_code": "primary", "fallback_model": "bad\nmodel"}))
+
+
+async def test_published_fallback_follows_snapshot_without_exposing_to_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", _setup_agent_dir(tmp_path))
+    settings = _build_settings(tmp_path, version="1.0.0")
+    data = _agent_info(model={"llm_code": "primary", "fallback_model": "secondary"}, skills=[], mcps=[])
+
+    def fetch(request):
+        return httpx.Response(200, json={"result": True, "data": data})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(fetch))
+    try:
+        sync = ConfigSynchronizer(settings, client)
+        first = await sync.sync()
+        assert first.model_code == "primary" and first.fallback_model == "secondary"
+        assert "secondary" not in first.engine_config.read_text()
+        data["model"]["fallback_model"] = None
+        second = await sync.sync()
+        assert first.revision != second.revision and second.fallback_model is None
+        data["model"].update(temperature=0.0, max_tokens=10)
+        third = await sync.sync()
+        assert third.revision != second.revision
+        assert third.generation_options.temperature == 0.0
+        assert third.generation_options.max_tokens == 10
+        assert second.generation_options.temperature is None
+        assert second.generation_options.max_tokens is None
+        assert (await sync.sync()).revision == third.revision
+    finally:
+        await client.close()
+
+
+async def test_pi_routes_generation_options_from_snapshot_without_persisting(tmp_path):
+    settings = _build_settings(tmp_path).model_copy(
+        update={"engine": EngineType.PI, "openclaw_model_provider": None, "platform_model": True}
+    )
+    model = {"llm_code": "primary", "fallback_model": "backup", "temperature": 0.9, "max_tokens": 10}
+
+    def fetch(request):
+        return httpx.Response(200, json={"data": _agent_info(model=model, skills=[], mcps=[])})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(fetch))
+    try:
+        snapshot = await ConfigSynchronizer(settings, client).sync()
+        route = PiLauncher().build_model_route(settings, snapshot, SimpleNamespace(), CredentialStore("test"))
+        assert route.model == "primary"
+        assert route.fallback_model == "backup"
+        assert route.generation_options.model_dump() == {"temperature": 0.9, "max_tokens": 10}
+        for name in ("manifest.json", "models.json", "settings.json"):
+            content = (snapshot.path / name).read_text()
+            assert all(key not in content for key in ("temperature", "max_tokens", "backup"))
     finally:
         await client.close()

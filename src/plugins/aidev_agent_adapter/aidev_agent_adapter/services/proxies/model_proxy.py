@@ -1,7 +1,7 @@
 """引擎无关的本地回环模型代理：持有蓝鲸平台凭据、透传 W3C Trace，不将密钥暴露给引擎子进程。"""
 
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -11,10 +11,11 @@ from opentelemetry import trace
 from opentelemetry.context import Context, get_value
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from .model_fallback import FALLBACK_CANDIDATE_STATUSES, failure_reason, resolve_fallback
 from ...api.base import _is_blocked_local_host
 from ...packages import handoff_v1
 from ...packages.turn_model import SESSION_MODEL
-from ...protocols.models import Settings, gateway_headers
+from ...protocols.models import GenerationOptions, Settings, gateway_headers
 
 DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
 _PROPAGATOR = TraceContextTextMapPropagator()
@@ -32,6 +33,25 @@ class ModelRoute:
     span_name: str | None = None
     model_parent: Callable[[int], Context | None] | None = None
     expected_prompt: str | None = field(default=None, repr=False)
+    fallback_model: str | None = None
+    generation_options: GenerationOptions = field(default_factory=GenerationOptions)
+
+    def auth_headers(self) -> dict[str, str]:
+        token = (
+            self.token_provider() if self.token_provider is not None else self.settings.access_token.get_secret_value()
+        )
+        headers = gateway_headers(self.settings.agent_app_code, self.settings.tenant_id, token)
+        headers["Authorization"] = "Bearer " + token
+        return headers
+
+    @property
+    def refresh_draft(self) -> bool:
+        settings = self.settings
+        return (
+            settings.version == "draft"
+            and settings.generation > 0
+            and bool(settings.openclaw_model_provider or settings.platform_model or settings.hermes_platform_model)
+        )
 
 
 def _system_prompt_matches(messages: object, expected: str) -> bool:
@@ -114,6 +134,7 @@ class PlatformModelProxy:
             raise web.HTTPBadRequest() from None
         if not isinstance(body, dict):
             raise web.HTTPForbidden()
+        body.pop("fallback_model", None)
         settings = route.settings
         allowed_models = {route.model}
         if settings.openclaw_model_provider:
@@ -154,64 +175,152 @@ class PlatformModelProxy:
                 span.set_attribute(
                     "aidev.config.prompt_matched", _system_prompt_matches(body.get("messages"), route.expected_prompt)
                 )
-        token = route.token_provider() if route.token_provider is not None else settings.access_token.get_secret_value()
-        headers = gateway_headers(settings.agent_app_code, settings.tenant_id, token)
-        headers["Authorization"] = "Bearer " + token
-        headers["Accept-Encoding"] = "identity"
-        for key, value in route.extra_headers.items():
-            headers[key] = value
-
         # 引擎只可请求已配置的入口；只从本地活跃轮次取覆盖值，不信任引擎的请求头或模型名。
         selected = get_value(SESSION_MODEL, parent) if route.model_parent and parent is not None else None
+        # 同一请求的主备尝试共享入口快照。避免同时发送两种互斥的长度字段。
+        options = route.generation_options
+        if options.temperature is not None:
+            body["temperature"] = options.temperature
+        if options.max_tokens is not None:
+            body.pop("max_completion_tokens", None)
+            body["max_tokens"] = options.max_tokens
         model = selected or route.model
-        if selected:
-            headers["X-Model-Name"] = selected
-        if model != requested_model:
-            body = {**body, "model": model}
-
-        async def _forward(active_span: trace.Span | None) -> web.StreamResponse:
-            if active_span is not None:
-                _PROPAGATOR.inject(headers)
-            elif parent is not None and trace.get_current_span(parent).get_span_context().is_valid:
-                _PROPAGATOR.inject(headers, context=parent)
-
-            response = None
-            try:
-                async with self.client.stream("POST", self.endpoint, json=body, headers=headers) as upstream:
-                    if active_span is not None:
-                        active_span.set_attribute("http.response.status_code", upstream.status_code)
-                        if upstream.status_code >= 400:
-                            active_span.set_status(trace.Status(trace.StatusCode.ERROR, f"HTTP {upstream.status_code}"))
-                    if upstream.is_redirect:
-                        raise web.HTTPBadGateway()
-                    resp_headers = {"Cache-Control": "no-store"}
-                    for name in ("Content-Type", "Retry-After"):
-                        if value := upstream.headers.get(name):
-                            resp_headers[name] = value
-                    response = web.StreamResponse(status=upstream.status_code, headers=resp_headers)
-                    await response.prepare(request)
-                    async for chunk in upstream.aiter_bytes():
-                        await response.write(chunk)
-                    await response.write_eof()
-                    return response
-            except (httpx.HTTPError, ConnectionError):
-                if active_span is not None:
-                    active_span.set_status(trace.Status(trace.StatusCode.ERROR, "upstream_error"))
-                if response is not None and response.prepared:
-                    # A partial SSE stream must close, not be replaced by a misleading success/error envelope.
-                    if request.transport is not None:
-                        request.transport.close()
-                    return response
-                raise web.HTTPBadGateway() from None
-
-        if route.span_name:
-            with _TRACER.start_as_current_span(
+        can_switch = not selected and bool(route.fallback_model or route.refresh_draft)
+        engine_span = (
+            _TRACER.start_as_current_span(
                 route.span_name,
                 context=parent,
                 attributes={"aidev.engine": settings.engine.value, "gen_ai.request.model": model},
-            ) as span:
-                return await _forward(span)
-        return await _forward(None)
+            )
+            if route.span_name
+            else nullcontext()
+        )
+        with engine_span as engine:
+            context = None if route.span_name else parent
+            for attempt in (0, 1):
+                attempt_span = (
+                    _TRACER.start_as_current_span(
+                        "adapter.model.request",
+                        context=context,
+                        kind=trace.SpanKind.CLIENT,
+                        attributes={"gen_ai.request.model": model},
+                        record_exception=False,
+                        set_status_on_exception=False,
+                    )
+                    if can_switch
+                    else nullcontext()
+                )
+                with attempt_span as span:
+                    outgoing = {
+                        **route.extra_headers,
+                        **route.auth_headers(),
+                        "Accept-Encoding": "identity",
+                        "X-Model-Name": model,
+                    }
+                    _PROPAGATOR.inject(outgoing, context=None if span or engine else parent)
+                    result = await self._forward(
+                        request,
+                        route,
+                        {**body, "model": model},
+                        outgoing,
+                        span or engine,
+                        can_switch and attempt == 0,
+                    )
+                    if isinstance(result, web.StreamResponse):
+                        if engine is not None and span is not None:
+                            engine.set_attribute("http.response.status_code", result.status)
+                            if result.status >= 400:
+                                engine.set_status(trace.Status(trace.StatusCode.ERROR, "upstream_error"))
+                        return result
+                    model = result
+        raise web.HTTPBadGateway()
+
+    async def _forward(
+        self,
+        request: web.Request,
+        route: ModelRoute,
+        body: dict,
+        headers: dict,
+        span: trace.Span | None,
+        can_switch: bool,
+    ) -> web.StreamResponse | str:
+        """返回已转发的响应，或在尚未提交任何响应时返回唯一授权的下一跳模型。"""
+
+        async def fallback(reason: str) -> str | None:
+            if request.transport is None or request.transport.is_closing():
+                return None
+            target = await resolve_fallback(
+                self.client,
+                self.endpoint,
+                route,
+                body,
+                headers,
+            )
+            if target and request.transport is not None and not request.transport.is_closing() and self.route is route:
+                with _TRACER.start_as_current_span(
+                    "adapter.model.fallback", attributes={"aidev.reason": reason, "gen_ai.request.model": target}
+                ):
+                    return target
+            return None
+
+        response = None
+        try:
+            async with self.client.stream("POST", self.endpoint, json=body, headers=headers) as upstream:
+                status = upstream.status_code
+                if span is not None:
+                    span.set_attribute("http.response.status_code", status)
+                if span is not None and status >= 400:
+                    span.set_status(trace.Status(trace.StatusCode.ERROR, f"HTTP {status}"))
+                if upstream.is_redirect:
+                    if span is not None:
+                        span.set_status(trace.Status(trace.StatusCode.ERROR, "redirect"))
+                    raise web.HTTPBadGateway()
+                chunks = upstream.aiter_bytes()
+                prefix = bytearray()
+                if can_switch and status in FALLBACK_CANDIDATE_STATUSES:
+                    # 只检查小型错误响应。大响应和不允许降级的错误原样转发。
+                    can_switch = False
+                    async for chunk in chunks:
+                        prefix.extend(chunk)
+                        if len(prefix) > 16384:
+                            break
+                    else:
+                        reason = failure_reason(status, prefix)
+                        if reason and (target := await fallback(reason)):
+                            return target
+                elif can_switch and upstream.is_success:
+                    # 首块到达后才提交响应头，之后即使 SSE 断流也绝不重复请求。
+                    prefix.extend(await anext(chunks, b""))
+                resp_headers = {"Cache-Control": "no-store"}
+                for name in ("Content-Type", "Retry-After"):
+                    if value := upstream.headers.get(name):
+                        resp_headers[name] = value
+                response = web.StreamResponse(status=status, headers=resp_headers)
+                await response.prepare(request)
+                if prefix:
+                    await response.write(prefix)
+                async for chunk in chunks:
+                    await response.write(chunk)
+                await response.write_eof()
+                return response
+        except (httpx.HTTPError, ConnectionError) as exc:
+            if span is not None:
+                span.set_status(trace.Status(trace.StatusCode.ERROR, "upstream_error"))
+            if response is not None and response.prepared:
+                if request.transport is not None:
+                    request.transport.close()
+                return response
+            if (
+                not can_switch
+                or response is not None
+                or not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout))
+            ):
+                raise web.HTTPBadGateway() from None
+            if target := await fallback(
+                "first_byte_timeout" if isinstance(exc, httpx.ReadTimeout) else "connect_error"
+            ):
+                return target
+            raise web.HTTPBadGateway() from None
 
 
 def proxy_application(proxy: PlatformModelProxy) -> web.Application:
