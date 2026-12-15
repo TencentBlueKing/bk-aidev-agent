@@ -661,3 +661,39 @@ def test_ticket_title_fallback_when_tool_name_empty():
     ItsmTicketCreator(rm)(ApprovalTarget(target_id="call_1", target_name="", target_code=""))
     payload, _ = rm.create_calls[0]
     assert payload["ticket_title"] == "执行工具需要审批"
+    assert "apigw_name" not in payload
+
+
+def test_apigw_tool_passes_apigw_name_in_payload():
+    """APIGW 来源工具建单 payload 携带 apigw_name（优先取 approval_cfg，缺省从 tool_code 解析）。"""
+    rm = _StubTicketCreatorResourceManager()
+    creator = ItsmTicketCreator(rm, username="alice", session_code="s1")
+
+    creator(
+        ApprovalTarget(
+            target_type="tool",
+            target_id="call_apigw_1",
+            target_name="delete_host",
+            target_code="apigw__bk-cmdb__delete_host",
+            args={"bk_host_id": 1},
+            approval={"apigw_name": "bk-cmdb", "approvers": ["ops"]},
+        ),
+        thread_id="t1",
+        run_id="r1",
+    )
+    creator(
+        ApprovalTarget(
+            target_type="tool",
+            target_id="call_apigw_2",
+            target_name="fast_execute",
+            target_code="apigw__bk-job__fast_execute",
+            args={},
+            approval={"approvers": ["ops"]},
+        ),
+        thread_id="t1",
+        run_id="r2",
+    )
+
+    assert rm.create_calls[0][0]["apigw_name"] == "bk-cmdb"
+    assert rm.create_calls[0][0]["tool_code"] == "apigw__bk-cmdb__delete_host"
+    assert rm.create_calls[1][0]["apigw_name"] == "bk-job"

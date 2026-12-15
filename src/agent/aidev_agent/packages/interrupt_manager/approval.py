@@ -60,6 +60,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from aidev_agent.enums import ExecutorIdentity, PromptRole
 from aidev_agent.packages.interrupt_manager.types import CREATE_TICKET_ERROR, TOOL_APPROVAL_REASON
+from aidev_agent.packages.langchain_core.tools.apigw import parse_apigw_tool_code
 
 logger = logging.getLogger(__name__)
 
@@ -829,6 +830,9 @@ class ItsmTicketCreator:
         approval_cfg = approval_cfg if isinstance(approval_cfg, dict) else {}
         approvers = [str(a) for a in approval_cfg.get("approvers") or [] if a]
         run_id = str(ctx.get("run_id") or "") or tool_call_id
+        apigw_name = str(approval_cfg.get("apigw_name") or "")
+        if not apigw_name and (parsed_apigw := parse_apigw_tool_code(tool_code)):
+            apigw_name = parsed_apigw[0]
         payload: dict[str, Any] = {
             "thread_id": str(ctx.get("thread_id") or ""),
             "session_code": self._session_code or "",
@@ -842,6 +846,8 @@ class ItsmTicketCreator:
             "approvers": approvers,
             "ticket_title": f"执行「{tool_name}」需要审批" if tool_name else "执行工具需要审批",
         }
+        if apigw_name:
+            payload["apigw_name"] = apigw_name
         return self._resource_manager.create_tool_approval(payload, username=self._username)
 
 

@@ -57,6 +57,39 @@ if TYPE_CHECKING:
 _logger = getLogger(__name__)
 
 
+def construct_tools_safely(
+    construct_fn: Callable[..., StructuredTool],
+    tool_codes: list[str],
+    *,
+    username: str | None = None,
+    executor_info: dict | None = None,
+    ssl_verify: bool = True,
+    builtin_fields: dict | None = None,
+    **kwargs,
+) -> list[StructuredTool]:
+    """按编码列表批量装配工具，单个工具解析失败仅跳过留痕，不阻断其余工具。"""
+    call_kwargs: dict[str, Any] = {
+        "username": username,
+        "executor_info": executor_info,
+        "ssl_verify": ssl_verify,
+        **kwargs,
+    }
+    if builtin_fields is not None:
+        call_kwargs["builtin_fields"] = builtin_fields
+    tools: list[StructuredTool] = []
+    for tool_code in tool_codes:
+        try:
+            tools.append(construct_fn(tool_code, **call_kwargs))
+        except Exception as exc:  # noqa: BLE001 单工具解析失败隔离，详细异常进日志便于定位
+            _logger.warning(
+                "[construct_tools] construct_tool failed, skipped tool_code=%s, error=%s",
+                tool_code,
+                exc,
+                exc_info=True,
+            )
+    return tools
+
+
 def _inject_mcp_trace_headers(server_config: dict[str, dict[str, Any]]) -> None:
     """Inject active W3C context into MCP discovery and initialization calls."""
 
@@ -542,13 +575,16 @@ class BaseResourceManager(abc.ABC):
         agent_info = dict(res)
 
         # 兼容 related_tools 新协议：可能为 list[str] 或 dict{"tools": [...]}
+        # 平台已将 APIGW 来源工具按 tool_type 合并下发到 tools，不再设置独立 apigws 键（唯一入口）。
         related_tools_data = res.get("related_tools") or []
         if isinstance(related_tools_data, dict):
-            tool_codes = [
-                each.get("tool_code")
-                for each in related_tools_data.get("tools", []) or []
-                if isinstance(each, dict) and each.get("tool_code")
-            ]
+            tool_codes = list(
+                dict.fromkeys(
+                    code
+                    for each in related_tools_data.get("tools") or []
+                    if (code := each.get("tool_code") if isinstance(each, dict) else each) and isinstance(code, str)
+                )
+            )
         else:
             tool_codes = related_tools_data
 
@@ -631,6 +667,7 @@ class BaseResourceManager(abc.ABC):
         username: str | None = None,
         executor_info: dict | None = None,
         ssl_verify: bool = True,
+        builtin_fields: dict | None = None,
         **kwargs,
     ) -> StructuredTool:
         operation_name = "retrieve_tool" if kwargs.pop("appspace", True) else "appspace_retrieve_tool"
@@ -638,7 +675,11 @@ class BaseResourceManager(abc.ABC):
         operation = getattr(client.api, operation_name)
         result = operation(path_params={"tool_code": tool_code}, **kwargs)
         return self.construct_tool_from_detail(
-            Tool.model_validate(result["data"]), username=username, executor_info=executor_info, ssl_verify=ssl_verify
+            Tool.model_validate(result["data"]),
+            username=username,
+            executor_info=executor_info,
+            ssl_verify=ssl_verify,
+            builtin_fields=builtin_fields,
         )
 
     def construct_tool_from_detail(
@@ -659,6 +700,8 @@ class BaseResourceManager(abc.ABC):
             app_code = (executor_info or {}).get("app_code") or self.app_code
             app_secret = (executor_info or {}).get("app_secret") or self.app_secret
             access_token = (executor_info or {}).get("access_token") or self.resolve_access_token(resolved_username)
+            bk_ticket_key = (executor_info or {}).get("bk_ticket_key") or ""
+            bk_ticket_value = (executor_info or {}).get("bk_ticket_value") or ""
 
             if access_token:
                 auth_info: dict = {"access_token": access_token}
@@ -670,6 +713,9 @@ class BaseResourceManager(abc.ABC):
                 # 仅在用户名非空时携带 bk_username，与 construct_mcp 分支保持一致。
                 if resolved_username:
                     auth_info["bk_username"] = resolved_username
+                # 兼容社区版 bk_token 与内部版 bk_ticket，前端直调缺 access_token 时透传用户票据
+                if bk_ticket_key and bk_ticket_value:
+                    auth_info[bk_ticket_key] = bk_ticket_value
 
             headers = {AUTHORIZATION_HEADER: json.dumps(auth_info)}
             tenant_id = (executor_info or {}).get("tenant_id") or self.tenant_id
@@ -687,9 +733,30 @@ class BaseResourceManager(abc.ABC):
                 f"app_code={self.app_code}, rm_type={type(self).__name__}, "
                 f"has_executor_info={bool(executor_info)}, "
                 f"has_access_token={bool(access_token)}, "
+                f"tenant_id={tenant_id or 'empty'}, "
                 f"username={resolved_username or ''}"
             )
         return make_structured_tool(tool, ssl_verify=ssl_verify, builtin_fields=builtin_fields)
+
+    def construct_tools(
+        self,
+        tool_codes: list[str],
+        username: str | None = None,
+        executor_info: dict | None = None,
+        ssl_verify: bool = True,
+        builtin_fields: dict | None = None,
+        **kwargs,
+    ) -> list[StructuredTool]:
+        """按编码列表批量装配工具，单个工具解析失败时跳过留痕不阻断其余工具。"""
+        return construct_tools_safely(
+            self.construct_tool,
+            tool_codes,
+            username=username,
+            executor_info=executor_info,
+            ssl_verify=ssl_verify,
+            builtin_fields=builtin_fields,
+            **kwargs,
+        )
 
     def construct_mcp(
         self,

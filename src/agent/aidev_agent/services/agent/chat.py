@@ -61,7 +61,9 @@ from aidev_agent.packages.interrupt_manager.processor import InterruptProcessor
 from aidev_agent.packages.interrupt_manager.types import ProcessorContext
 from aidev_agent.packages.langchain_core.models.llm_gateway import ChatModel, ChatModelRunnable
 from aidev_agent.packages.langchain_core.models.steering import GatewayRunModelProvider
+from aidev_agent.packages.langchain_core.tools.apigw import parse_apigw_tool_code
 from aidev_agent.packages.langgraph.streaming.streaming_protocol import AgentStreamAdapter
+from aidev_agent.packages.resource_manager.base import construct_tools_safely
 from aidev_agent.packages.resource_manager.registry import resource_manager
 from aidev_agent.pydantic_models import (
     AgentConfig,
@@ -2132,15 +2134,16 @@ class ChatAgentBuilder:
         else:
             tool_codes = config.tool_codes
         logger.info(f"ChatAgentBuilder: tool_codes->[{tool_codes}]")
-        tools = [
-            self.ctx.resource_manager.construct_tool(
-                tool_code,
-                username=self.ctx.username,
-                executor_info=self._executor_info,
-                ssl_verify=config.tool_ssl_verify,
-            )
-            for tool_code in tool_codes
-        ] + mcp_result.tools
+        # 单个工具解析失败（网关侧已删除的 APIGW 工具、平台工具下线等）仅跳过该工具并留痕，
+        # 不得阻断其余工具与整个智能体构建；统一复用 construct_tools_safely。
+        tools = construct_tools_safely(
+            self.ctx.resource_manager.construct_tool,
+            tool_codes,
+            username=self.ctx.username,
+            executor_info=self._executor_info,
+            ssl_verify=config.tool_ssl_verify,
+        )
+        tools += mcp_result.tools
         self._apply_tool_approval_settings(tools)
         return tools
 
@@ -2164,18 +2167,24 @@ class ChatAgentBuilder:
                 continue
             logger.info("[ToolApproval] 工具 %s 匹配到审批配置: %s", tool_name, matched)
             target_type = matched.get("tool_type") or "tool"
+            resolved_tool_code = metadata.get("tool_code") or tool_name
+            parsed_apigw = parse_apigw_tool_code(str(resolved_tool_code or ""))
+            apigw_name = matched.get("apigw_name") or (parsed_apigw[0] if parsed_apigw else None)
+            display_name = metadata.get("tool_name") or (parsed_apigw[1] if parsed_apigw else tool_name)
             metadata["approval"] = {
                 **matched,
-                "tool_code": metadata.get("tool_code") or tool_name,
-                "tool_name": metadata.get("tool_name") or tool_name,
+                "tool_code": resolved_tool_code,
+                "tool_name": display_name,
                 "tool_type": target_type,
+                **({"apigw_name": apigw_name} if apigw_name else {}),
                 "target": {
                     "type": target_type,
                     "id": metadata.get("tool_id"),
                     "name": tool_name,
-                    "display_name": metadata.get("tool_name") or tool_name,
-                    "code": metadata.get("tool_code") or tool_name,
+                    "display_name": display_name,
+                    "code": resolved_tool_code,
                     "mcp_name": metadata.get("mcp_name"),
+                    "apigw_name": apigw_name,
                     "skill_name": metadata.get("skill_name"),
                 },
             }
@@ -2228,8 +2237,14 @@ class ChatAgentBuilder:
                 binding["id"] = tool_id
                 # 优先从 resources 映射解析 tool_code，回退到 binding_data 中的字段
                 tool_code = resource_id_map.get(("tool", tool_id)) if tool_id else None
-                binding["tool_code"] = tool_code or binding_data.get("tool_code") or tool_id
-                binding["tool_name"] = tool_code or binding_data.get("tool_name") or tool_id
+                resolved_tool_code = tool_code or binding_data.get("tool_code") or tool_id
+                binding["tool_code"] = resolved_tool_code
+                parsed_apigw = parse_apigw_tool_code(str(resolved_tool_code or ""))
+                if parsed_apigw:
+                    binding["apigw_name"] = binding_data.get("apigw_name") or parsed_apigw[0]
+                    binding["tool_name"] = binding_data.get("tool_name") or parsed_apigw[1]
+                else:
+                    binding["tool_name"] = tool_code or binding_data.get("tool_name") or tool_id
             elif resource_type == "mcp_tool":
                 mcp_id = binding_data.get("mcp_id")
                 binding["mcp_id"] = mcp_id
@@ -2263,7 +2278,8 @@ class ChatAgentBuilder:
             r_type = r.get("type")
             r_id = r.get("id")
             r_code = r.get("code")
-            if r_type and r_id is not None and r_code:
+            # 跳过非正整数占位 id（如 APIGW 来源工具下发的 id=0），防止污染平台工具映射
+            if r_type and r_id and r_code:
                 id_map[(r_type, r_id)] = r_code
         return id_map
 
@@ -2272,30 +2288,41 @@ class ChatAgentBuilder:
         tool_code = metadata.get("tool_code") or tool_name
         tool_id = metadata.get("tool_id")
         mcp_name = metadata.get("mcp_name")
+        is_apigw_tool = parse_apigw_tool_code(str(tool_code or "")) is not None
         for item in approval_items:
             resource_type = item.get("resource_type") or item.get("tool_type")
+            item_tool_code = item.get("tool_code") or ""
+            is_apigw_binding = bool(item.get("apigw_name")) or parse_apigw_tool_code(str(item_tool_code)) is not None
             if resource_type == "tool":
+                if is_apigw_tool or is_apigw_binding:
+                    # APIGW 来源工具严格按完整 tool_code 匹配，避免与平台 tool_id 或跨网关同名资源碰撞
+                    if item_tool_code and item_tool_code == tool_code:
+                        return item
+                    continue
                 if item.get("id") and item.get("id") == tool_id:
                     return item
-                if item.get("tool_code") and item.get("tool_code") == tool_code:
+                if item_tool_code and item_tool_code == tool_code:
                     return item
                 if item.get("tool_name") and item.get("tool_name") in {tool_name, tool_code}:
                     return item
             elif resource_type in {"mcp_tool", "mcp"}:
+                if is_apigw_tool:
+                    continue
                 if item.get("mcp_name") and item.get("mcp_name") != mcp_name:
                     continue
                 if item.get("tool_name") and item.get("tool_name") in {tool_name, tool_code}:
                     return item
-                if item.get("tool_code") and item.get("tool_code") == tool_code:
+                if item_tool_code and item_tool_code == tool_code:
                     return item
                 if item.get("mcp_code") and item.get("mcp_code") == mcp_name:
-                    expected_tool_code = item.get("code") or item.get("tool_code")
+                    expected_tool_code = item.get("code") or item_tool_code
                     if not expected_tool_code or expected_tool_code == tool_code:
                         return item
-            if item.get("code") and item.get("code") == tool_code:
-                return item
-            if item.get("tool_code") and item.get("tool_code") == tool_code:
-                return item
+            if not is_apigw_tool and not is_apigw_binding:
+                if item.get("code") and item.get("code") == tool_code:
+                    return item
+                if item_tool_code and item_tool_code == tool_code:
+                    return item
         return None
 
     def build_skills(self) -> list | None:
