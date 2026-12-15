@@ -1,5 +1,35 @@
 # 更新日志
 
+## v3.2.1-beta.3
+
+文档 npm 包打包调整：运行时不再安装 SDK。宿主可将 `ai-blueking-docs` 与任意版本的 `@blueking/ai-blueking` 并列安装；在线 Demo 仍为本文档发布时预构建的快照。
+
+### 变更
+
+- `ai-blueking-docs` 不再把 `@blueking/ai-blueking`、`@blueking/chat-x`、`@blueking/chat-helper`、`vue`、`bkui-vue`、`x-mavon-editor` 列为运行时依赖。这些包仅用于 VitePress Demo 构建；宿主无需对齐 SDK 版本。
+- 文档站 Demo 依赖升级到 `3.2.0-beta.7`。
+
+---
+
+## v3.2.0-beta.7
+
+v3.2.0-beta.7 配套 `@blueking/chat-helper` `3.2.0-beta.7`、`@blueking/chat-x` `3.2.0-beta.7`、`@blueking/ai-blueking` `3.2.0-beta.7`，`aidev-ai-blueking` `3.2.0b7`。文档站交互示例使用已发布的 `3.2.0-beta.7`。
+
+### 新功能
+
+- **Agent Steering（运行中改道）**（≥ v3.2.0-beta.7）：默认 `enableSteer: true`。生成中（`Streaming` / `Pending` / `Fetching`）输入框为空时右下角显示停止按钮；输入内容或添加附件后切换为发送按钮，点击或回车先在输入框上方 `SteerPendingList` 展示待插入列表（最多 5 行，超出滚动），待本轮收到 `RUN_STARTED` 后调用 `POST chat_steer/` 提交改道指令；正在监听的 `chat_completion` SSE 返回 `role: 'user'` 消息事件（`TEXT_MESSAGE_START` / `TEXT_MESSAGE_CHUNK`，支持 `CUSTOM run_input_status` 映射及 `CUSTOM steer_accepted` / `MESSAGES_SNAPSHOT` 兜底）后移出列表并插入用户消息；本轮收到终态事件（`RUN_FINISHED` / `RUN_ERROR`）即清空待插入列表（无需等 EOF）；返回 `409 STEER_RUN_ENDED` 时在无 HITL 门控前提下按 FIFO 顺序自动降级为新轮，降级启动期间的新提交与同批后续请求保持有序。其它失败不覆写已编辑或已增附件的草稿，无法安全回填的指令（含附件或 HITL 门控期间）保留为失败条目支持重试或移除（`Disabled` / HITL / `StopLoading` 下禁用重试；清空历史、删除会话或替换 helper 自动清理）。详见 [chat-helper SDK](/api/chat-helper/sdk#agent-模块) 与 [ChatBot](/api/ai-blueking/chatbot)
+
+### 修复
+
+- `agent_type` 为 `flow` 的流程化智能体不支持 Steering：即使开启 `enableSteer`，生成中也只显示停止按钮，不展示待插入/失败列表，不重试、不触发 409 降级；`single` / `claw` 等其它类型保持支持。
+- 改道失败提示「发送失败」改用 BKUI 危险色 `#ea3636`。
+
+### 说明
+
+- 此前误升到 3.3 线发布的 `3.3.0-beta.1`（npm 四个包）与 `aidev-ai-blueking` `3.3.0b1`（PyPI）不再沿 3.3 线继续发版；本次回到 3.2.0-beta.x 发版线，`3.2.0-beta.7` / `3.2.0b7` 为包含上述能力的版本。
+
+---
+
 ## v3.2.0
 
 v3.2.0 配套 `@blueking/chat-x` `3.2.0-beta.2`、`@blueking/chat-helper` `3.2.0-beta.2`。文档站交互示例使用已发布的 `3.2.0-beta.2`。

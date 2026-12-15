@@ -8,6 +8,8 @@ AI 小鲸智能对话组件文档站 npm 包。将 VitePress 文档站打包为�
 npm install ai-blueking-docs
 ```
 
+本包不在运行时依赖 `@blueking/ai-blueking`。宿主无需对齐 SDK 版本即可并列安装；文档内 Demo 使用本发布版本预构建的快照。
+
 Peer dependencies（需要主站自行安装）：
 
 ```bash
