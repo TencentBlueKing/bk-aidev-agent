@@ -109,9 +109,8 @@ class PlatformConfigService:
             servers[code] = server
         return servers
 
-    async def fetch_agent_info(self) -> Bundle:
+    async def _authorized_agent_info(self) -> dict:
         settings = self.settings
-        self.trace_target = None
         data = await self.api.agent_info(settings.agent_app_code, settings.version)
         if data.get("allowed_access") is not True:
             raise PlatformError("agent access is not authorized")
@@ -129,6 +128,29 @@ class PlatformConfigService:
             actual_generation = data.get("config_generation")
             if type(actual_generation) is not int or actual_generation != settings.generation:
                 raise PlatformError("Agent Info published version does not match the requested configuration")
+        return data
+
+    @staticmethod
+    def _fallback(model: dict, primary: str) -> str | None:
+        candidate = model.get("fallback_model")
+        if not candidate or candidate == primary:
+            return None
+        if not isinstance(candidate, str) or not SAFE_MODEL_CODE.fullmatch(candidate):
+            raise PlatformError("invalid fallback model code")
+        return candidate
+
+    async def draft_fallback(self, primary: str) -> str | None:
+        # 单改备选模型不改变草稿世代。仅在主请求失败时查当前草稿，不能跨世代拼装配置。
+        data = await self._authorized_agent_info()
+        model = data.get("model")
+        if not isinstance(model, dict) or model.get("llm_code") != primary:
+            return None
+        return self._fallback(model, primary)
+
+    async def fetch_agent_info(self) -> Bundle:
+        settings = self.settings
+        self.trace_target = None
+        data = await self._authorized_agent_info()
         prompt = self._parse_agent_info_prompt(data.get("prompt")) if settings.include_prompt else None
         servers = self._parse_agent_info_mcps(data.get("mcps"))
         names = list(servers) if settings.mcp_names is None else settings.mcp_names
@@ -175,6 +197,7 @@ class PlatformConfigService:
                 }
             )
         model_code = None
+        fallback_model = None
         uses_standard_platform_model = settings.platform_model or settings.hermes_platform_model
         if settings.openclaw_model_provider or uses_standard_platform_model:
             model_data = data.get("model") or {}
@@ -192,9 +215,11 @@ class PlatformConfigService:
                 raise PlatformError("platform model selection requires a bound model")
             if not SAFE_MODEL_CODE.fullmatch(model_code):
                 raise PlatformError("invalid platform model code")
+            fallback_model = self._fallback(model_data, model_code)
         self.trace_target = parse_platform_trace_target(data.get("otel_info"))
         return Bundle(
             model_code=model_code,
+            fallback_model=fallback_model,
             agent_code=settings.agent_code,
             version=settings.version,
             prompt=prompt,

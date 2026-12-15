@@ -704,3 +704,35 @@ async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, arc
             assert item.status.is_ok == (mode == "download")
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("value,expected", [(None, None), ("", None), ("primary", None), ("backup", "backup")])
+async def test_bound_fallback(tmp_path, value, expected):
+    bundle = await _fetch_bundle(tmp_path, _agent_info(model={"llm_code": "primary", "fallback_model": value}))
+    assert bundle.fallback_model == expected
+
+
+async def test_reject_invalid_fallback(tmp_path):
+    with pytest.raises(PlatformError, match="invalid fallback"):
+        await _fetch_bundle(tmp_path, _agent_info(model={"llm_code": "primary", "fallback_model": "bad\nmodel"}))
+
+
+async def test_published_fallback_follows_snapshot_without_exposing_to_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", _setup_agent_dir(tmp_path))
+    settings = _build_settings(tmp_path, version="1.0.0")
+    data = _agent_info(model={"llm_code": "primary", "fallback_model": "secondary"}, skills=[], mcps=[])
+
+    def fetch(request):
+        return httpx.Response(200, json={"result": True, "data": data})
+
+    client = PlatformClient(settings, transport=httpx.MockTransport(fetch))
+    try:
+        sync = ConfigSynchronizer(settings, client)
+        first = await sync.sync()
+        assert first.model_code == "primary" and first.fallback_model == "secondary"
+        assert "secondary" not in first.engine_config.read_text()
+        data["model"]["fallback_model"] = None
+        second = await sync.sync()
+        assert first.revision != second.revision and second.fallback_model is None
+    finally:
+        await client.close()

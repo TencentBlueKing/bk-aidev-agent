@@ -135,6 +135,7 @@ class Bundle(BaseModel):
     agent_code: str
     version: str
     model_code: str | None = None
+    fallback_model: str | None = None
     prompt: str | None = None
     mcp_servers: dict[str, dict[str, Any]] = Field(default_factory=dict, repr=False)
     skills: list[dict[str, Any]] = Field(default_factory=list, repr=False)
