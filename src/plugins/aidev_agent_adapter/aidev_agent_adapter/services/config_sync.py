@@ -372,6 +372,7 @@ class ConfigSynchronizer:
         if bundle.runtime_generation is not None:
             identity["runtime_generation"] = bundle.runtime_generation
             identity["runtime_knowledge"] = bundle.runtime_knowledge
+            identity["knowledge_summary"] = bundle.knowledge_summary
             identity["runtime_tools"] = bundle.runtime_tools
         if options := bundle.generation_options.model_dump(exclude_none=True):
             identity["generation_options"] = options
@@ -420,6 +421,7 @@ class ConfigSynchronizer:
                     bundle.runtime_generation,
                     ReferenceTurns() if bundle.runtime_knowledge else None,
                     knowledge=bundle.runtime_knowledge,
+                    knowledge_summary=bundle.knowledge_summary,
                     has_tools=bundle.runtime_tools,
                 )
             expected_prompt = (bundle.prompt or "").strip() or None

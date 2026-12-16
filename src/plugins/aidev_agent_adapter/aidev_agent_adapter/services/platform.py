@@ -21,17 +21,36 @@ if TYPE_CHECKING:
     from ..api.bk_aidev import PlatformAPI
 
 
-def knowledge_options(data: dict) -> dict:
+def _knowledge_summary(items: list[dict]) -> str:
+    """仅用于工具发现。限制元信息占用的上下文，检索范围仍包含所有就绪库。"""
+    lines = []
+    remaining = 1024
+    for item in items:
+        name = " ".join((item.get("name") or "").split())[:64]
+        if not name:
+            continue
+        description = " ".join((item.get("description") or "").split())[:160]
+        label = f"{name}：{description}" if description else name
+        line = "- " + json.dumps(label, ensure_ascii=False)
+        if len(line) + 2 > remaining:
+            lines.append("…")
+            break
+        lines.append(line)
+        remaining -= len(line) + 1
+    return "\n".join(lines)
+
+
+def knowledge_options(data: dict) -> tuple[dict, str]:
     knowledge = data.get("knowledgebases") or {}
-    ids = []
+    ready = {}
     for item in knowledge.get("items") or []:
         if item.get("status", "ready") != "ready":
             continue
         if type(item.get("id")) is not int or item["id"] <= 0:
             raise PlatformError("invalid bound knowledge base")
-        ids.append(item["id"])
-    if not ids:
-        return {}
+        ready.setdefault(item["id"], item)
+    if not ready:
+        return {}, ""
     keys = (
         "recall_channels",
         "rrf_weights",
@@ -47,7 +66,7 @@ def knowledge_options(data: dict) -> dict:
     )
     options = {key: knowledge[key] for key in keys if knowledge.get(key) is not None}
     options.update(
-        knowledge_base_id=list(dict.fromkeys(ids)),
+        knowledge_base_id=list(ready),
         stream=False,
         llm_code=(data.get("model") or {}).get("llm_code") or "",
     )
@@ -56,7 +75,7 @@ def knowledge_options(data: dict) -> dict:
             options[key] = knowledge[key]
     if expression := knowledge.get("scalar_expression"):
         options["filter"] = {"scalar": [{"expression": expression}]}
-    return options
+    return options, _knowledge_summary(list(ready.values()))
 
 
 logger = logging.getLogger(__name__)
@@ -261,9 +280,11 @@ class PlatformConfigService:
         generation = data.get("config_generation") if data.get("runtime_mcp") is True else None
         if data.get("runtime_mcp") is True and (type(generation) is not int or generation < 1):
             raise PlatformError("runtime MCP requires a valid config generation")
+        knowledge, summary = knowledge_options(data) if generation else ({}, "")
         return Bundle(
             runtime_generation=generation,
-            runtime_knowledge=knowledge_options(data) if generation else {},
+            runtime_knowledge=knowledge,
+            knowledge_summary=summary,
             runtime_tools=any(item.get("type") == "tool" for item in data.get("resources", []))
             if "resources" in data
             else True,

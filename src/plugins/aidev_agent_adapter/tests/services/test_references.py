@@ -116,6 +116,7 @@ async def test_concurrent_mcp_reference_events_and_replay(settings, platform, ap
                 journal.claim(run, "thread-" + run, {})
                 with knowledge_prompt(snapshot, journal, run, "question") as prompt:
                     key = re.search(r'reference_key="([a-f0-9]+)"', prompt)[1]
+                    assert "优先查阅已绑定的知识库" in prompt
                     assert not (await call(key, run))["isError"]
                     assert (await call(key, "error"))["isError"]
                 assert (await call(key, run))["isError"]
@@ -154,7 +155,10 @@ async def test_agent_knowledge_query_direct(settings, platform, api_data, monkey
         config_generation=17,
         resources=[{"type": "knowledgebase"}],
         knowledgebases={
-            "items": [{"id": 5, "status": "ready"}, {"id": 6, "status": "denied"}],
+            "items": [
+                {"id": 5, "name": "作业平台", "description": "作业执行\n定时任务", "status": "ready"},
+                {"id": 6, "name": "禁用库", "description": "隐藏内容", "status": "denied"},
+            ],
             "scalar_expression": "topic == 1",
             "document_fragment_count": 3,
             "recall_channels": ["dense"],
@@ -182,6 +186,9 @@ async def test_agent_knowledge_query_direct(settings, platform, api_data, monkey
             "call_id",
             "generation",
             "reference_key",
+            "knowledge_summary",
+            "name",
+            "description",
             "space_id",
             "knowledge_template_id",
         }
@@ -198,7 +205,13 @@ async def test_agent_knowledge_query_direct(settings, platform, api_data, monkey
         return httpx.Response(200, json={"result": True, "data": data}, request=request)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
-    assert [tool["name"] for tool in await runtime.discover()] == ["knowledge_retrieval"]
+    (tool,) = await runtime.discover()
+    assert tool["name"] == "knowledge_retrieval"
+    assert "作业平台：作业执行 定时任务" in tool["description"]
+    assert "隐藏内容" not in tool["description"] and "禁用库" not in tool["description"]
+    props = tool["inputSchema"]["properties"]
+    assert "检索问题" in props["query"]["description"]
+    assert "关联码" in props["reference_key"]["description"]
     events = []
     with route.references.bind(events.append) as key:
         args = {"query": "topic", "reference_key": key}
@@ -211,6 +224,20 @@ async def test_agent_knowledge_query_direct(settings, platform, api_data, monkey
         miss = await runtime.call("knowledge_retrieval", args)
         assert not miss["matched"] and miss["rejection_message"] == "empty" and not miss["reference_documents"]
     assert len(calls) == 2
+
+
+async def test_knowledge_scope_fallback_and_refresh(settings, platform, api_data):
+    items = [{"id": 1, "name": "使用手册"}, {"id": 1, "name": "重复"}, {"id": 2, "name": "案例", "description": ""}]
+    api_data["agent"].update(runtime_mcp=True, config_generation=2, resources=[], knowledgebases={"items": items})
+    sync = ConfigSynchronizer(settings, platform)
+    first = (await sync.sync()).mcp_routes[BUILTIN_NAME]
+    assert first.knowledge["knowledge_base_id"] == [1, 2]
+    assert first.knowledge_summary.splitlines() == ['- "使用手册"', '- "案例"']
+    items[0]["description"] = "更新" * 1000
+    items.extend({"id": i, "name": "指南", "description": "操作流程" * 100} for i in range(3, 15))
+    second = (await sync.sync()).mcp_routes[BUILTIN_NAME]
+    assert "更新" in second.knowledge_summary and len(second.knowledge_summary) <= 1024
+    assert second.knowledge["knowledge_base_id"] == list(range(1, 15))
 
 
 def test_preview_citation_matches_only_one_original():
