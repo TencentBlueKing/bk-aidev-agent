@@ -15,6 +15,7 @@ from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
 from opentelemetry import context, metrics, trace
 
+from .builtin_mcp import knowledge_prompt
 from .config_sync import Snapshot
 from .journal import Journal
 from ..enums import EngineType
@@ -435,7 +436,8 @@ class Adapter:
                 if new_session is not None:
                     await self._emit_session_bound(thread_id, run_id, new_session[1])
                 dispatched = True
-                response = await self._prompt(connection, session_id, text, mapping_failed)
+                with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
+                    response = await self._prompt(connection, session_id, prompt, mapping_failed)
                 mapper.finish(response.stop_reason)
                 outcome = "completed"
                 self._start_standby(connection)

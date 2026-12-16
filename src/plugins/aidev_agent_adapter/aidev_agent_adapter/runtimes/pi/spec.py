@@ -30,7 +30,7 @@ class PiSpec(RuntimeSpec):
         result: dict[str, dict[str, Any]] = {}
         for name, server in servers.items():
             url, _transport, headers, selected = validate_mcp_server(name, server)
-            # Pi 原生支持 streamable-http/http MCP（拒绝 legacy sse 字段），headers 由本地 mcp_proxy 注入。
+            # 保留 HTTP 配置，内置 MCP 由 Pi 扩展注册，headers 由本地 mcp_proxy 注入。
             entry: dict[str, Any] = {"url": url, "headers": headers}
             if selected is not None and not selected:
                 entry["enabled"] = False

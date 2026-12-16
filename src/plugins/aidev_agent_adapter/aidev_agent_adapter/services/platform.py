@@ -20,6 +20,45 @@ from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_
 if TYPE_CHECKING:
     from ..api.bk_aidev import PlatformAPI
 
+
+def knowledge_options(data: dict) -> dict:
+    knowledge = data.get("knowledgebases") or {}
+    ids = []
+    for item in knowledge.get("items") or []:
+        if item.get("status", "ready") != "ready":
+            continue
+        if type(item.get("id")) is not int or item["id"] <= 0:
+            raise PlatformError("invalid bound knowledge base")
+        ids.append(item["id"])
+    if not ids:
+        return {}
+    keys = (
+        "recall_channels",
+        "rrf_weights",
+        "retriever_code",
+        "document_fragment_count",
+        "knowledge_resource_fine_grained_score_type",
+        "knowledge_resource_reject_threshold",
+        "independent_query_mode",
+        "origin",
+        "polish",
+        "rejection_message",
+        "is_response_when_no_knowledgebase_match",
+    )
+    options = {key: knowledge[key] for key in keys if knowledge.get(key) is not None}
+    options.update(
+        knowledge_base_id=list(dict.fromkeys(ids)),
+        stream=False,
+        llm_code=(data.get("model") or {}).get("llm_code") or "",
+    )
+    for key in ("knowledge_template_id", "query_function"):
+        if knowledge.get(key):
+            options[key] = knowledge[key]
+    if expression := knowledge.get("scalar_expression"):
+        options["filter"] = {"scalar": [{"expression": expression}]}
+    return options
+
+
 logger = logging.getLogger(__name__)
 _STANDARD_PLATFORM_MODEL_ENGINES = frozenset({EngineType.HERMES, EngineType.OPENCODE, EngineType.PI})
 
@@ -219,7 +258,15 @@ class PlatformConfigService:
             fallback_model = self._fallback(model_data, model_code)
             options = GenerationOptions.model_validate(model_data)
         self.trace_target = parse_platform_trace_target(data.get("otel_info"))
+        generation = data.get("config_generation") if data.get("runtime_mcp") is True else None
+        if data.get("runtime_mcp") is True and (type(generation) is not int or generation < 1):
+            raise PlatformError("runtime MCP requires a valid config generation")
         return Bundle(
+            runtime_generation=generation,
+            runtime_knowledge=knowledge_options(data) if generation else {},
+            runtime_tools=any(item.get("type") == "tool" for item in data.get("resources", []))
+            if "resources" in data
+            else True,
             model_code=model_code,
             fallback_model=fallback_model,
             generation_options=options,

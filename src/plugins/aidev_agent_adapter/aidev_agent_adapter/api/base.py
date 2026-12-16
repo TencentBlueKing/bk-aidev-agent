@@ -199,7 +199,8 @@ class AsyncBaseClient:
         headers: dict[str, str] = {}
         _PROPAGATOR.inject(headers)
         try:
-            response = await self.client.request(operation.method, url, params=params, headers=headers)
+            payload_args = {"json": params} if operation.method == "POST" else {"params": params}
+            response = await self.client.request(operation.method, url, headers=headers, **payload_args)
             if span is not None:
                 span.set_attributes(
                     {"http.request.method": operation.method, "http.response.status_code": response.status_code}
