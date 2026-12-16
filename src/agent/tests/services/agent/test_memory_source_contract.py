@@ -7,11 +7,12 @@ from unittest.mock import MagicMock
 
 import pytest
 from aidev_agent.api.bk_aidev import Client
-from aidev_agent.services.agent.memory import automatic_personal_memory, completed_history
+from aidev_agent.services.agent.memory import completed_history
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_agent.utils.message_metadata import assistant_source_text
 from langchain_core.messages import AIMessage
 from requests import Response
+from tests.services.agent.memory_runtime import personal_memory
 
 from .test_memory_native_source import capture
 
@@ -54,7 +55,7 @@ def test_verbatim_body_survives_current_writer_and_next_round(contract_manager, 
     writer, rows = source_writer
     for event in events:
         writer(event)
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
     runtime.complete({"messages": [answer]}, {})
     current = contract_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     restored = completed_history(
@@ -68,7 +69,7 @@ def test_verbatim_body_survives_current_writer_and_next_round(contract_manager, 
 @pytest.mark.parametrize("proof", [{"status": "complete"}, {"builtin_property": {"memory_source_complete": True}}])
 def test_explicit_role_selection_keeps_unknown_time_without_automatic_replay(contract_manager, proof):
     record = {"id": "old", "role": "assistant", "content": "\n Keep Case\n", **proof}
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [record], [], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [record], [], agent_code="agent")
     source = runtime.tool_source_provider("assistant")[0]
     assert source == {"message_id": "old", "role": "assistant", "text": "\n Keep Case\n", "complete": True}
     runtime.complete({"messages": [AIMessage(id="next", content="Next answer")]}, {})
@@ -79,7 +80,7 @@ def test_explicit_role_selection_keeps_unknown_time_without_automatic_replay(con
 
 def test_completed_host_message_without_time_is_not_globally_dropped(contract_manager):
     answer = AIMessage(id="old", content="Host answer", response_metadata={"memory_source_complete": True})
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [], [answer], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [], [answer], agent_code="agent")
     source = runtime.tool_source_provider("assistant")[0]
     assert source["text"] == "Host answer" and "timestamp" not in source
     runtime.complete({"messages": [AIMessage(id="next", content="Next answer")]}, {})
@@ -90,7 +91,7 @@ def test_completed_host_message_without_time_is_not_globally_dropped(contract_ma
 
 @pytest.mark.parametrize("body", ["", " \n\t", "<think>private</think>\n\n"])
 def test_empty_visible_body_is_still_excluded(contract_manager, body):
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
     runtime.complete({"messages": [AIMessage(id="empty", content=body)]}, {})
     contract_manager.complete_memory_round.assert_not_called()
 
@@ -117,7 +118,7 @@ def test_real_client_validation_preserves_forgotten_business_error(
     response._content = json.dumps({"error": {"code": code, "message": message, "data": message}}).encode()
     monkeypatch.setattr(client.session, "request", lambda **kwargs: response)
     contract_manager.memory_tool.side_effect = lambda payload, **kwargs: client.api.memory_tool(json=payload)
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
     result = runtime.make_tools()[0].invoke({})
     if forgotten:
         assert json.loads(result) == {
@@ -136,7 +137,7 @@ def test_unknown_validation_envelopes_remain_unavailable(contract_manager, monke
     response.status_code, response._content = 400, raw
     monkeypatch.setattr(client.session, "request", lambda **kwargs: response)
     contract_manager.memory_tool.side_effect = lambda payload, **kwargs: client.api.memory_tool(json=payload)
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
     assert runtime.make_tools()[0].invoke({}) == "Personal memory is temporarily unavailable."
 
 
@@ -153,7 +154,7 @@ def test_unknown_validation_envelopes_remain_unavailable(contract_manager, monke
 )
 def test_internal_manager_preserves_only_forgotten_value_error(contract_manager, error, forgotten):
     contract_manager.memory_tool.side_effect = error
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
     observed = runtime.make_tools()[0].invoke({})
     if forgotten:
         assert json.loads(observed) == {
@@ -177,7 +178,7 @@ def test_inactive_update_target_returns_actionable_business_result(contract_mana
         response._content = json.dumps({"error": {"code": "400", "message": message}}).encode()
         monkeypatch.setattr(client.session, "request", lambda **kwargs: response)
         contract_manager.memory_tool.side_effect = lambda payload, **kwargs: client.api.memory_tool(json=payload)
-    runtime = automatic_personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
+    runtime = personal_memory(contract_manager, "alice", "s", [], [], agent_code="agent")
     tool = next(tool for tool in runtime.make_tools() if tool.name == "memory_update")
     result = json.loads(tool.invoke({"action": "SUPERSEDE", "memory_id": "old", "text": "Correction"}))
     assert result["code"] == "INACTIVE_TARGET"

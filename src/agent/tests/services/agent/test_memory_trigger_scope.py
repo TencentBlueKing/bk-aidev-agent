@@ -5,8 +5,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from aidev_agent.core.tools.memory import PersonalMemoryRuntime
-from aidev_agent.services.agent.memory import automatic_personal_memory
 from langchain_core.messages import AIMessage, HumanMessage
+from tests.services.agent.memory_runtime import personal_memory
 
 
 @pytest.fixture
@@ -52,13 +52,13 @@ def test_reenable_only_submits_new_question_and_answer(scope_manager, eligible, 
     original = copy.deepcopy(history)
     messages = [HumanMessage(id="new-u", content="New question")]
     assert (
-        automatic_personal_memory(
+        personal_memory(
             scope_manager, "alice", "s", history, messages, agent_code="agent", memory_settings={"enabled": False}
         )
         is None
     )
     scope_manager.memory_schemas.assert_not_called()
-    runtime = automatic_personal_memory(
+    runtime = personal_memory(
         scope_manager, "alice", "s", history, messages, agent_code="agent", memory_settings={"enabled": True}
     )
     assert [item["message_id"] for item in runtime.context({})[1]["messages"]] == ["new-u"]
@@ -71,7 +71,7 @@ def test_reenable_only_submits_new_question_and_answer(scope_manager, eligible, 
 @pytest.mark.parametrize("role,expected", [("user", ["new-u"]), ("assistant", ["old-a"]), ("all", ["old-a", "new-u"])])
 def test_explicit_single_trigger_sends_only_selected_original(scope_manager, role, expected):
     history = history_pair("earlier") + history_pair("old")
-    runtime = automatic_personal_memory(
+    runtime = personal_memory(
         scope_manager,
         "alice",
         "s",
@@ -88,7 +88,7 @@ def test_explicit_single_trigger_sends_only_selected_original(scope_manager, rol
 
 
 def test_generated_text_trigger_never_sends_history(scope_manager):
-    runtime = automatic_personal_memory(
+    runtime = personal_memory(
         scope_manager,
         "alice",
         "s",

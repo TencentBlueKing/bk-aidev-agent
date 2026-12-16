@@ -136,13 +136,13 @@ def automatic_personal_memory(
 ):
     """为标准 SDK 对话入口自动构建个人记忆运行时，不可用时返回 `None` 以降级为普通对话。
 
-    直接使用原配置接口已选好的 `memory_settings`，关闭时不探测、不创建运行时。
+    直接使用原配置接口已选好的 `memory_settings`；未配置或 `enabled` 不为 True 时不探测、不创建运行时。
     要求 `agent_code`、`username`、`session_id` 有效且 `manager` 实现三个记忆接口；用户特性权限返回
     `enabled` 不为 `True` 时不启用。只绑定当前轮用户输入；历史原文只在单次工具明确选择角色时按需读取，并以 best-effort 模式和 `MEMORY_REQUEST_TIMEOUT` 超时创建运行时、预先生成工具。
     平台判定未启用时 `POLICY_DISABLED_TTL` 秒内、探测失败时 `POLICY_FAILURE_TTL` 秒内不再重复探测，
     因此用户获权最多延迟该时长生效。任何异常只记录告警并返回 `None`，不阻断对话。
     """
-    if not (memory_settings or {}).get("enabled", True):
+    if not (memory_settings or {}).get("enabled", False):
         return None
     if not isinstance(agent_code, str) or not agent_code.strip():
         return None

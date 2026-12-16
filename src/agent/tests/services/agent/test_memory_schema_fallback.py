@@ -5,10 +5,10 @@ from unittest.mock import MagicMock
 import pytest
 from aidev_agent.pydantic_models import ExecuteKwargs
 from aidev_agent.services.agent.chat import ChatCompletionAgent
-from aidev_agent.services.agent.memory import automatic_personal_memory
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
+from tests.services.agent.memory_runtime import personal_memory
 
 
 class OfflineOpenAI(ChatOpenAI):
@@ -45,7 +45,7 @@ def test_malformed_schema_preserves_normal_chat(schema_manager, parameters):
     for item in schema_manager.memory_schemas.return_value["schemas"]:
         item["function"]["parameters"] = parameters
     messages = [HumanMessage(content="Hi", id="user")]
-    assert automatic_personal_memory(schema_manager, "alice", "session", [], messages, agent_code="agent") is None
+    assert personal_memory(schema_manager, "alice", "session", [], messages, agent_code="agent") is None
     agent = ChatCompletionAgent(
         memory_agent_code="agent",
         chat_model=OfflineOpenAI(api_key="test", model="gpt-test"),
@@ -66,6 +66,6 @@ def test_valid_local_schema_reference_remains_supported(schema_manager):
             "$defs": {"Query": {"type": "string"}},
             "properties": {"query": {"$ref": "#/$defs/Query"}},
         }
-    runtime = automatic_personal_memory(schema_manager, "alice", "session", [], [], agent_code="agent")
+    runtime = personal_memory(schema_manager, "alice", "session", [], [], agent_code="agent")
     assert runtime is not None
     assert len(runtime.make_tools()) == 3
