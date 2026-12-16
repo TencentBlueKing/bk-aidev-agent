@@ -9,6 +9,15 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from .apigw import (
+    APIGW_GATEWAY_NAME_REGEX,
+    APIGW_RESOURCE_NAME_REGEX,
+    APIGW_TOOL_CODE_PREFIX,
+    APIGW_TOOL_CODE_REGEX,
+    APIGW_TOOL_CODE_SEPARATOR,
+    build_apigw_tool_code,
+    parse_apigw_tool_code,
+)
 from .base import (
     McpToolFetchFailure,
     McpToolsResult,
@@ -19,10 +28,17 @@ from .base import (
 )
 
 __all__ = [
+    "APIGW_GATEWAY_NAME_REGEX",
+    "APIGW_RESOURCE_NAME_REGEX",
+    "APIGW_TOOL_CODE_PREFIX",
+    "APIGW_TOOL_CODE_REGEX",
+    "APIGW_TOOL_CODE_SEPARATOR",
     "McpToolFetchFailure",
     "McpToolsResult",
     "Tool",
     "ToolExtra",
+    "build_apigw_tool_code",
     "make_structured_tool",
     "make_mcp_tools",
+    "parse_apigw_tool_code",
 ]

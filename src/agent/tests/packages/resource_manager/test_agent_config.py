@@ -509,3 +509,15 @@ def test_enable_judge_response_env_override(monkeypatch, bkai_enable, prompt_ena
     rm = _StubResourceManager(raw_factory=lambda *_: raw)
     cfg = rm.get_agent_config("a")
     assert cfg.model_context_options_data["enable_judge_response"] == expected
+
+
+def test_related_tools_dict_extracts_tool_codes_from_merged_tools():
+    """related_tools 为 dict 协议时从 tools 提取 tool_code 并保序去重（APIGW 工具已由平台合并进 tools）。"""
+    raw = _build_raw(
+        related_tools={
+            "tools": [{"tool_code": "tool-a"}, {"tool_code": "apigw__gw__api1"}, {"tool_code": "tool-a"}],
+        }
+    )
+    rm = _StubResourceManager(raw_factory=lambda *_: raw)
+    cfg = rm.get_agent_config("a")
+    assert cfg.tool_codes == ["tool-a", "apigw__gw__api1"]
