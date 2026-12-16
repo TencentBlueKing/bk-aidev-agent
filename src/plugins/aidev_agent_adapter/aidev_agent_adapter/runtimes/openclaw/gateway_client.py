@@ -452,8 +452,8 @@ class OpenClawGatewayClient:
             elif status in {"error", "timeout"}:
                 raise EngineExecutionError
             return await turn.future
-        except asyncio.CancelledError:
-            # 外部直接取消 prompt 任务或超时的路径：确保在清理 _pending_turns 前补发一次 chat.abort。
+        except (asyncio.CancelledError, TimeoutError):
+            # 外部取消、chat.send 等待 ACK 超时或轮次超时：确保在清理 _pending_turns 前补发一次 chat.abort。
             await asyncio.shield(self._send_abort(turn, timeout=2.0))
             raise
         finally:

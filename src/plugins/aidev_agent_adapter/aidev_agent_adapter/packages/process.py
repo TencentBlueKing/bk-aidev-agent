@@ -89,7 +89,18 @@ def _signal_target(process: Any, sig: int) -> None:
             terminate()
 
 
-async def _close_stdin(process: Any) -> None:
+def _abort_stdin_transport(stdin: Any) -> None:
+    transport = getattr(stdin, "transport", None)
+    abort = getattr(transport, "abort", None)
+    if callable(abort):
+        with suppress(Exception):
+            abort()
+            return
+    with suppress(Exception):
+        stdin.close()
+
+
+async def _close_stdin(process: Any, *, timeout: float = 0.0) -> None:
     stdin = getattr(process, "stdin", None)
     if stdin is None:
         return
@@ -98,12 +109,22 @@ async def _close_stdin(process: Any) -> None:
     except (AttributeError, OSError, RuntimeError):
         with suppress(Exception):
             stdin.close()
-    with suppress(Exception):
-        await stdin.drain()
-    with suppress(Exception):
-        stdin.close()
-    with suppress(Exception):
-        await stdin.wait_closed()
+
+    async def _flush_and_close() -> None:
+        with suppress(Exception):
+            await stdin.drain()
+        with suppress(Exception):
+            stdin.close()
+        with suppress(Exception):
+            await stdin.wait_closed()
+
+    if timeout <= 0:
+        _abort_stdin_transport(stdin)
+        return
+    try:
+        await asyncio.wait_for(_flush_and_close(), timeout=timeout)
+    except TimeoutError:
+        _abort_stdin_transport(stdin)
 
 
 async def _reap_straggler_group(pgid: int, *, grace: float = 0.5) -> None:
@@ -143,10 +164,15 @@ async def terminate_process_group(
     )
     if process.returncode is None:
         if close_stdin:
-            await _close_stdin(process)
-            if stdin_timeout > 0:
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(process.wait(), timeout=stdin_timeout)
+            loop = asyncio.get_running_loop()
+            stdin_budget = stdin_timeout if stdin_timeout > 0 else 0.0
+            deadline = loop.time() + stdin_budget
+            await _close_stdin(process, timeout=stdin_budget)
+            if stdin_budget > 0 and process.returncode is None:
+                remaining = deadline - loop.time()
+                if remaining > 0:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=remaining)
         if process.returncode is None:
             if force_kill:
                 _signal_target(process, signal.SIGKILL)

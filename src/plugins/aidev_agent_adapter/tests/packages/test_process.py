@@ -2,6 +2,7 @@ import asyncio
 import os
 import signal
 import sys
+import time
 
 import pytest
 from aidev_agent_adapter.packages import process as process_mod
@@ -96,3 +97,32 @@ def test_signal_process_group_handles_permission_and_missing_errors(monkeypatch)
     signal_process_group(100, signal.SIGTERM)
     assert killpg_calls == []
     assert kill_calls == [(100, signal.SIGTERM)]
+
+
+async def test_terminate_process_group_bounds_blocked_stdin_close():
+    """P2-2: 子进程不读取 stdin 且缓冲区写满 1 MiB 时，关闭 stdin 必须受超时预算约束并继续终止进程组。"""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+        stdin=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert proc.stdin is not None
+    # 写入 1 MiB 填满管道缓冲，确保 drain() 在不读 stdin 的子进程上必然阻塞
+    proc.stdin.write(b"x" * (1024 * 1024))
+
+    started = time.monotonic()
+    await terminate_process_group(
+        proc,
+        stdin_timeout=0.05,
+        term_timeout=0.05,
+        close_stdin=True,
+        isolated=True,
+    )
+    elapsed = time.monotonic() - started
+
+    assert proc.returncode is not None
+    assert elapsed < 0.5
+    with pytest.raises(ProcessLookupError):
+        os.kill(proc.pid, 0)

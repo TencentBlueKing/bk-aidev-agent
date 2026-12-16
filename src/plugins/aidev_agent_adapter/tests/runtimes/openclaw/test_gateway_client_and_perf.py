@@ -567,3 +567,116 @@ async def test_gateway_client_direct_prompt_task_cancel_sends_chat_abort_once():
 
     assert len(aborted) == 1
     assert aborted[0]["sessionKey"].startswith("acp-bridge:")
+
+
+async def test_gateway_client_chat_send_ack_timeout_sends_abort_once_even_after_outer_cancel(monkeypatch):
+    """P1-3: chat.send 等待 ACK 抛出 TimeoutError 时须在清理 pending 前补发一次 chat.abort，且后续外层 cancel 不重复发。"""
+    sent_turns: list[tuple[str, str]] = []
+    aborted: list[dict] = []
+
+    async def on_update(_sid: str, _u) -> None:
+        return None
+
+    async def handler(ws):
+        await ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "n-ack-to"}}))
+        async for raw in ws:
+            frame = json.loads(raw)
+            method = frame.get("method")
+            req_id = frame["id"]
+            if method in {"connect", "sessions.create"}:
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+            elif method == "chat.send":
+                params = frame["params"]
+                sent_turns.append((params["sessionKey"], params["idempotencyKey"]))
+                # 故意不回 ACK，模拟上游已接收但 ACK 超时
+            elif method == "chat.abort":
+                aborted.append(frame["params"])
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+
+    async with ws_serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = OpenClawGatewayClient(url=f"ws://127.0.0.1:{port}", token="tok", on_update=on_update)
+        await client.connect()
+        orig_request = client._request
+
+        async def request_with_short_chat_send_timeout(method, params, *, traceparent=None, timeout=10.0):
+            if method == "chat.send":
+                timeout = 0.05
+            return await orig_request(method, params, traceparent=traceparent, timeout=timeout)
+
+        monkeypatch.setattr(client, "_request", request_with_short_chat_send_timeout)
+        try:
+            sess = await client.new_session(cwd="/app/workspace", mcp_servers=[])
+            with pytest.raises(TimeoutError):
+                await client.prompt(session_id=sess.session_id, prompt=[TextContentBlock(type="text", text="no-ack")])
+            assert not client._pending_turns
+            # 外层再补调 cancel / 重复 cancel，不应重复发送 chat.abort
+            await client.cancel(session_id=sess.session_id)
+            await client.cancel(session_id=sess.session_id)
+        finally:
+            await client.close()
+
+    assert len(sent_turns) == 1
+    assert aborted == [{"sessionKey": sent_turns[0][0], "runId": sent_turns[0][1]}]
+
+
+async def test_gateway_client_outer_timeout_and_repeated_cancel_send_abort_once():
+    """P1-3: 外层 wait_for 超时与重复 cancel 均沿用原 sessionKey/runId，且每轮仅发送一次 chat.abort。"""
+    sent_turns: list[tuple[str, str]] = []
+    aborted: list[dict] = []
+    started = asyncio.Event()
+
+    async def on_update(_sid: str, _u) -> None:
+        return None
+
+    async def handler(ws):
+        await ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "n-outer-to"}}))
+        async for raw in ws:
+            frame = json.loads(raw)
+            method = frame.get("method")
+            req_id = frame["id"]
+            if method in {"connect", "sessions.create"}:
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+            elif method == "chat.send":
+                params = frame["params"]
+                sent_turns.append((params["sessionKey"], params["idempotencyKey"]))
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {"status": "started"}}))
+                started.set()
+            elif method == "chat.abort":
+                aborted.append(frame["params"])
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+
+    async with ws_serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = OpenClawGatewayClient(url=f"ws://127.0.0.1:{port}", token="tok", on_update=on_update)
+        await client.connect()
+        try:
+            sess = await client.new_session(cwd="/app/workspace", mcp_servers=[])
+            # 1. 外层 asyncio.wait_for 超时
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(
+                    client.prompt(session_id=sess.session_id, prompt=[TextContentBlock(type="text", text="slow")]),
+                    timeout=0.05,
+                )
+            await client.cancel(session_id=sess.session_id)
+
+            # 2. 主动连续重复 cancel
+            started.clear()
+            task = asyncio.create_task(
+                client.prompt(session_id=sess.session_id, prompt=[TextContentBlock(type="text", text="hang-2")])
+            )
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.gather(
+                client.cancel(session_id=sess.session_id),
+                client.cancel(session_id=sess.session_id),
+            )
+            resp = await task
+            assert resp.stop_reason == "cancelled"
+        finally:
+            await client.close()
+
+    assert len(sent_turns) == 2
+    assert aborted == [
+        {"sessionKey": sent_turns[0][0], "runId": sent_turns[0][1]},
+        {"sessionKey": sent_turns[1][0], "runId": sent_turns[1][1]},
+    ]
