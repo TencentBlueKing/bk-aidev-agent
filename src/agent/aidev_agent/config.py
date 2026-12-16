@@ -192,6 +192,8 @@ BKAI_TOOL_LAZY_LOADING_ENABLED = env.bool("BKAI_TOOL_LAZY_LOADING_ENABLED", True
 BKAI_TOOL_LAZY_LOADING_THRESHOLD = env.int("BKAI_TOOL_LAZY_LOADING_THRESHOLD", 30)
 if BKAI_TOOL_LAZY_LOADING_THRESHOLD < 1:
     raise ValueError(f"BKAI_TOOL_LAZY_LOADING_THRESHOLD 必须大于等于 1，当前取值: {BKAI_TOOL_LAZY_LOADING_THRESHOLD}")
+# 热门工具预加载：仅在启用延迟加载且 Chat 注入热度存储时生效。
+BKAI_TOOL_POPULARITY_ENABLED = env.bool("BKAI_TOOL_POPULARITY_ENABLED", True)
 # 工具循环调用拒绝：同一 Trace 内「相同工具 + 相同参数」连续调用达到阈值后拒绝执行。
 # 阈值语义为「允许真实执行的次数」，第 T+1 次起拒绝；反馈轮次为拒绝后允许返回的失败反馈次数，
 # 第 T+F+1 次直接终止 run。非整数由 environs 在 import 期抛 EnvValidationError；

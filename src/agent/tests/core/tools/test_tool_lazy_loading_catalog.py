@@ -13,6 +13,9 @@ import inspect
 from pathlib import Path
 
 import pytest
+from langchain_core.tools import BaseTool
+from langgraph.prebuilt.tool_node import ToolNode
+
 from aidev_agent.core.tools.tool_lazy_loading import catalog as catalog_module
 from aidev_agent.core.tools.tool_lazy_loading.catalog import LazyToolCatalog
 from aidev_agent.core.tools.tool_lazy_loading.meta_tools import (
@@ -23,8 +26,6 @@ from aidev_agent.core.tools.tool_lazy_loading.meta_tools import (
     META_TOOL_NAMES,
     make_meta_tools,
 )
-from langchain_core.tools import BaseTool
-from langgraph.prebuilt.tool_node import ToolNode
 
 
 class FakeTool(BaseTool):
@@ -225,12 +226,17 @@ class TestNoReverseReferences:
         assert not hasattr(catalog_module, name)
 
     def test_instance_holds_no_tool_or_node_instances(self):
-        """实例字段只保留原始工具，嵌套列表不含元工具或执行节点。"""
+        """实例字段只保留原始工具，嵌套索引不含元工具或执行节点。"""
         tools = make_tools(2)
         catalog = make_catalog(tools=tools)
         describe_tool, call_tool = make_meta_tools(catalog)
         values = [value for value in vars(catalog).values() if not isinstance(value, (str, frozenset))]
-        nested = [item for value in values if isinstance(value, list) for item in value] + values
+        nested = list(values)
+        for value in values:
+            if isinstance(value, dict):
+                nested.extend(value.values())
+            elif isinstance(value, (tuple, list)):
+                nested.extend(value)
         assert tools and {id(tool) for tool in nested if isinstance(tool, BaseTool)} == {id(tool) for tool in tools}
         assert not [value for value in nested if isinstance(value, ToolNode)]
 

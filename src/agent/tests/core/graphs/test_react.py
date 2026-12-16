@@ -12,8 +12,16 @@ from threading import Event
 from typing import List, TypedDict, get_type_hints
 from unittest.mock import MagicMock, patch
 
-import aidev_agent.core.graphs.react.graph as graph_module
 import pytest
+from langchain.agents.middleware.types import AgentMiddleware
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableLambda
+from langchain_core.tools import BaseTool, tool
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.store.memory import InMemoryStore
+
+import aidev_agent.core.graphs.react.graph as graph_module
 from aidev_agent.config import settings
 from aidev_agent.core.graphs.react.graph import DefaultState, ReActAgentBuilder
 from aidev_agent.core.graphs.react.skill_middleware import SkillsPromptMiddleware, _extract_paas_params
@@ -37,13 +45,6 @@ from aidev_agent.pydantic_models import (
     SandboxPolicy,
     SecuritySettings,
 )
-from langchain.agents.middleware.types import AgentMiddleware
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_core.runnables import RunnableLambda
-from langchain_core.tools import BaseTool, tool
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.store.memory import InMemoryStore
 
 # ============================================================================
 # 测试工具定义
@@ -1364,13 +1365,13 @@ class TestReActAgentBuilder:
         t1 = _tool_mock("tool_a")
         t2 = _tool_mock("tool_b")
         builder = ReActAgentBuilder()
-        # ask_user_question 是模块级单例，_prepare_agent_tools(ignore_errors=True)
-        # 会就地改写列表内所有工具的 handle_* 标志；不关闭会把污染泄漏给后续测试
-        builder._enable_ask_user_question_tool = False
-        # 直接通过 extra_tools 传入，绕过其他注入路径
+        ask = graph_module._ask_user_question_tool
+        flags = ask.handle_validation_error, ask.handle_tool_error
         tools, _builtin, _catalog = builder._prepare_agent_tools(
             extra_tools=[t1, t2], ignore_errors=True, langchain_middleware=[]
         )
+        assert (ask.handle_validation_error, ask.handle_tool_error) == flags
+        assert all(t is not ask for t in tools)
         for t in tools:
             assert t.handle_validation_error is True
             assert t.handle_tool_error is True

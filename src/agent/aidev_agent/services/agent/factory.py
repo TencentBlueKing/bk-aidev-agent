@@ -6,6 +6,7 @@ from ag_ui.core import BaseEvent
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from aidev_agent.config import settings
+from aidev_agent.core.tools.tool_lazy_loading.popularity import ToolPopularityStore
 from aidev_agent.enums import AgentBuildType, AgentType
 from aidev_agent.packages.resource_manager.registry import ResourceManagerProtocol
 from aidev_agent.packages.resource_manager.registry import resource_manager as resource_manager_factory
@@ -67,6 +68,7 @@ class AgentInstanceFactory:
         version: Optional[str] = None,
         reasoning_effort: str | None = None,
         hook_handlers: Any = None,
+        tool_popularity_store: ToolPopularityStore | None = None,
         *,
         _token: object = None,
     ):
@@ -93,6 +95,7 @@ class AgentInstanceFactory:
             命令切换出去的子 agent_code 各有独立版本语义，统一走最新版，不继承本字段。
         :param reasoning_effort: 本轮主模型思考深度（none/minimal/low/medium/high/xhigh/max）；为 None 时回落
             智能体默认档（仅默认模型），仍为空则不传，上游按模板默认
+        :param tool_popularity_store: 可选热度存储，需同时启用 BKAI_TOOL_POPULARITY_ENABLED
         :param hook_handlers: 进程内 hook 处理器集合（HookSet）；None 表示不注入，行为与基线一致
         :param _token: 私有构造凭证；仅 ``build_agent`` 与同包测试持有。
         """
@@ -118,6 +121,7 @@ class AgentInstanceFactory:
         self.username = username
         self.version = version
         self.reasoning_effort = reasoning_effort or None
+        self.tool_popularity_store = tool_popularity_store
         self.hook_handlers = hook_handlers
         self._agent_configs: dict[str, AgentConfig] = {}
 
@@ -145,6 +149,7 @@ class AgentInstanceFactory:
         version: Optional[str] = None,
         reasoning_effort: str | None = None,
         hook_handlers: Any = None,
+        tool_popularity_store: ToolPopularityStore | None = None,
         **extra: Any,
     ):
         """
@@ -171,6 +176,7 @@ class AgentInstanceFactory:
         :param version: 主 agent 的配置版本；为 None 时取最新版（与历史行为一致）
         :param reasoning_effort: 本轮主模型思考深度（none/minimal/low/medium/high/xhigh/max）；为 None 时回落
             智能体默认档（仅默认模型），仍为空则不传，上游按模板默认
+        :param tool_popularity_store: 可选热度存储，需同时启用 BKAI_TOOL_POPULARITY_ENABLED
         :param hook_handlers: 进程内 hook 处理器集合（HookSet）；None 表示不注入，全链路保持基线行为
         :param extra: 透传到 ``AgentBuildContext.extra``，由各 Agent 类的 ``build`` 自取。
             Chat / Flow 的 producer 执行策略由 resource_manager 的可选能力提供，默认使用后台线程。
@@ -197,6 +203,7 @@ class AgentInstanceFactory:
             username=username,
             version=version,
             reasoning_effort=reasoning_effort,
+            tool_popularity_store=tool_popularity_store,
             hook_handlers=hook_handlers,
             _token=_FACTORY_TOKEN,
         )
@@ -405,6 +412,7 @@ class AgentInstanceFactory:
                 reasoning_effort=self.reasoning_effort,
                 retry_strategy=self.retry_strategy,
                 checkpointer=self.checkpointer,
+                tool_popularity_store=self.tool_popularity_store,
                 hook_handlers=self.hook_handlers,
             )
         elif self.agent_type == AgentType.FLOW:

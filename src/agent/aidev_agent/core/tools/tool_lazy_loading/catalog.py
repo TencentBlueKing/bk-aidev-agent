@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """延迟工具目录（Catalog）。
 
-`LazyToolCatalog` 是延迟工具与 schema 查询的唯一事实源：只持有装配期过滤后的延迟工具快照，
-提供「延迟集合 / 按名取 schema / 按名取可执行工具」查询；内置工具直接绑定，不在此处。
+目录保留一份可代理工具索引。预加载工具不进入延迟目录，但仍能恢复上轮已发起的代理调用。
 快照在构造后不再变化：元工具实例不进入本类（不持有、不登记、不引用），
 故本类与元工具、ToolNode 之间不存在任何反向依赖；调用方从 ``meta_tools`` 工厂取元工具二元组。
 **是否启用延迟加载不在这里判定**：由装配层（``graph._prepare_agent_tools``）一次性决定，
@@ -30,34 +29,34 @@ def _tool_name(tool: Any) -> str:
 class LazyToolCatalog:
     """延迟加载模式下的工具目录。
 
-    只持有延迟工具：内置工具直接绑定给模型，``tool_describe`` / ``tool_call`` 不覆盖它们。
+    仅延迟集合进入目录和 schema 查询。
 
-    Args:
-        deferred_tools: 装配期过滤、去重后的延迟工具快照（外部工具，不含内置与元工具）。
+    deferred_tools 是预加载前的候选集合。preloaded_names 从目录隐藏已直绑项，
+    代理仍可通过索引找到它们。固定工具和元工具不进入索引。
     """
 
-    def __init__(self, *, deferred_tools: Sequence[BaseTool]) -> None:
-        self._deferred_tools: List[BaseTool] = list(deferred_tools)
+    def __init__(self, *, deferred_tools: Sequence[BaseTool], preloaded_names: frozenset[str] = frozenset()) -> None:
+        self._by_name = {_tool_name(t): t for t in deferred_tools}
+        self._preloaded = preloaded_names
 
-    # ------------------------------------------------------------------
-    # 集合查询
-    # ------------------------------------------------------------------
+    def is_deferred(self, name: str) -> bool:
+        return name in self._by_name and name not in self._preloaded
+
     def deferred(self) -> List[BaseTool]:
         """延迟工具（描述进目录、schema 按需取）。"""
-        return list(self._deferred_tools)
+        return [tool for name, tool in self._by_name.items() if name not in self._preloaded]
 
     # ------------------------------------------------------------------
     # describe
     # ------------------------------------------------------------------
     def describe(self, names: Sequence[str]) -> List[dict]:
         """按名称返回工具的描述与完整参数 schema（不执行工具、不建立远程连接）。"""
-        by_name = {_tool_name(t): t for t in self._deferred_tools}
         results: List[dict] = []
         for name in names:
-            tool = by_name.get(name)
-            if tool is None:
+            if not self.is_deferred(name):
                 results.append({"name": name, "error": f"工具 {name} 不存在或当前不可见，无法获取参数定义"})
                 continue
+            tool = self._by_name[name]
             results.append(
                 {
                     "name": name,
@@ -68,14 +67,8 @@ class LazyToolCatalog:
         return results
 
     def executable(self, name: str) -> Optional[BaseTool]:
-        """``tool_call`` 可代为执行的延迟工具。
-
-        只按名查延迟快照：内置工具、元工具与代理工具从不在快照里，递归代理因此天然不可执行，无需名字白名单。
-        """
-        for tool in self._deferred_tools:
-            if _tool_name(tool) == name:
-                return tool
-        return None
+        """按当前可见范围解析代理目标，兼容恢复时热度变化。"""
+        return self._by_name.get(name)
 
     @staticmethod
     def parameters_schema(tool: Any) -> dict:

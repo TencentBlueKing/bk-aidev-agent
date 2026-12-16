@@ -44,6 +44,7 @@ from .agent_helpers import AgentHelper
 from .agent_session import SessionManager
 from .background_dispatch import attach_trace_context, capture_trace_context, detach_trace_context
 from .producer_resources import ProducerResourceManager
+from .tool_popularity import DjangoToolPopularityStore
 from ..enums import PluginPollTaskState
 from ..views.base import PluginResourceManager
 
@@ -128,6 +129,7 @@ def build_chat_agent_for_session(
         session_context_data=None if resume else chat_context,
         agent_cls=common_agent_factory.get(),
         checkpointer=AgentHelper.get_checkpointer(),
+        tool_popularity_store=DjangoToolPopularityStore(),
         event_handler=event_handler,
         resource_manager=resource_manager,
         username=user,

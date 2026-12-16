@@ -20,7 +20,7 @@ from langchain_core.stores import ByteStore
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from aidev_agent.api.bk_agent import BkAgentApi
 from aidev_agent.config import settings
@@ -46,6 +46,7 @@ from aidev_agent.core.tools.a2a_tools.types import AgentBackendType, AgentSpec
 from aidev_agent.core.tools.ptc.session import PtcSessionManager
 from aidev_agent.core.tools.runtime_tools import RuntimeBackendResolver
 from aidev_agent.core.tools.runtime_tools.defer_manager import default_runtime_backend_defer_manager
+from aidev_agent.core.tools.tool_lazy_loading.popularity import ToolUsage
 from aidev_agent.enums import AgentType, PromptRole
 from aidev_agent.exceptions import AgentDeadlineExceededError, AgentException
 from aidev_agent.packages.interrupt_manager import (
@@ -208,6 +209,8 @@ class ChatCompletionAgent(BaseModel):
     字段名保留为 ``agent_cls`` 避免外部破坏，但语义已是「实例」。"""
     messages: list[BaseMessage] = Field(default_factory=list)
     checkpointer: BaseCheckpointSaver | None = None
+    _tool_usage: ToolUsage | None = PrivateAttr(default=None)
+    tool_popularity_store: Any = Field(default=None, exclude=True, repr=False)
     hook_handlers: Any = Field(
         default=None,
         exclude=True,
@@ -333,6 +336,8 @@ class ChatCompletionAgent(BaseModel):
 
         if chat.agent_cls is not None:
             self.agent_cls = chat.agent_cls
+        if chat.tool_popularity_store is not None:
+            self.tool_popularity_store = chat.tool_popularity_store
         if chat.hook_handlers is not None:
             self.hook_handlers = chat.hook_handlers
         if ctx.session_code is not None:
@@ -651,6 +656,12 @@ class ChatCompletionAgent(BaseModel):
             )
         return self.ptc_session_manager
 
+    def _flush_tool_usage(self) -> None:
+        """生产者退出和会话清理可能先后触发，只写入一次。"""
+        usage, self._tool_usage = self._tool_usage, None
+        if usage is not None:
+            usage.flush()
+
     def release_resources(self) -> None:
         """释放 agent 持有的资源（沙箱后端等）。
 
@@ -660,6 +671,7 @@ class ChatCompletionAgent(BaseModel):
         —— save() 登记记录供后续请求挂载复用，实例由 defer_manager 持有，TTL 到期或进程退出时真实销毁
         此方法是幂等的 — 多次调用不会产生副作用
         """
+        self._flush_tool_usage()
         if self.ptc_session_manager is not None:
             try:
                 self.ptc_session_manager.close()
@@ -1235,12 +1247,10 @@ class ChatCompletionAgent(BaseModel):
         _input: dict[str, Any] = {"messages": self._filter_messages_for_llm(messages), **state}
         agent_type = self.model_context_options.llm_code_agent_type if self.model_context_options else None
         adapter = AgentStreamAdapter(agent_type=agent_type)
-        return adapter.stream_standard_event(
-            agent_e,
-            cfg,
-            _input,
-            async_finalizer=self._aclose_chat_models,
-        )
+        try:
+            yield from adapter.stream_standard_event(agent_e, cfg, _input, async_finalizer=self._aclose_chat_models)
+        finally:
+            self.release_resources()
 
     def _build_snapshot_agui_messages(self, chat_history: list[ChatPrompt] | None = None) -> list[dict]:
         """构建 MESSAGES_SNAPSHOT 的消息列表（首帧与尾帧共用的唯一构造入口，前端历史接口原始返回形态）。
@@ -1609,6 +1619,8 @@ class ChatCompletionAgent(BaseModel):
                     total_timeout=total_timeout,
                 )
             finally:
+                # 纯生产者可能没有本地消费者触发 on_complete，这里只写热度，不关闭会话资源。
+                self._flush_tool_usage()
                 if runtime is not None:
                     steering_controller.run = None
                     try:
@@ -1676,10 +1688,11 @@ class ChatCompletionAgent(BaseModel):
         return agui_entry.build_terminal_replay_stream(agent_input, non_system)
 
     def _on_complete(self, *, finalize_session: bool = True):
-        if finalize_session and self.event_handler and hasattr(self.event_handler, "set_streaming_finished"):
-            self.event_handler.set_streaming_finished()
-        # 流式执行结束后释放资源
-        self.release_resources()
+        try:
+            if finalize_session and self.event_handler and hasattr(self.event_handler, "set_streaming_finished"):
+                self.event_handler.set_streaming_finished()
+        finally:
+            self.release_resources()
 
     def migration_v1(self) -> None:
         """兼容 v1 旧构造参数，统一迁移到当前运行时协议。"""
@@ -1714,6 +1727,11 @@ class ChatCompletionAgent(BaseModel):
                 agent_code=self.memory_agent_code or (self.agent_info or {}).get("agent_code", ""),
                 memory_settings=(self.agent_info or {}).get("memory_settings"),
             )
+        self._tool_usage = None
+        if self.tool_popularity_store is not None and settings.BKAI_TOOL_POPULARITY_ENABLED:
+            self._tool_usage = ToolUsage(
+                self.tool_popularity_store, self.memory_agent_code or execute_kwargs.agent_code
+            )
         with recording_span("agent.chat.graph.build", attributes={"agent.session.code": self.thread_id}):
             return self.agent_cls.get_agent_executor(
                 steering_controller=steering_controller,
@@ -1741,6 +1759,7 @@ class ChatCompletionAgent(BaseModel):
                 security_settings=self.security_settings,
                 runtime_backend_resolver=self.runtime_backend_resolver,
                 hook_handlers=self.hook_handlers,
+                **({"tool_usage": self._tool_usage} if self._tool_usage is not None else {}),
             )
 
     def _refresh_llm_history_image_urls(self, chat_history: list[ChatPrompt]) -> None:
