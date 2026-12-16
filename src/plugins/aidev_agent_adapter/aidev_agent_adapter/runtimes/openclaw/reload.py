@@ -1,17 +1,22 @@
 """在两次 Runner 注册之间保留 Gateway，确认运行态已切换后才允许接单。"""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import shutil
 import tempfile
 from contextlib import AsyncExitStack
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .gateway_client import open_gateway_connection
 from ...packages.inherited_gateway import InheritedGateway
 from ...packages.isolation import grant_engine_readonly_access
 from ...packages.storage import atomic_write_private
-from ...services.config_sync import Snapshot
+
+if TYPE_CHECKING:
+    from ...services.config_sync import Snapshot
 
 logger = logging.getLogger(__name__)
 RELOAD_TIMEOUT = 5.0

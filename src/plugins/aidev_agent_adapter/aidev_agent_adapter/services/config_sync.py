@@ -21,29 +21,18 @@ from opentelemetry import trace
 from .builtin_mcp import BUILTIN_NAME, BuiltinRoute
 from .platform import PlatformConfigService
 from .references import ReferenceTurns
-from ..enums import EngineType
 from ..exceptions import PlatformError
 from ..packages.isolation import engine_identity, reclaim_adapter_directory
 from ..packages.storage import directory_fd, private_directory, write_private
 from ..protocols.models import Bundle, GenerationOptions, Settings
 from ..runtimes.base import NAME
-from ..runtimes.hermes.spec import observer_revision
+from ..runtimes.driver import all_runtime_subdirs, get_engine_driver
 from ..runtimes.specs import get_runtime_spec
 from ..telemetry.startup import startup_span
 
 tracer = trace.get_tracer(__name__)
 AGENT_VOLUME = Path("/app/.storage/agent")
-_ENGINE_RUNTIME_SUBDIRS = frozenset(
-    {
-        "engine-home",
-        "hermes-runtime",
-        "sessions",
-        "openclaw-user",
-        "openclaw-state",
-        "opencode-data",
-        "opencode-cache",
-    }
-)
+_ENGINE_RUNTIME_SUBDIRS = all_runtime_subdirs()
 _SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK_SIZE = 65536
 _SECRET_HEADER_NAMES = frozenset({"x-bkapi-authorization", "authorization", "x-api-key", "x-agent-access-token"})
@@ -159,6 +148,7 @@ class ConfigSynchronizer:
         self.settings = settings
         self.platform = platform
         self.spec = get_runtime_spec(settings.engine)
+        self.driver = get_engine_driver(settings.engine)
         self.mounted_layout = settings.mounted_storage and self.spec.agent_dir is not None
         # 沙箱与独立 CLI 的快照布局分离。引擎可写的 home、缓存、旧 current
         # 都不是配置同步器的资产，不能递归接管整个 settings.root。
@@ -179,7 +169,7 @@ class ConfigSynchronizer:
             root = settings.root / "runtime"
         if any(parent.is_symlink() for parent in root.absolute().parents):
             raise ValueError("symlinked configuration parent is not allowed")
-        excluded = set() if self.direct_layout else set(_ENGINE_RUNTIME_SUBDIRS)
+        excluded = set() if self.direct_layout else set(all_runtime_subdirs())
         if self.mounted_layout and self.direct_layout and not root.is_symlink():
             # 旧 .revisions 布局由 _install_agent_files 在锁内整体替换。
             # 不沿链接收回权限，也不允许任意目标混入白名单。
@@ -358,9 +348,7 @@ class ConfigSynchronizer:
                 (s["id"], s["version"], s.get("skill_code"), hashlib.sha256(b).hexdigest()) for s, b in packages
             ],
         }
-        if self.settings.engine == EngineType.HERMES:
-            identity["hermes_observer"] = observer_revision()
-            identity["hermes_mcp_schema"] = 2
+        identity.update(self.driver.revision_identity_extras(self.settings))
         if volume_skills:
             identity["volume_skills"] = [
                 (s.get("id"), s["version"], s["skill_code"], digest) for s, _path, digest in volume_skills
@@ -404,12 +392,7 @@ class ConfigSynchronizer:
                 ),
             )
             routes = {}
-            if self.settings.engine in (
-                EngineType.HERMES,
-                EngineType.OPENCLAW,
-                EngineType.OPENCODE,
-                EngineType.PI,
-            ):
+            if self.driver.supports_mcp_routes():
                 routes = {
                     name: server
                     for name, server in bundle.mcp_servers.items()

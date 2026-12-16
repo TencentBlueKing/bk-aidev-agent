@@ -18,7 +18,6 @@ from opentelemetry import context, metrics, trace
 from .builtin_mcp import knowledge_prompt
 from .config_sync import Snapshot
 from .journal import Journal
-from ..enums import EngineType
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
 from ..packages.process import spawn_isolated_stdio_transport
 from ..packages.session_code import SessionCodeValidator
@@ -27,6 +26,7 @@ from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
+from ..runtimes.driver import EngineDriver, get_engine_driver
 from ..runtimes.specs import create_acp_runtime
 from ..telemetry.startup import runtime_attributes, startup_span
 
@@ -137,6 +137,10 @@ class Adapter:
             self._stack = AsyncExitStack()
 
     @cached_property
+    def driver(self) -> EngineDriver:
+        return get_engine_driver(self.settings.engine)
+
+    @cached_property
     def runtime(self):
         return create_acp_runtime(self.settings.engine)
 
@@ -161,8 +165,8 @@ class Adapter:
         if self._connection is not None:
             return
         engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
-        # Hermes / OpenCode 仅消费运行副本，沙箱的渲染目录保持 Adapter 私有。
-        reads_snapshot = not self.settings.mounted_storage or self.settings.engine == EngineType.OPENCLAW
+        # 仅直接读取快照的引擎需要开放快照目录只读权限；消费运行副本的引擎保持渲染目录 Adapter 私有。
+        reads_snapshot = self.driver.reads_snapshot_directly(self.settings)
         if reads_snapshot and self._granted_snapshot_path != self.snapshot.path:
             grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
             self._granted_snapshot_path = self.snapshot.path
@@ -303,8 +307,7 @@ class Adapter:
         }
         if session_model is not None:
             if (
-                self.settings.engine != EngineType.OPENCLAW
-                or not self.settings.openclaw_model_provider
+                not self.driver.supports_session_model_for(self.settings)
                 or not isinstance(session_model, str)
                 or not SAFE_MODEL_CODE.fullmatch(session_model)
             ):

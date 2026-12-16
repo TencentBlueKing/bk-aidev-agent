@@ -1,0 +1,146 @@
+"""EngineDriver 抽象、梯队声明、运行目录汇总与共享核心层去硬编码验证。"""
+
+import ast
+import inspect
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from aidev_agent_adapter.enums import EngineType
+from aidev_agent_adapter.runtimes import registry
+from aidev_agent_adapter.runtimes.driver import (
+    COMMON_RUNTIME_SUBDIRS,
+    EngineCapabilities,
+    EngineDriver,
+    EngineTier,
+    HermesDriver,
+    OpenClawDriver,
+    OpenCodeDriver,
+    PiDriver,
+    all_engine_drivers,
+    all_runtime_subdirs,
+    get_engine_driver,
+)
+from aidev_agent_adapter.runtimes.hermes.spec import observer_revision
+from aidev_agent_adapter.services import adapter as adapter_mod
+from aidev_agent_adapter.services import config_sync as config_sync_mod
+
+
+def test_engine_driver_registry_and_tier_declarations():
+    drivers = {driver.engine: driver for driver in all_engine_drivers()}
+    assert set(drivers) == {EngineType.OPENCLAW, EngineType.OPENCODE, EngineType.HERMES, EngineType.PI}
+    assert isinstance(get_engine_driver(EngineType.OPENCLAW), OpenClawDriver)
+    assert isinstance(get_engine_driver(EngineType.OPENCODE), OpenCodeDriver)
+    assert isinstance(get_engine_driver(EngineType.HERMES), HermesDriver)
+    assert isinstance(get_engine_driver(EngineType.PI), PiDriver)
+
+    # Tier1 一等公民：OpenClaw、OpenCode；Tier2 二档：Hermes、Pi
+    assert get_engine_driver(EngineType.OPENCLAW).tier is EngineTier.TIER1
+    assert get_engine_driver(EngineType.OPENCODE).tier is EngineTier.TIER1
+    assert get_engine_driver(EngineType.HERMES).tier is EngineTier.TIER2
+    assert get_engine_driver(EngineType.PI).tier is EngineTier.TIER2
+
+    for driver in drivers.values():
+        assert isinstance(driver, EngineDriver)
+        assert isinstance(driver.capabilities, EngineCapabilities)
+        assert driver.supports_mcp_routes() is True
+
+    with pytest.raises(ValueError, match="unsupported runtime engine"):
+        get_engine_driver("unknown")
+
+
+def test_engine_driver_capabilities_and_hooks(tmp_path):
+    openclaw = get_engine_driver(EngineType.OPENCLAW)
+    opencode = get_engine_driver(EngineType.OPENCODE)
+    hermes = get_engine_driver(EngineType.HERMES)
+    pi = get_engine_driver(EngineType.PI)
+
+    assert openclaw.capabilities.protocol == "gateway_ws"
+    assert opencode.capabilities.protocol == "acp"
+    assert hermes.capabilities.protocol == "acp"
+    assert pi.capabilities.protocol == "jsonl_rpc"
+
+    # 快照直接读取钩子
+    mounted = SimpleNamespace(mounted_storage=True, openclaw_model_provider="bkaidev")
+    unmounted = SimpleNamespace(mounted_storage=False, openclaw_model_provider="")
+    assert openclaw.reads_snapshot_directly(mounted) is True
+    assert opencode.reads_snapshot_directly(mounted) is False
+    assert hermes.reads_snapshot_directly(mounted) is False
+    assert pi.reads_snapshot_directly(mounted) is False
+    assert opencode.reads_snapshot_directly(unmounted) is True
+
+    # 会话级模型覆盖钩子
+    assert openclaw.supports_session_model_for(mounted) is True
+    assert openclaw.supports_session_model_for(unmounted) is False
+    assert opencode.supports_session_model_for(mounted) is False
+    assert hermes.supports_session_model_for(mounted) is False
+    assert pi.supports_session_model_for(mounted) is False
+
+    # 配置同步指纹扩展钩子
+    assert hermes.revision_identity_extras(mounted) == {
+        "hermes_observer": observer_revision(),
+        "hermes_mcp_schema": 2,
+    }
+    assert openclaw.revision_identity_extras(mounted) == {}
+    assert opencode.revision_identity_extras(mounted) == {}
+    assert pi.revision_identity_extras(mounted) == {}
+
+    # Handoff 接管钩子
+    assert openclaw.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is True
+    assert openclaw.should_enable_handoff({}, {}) is False
+    assert hermes.should_enable_handoff({}, {"SANDBOX_ID": "sb-1", "AIDEV_HERMES_MANAGED_GATEWAY": "1"}) is True
+    assert hermes.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is False
+    assert opencode.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is False
+    assert pi.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is False
+
+    with pytest.raises(ValueError, match="resident handoff"):
+        opencode.adopt_handoff_gateway({})
+    with pytest.raises(ValueError, match="resident handoff"):
+        pi.adopt_handoff_gateway({})
+
+    pkg = tmp_path / "aidev_agent_adapter"
+    (pkg / "packages").mkdir(parents=True)
+    (pkg / "packages" / "handoff_v1.py").touch()
+    assert openclaw.is_handoff_target_compatible(None, pkg) is True
+    assert hermes.is_handoff_target_compatible(None, pkg) is False
+    (pkg / "runtimes" / "hermes").mkdir(parents=True)
+    (pkg / "runtimes" / "hermes" / "resident.py").touch()
+    assert hermes.is_handoff_target_compatible(None, pkg) is True
+
+
+def test_runtime_subdirs_aggregated_from_all_drivers():
+    expected = COMMON_RUNTIME_SUBDIRS | {
+        "openclaw-user",
+        "openclaw-state",
+        "openclaw-tmp",
+        "openclaw-cache",
+        "opencode-runtime",
+        "opencode-data",
+        "opencode-cache",
+        "opencode-tmp",
+        "hermes-runtime",
+        "hermes-tmp",
+        "hermes-cache",
+        "pi-runtime",
+        "pi-tmp",
+        "pi-cache",
+    }
+    aggregated = all_runtime_subdirs()
+    assert aggregated == expected
+    assert aggregated == config_sync_mod._ENGINE_RUNTIME_SUBDIRS
+
+
+@pytest.mark.parametrize("module", [adapter_mod, config_sync_mod, registry])
+def test_core_modules_have_no_hardcoded_engine_name_branches(module):
+    """共享核心层（adapter / config_sync / registry）不再包含引擎枚举硬编码条件分支。"""
+    source = Path(inspect.getsourcefile(module)).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            for child in ast.walk(node):
+                if (
+                    isinstance(child, ast.Attribute)
+                    and isinstance(child.value, ast.Name)
+                    and child.value.id == "EngineType"
+                ):
+                    pytest.fail(f"{module.__name__} still compares against EngineType.{child.attr}")
