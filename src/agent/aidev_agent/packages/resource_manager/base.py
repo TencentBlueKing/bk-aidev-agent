@@ -15,6 +15,7 @@ from __future__ import annotations
 import abc
 import asyncio
 import json
+import os
 import time
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
@@ -40,7 +41,7 @@ from aidev_agent.packages.langchain_core.tools.base import (
     McpToolsResult,
     _extract_mcp_tools_error_detail,
 )
-from aidev_agent.pydantic_models import AgentConfig, SecuritySettings
+from aidev_agent.pydantic_models import AgentConfig, HookSettings, SecuritySettings
 from aidev_agent.utils.executor_identity import approver_authorization
 from aidev_agent.utils.loop import run_coro_sync
 from aidev_agent.utils.tracing import CLIENT_SPAN_KIND, recording_span, trace_headers
@@ -174,6 +175,27 @@ def _get_access_token_by_user(username: str) -> str | None:
     except Exception as e:
         _logger.warning(f"Failed to get access_token by username {username}: {e}")
         return None
+
+
+def _hook_settings_from_env() -> HookSettings:
+    """从环境变量构造 hook 配置；未配置或非法时返回空配置，不阻断 Agent 装配。
+
+    ``BKAI_AGENT_HOOKS`` 形如 ``{"hooks": [{"name": ..., "event_point": ..., "handler_params": {...}}]}``。
+    这是临时通道，正式形态由平台下发。
+    """
+    raw = os.environ.get("BKAI_AGENT_HOOKS", "").strip()
+    if not raw:
+        return HookSettings()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        _logger.error("invalid JSON in BKAI_AGENT_HOOKS, hooks disabled")
+        return HookSettings()
+    try:
+        return HookSettings(**data) if isinstance(data, dict) else HookSettings()
+    except Exception as error:  # noqa: BLE001 - 配置非法时降级为不启用 hook
+        _logger.error("invalid hook settings, hooks disabled: %s", error)
+        return HookSettings()
 
 
 class BaseResourceManager(abc.ABC):
@@ -596,6 +618,7 @@ class BaseResourceManager(abc.ABC):
             related_skills = related_skills_data
 
         support_upload = prompt_setting.get("support_upload") or {}
+        hook_settings = _hook_settings_from_env()
         return AgentConfig(
             agent_code=agent_code,
             agent_name=res["agent_name"],
@@ -625,6 +648,7 @@ class BaseResourceManager(abc.ABC):
             agent_info=agent_info,
             security_settings=SecuritySettings(**(agent_info.get("security_settings") or {})),
             ptc_settings=agent_info.get("ptc_settings") or {},
+            hook_settings=hook_settings,
         )
 
     def check_agent_call_permission(self, caller_app_code: str, username: Optional[str] = None, **kwargs) -> dict:

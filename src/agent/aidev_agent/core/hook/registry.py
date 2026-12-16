@@ -47,6 +47,13 @@ class HookSet:
         """返回该点位的处理器元组；未注册时为空元组。"""
         return self._handlers.get(point, ())
 
+    def merge(self, other: "HookSet") -> "HookSet":
+        """返回新集合：同一点位上本集合的处理器在前，``other`` 的处理器在后。"""
+        merged = dict(self._handlers)
+        for point, handlers in other._handlers.items():
+            merged[point] = (*merged.get(point, ()), *handlers)
+        return HookSet(merged)
+
     def __repr__(self) -> str:
         summary = ", ".join(f"{point.value}={len(handlers)}" for point, handlers in self._handlers.items())
         return f"HookSet({summary})"

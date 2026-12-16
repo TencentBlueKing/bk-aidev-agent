@@ -7,6 +7,7 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, StrictInt, model_validator
 
 from aidev_agent.config import env, settings
+from aidev_agent.core.hook.protocol import HookPoint
 from aidev_agent.enums import FineGrainedScoreType, IndependentQueryMode
 
 
@@ -1195,11 +1196,73 @@ class AgentExecutorKwargs(BaseModel):
     )
 
 
+class PaasSandboxHookParams(BaseModel):
+    """``handler_type == "paas_sandbox"`` 的执行参数：在哪个运行时、挂哪个卷、执行什么命令。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    runtime_name: str = Field(..., min_length=1, description="执行 hook 的运行时名")
+    runtime_pv: dict = Field(..., description="脚本所在卷（runtime_paas_sbx_pv 单条结构），随沙箱挂载")
+    runtime_command: str = Field(..., min_length=1, description="在运行时内执行的命令，hook 输入走 stdin")
+    timeout_seconds: int = Field(default=5, ge=1, le=30)
+
+
+# 执行方式 -> 参数模型；新增执行方式时在这里登记
+HOOK_HANDLER_PARAMS: dict[str, type[BaseModel]] = {"paas_sandbox": PaasSandboxHookParams}
+
+
+class HookSetting(BaseModel):
+    """单条 hook：标识、事件点、匹配条件与执行方式。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(..., min_length=1, description="唯一标识，用于覆盖、禁用与追踪")
+    description: str = Field(default="", description="规则描述")
+    enabled: bool = Field(default=True, description="是否启用")
+    event_point: HookPoint = Field(..., description="注入的事件点")
+    matcher: str = Field(default="", description="匹配条件，空表示全部；当前仅 tool_pre / tool_post 生效")
+    handler_type: str = Field(default="paas_sandbox", description="执行方式")
+    handler_params: dict = Field(default_factory=dict, description="执行方式对应的参数")
+
+    @model_validator(mode="after")
+    def validate_handler(self):
+        params_cls = HOOK_HANDLER_PARAMS.get(self.handler_type)
+        if params_cls is None:
+            raise ValueError(f"unknown hook handler_type: {self.handler_type!r}")
+        try:
+            params_cls(**self.handler_params)
+        except Exception as error:  # noqa: BLE001 - 统一转成配置错误
+            raise ValueError(f"invalid handler_params for {self.handler_type}: {error}") from error
+        return self
+
+    def params(self) -> BaseModel:
+        """按执行方式返回类型化参数。"""
+        return HOOK_HANDLER_PARAMS[self.handler_type](**self.handler_params)
+
+
+class HookSettings(BaseModel):
+    """hook 集合；顺序即执行顺序，同名条目后者覆盖前者。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    hooks: list[HookSetting] = Field(default_factory=list)
+
+    def enabled_hooks(self) -> list[HookSetting]:
+        """返回按 name 去重后的启用条目（后出现的同名条目覆盖前者）。"""
+        latest: dict[str, HookSetting] = {}
+        for hook in self.hooks:
+            latest[hook.name] = hook
+        return [hook for hook in latest.values() if hook.enabled]
+
+
 class AgentConfig(BaseModel):
     """智能体配置"""
 
     ptc_settings: PtcSettings = Field(
         default_factory=PtcSettings, description="PTC 工具执行配置，默认启用状态由环境变量决定"
+    )
+    hook_settings: HookSettings = Field(
+        default_factory=HookSettings, description="hook 配置（点位、脚本、沙箱卷），由 resource manager 构造"
     )
 
     agent_code: str = Field(..., description="智能体代码")

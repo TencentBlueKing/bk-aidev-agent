@@ -274,7 +274,10 @@ class PaasSandboxBackend(RuntimeBackend):
         env_vars: 沙箱启动时注入的环境变量字典，必填。
         sandbox_id: 已有沙箱 UUID，可选。传入后跳过创建流程，直接复用该沙箱。
         workspace: 沙箱工作目录路径，可选。未传入时回退到 API 默认值。
-        ttl_seconds: 沙箱存活时长秒数，可选。未传入时回退到 API 默认值。
+        ttl_seconds: 沙箱固定寿命秒数（从创建起计时），可选。与 idle_timeout_seconds 互斥。
+        idle_timeout_seconds: 沙箱空闲超时秒数（从最近一次接口活动起计时），可选。与 ttl_seconds 互斥。
+        cpu: CPU 核数上限（最多两位小数），可选。未传入时由 PaaS 取默认值。
+        memory: 内存上限，单位 GB（最多两位小数），可选。未传入时由 PaaS 取默认值。
 
     注意：
         沙箱环境内命令执行与文件操作均为远程操作，性能与失败模式与本地不同。
@@ -294,6 +297,9 @@ class PaasSandboxBackend(RuntimeBackend):
         ttl_seconds: int | None = None,
         extra_sensitive_values: list[str] | None = None,
         request_timeout: int | None = None,
+        idle_timeout_seconds: int | None = None,
+        cpu: float | None = None,
+        memory: float | None = None,
     ) -> None:
         """初始化 PaaS Sandbox 后端。
 
@@ -305,7 +311,10 @@ class PaasSandboxBackend(RuntimeBackend):
             env_vars: 沙箱启动时注入的环境变量字典，必填。
             sandbox_id: 已有沙箱 UUID，可选。传入后跳过创建流程，直接复用该沙箱。
             workspace: 沙箱工作目录路径，可选。未传入时回退到 API 默认值。
-            ttl_seconds: 沙箱存活时长秒数，可选。未传入时回退到 API 默认值。
+            ttl_seconds: 沙箱固定寿命秒数，可选。与 idle_timeout_seconds 互斥。
+            idle_timeout_seconds: 沙箱空闲超时秒数，可选。与 ttl_seconds 互斥。
+            cpu: CPU 核数上限，可选。
+            memory: 内存上限（GB），可选。
             client: 预构建的已授权 BkPaaSSandboxApi client，必填。
                 由 resource_manager.get_paas_sbx_client 统一构造，
                 resource_manager 负责处理认证逻辑，PaasSandboxBackend 不再直接依赖 BkPaaSSandboxApi。
@@ -332,7 +341,12 @@ class PaasSandboxBackend(RuntimeBackend):
         self._sandbox_lock = threading.Lock()
         self._home_dir: str | None = None
         self._workspace = workspace
+        if ttl_seconds is not None and idle_timeout_seconds is not None:
+            raise ValueError("ttl_seconds 与 idle_timeout_seconds 不能同时设置")
         self._ttl_seconds = ttl_seconds
+        self._idle_timeout_seconds = idle_timeout_seconds
+        self._cpu = cpu
+        self._memory = memory
 
     # ---- 额外脱敏值 ----
 
@@ -353,7 +367,10 @@ class PaasSandboxBackend(RuntimeBackend):
         snapshot_entrypoint: Optional[list[str]] = None,
         workspace: Optional[str] = None,
         ttl_seconds: Optional[int] = None,
-        volume_mounts: Optional[list[dict[str, str]]] = None,
+        volume_mounts: Optional[list[dict[str, Any]]] = None,
+        idle_timeout_seconds: Optional[int] = None,
+        cpu: Optional[float] = None,
+        memory: Optional[float] = None,
     ) -> str:
         """创建沙箱。
 
@@ -363,14 +380,20 @@ class PaasSandboxBackend(RuntimeBackend):
             snapshot: 镜像文件
             snapshot_entrypoint: 启动入口(可选)
             workspace: 沙箱工作目录路径（可选）。未传入时回退到实例默认值。
-            ttl_seconds: 沙箱存活时长秒数（可选）。未传入时回退到实例默认值。
-            volume_mounts: 共享文件挂载配置列表（可选）。每项为 {"volume_id": uuid, "mount_path": str}。
+            ttl_seconds: 沙箱固定寿命秒数（可选）。与 idle_timeout_seconds 互斥。
+            volume_mounts: 共享文件挂载配置列表（可选）。每项为
+                {"volume_id": uuid, "mount_path": str, "read_only": bool(可选，省略时可读写)}。
+            idle_timeout_seconds: 沙箱空闲超时秒数（可选）。与 ttl_seconds 互斥。
+            cpu: CPU 核数上限（可选）。
+            memory: 内存上限，单位 GB（可选）。
+
+            超时字段解析：方法参数优先；方法参数两者都未传时才回退到实例默认值。
 
         Returns:
             创建的沙箱 UUID。
 
         Raises:
-            ValueError: app_code 未配置或返回格式异常。
+            ValueError: app_code 未配置、超时字段同时设置或返回格式异常。
             HTTPError: API 请求失败。
         """
 
@@ -392,10 +415,24 @@ class PaasSandboxBackend(RuntimeBackend):
         if effective_workspace is not None:
             payload["workspace"] = effective_workspace
 
-        # ttl_seconds: 优先使用方法参数，回退到实例默认值
-        effective_ttl = ttl_seconds if ttl_seconds is not None else self._ttl_seconds
-        if effective_ttl is not None:
-            payload["ttl_seconds"] = effective_ttl
+        # 超时：ttl_seconds 与 idle_timeout_seconds 互斥（PaaS 同传会校验失败），
+        # 方法参数任一传入即整体覆盖实例默认值
+        if ttl_seconds is not None and idle_timeout_seconds is not None:
+            raise ValueError("ttl_seconds 与 idle_timeout_seconds 不能同时设置")
+        if ttl_seconds is None and idle_timeout_seconds is None:
+            ttl_seconds, idle_timeout_seconds = self._ttl_seconds, self._idle_timeout_seconds
+        if ttl_seconds is not None:
+            payload["ttl_seconds"] = ttl_seconds
+        if idle_timeout_seconds is not None:
+            payload["idle_timeout_seconds"] = idle_timeout_seconds
+
+        # 资源上限：优先使用方法参数，回退到实例默认值
+        effective_cpu = cpu if cpu is not None else self._cpu
+        if effective_cpu is not None:
+            payload["cpu"] = effective_cpu
+        effective_memory = memory if memory is not None else self._memory
+        if effective_memory is not None:
+            payload["memory"] = effective_memory
 
         # volume_mounts: 无实例默认值，仅使用方法参数
         if volume_mounts is not None:
@@ -551,7 +588,9 @@ class PaasSandboxBackend(RuntimeBackend):
         """从 state 中的 PV 信息构造 volume_mounts 参数。
 
         根据 create_agent_sandbox API 文档，volume_mounts 子项结构：
-            {"volume_id": uuid, "mount_path": str}  # mount_path 必须是绝对路径
+            {"volume_id": uuid, "mount_path": str, "read_only": bool}  # mount_path 必须是绝对路径
+
+        PV 记录带 read_only 时透传（转为布尔），未带时省略，由 PaaS 默认可读写。
 
         mount_path 为相对路径，实际挂载位置 = STORAGE_PATH + "/" + mount_path
         """
@@ -561,12 +600,10 @@ class PaasSandboxBackend(RuntimeBackend):
         for pv in pv_list:
             if pv.get("type") == "paas-sbx-pv":
                 actual_mount = storage_path.rstrip("/") + "/" + pv["mount_path"]
-                mounts.append(
-                    {
-                        "volume_id": pv["volume_id"],
-                        "mount_path": actual_mount,
-                    }
-                )
+                mount: dict[str, Any] = {"volume_id": pv["volume_id"], "mount_path": actual_mount}
+                if pv.get("read_only") is not None:
+                    mount["read_only"] = bool(pv["read_only"])
+                mounts.append(mount)
         return mounts or None
 
     def _run(self, command: str | list, timeout: int | None = None, *, state: dict | None = None) -> ExecResult:

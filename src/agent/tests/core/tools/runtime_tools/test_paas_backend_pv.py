@@ -253,3 +253,95 @@ class TestCloseDelegatesToKill:
         backend.kill = MagicMock()
         backend.close()
         backend.kill.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# 只读挂载 / 资源上限 / 空闲超时
+# ---------------------------------------------------------------------------
+
+
+def test_build_volume_mounts_passes_read_only():
+    """PV 记录带 read_only 时透传为布尔；未带时省略（PaaS 默认可读写）。"""
+    backend = _make_backend()
+    state = {
+        "runtime_paas_sbx_pv": [
+            {"type": "paas-sbx-pv", "volume_id": "v-agent", "mount_path": "agent", "read_only": True},
+            {"type": "paas-sbx-pv", "volume_id": "v-user", "mount_path": "user", "read_only": False},
+            {"type": "paas-sbx-pv", "volume_id": "v-session", "mount_path": "session"},
+        ]
+    }
+    assert backend._build_volume_mounts(state) == [
+        {"volume_id": "v-agent", "mount_path": "/app/storage/agent", "read_only": True},
+        {"volume_id": "v-user", "mount_path": "/app/storage/user", "read_only": False},
+        {"volume_id": "v-session", "mount_path": "/app/storage/session"},
+    ]
+
+
+def _payload_of(backend: PaasSandboxBackend) -> dict:
+    return backend.client.create_sandbox.request.call_args.kwargs["json"]
+
+
+def _backend_with_ok_client(**kwargs) -> PaasSandboxBackend:
+    client = MagicMock()
+    client.create_sandbox.request.return_value.json.return_value = {"uuid": "sbx-1"}
+    return _make_backend(client=client, **kwargs)
+
+
+def test_create_sandbox_instance_defaults_for_resources_and_idle_timeout():
+    backend = _backend_with_ok_client(cpu=4, memory=4, idle_timeout_seconds=86400)
+    assert backend.create_sandbox(name="n") == "sbx-1"
+    payload = _payload_of(backend)
+    assert payload["cpu"] == 4
+    assert payload["memory"] == 4
+    assert payload["idle_timeout_seconds"] == 86400
+    assert "ttl_seconds" not in payload
+
+
+def test_create_sandbox_method_args_override_instance_defaults():
+    backend = _backend_with_ok_client(cpu=4, memory=4, idle_timeout_seconds=86400)
+    backend.create_sandbox(cpu=2, memory=1.5, ttl_seconds=600)
+    payload = _payload_of(backend)
+    assert payload["cpu"] == 2
+    assert payload["memory"] == 1.5
+    # 方法传了 ttl_seconds 即整体覆盖超时默认值，不能与实例的 idle_timeout 同发
+    assert payload["ttl_seconds"] == 600
+    assert "idle_timeout_seconds" not in payload
+
+
+def test_create_sandbox_omits_unset_fields():
+    backend = _backend_with_ok_client()
+    backend.create_sandbox()
+    payload = _payload_of(backend)
+    for key in ("cpu", "memory", "ttl_seconds", "idle_timeout_seconds"):
+        assert key not in payload
+
+
+def test_create_sandbox_passes_read_only_in_volume_mounts():
+    backend = _backend_with_ok_client()
+    mounts = [{"volume_id": "v1", "mount_path": "/app/.storage/agent", "read_only": True}]
+    backend.create_sandbox(volume_mounts=mounts)
+    assert _payload_of(backend)["volume_mounts"] == mounts
+
+
+def test_ttl_and_idle_timeout_are_mutually_exclusive():
+    with pytest.raises(ValueError):
+        _make_backend(ttl_seconds=600, idle_timeout_seconds=600)
+    backend = _backend_with_ok_client()
+    with pytest.raises(ValueError):
+        backend.create_sandbox(ttl_seconds=600, idle_timeout_seconds=600)
+    backend.client.create_sandbox.request.assert_not_called()
+
+
+def test_ensure_sandbox_sends_read_only_and_resources():
+    backend = _backend_with_ok_client(cpu=4, memory=4, idle_timeout_seconds=86400)
+    state = {
+        "runtime_paas_sbx_pv": [
+            {"type": "paas-sbx-pv", "volume_id": "v-agent", "mount_path": "agent", "read_only": True},
+        ]
+    }
+    assert backend._ensure_sandbox(state=state) == "sbx-1"
+    payload = _payload_of(backend)
+    assert payload["volume_mounts"] == [
+        {"volume_id": "v-agent", "mount_path": "/app/storage/agent", "read_only": True}
+    ]
+    assert (payload["cpu"], payload["memory"], payload["idle_timeout_seconds"]) == (4, 4, 86400)

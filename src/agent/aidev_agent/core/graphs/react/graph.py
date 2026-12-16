@@ -191,7 +191,7 @@ def _make_turn_start_node(hook_runner: HookRunner):
 
     def turn_start(state: dict, config: RunnableConfig) -> dict:
         messages = list(state.get("messages") or [])
-        hooked = hook_runner.turn_start(config, messages)
+        hooked = hook_runner.turn_start(config, messages, state)
         if hooked is None:
             return {}
         # 输入是整表替换语义：先清空 state 中的历史，再写入处理器给出的列表。
@@ -204,7 +204,7 @@ def _make_turn_end_node(hook_runner: HookRunner):
     """``turn_end`` 节点：本轮走到终点时触发一次；中断与异常不会到达此节点。"""
 
     def turn_end(state: dict, config: RunnableConfig) -> dict:
-        hook_runner.turn_end(config)
+        hook_runner.turn_end(config, state)
         return {}
 
     return turn_end
@@ -1208,6 +1208,10 @@ class ReActAgentBuilder:
             return
         resolver.register_alias("ptc", ptc.runtime_name)
 
+    def _build_hook_runner(self) -> HookRunner | None:
+        """未注入 hook 处理器集合时返回 ``None``（装配形状与基线一致）。"""
+        return None if self._hook_handlers is None else HookRunner(self._hook_handlers)
+
     def _prepare_a2a(self) -> None:
         """准备 A2A 多智能体系统。
 
@@ -1573,13 +1577,12 @@ class ReActAgentBuilder:
 
         self._prepare_agent_options()
 
-        # hook 执行器为每次 build() 新建；未注入时全链路保持 None
-        hook_runner = HookRunner(self._hook_handlers) if self._hook_handlers is not None else None
-
         # Skills / runtime tools setup (must run before preparing tools)
         if self._enable_skills:
             self._prepare_skills()
         self._prepare_ptc()
+        # hook 执行器为每次 build() 新建；handler 集合由调用方（Chat 层）构造并注入
+        hook_runner = self._build_hook_runner()
 
         # A2A 后端注册（必须在工具注入之前执行）
         if self._enable_a2a_tool:
