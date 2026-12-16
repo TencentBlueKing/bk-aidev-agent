@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 from __future__ import annotations
 
 import logging
+from copy import copy
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, Callable, List, Optional, Sequence, Tuple, get_type_hints
 
@@ -282,6 +283,7 @@ class ReActAgentBuilder:
         self._execute_kwargs: ExecuteKwargs = ExecuteKwargs()
         self._resource_manager = None
         self._personal_memory: PersonalMemoryRuntime | None = None
+        self._tool_usage = None
         # 进程内 hook 处理器集合（HookSet）；None 表示未注入，装配形状与基线一致
         self._hook_handlers = None
 
@@ -702,6 +704,7 @@ class ReActAgentBuilder:
         if options.execute_kwargs is not None:
             self._execute_kwargs = options.execute_kwargs
 
+        self._tool_usage = options.tool_usage if settings.BKAI_TOOL_POPULARITY_ENABLED else None
         # hook 处理器集合（由 AgentInstanceFactory 注入）；None 时不改变装配形状
         if options.hook_handlers is not None:
             self.set_hook_handlers(options.hook_handlers)
@@ -1078,6 +1081,8 @@ class ReActAgentBuilder:
         )
         builtin_tools = filter_tools_by_request(filter_tools_by_loading_mode(builtin_tools, mode), self._execute_kwargs)
         if ignore_errors:
+            # ask_user_question、Task 等工具可能是模块单例，错误处理配置仅作用于本轮。
+            builtin_tools = [copy(t) for t in builtin_tools]
             for tool in [*external_tools, *builtin_tools]:
                 tool.handle_validation_error = True
                 tool.handle_tool_error = True
@@ -1089,10 +1094,14 @@ class ReActAgentBuilder:
             and settings.BKAI_TOOL_LAZY_LOADING_ENABLED
             and len(external_tools) + len(builtin_tools) > settings.BKAI_TOOL_LAZY_LOADING_THRESHOLD
         ):
+            if self._tool_usage is None:
+                lazy_catalog = LazyToolCatalog(deferred_tools=external_tools)
+            else:
+                lazy_catalog = self._tool_usage.select(
+                    external_tools, builtin_tools, settings.BKAI_TOOL_LAZY_LOADING_THRESHOLD - 2
+                )
             describe_tool, call_tool = make_meta_tools()
-            lazy_catalog = LazyToolCatalog(deferred_tools=external_tools)
-            describe_tool.catalog = lazy_catalog
-            call_tool.catalog = lazy_catalog
+            describe_tool.catalog = call_tool.catalog = lazy_catalog
             builtin_tools.extend([describe_tool, call_tool])
         return [*external_tools, *builtin_tools], builtin_tools, lazy_catalog
 
@@ -1323,6 +1332,10 @@ class ReActAgentBuilder:
                         "use_result_limit": False,
                     }
                 )
+            # 位于代理解包和审批之后，按真实工具名去重，PTC 子调用不参与。
+            if node_options.use_tool_call_proxy and self._tool_usage is not None:
+                middleware_w_wrap_tool_call.append(self._tool_usage.wrap)
+                middleware_w_awrap_tool_call.append(self._tool_usage.awrap)
             return build_tool_node(
                 tools=tools,
                 name=name,
@@ -1621,13 +1634,18 @@ class ReActAgentBuilder:
             chat_history=self._chat_history,
         )
 
-        # 统一处理 model_node
+        # 保留 builtin_tools 的原始身份供 PTC 使用。目录和模型绑定互斥。
+        if lazy_catalog is None:
+            model_tools = tools
+        elif self._tool_usage is None:
+            model_tools = builtin_tools
+        else:
+            model_tools = [t for t in tools if not lazy_catalog.is_deferred(t.name)]
         model_node_kwargs: dict[str, Any] = {
             "llm": self._llm,
             "non_thinking_llm": non_thinking_llm,
             "judge_llm": judge_llm,
-            # 延迟加载时模型只绑定内置 + 元工具，目录经模板中间件注入；ToolNode 仍持全量 tools
-            "tools": builtin_tools if lazy_catalog is not None else tools,
+            "tools": model_tools,
             "node_options_kwargs": (
                 {"extra_template_middlewares": [ToolDirectoryMiddleware(catalog=lazy_catalog)]}
                 if lazy_catalog is not None

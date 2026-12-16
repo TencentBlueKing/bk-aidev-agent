@@ -24,7 +24,7 @@ to the current version of the project delivered to anyone in the future.
 链尾不再有改名 wrapper，也不再经 ContextVar 传递代理状态：解包位于链首，返回时即已改名，
 最外层事件 wrapper 派发时结果名已是 ``tool_call``。
 
-目标不可执行（不存在 / 不在延迟目录 / 参数形状非法）时不解包，交回 ``ToolCallTool`` 本体报错。
+目标不可执行（不存在 / 不在可代理范围 / 参数形状非法）时不解包，交回 ``ToolCallTool`` 本体报错。
 """
 
 from collections.abc import Awaitable, Callable, Mapping

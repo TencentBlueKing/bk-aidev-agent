@@ -23,6 +23,7 @@ from aidev_agent.utils.factory import SimpleFactory
 if TYPE_CHECKING:
     from langgraph.checkpoint.base import BaseCheckpointSaver
 
+    from aidev_agent.core.tools.tool_lazy_loading.popularity import ToolPopularityStore
     from aidev_agent.packages.resource_manager import ResourceManagerProtocol
     from aidev_agent.pydantic_models import AgentConfig
     from aidev_agent.services.common_agent import CommonAgentProtocol
@@ -47,6 +48,7 @@ class ChatBuildExtras:
     checkpointer: Optional["BaseCheckpointSaver"] = None
     hook_handlers: Any = None
     """进程内 hook 处理器集合（HookSet）；None 表示未注入，全链路保持基线行为。"""
+    tool_popularity_store: ToolPopularityStore | None = None
 
 
 @dataclass

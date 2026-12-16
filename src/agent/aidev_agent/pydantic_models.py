@@ -1188,6 +1188,12 @@ class AgentExecutorKwargs(BaseModel):
         description="安全防护配置实例；由 ChatCompletionAgent 从 AgentConfig.security_settings 传入。",
     )
 
+    tool_usage: Any = Field(
+        default=None,
+        exclude=True,
+        description="本次 Chat 执行的工具热度统计器（ToolUsage），用于选择预加载工具并记录使用情况。",
+    )
+
     # 进程内 hook 处理器集合（HookSet）；None 表示未注入，全链路保持基线行为
     hook_handlers: Optional[Any] = Field(
         default=None,

@@ -24,6 +24,7 @@ from .agent_helpers import AgentHelper
 from .agent_session import SessionManager
 from .event_resource_manager import with_database_events
 from .llm import LLMService
+from .tool_popularity import DjangoToolPopularityStore
 
 logger = getLogger(__name__)
 
@@ -221,6 +222,7 @@ class AgentBuilder:
             session_code=session_code,
             agent_cls=agent_cls,
             checkpointer=AgentHelper.get_checkpointer(),
+            tool_popularity_store=DjangoToolPopularityStore(),
             event_handler=event_handler,
             resource_manager=execution_resource_manager,
             username=self.username,
