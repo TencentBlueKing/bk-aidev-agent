@@ -82,6 +82,7 @@
     handleDragStop,
     handleResizeStop,
     toggleCompression,
+    applyPersistedLayout,
     updatePosition,
     updateSize,
     updatePositionAndSize,
@@ -191,9 +192,13 @@
   };
 
   // 监听压缩状态变化
-  watch(isCompressed, newValue => {
-    emit('compression-change', newValue);
-  });
+  watch(
+    isCompressed,
+    newValue => {
+      emit('compression-change', newValue);
+    },
+    { immediate: true },
+  );
 
   // 暴露给父组件的方法和属性
   defineExpose({
@@ -201,6 +206,7 @@
     updateSize,
     updatePositionAndSize,
     toggleCompression,
+    applyPersistedLayout,
     expandForSidePanel,
     collapseSidePanel,
     setSidePanelWidth,

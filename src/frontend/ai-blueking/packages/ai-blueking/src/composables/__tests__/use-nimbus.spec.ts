@@ -11,6 +11,11 @@ import { defineComponent, nextTick, ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  FLOATING_WINDOW_STORAGE_KEY,
+  readFloatingWindowCache,
+  writeFloatingWindowCache,
+} from '../../utils/floating-window-cache';
 import { parseNimbusOffset, resolveNimbusDimensions, resolveNimbusLayout } from '../nimbus-geometry';
 import { useNimbus } from '../use-nimbus';
 
@@ -203,6 +208,7 @@ describe('useNimbus', () => {
   const originalInnerHeight = window.innerHeight;
 
   beforeEach(() => {
+    localStorage.removeItem(FLOATING_WINDOW_STORAGE_KEY);
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1920 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 1080 });
   });
@@ -369,6 +375,36 @@ describe('useNimbus', () => {
     await nextTick();
     expect(api.isMinimize.value).toBe(true);
     expect(api.nimbusLeft.value).toBe(1920 - 48);
+
+    wrapper.unmount();
+  });
+
+  it('restores minimized dock and vertical offset from cache', () => {
+    writeFloatingWindowCache({
+      nimbusDragDeltaY: -100,
+      nimbusMinimized: true,
+    });
+    const { api, wrapper } = mountNimbus({ emit: vi.fn() });
+
+    expect(api.isMinimize.value).toBe(true);
+    expect(api.dockSide.value).toBe('right');
+    expect(api.nimbusLeft.value).toBe(1920 - 48);
+    expect(api.nimbusTop.value).toBe(1080 - 48 - 40 - 100);
+
+    wrapper.unmount();
+  });
+
+  it('saves minimize and vertical drag into the same cache', () => {
+    const { api, wrapper } = mountNimbus({ emit: vi.fn() });
+    const baseTop = api.nimbusTop.value;
+
+    api.handleDragStop(api.nimbusLeft.value, baseTop - 40);
+    api.handleMinimize();
+
+    expect(readFloatingWindowCache()).toMatchObject({
+      nimbusDragDeltaY: -40,
+      nimbusMinimized: true,
+    });
 
     wrapper.unmount();
   });
