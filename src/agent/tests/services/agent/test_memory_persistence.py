@@ -31,7 +31,7 @@ from aidev_agent.packages.langchain_core.models.mock import MockChatModel
 from aidev_agent.packages.langchain_core.output_parsers import StructuredOutputToToolMessageParser
 from aidev_agent.pydantic_models import ChatPrompt, ExecuteKwargs
 from aidev_agent.services.agent.chat import ChatCompletionAgent
-from aidev_agent.services.agent.memory import automatic_personal_memory, completed_history
+from aidev_agent.services.agent.memory import completed_history
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_agent.utils.event import RunId
 from aidev_agent.utils.message_metadata import finalize_memory_source, memory_finish_reason
@@ -39,6 +39,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk
 from langchain_core.tools import StructuredTool
+from tests.services.agent.memory_runtime import personal_memory
 
 
 @pytest.fixture
@@ -121,7 +122,7 @@ def test_resume_keeps_ledger_identity_and_time(memory_manager, canonical_id, sta
     history = [ChatPrompt(id="17", role="user", content="Original preference", builtin_property=builtin)]
     messages = model_messages(history)
     assert messages[-1].id == "17"  # Keep the existing model-message protocol.
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", history, messages, agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", history, messages, agent_code="agent-a")
     runtime.complete({"messages": messages + [AIMessage(id="answer", content="Continued")]}, {})
     sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     original = {"message_id": canonical_id, "role": "user", "text": "Original preference", "complete": True}
@@ -139,9 +140,7 @@ def test_new_input_after_resume_keeps_its_received_time(persisted_chat, memory_m
     agent._prepare_pre_run_history(ExecuteKwargs(input="New preference"))
     current = agent.chat_history[-1]
     messages = model_messages(agent.chat_history)
-    runtime = automatic_personal_memory(
-        memory_manager, "alice", "s", agent.chat_history, messages, agent_code="agent-a"
-    )
+    runtime = personal_memory(memory_manager, "alice", "s", agent.chat_history, messages, agent_code="agent-a")
     runtime.complete({"messages": messages + [AIMessage(id="answer", content="Understood")]}, {})
     sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert [item["message_id"] for item in sent] == [current.id, "answer"]
@@ -154,7 +153,7 @@ def test_legacy_visible_input_never_invents_a_timestamp(memory_manager, source):
     stamp = "2026-10-21T00:00:00+00:00"
     metadata = {source: {"created_at": stamp}} if source else {}
     message = HumanMessage(id="legacy-user", content="Preference", **metadata)
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", [], [message], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", [], [message], agent_code="agent-a")
     snapshot = runtime.context({})[1]["messages"]
     assert snapshot[0].get("timestamp") == (stamp if source else None)
     runtime.complete({"messages": [message, AIMessage(id="answer", content="Understood")]}, {})
@@ -170,9 +169,7 @@ def test_reloaded_rounds_do_not_duplicate_historical_users(persisted_chat, memor
     original = completed_history(agent.chat_history, "s")[0]
     for index in range(3):
         messages = model_messages(agent.chat_history)
-        runtime = automatic_personal_memory(
-            memory_manager, "alice", "s", agent.chat_history, messages, agent_code="agent-a"
-        )
+        runtime = personal_memory(memory_manager, "alice", "s", agent.chat_history, messages, agent_code="agent-a")
         answer = AIMessage(id=f"answer-{index}", content=f"Answer {index}")
         runtime.complete({"messages": messages + [answer]}, {})
         sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
@@ -181,7 +178,7 @@ def test_reloaded_rounds_do_not_duplicate_historical_users(persisted_chat, memor
         save_answer(writer, answer)
         agent.chat_history = [ChatPrompt.model_validate(record) for record in records]
 
-    runtime = automatic_personal_memory(
+    runtime = personal_memory(
         memory_manager, "alice", "s", agent.chat_history, model_messages(agent.chat_history), agent_code="agent-a"
     )
     runtime.complete({"messages": [AIMessage(id="after-reopen", content="Answer")]}, {})
@@ -220,7 +217,7 @@ def test_completed_answer_gate_survives_persistence(persisted_chat, memory_manag
     answer = AIMessage(id="first-answer", content="First answer", response_metadata={"finish_reason": reason})
     save_answer(writer, answer)
     history = [ChatPrompt.model_validate(record) for record in records]
-    runtime = automatic_personal_memory(memory_manager, "alice", "session-1", history, [], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "session-1", history, [], agent_code="agent-a")
     runtime.complete({"messages": [AIMessage(id="next-answer", content="Next answer")]}, {})
     messages = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert [message["message_id"] for message in messages] == ["next-answer"]
@@ -289,7 +286,7 @@ def test_partial_answer_termination_survives_next_round(persisted_chat, memory_m
     else:
         writer.handle_run_finished(RunFinishedEvent(type=EventType.RUN_FINISHED, thread_id="s", run_id=termination))
     history = [ChatPrompt.model_validate(record) for record in records]
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", history, [], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", history, [], agent_code="agent-a")
     runtime.complete({"messages": [AIMessage(id="next-answer", content="Next answer")]}, {})
     messages = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert ("partial" in [message["message_id"] for message in messages]) is kept
@@ -397,7 +394,7 @@ def test_streamed_completion_time_survives_copies_and_three_rounds(
         == state_answer.response_metadata["source_timestamp"]
         == stamp
     )
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", [], [], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", [], [], agent_code="agent-a")
     if writer_first:
         persist_model_event(writer, event_answer, event_kind)
     runtime.complete({"messages": [state_answer]}, {})
@@ -419,9 +416,7 @@ def test_streamed_completion_time_survives_copies_and_three_rounds(
 def assert_three_reloaded_rounds(records, manager, original):
     for index in range(3):
         history = [ChatPrompt.model_validate(record) for record in copy.deepcopy(records)]
-        runtime = automatic_personal_memory(
-            manager, "alice", "s", history, model_messages(history), agent_code="agent-a"
-        )
+        runtime = personal_memory(manager, "alice", "s", history, model_messages(history), agent_code="agent-a")
         runtime.complete({"messages": [AIMessage(id=f"next-{index}", content="Next answer")]}, {})
         sent = manager.complete_memory_round.call_args.args[0]["context"]["messages"]
         matching = [item for item in sent if item["message_id"] == original["message_id"]]
@@ -430,7 +425,7 @@ def assert_three_reloaded_rounds(records, manager, original):
         assert selected == [original]
         assert source_fingerprint(selected[0]) == source_fingerprint(original)
     manager.memory_schemas.return_value.update(version="1.0.0")
-    runtime = automatic_personal_memory(manager, "alice", "s", history, model_messages(history), agent_code="agent-a")
+    runtime = personal_memory(manager, "alice", "s", history, model_messages(history), agent_code="agent-a")
     runtime.complete({"messages": [AIMessage(id="after-reopen", content="New answer")]}, {})
     sent = manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert original["message_id"] not in [item["message_id"] for item in sent]
@@ -441,7 +436,7 @@ def test_legacy_assistant_database_write_time_is_not_completion_evidence(memory_
     history = [{"id": 7, "role": "assistant", "content": "Old answer", "created_at": "2026-10-22T00:00:00Z"}]
     history[0]["builtin_property"] = {"source_timestamp": stamp}
     assert completed_history(history, "s") == []
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", history, [], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", history, [], agent_code="agent-a")
     runtime.complete({"messages": [AIMessage(id="new", content="New answer")]}, {})
     sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert [item["message_id"] for item in sent] == ["new"]
@@ -597,7 +592,7 @@ def test_standard_agui_source_id_text_time_and_fingerprint_survive_replay(
     answer = asyncio.run(
         persist_standard_model_stream(writer, mode, event_kind=event_kind, finalize_first=finalize_first)
     )
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", [], [], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", [], [], agent_code="agent-a")
     runtime.complete({"messages": [answer]}, {})
     current = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"][0]
     assert current == completed_history(records, "s")[0]
@@ -626,7 +621,7 @@ def test_transformed_incomplete_or_tool_response_never_submits_completion(
     answer = asyncio.run(
         persist_standard_model_stream(writer, mode, reason, event_kind=event_kind, finalize_first=finalize_first)
     )
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", [], [], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", [], [], agent_code="agent-a")
     runtime.complete({"messages": [answer]}, {})
     memory_manager.complete_memory_round.assert_not_called()
     assert (
@@ -635,9 +630,7 @@ def test_transformed_incomplete_or_tool_response_never_submits_completion(
         else memory_finish_reason(answer.response_metadata) == reason
     )
     for index in range(3):
-        runtime = automatic_personal_memory(
-            memory_manager, "alice", "s", copy.deepcopy(records), [], agent_code="agent-a"
-        )
+        runtime = personal_memory(memory_manager, "alice", "s", copy.deepcopy(records), [], agent_code="agent-a")
         runtime.complete({"messages": [AIMessage(id=f"next-{index}", content="Next answer")]}, {})
         sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
         assert answer.id not in [message["message_id"] for message in sent]
@@ -652,7 +645,7 @@ def test_source_text_preserves_user_evidence_and_guides_reference_audit(memory_m
         id="answer", content="Final rendered answer", response_metadata={"source_text": "  Original source  "}
     )
     tool = ToolMessage(content="hit", tool_call_id="call", artifact={"personal_memory_hits": [{"memory_id": "used"}]})
-    runtime = automatic_personal_memory(memory_manager, "alice", "s", [], [user], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "s", [], [user], agent_code="agent-a")
     runtime.reference_model = MagicMock()
     runtime.reference_model.invoke.return_value = AIMessage(content='{"memory_ids":["used"]}')
     runtime.complete({"messages": [user, tool, answer]}, {})
@@ -674,7 +667,7 @@ def test_missing_or_failed_finalization_keeps_history_ineligible(
     assert answer.response_metadata["memory_source_complete"] is True
     assert records[0]["builtin_property"]["memory_source_complete"] is False
     for index in range(3):
-        runtime = automatic_personal_memory(memory_manager, "alice", "s", records, [], agent_code="agent-a")
+        runtime = personal_memory(memory_manager, "alice", "s", records, [], agent_code="agent-a")
         runtime.complete({"messages": [AIMessage(id=f"next-{index}", content="Next answer")]}, {})
         sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
         assert answer.id not in [message["message_id"] for message in sent]
@@ -685,7 +678,7 @@ def test_old_assistant_without_verifiable_source_time_is_never_evidence(memory_m
         {"id": 7, "role": "assistant", "content": '[lookup]\n{"query":"Python"}', "created_at": "2026-10-22T00:00:00Z"}
     ]
     for index in range(3):
-        runtime = automatic_personal_memory(memory_manager, "alice", "s", history, [], agent_code="agent-a")
+        runtime = personal_memory(memory_manager, "alice", "s", history, [], agent_code="agent-a")
         runtime.complete({"messages": [AIMessage(id=f"next-{index}", content="Next answer")]}, {})
         sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
         assert "7" not in [message["message_id"] for message in sent]
@@ -724,7 +717,7 @@ def test_finalization_waits_for_inflight_creation_and_duplicate_events_are_idemp
 
 
 def test_undated_assistant_input_is_not_promoted_to_new_evidence(memory_manager):
-    runtime = automatic_personal_memory(
+    runtime = personal_memory(
         memory_manager, "alice", "session-1", [], [AIMessage(id="old", content="Old preference")], agent_code="agent-a"
     )
     assert runtime.context({})[1]["messages"] == []
@@ -766,12 +759,12 @@ def test_no_ledger_replay_retains_original_source_across_rounds(memory_manager, 
         if structured
         else source
     )
-    runtime = automatic_personal_memory(memory_manager, "alice", "session-1", [], [], agent_code="agent-a")
+    runtime = personal_memory(memory_manager, "alice", "session-1", [], [], agent_code="agent-a")
     runtime.complete({"messages": [answer]}, {})
     original = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"][0]
     assert original["text"] == (text if structured else content)
     for round_index in [2, 3]:
-        restored = automatic_personal_memory(memory_manager, "alice", "session-1", [], [answer], agent_code="agent-a")
+        restored = personal_memory(memory_manager, "alice", "session-1", [], [answer], agent_code="agent-a")
         current = AIMessage(
             id=f"answer-{round_index}",
             content="Next answer",

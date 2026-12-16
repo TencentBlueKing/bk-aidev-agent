@@ -18,11 +18,11 @@ from aidev_agent.packages.langchain_core.output_parsers import StructuredOutputT
 from aidev_agent.pydantic_models import ExecuteKwargs
 from aidev_agent.services.agent import memory as memory_module
 from aidev_agent.services.agent.chat import ChatCompletionAgent
-from aidev_agent.services.agent.memory import automatic_personal_memory
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk
 from langchain_core.tools import StructuredTool
+from tests.services.agent.memory_runtime import personal_memory
 
 
 class FinishReasonModel(MockChatModel):
@@ -232,23 +232,23 @@ def clock(monkeypatch):
 def test_disabled_or_failed_policy_is_not_probed_again_until_ttl(policy_manager, clock, configure, ttl):
     configure(policy_manager)
     for _ in range(3):
-        assert automatic_personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a") is None
+        assert personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a") is None
     assert policy_manager.memory_schemas.call_count == 1
     clock[0] += ttl - 0.001
-    automatic_personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a")
+    personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a")
     assert policy_manager.memory_schemas.call_count == 1
     clock[0] += 0.002
-    automatic_personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a")
+    personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a")
     assert policy_manager.memory_schemas.call_count == 2
 
 
 def test_policy_suppression_is_scoped_by_tenant_agent_and_user(policy_manager, clock):
-    automatic_personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a")
-    automatic_personal_memory(policy_manager, "bob", "s", [], [], agent_code="agent-a")
-    automatic_personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-b")
+    personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a")
+    personal_memory(policy_manager, "bob", "s", [], [], agent_code="agent-a")
+    personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-b")
     other_tenant = MagicMock(tenant_id="tenant-b")
     other_tenant.memory_schemas.return_value = {"enabled": False}
-    automatic_personal_memory(other_tenant, "alice", "s", [], [], agent_code="agent-a")
+    personal_memory(other_tenant, "alice", "s", [], [], agent_code="agent-a")
     assert policy_manager.memory_schemas.call_count == 3
     other_tenant.memory_schemas.assert_called_once()
 
@@ -263,16 +263,16 @@ def test_enabled_policy_is_probed_every_round(policy_manager, clock):
         ],
     }
     for _ in range(2):
-        assert automatic_personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a") is not None
+        assert personal_memory(policy_manager, "alice", "s", [], [], agent_code="agent-a") is not None
     assert policy_manager.memory_schemas.call_count == 2
 
 
 def test_policy_cache_stays_bounded(policy_manager, clock, monkeypatch):
     monkeypatch.setattr(memory_module, "POLICY_CACHE_MAX_ENTRIES", 3)
     for index in range(5):
-        automatic_personal_memory(policy_manager, f"user-{index}", "s", [], [], agent_code="agent-a")
+        personal_memory(policy_manager, f"user-{index}", "s", [], [], agent_code="agent-a")
     assert len(memory_module._policy_suppressed_until) == 3
-    automatic_personal_memory(policy_manager, "user-0", "s", [], [], agent_code="agent-a")
+    personal_memory(policy_manager, "user-0", "s", [], [], agent_code="agent-a")
     assert policy_manager.memory_schemas.call_count == 6
 
 

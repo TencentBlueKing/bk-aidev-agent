@@ -12,12 +12,13 @@ from aidev_agent.core.nodes.model.model_chain import _build_model_chain
 from aidev_agent.core.nodes.model.pydantic_models import ModelChainState, ProcessorContext
 from aidev_agent.core.nodes.model.quality_gate import QualityGate
 from aidev_agent.packages.langchain_core.models.mock import MockChatModel
-from aidev_agent.services.agent.memory import automatic_personal_memory, completed_history
+from aidev_agent.services.agent.memory import completed_history
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_agent.utils.message_metadata import AssistantCompletionTimestamp
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
 from langchain_core.tools import StructuredTool
+from tests.services.agent.memory_runtime import personal_memory
 
 
 def pending_answer(kind):
@@ -84,7 +85,7 @@ def memory_manager():
 def test_next_successful_round_excludes_the_native_pending_tool_request(memory_manager):
     tool, answer = pending_answer("ask_user_question")
     record = persist_answer(tool, answer, "external")
-    runtime = automatic_personal_memory(memory_manager, "alice", "session", [record], [], agent_code="agent")
+    runtime = personal_memory(memory_manager, "alice", "session", [record], [], agent_code="agent")
     runtime.complete({"messages": [AIMessage(id="final", content="Confirmed answer")]}, {})
     sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert [message["message_id"] for message in sent] == ["final"]
@@ -159,7 +160,7 @@ def test_native_answer_eligibility_survives_display_fallback(memory_manager, con
     assert answer.content == content and answer.response_metadata["source_timestamp"]
     record = persist_native_answer(answer, event_kind)
     assert record["content"] == (content.strip() or "Unconfirmed reasoning")
-    current = automatic_personal_memory(memory_manager, "alice", "session", [], [], agent_code="agent")
+    current = personal_memory(memory_manager, "alice", "session", [], [], agent_code="agent")
     current.complete({"messages": [answer]}, {})
     if content.strip():
         memory_manager.complete_memory_round.assert_called_once()
@@ -168,7 +169,7 @@ def test_native_answer_eligibility_survives_display_fallback(memory_manager, con
         memory_manager.complete_memory_round.assert_not_called()
         assert record["builtin_property"]["memory_source_complete"] is False
         expected_ids = ["next"]
-    following = automatic_personal_memory(memory_manager, "alice", "session", [record], [], agent_code="agent")
+    following = personal_memory(memory_manager, "alice", "session", [record], [], agent_code="agent")
     following.complete({"messages": [AIMessage(id="next", content="Hello")]}, {})
     sent = memory_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert [message["message_id"] for message in sent] == expected_ids

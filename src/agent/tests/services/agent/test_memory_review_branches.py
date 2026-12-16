@@ -23,12 +23,13 @@ from aidev_agent.packages.langchain_core.models.mock import MockChatModel
 from aidev_agent.packages.resource_manager.base import BaseResourceManager
 from aidev_agent.pydantic_models import ExecuteKwargs
 from aidev_agent.services.agent.chat import ChatCompletionAgent
-from aidev_agent.services.agent.memory import automatic_personal_memory, completed_history
+from aidev_agent.services.agent.memory import completed_history
 from aidev_agent.services.agent.registry import AgentBuildContext
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_agent.utils.message_metadata import AssistantCompletionTimestamp
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
+from tests.services.agent.memory_runtime import personal_memory
 
 STAMP = "2026-10-21T00:00:00+00:00"
 
@@ -124,7 +125,7 @@ def test_malformed_finalization_cannot_promote_persisted_evidence(review_ledger,
     writer._do_update_content.assert_not_called()
     assert completed_history(records, "session-1") == []
     for index in range(2):
-        runtime = automatic_personal_memory(review_manager, "alice", "session-1", records, [], agent_code="child-agent")
+        runtime = personal_memory(review_manager, "alice", "session-1", records, [], agent_code="child-agent")
         runtime.complete({"messages": [AIMessage(id=f"next-{index}", content="Next answer")]}, {})
         sent = review_manager.complete_memory_round.call_args.args[0]["context"]["messages"]
         assert [message["message_id"] for message in sent] == [f"next-{index}"]
@@ -241,7 +242,11 @@ def test_chat_build_context_selects_memory_scope_consumed_by_the_real_runtime(
     review_manager.memory_schemas.return_value["agent_code"] = agent_code
     ctx = AgentBuildContext(agent_code, AgentType.CHAT, review_manager, session_code="session-1", username="alice")
     agent = ChatCompletionAgent(memory_agent_code="stale-agent").build(ctx)
-    agent.agent_info = {"agent_code": "wrong-fallback-agent", "version": "1.0.0"}
+    agent.agent_info = {
+        "agent_code": "wrong-fallback-agent",
+        "version": "1.0.0",
+        "memory_settings": {"enabled": True},
+    }
     executor = MagicMock()
     agent.agent_cls = executor
     agent._get_agent([HumanMessage(id="user-1", content="Hi")], execute_kwargs=ExecuteKwargs(executor="wrong-user"))

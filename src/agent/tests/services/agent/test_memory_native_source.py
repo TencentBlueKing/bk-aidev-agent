@@ -15,11 +15,12 @@ from aidev_agent.core.nodes.model.pydantic_models import ModelChainState, Proces
 from aidev_agent.core.nodes.model.quality_gate import QualityGate
 from aidev_agent.core.tools.memory import PersonalMemoryRuntime, is_complete_ai_message
 from aidev_agent.packages.langchain_core.models.mock import MockChatModel
-from aidev_agent.services.agent.memory import automatic_personal_memory, completed_history
+from aidev_agent.services.agent.memory import completed_history
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 from requests import Response
+from tests.services.agent.memory_runtime import personal_memory
 
 
 def build_chain(text, structured, promote):
@@ -115,7 +116,7 @@ def test_hidden_inline_reasoning_is_not_memory_evidence(mode, tag):
     text = thinking + ('{"action":"Final Answer","action_input":"' + public + '"}' if mode == "structured" else public)
     events, answer = asyncio.run(capture(text, mode == "structured", mode == "native_with_promotion"))
     rows, manager = persisted_events(events), source_manager()
-    runtime = automatic_personal_memory(manager, "alice", "s", [], [], agent_code="agent")
+    runtime = personal_memory(manager, "alice", "s", [], [], agent_code="agent")
     runtime.complete({"messages": [answer]}, {})
     sent = manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     restored = completed_history(
@@ -126,7 +127,7 @@ def test_hidden_inline_reasoning_is_not_memory_evidence(mode, tag):
     assert sent[0]["text"] == (public if mode == "structured" else "\n\n" + public)
     assert rows[0]["content"] == text  # The displayed response remains intact.
     ledger = [{**row, "builtin_property": row["property"]["builtin_property"]} for row in rows]
-    runtime = automatic_personal_memory(manager, "alice", "s", ledger, [], agent_code="agent")
+    runtime = personal_memory(manager, "alice", "s", ledger, [], agent_code="agent")
     runtime.complete({"messages": [AIMessage(id="next", content="Next answer")]}, {})
     replayed = manager.complete_memory_round.call_args.args[0]["context"]["messages"][0]
     assert replayed["message_id"] == "next"

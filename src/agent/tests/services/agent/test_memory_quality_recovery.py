@@ -12,11 +12,12 @@ from aidev_agent.core.nodes.model.model_chain import _build_model_chain
 from aidev_agent.core.nodes.model.pydantic_models import ModelChainState, ProcessorContext, RecoveryRetryError
 from aidev_agent.core.nodes.model.quality_gate import QualityGate
 from aidev_agent.packages.langchain_core.models.mock import MockChatModel
-from aidev_agent.services.agent.memory import automatic_personal_memory, completed_history
+from aidev_agent.services.agent.memory import completed_history
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
+from tests.services.agent.memory_runtime import personal_memory
 
 FINAL = "Final answer: the user lives in Paris."
 
@@ -135,10 +136,10 @@ def test_recovery_eligibility_survives_history_reload(ledger, manager, asynchron
     assert rows[0]["content"] == first  # Existing display and persistence are preserved.
     history = [{**row, "builtin_property": row["property"]["builtin_property"]} for row in rows]
     assert [item["text"] for item in completed_history(history, "session")] == expected
-    current = automatic_personal_memory(manager, "alice", "session", [], [], agent_code="agent")
+    current = personal_memory(manager, "alice", "session", [], [], agent_code="agent")
     current.complete({"messages": [answer]}, {})
     assert manager.complete_memory_round.call_count == bool(expected)
-    following = automatic_personal_memory(manager, "alice", "session", history, [], agent_code="agent")
+    following = personal_memory(manager, "alice", "session", history, [], agent_code="agent")
     following.complete({"messages": [AIMessage(id="next", content="Next completed answer")]}, {})
     sent = manager.complete_memory_round.call_args.args[0]["context"]["messages"]
     assert [item["text"] for item in following.tool_source_provider("assistant")] == expected
