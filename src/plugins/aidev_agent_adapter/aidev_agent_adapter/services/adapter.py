@@ -11,7 +11,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
+from acp import PROTOCOL_VERSION, RequestError, connect_to_agent, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
 from opentelemetry import context, metrics, trace
 
@@ -20,6 +20,7 @@ from .config_sync import Snapshot
 from .journal import Journal
 from ..enums import EngineType
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
+from ..packages.process import spawn_isolated_stdio_transport
 from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
 from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
@@ -139,15 +140,18 @@ class Adapter:
     @asynccontextmanager
     async def _start_acp(self, environment):
         command = wrap_engine_command(self.settings.command or [self.settings.engine, "acp"])
-        async with spawn_agent_process(
-            self,
+        async with spawn_isolated_stdio_transport(
             *command,
             env=environment,
             cwd=self.working_directory,
-            transport_kwargs={"stderr": asyncio.subprocess.DEVNULL},
-        ) as (connection, process):
-            await connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities())
-            yield connection, process
+            stderr=asyncio.subprocess.DEVNULL,
+        ) as (reader, writer, process):
+            connection = connect_to_agent(self, writer, reader)
+            try:
+                await connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities())
+                yield connection, process
+            finally:
+                await connection.close()
 
     async def _connect(self) -> None:
         await self._reset_dead_connection()

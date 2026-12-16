@@ -99,11 +99,12 @@ def _make_ancestors_traversable(path: Path, boundary: Path | None) -> None:
         resolved_boundary = boundary.resolve()
         current = path.resolve().parent
         while current.is_relative_to(resolved_boundary):
-            st = current.lstat()
-            if not stat.S_ISLNK(st.st_mode) and st.st_uid == os.geteuid():
-                mode = stat.S_IMODE(st.st_mode)
-                if mode == 0o700:
-                    os.chmod(current, 0o711)
+            fd, st = _open_nofollow(current)
+            try:
+                if stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700:
+                    os.fchmod(fd, 0o711)
+            finally:
+                os.close(fd)
             if current == resolved_boundary:
                 break
             current = current.parent

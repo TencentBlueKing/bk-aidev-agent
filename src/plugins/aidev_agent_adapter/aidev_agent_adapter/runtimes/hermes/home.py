@@ -12,8 +12,8 @@ from .builtin_plugin import PLUGIN_NAME
 from .install_home import install as _install
 from .spec import HermesSpec
 from ..assets import copy_resource
-from ...packages.isolation import engine_identity, grant_engine_access, wrap_engine_command
-from ...packages.storage import engine_writable_directory
+from ...packages.isolation import engine_identity, grant_engine_readonly_access, wrap_engine_command
+from ...packages.storage import _open_directory_nofollow, engine_writable_directory
 from ...services.builtin_mcp import BUILTIN_NAME
 
 
@@ -26,8 +26,18 @@ def prepare_runtime_home(
     # The privileged staging parent must be exclusively controlled by the adapter.
     isolated = engine_identity() is not None
     staging = staging_root if isolated and staging_root is not None else root
-    if isolated and (staging.is_symlink() or staging.stat().st_uid != os.geteuid() or staging.stat().st_mode & 0o022):
-        raise ValueError("unsafe Hermes staging directory")
+    if isolated:
+        if staging.is_symlink():
+            raise ValueError("unsafe Hermes staging directory")
+        try:
+            staging_fd, staging_st = _open_directory_nofollow(staging, symlink_error="unsafe Hermes staging directory")
+        except OSError as exc:
+            raise ValueError("unsafe Hermes staging directory") from exc
+        try:
+            if staging_st.st_uid != os.geteuid() or staging_st.st_mode & 0o022:
+                raise ValueError("unsafe Hermes staging directory")
+        finally:
+            os.close(staging_fd)
     home = engine_writable_directory(root / "hermes-runtime", boundary=root, recursive=False)
     names = HermesSpec().managed_files()
     with tempfile.TemporaryDirectory(prefix=".hermes-home-", dir=staging) as directory:
@@ -49,12 +59,19 @@ def prepare_runtime_home(
                 server.pop("headers", None)
             config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
         if isolated:
-            grant_engine_access(stage, boundary=staging)
+            grant_engine_readonly_access(stage, boundary=staging)
             # Hot upgrades use a private PYTHONPATH. Feed this version's packaged
             # helper directly so the child cannot import a stale wheel or project code.
             command = [sys.executable, "-I", "-S", "-", str(home), str(stage), *names]
             with Path(__file__).with_name("install_home.py").open("rb") as helper:
-                subprocess.run(wrap_engine_command(command), env={}, check=True, timeout=30, stdin=helper)
+                subprocess.run(
+                    wrap_engine_command(command),
+                    env={},
+                    check=True,
+                    timeout=30,
+                    stdin=helper,
+                    start_new_session=True,
+                )
         else:
             backup = Path(directory) / "previous"
             backup.mkdir()

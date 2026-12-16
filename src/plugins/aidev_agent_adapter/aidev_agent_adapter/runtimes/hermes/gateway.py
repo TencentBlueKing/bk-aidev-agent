@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from ...packages.isolation import engine_identity, wrap_engine_command
+from ...packages.process import terminate_process_group
 
 _STATUS_REQUEST = b'{"protocol":1,"verb":"status","id":1}\n'
 
@@ -53,16 +54,14 @@ async def refresh_prompts(binary: str, cwd: Path, environment: dict[str, str]) -
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         async with asyncio.timeout(10):
             if await process.wait() != 0:
                 raise RuntimeError("Hermes prompt refresh failed")
     finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+        await terminate_process_group(process, force_kill=True, isolated=True)
 
 
 async def _wait_ready(process: asyncio.subprocess.Process, home: Path) -> None:
@@ -100,34 +99,19 @@ async def managed_gateway(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         async with asyncio.timeout(ready_timeout):
             await _wait_ready(process, home)
         yield process
     finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), 5)
-            except TimeoutError:
-                with suppress(ProcessLookupError):
-                    process.kill()
-                await process.wait()
+        await terminate_process_group(process, term_timeout=5.0, isolated=True)
 
 
 async def _watch_gateway(gateway: asyncio.subprocess.Process, acp: asyncio.subprocess.Process) -> None:
     await gateway.wait()
-    if acp.returncode is None:
-        with suppress(ProcessLookupError):
-            acp.terminate()
-        try:
-            await asyncio.wait_for(acp.wait(), 5)
-        except TimeoutError:
-            with suppress(ProcessLookupError):
-                acp.kill()
-            await acp.wait()
+    await terminate_process_group(acp, term_timeout=5.0, isolated=True)
 
 
 @asynccontextmanager

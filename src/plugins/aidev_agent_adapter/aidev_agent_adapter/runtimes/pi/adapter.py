@@ -4,7 +4,10 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import re
+import signal
+import stat
 import time
 import uuid
 from collections.abc import Callable
@@ -31,6 +34,7 @@ from opentelemetry.trace import Status, StatusCode
 from .spec import PiSpec
 from ..assets import runtime_files
 from ...packages.isolation import wrap_engine_command
+from ...packages.process import signal_process_group, terminate_process_group
 from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, engine_writable_directory
 from ...protocols.models import Settings
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute, knowledge_prompt
@@ -58,6 +62,40 @@ _PI_RUN_DURATION = _METER.create_histogram(
     unit="s",
     description="Pi RPC run execution duration in seconds",
 )
+
+
+def _is_safe_regular_file(path: Path) -> bool:
+    """以 O_NOFOLLOW | O_NONBLOCK + S_ISREG 校验路径为常规文件，不读取正文，阻断符号链接/FIFO/设备文件。"""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode)
+    finally:
+        os.close(fd)
+
+
+def _has_nonempty_regular_file(path: Path, *, max_bytes: int = _MAX_PROMPT_BYTES) -> bool:
+    """以 O_NOFOLLOW | O_NONBLOCK + S_ISREG + 大小上限安全检查常规文件非空。"""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        if st.st_size > max_bytes:
+            raise ValueError("AGENTS.md exceeds maximum allowed size")
+        data = os.read(fd, max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("AGENTS.md exceeds maximum allowed size")
+        return bool(data.decode("utf-8").strip())
+    finally:
+        os.close(fd)
 
 
 def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str] | None = None) -> Path:
@@ -335,8 +373,8 @@ class PiAdapter:
         await self.close()
 
     def _notify_run(self, run_id: str) -> None:
-        for signal in self._run_signals.get(run_id, ()):
-            signal.set()
+        for waiter in self._run_signals.get(run_id, ()):
+            waiter.set()
 
     @property
     def working_directory(self) -> Path:
@@ -384,6 +422,7 @@ class PiAdapter:
                 stderr=asyncio.subprocess.DEVNULL,
                 cwd=str(cwd),
                 env=environment,
+                start_new_session=True,
             )
             self._process = process
             self._reader_task = asyncio.create_task(self._read_stdout(process))
@@ -401,12 +440,22 @@ class PiAdapter:
             if not _SAFE_MODEL_CODE_RE.fullmatch(self.snapshot.model_code):
                 raise ValueError("invalid Pi model code")
             cmd.extend(["--provider", "bkaidev", "--model", self.snapshot.model_code])
+        if "--extension" not in cmd:
             cmd.extend(["--extension", str(pi_home / _CONTEXT_HOOK)])
+        # 禁止 root 直接读取引擎可写目录中的文件内容；仅从 Adapter 私有只读快照判定非空，并核验目标为常规文件。
+        source_agents = self.snapshot.path / "AGENTS.md"
         agents_md = pi_home / "AGENTS.md"
-        if agents_md.is_file() and agents_md.read_text(encoding="utf-8").strip():
+        if _has_nonempty_regular_file(source_agents) and _is_safe_regular_file(agents_md):
             cmd.extend(["--append-system-prompt", str(agents_md)])
+        source_skills = self.snapshot.path / "skills"
         skills_dir = pi_home / "skills"
-        if skills_dir.is_dir() and any(skills_dir.iterdir()):
+        if (
+            not source_skills.is_symlink()
+            and source_skills.is_dir()
+            and any(source_skills.iterdir())
+            and not skills_dir.is_symlink()
+            and skills_dir.is_dir()
+        ):
             cmd.extend(["--skill", str(skills_dir)])
         sessions_dir = engine_writable_directory(pi_home / "sessions", boundary=pi_home, recursive=False)
         cmd.extend(["--session-dir", str(sessions_dir)])
@@ -422,21 +471,8 @@ class PiAdapter:
         proc = self._process
         self._process = None
         self._current_thread_id = None
-        if proc is not None and proc.returncode is None:
-            if proc.stdin is not None:
-                with suppress(Exception):
-                    proc.stdin.close()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3)
-            except TimeoutError:
-                with suppress(ProcessLookupError):
-                    proc.terminate()
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=2)
-                except TimeoutError:
-                    with suppress(ProcessLookupError):
-                        proc.kill()
-                    await proc.wait()
+        if proc is not None:
+            await terminate_process_group(proc, stdin_timeout=3.0, term_timeout=2.0, close_stdin=True, isolated=True)
         for fut in self._pending_responses.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("Pi RPC process closed"))
@@ -476,8 +512,7 @@ class PiAdapter:
         finally:
             if oversized:
                 if process.returncode is None:
-                    with suppress(ProcessLookupError):
-                        process.terminate()
+                    signal_process_group(process.pid, signal.SIGTERM)
                 if self._process is process:
                     self._process = None
                     self._current_thread_id = None

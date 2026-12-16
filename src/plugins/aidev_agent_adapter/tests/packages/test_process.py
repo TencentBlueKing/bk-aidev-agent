@@ -1,7 +1,15 @@
 import asyncio
+import os
 import signal
+import sys
 
-from aidev_agent_adapter.packages.process import run_until_terminated
+import pytest
+from aidev_agent_adapter.packages import process as process_mod
+from aidev_agent_adapter.packages.process import (
+    run_until_terminated,
+    signal_process_group,
+    terminate_process_group,
+)
 
 
 async def test_sigterm_unwinds_runtime_cleanup_once(monkeypatch):
@@ -23,3 +31,68 @@ async def test_sigterm_unwinds_runtime_cleanup_once(monkeypatch):
     await asyncio.create_task(run_until_terminated(runtime()))
     assert cleaned == [True]
     assert not callbacks
+
+
+async def test_terminate_process_group_reaps_leader_and_grandchild():
+    """OPT-07a: 独立进程组启动的子进程及其后台孙进程在停止时被 killpg 整组清场。"""
+    script = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(child.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        script,
+        stdout=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert proc.stdout is not None
+    grandchild_pid = int((await asyncio.wait_for(proc.stdout.readline(), timeout=5.0)).decode().strip())
+    assert os.getpgid(proc.pid) == proc.pid
+    assert os.getpgid(grandchild_pid) == proc.pid
+
+    await terminate_process_group(proc, term_timeout=2.0, isolated=True)
+    assert proc.returncode is not None
+
+    # 等待内核回收孙进程，确认不存在存活的孤儿进程
+    for _ in range(40):
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        os.kill(grandchild_pid, signal.SIGKILL)
+        pytest.fail("grandchild process survived terminate_process_group")
+
+
+def test_signal_process_group_handles_permission_and_missing_errors(monkeypatch):
+    """OPT-07a: signal_process_group 妥善忽略 ProcessLookupError 与 PermissionError 且绝不误杀自身进程组。"""
+    killpg_calls: list[tuple[int, int]] = []
+    kill_calls: list[tuple[int, int]] = []
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+        raise PermissionError("denied")
+
+    def fake_kill(pid: int, sig: int) -> None:
+        kill_calls.append((pid, sig))
+        raise ProcessLookupError("gone")
+
+    monkeypatch.setattr(process_mod.os, "getpgrp", lambda: 100)
+    monkeypatch.setattr(process_mod.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(process_mod.os, "killpg", fake_killpg)
+    monkeypatch.setattr(process_mod.os, "kill", fake_kill)
+
+    signal_process_group(200, signal.SIGTERM)
+    assert killpg_calls == [(200, signal.SIGTERM)]
+    assert kill_calls == [(200, signal.SIGTERM)]
+
+    # 不对自身进程组调用 killpg
+    killpg_calls.clear()
+    kill_calls.clear()
+    signal_process_group(100, signal.SIGTERM)
+    assert killpg_calls == []
+    assert kill_calls == [(100, signal.SIGTERM)]

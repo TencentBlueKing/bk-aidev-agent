@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import httpx
@@ -12,6 +14,7 @@ from aidev_agent_adapter.api.bk_aidev import PlatformClient
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.packages import isolation, storage
 from aidev_agent_adapter.protocols.models import Settings
+from aidev_agent_adapter.runtimes import assets
 from aidev_agent_adapter.runtimes.base import validate_mcp_server
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
@@ -293,7 +296,7 @@ def test_engine_writable_directory_allows_repeated_calls_with_engine_uid(tmp_pat
     )
     monkeypatch.setattr(isolation.os, "fchown", lambda fd, u, g: chown_calls.append((Path(str(fd)), u, g)))
 
-    real_stat = Path.stat
+    real_fstat = os.fstat
 
     class _FakeStat:
         def __init__(self, st, uid):
@@ -304,9 +307,98 @@ def test_engine_writable_directory_allows_repeated_calls_with_engine_uid(tmp_pat
             return getattr(self._st, name)
 
     # 模拟目录已由引擎 UID 1000 拥有（如已有 NFS user PV 或第 2 轮调用）
-    monkeypatch.setattr(Path, "stat", lambda self, *a, **kw: _FakeStat(real_stat(self, *a, **kw), 1000))
+    monkeypatch.setattr(storage.os, "fstat", lambda fd: _FakeStat(real_fstat(fd), 1000))
     result = storage.engine_writable_directory(target, boundary=root)
     assert result == target.absolute()
+
+
+def test_storage_directory_open_nofollow_blocks_symlink_toctou(tmp_path, monkeypatch):
+    """OPT-07b: private_directory 与 engine_writable_directory 使用 O_NOFOLLOW 阻断 symlink 替换 TOCTOU。"""
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o755)
+    target = tmp_path / "target"
+
+    # 模拟在 is_symlink 预检之后、os.open 之前目录被替换为符号链接
+    real_mkdir = Path.mkdir
+
+    def race_swap(self, *args, **kwargs):
+        if self == target.absolute():
+            self.symlink_to(outside)
+            return None
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", race_swap)
+    with pytest.raises(ValueError, match="symlinked state path"):
+        storage.private_directory(target)
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+
+    target.unlink()
+    with pytest.raises(ValueError, match="symlinked engine directory"):
+        storage.engine_writable_directory(target)
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+
+
+def test_runtime_files_keeps_managed_assets_root_readonly(tmp_path, monkeypatch):
+    """OPT-07c: runtime_files 安装受管只读资产时保持 root 属主（0o644/0o755），不移交引擎 UID。"""
+    home = tmp_path / "pi-runtime"
+    home.mkdir(mode=0o700)
+    snap = tmp_path / "snap"
+    snap.mkdir(mode=0o700)
+    (snap / "models.json").write_text("{}", encoding="utf-8")
+    (snap / "AGENTS.md").write_text("rules", encoding="utf-8")
+    (snap / "skills").mkdir(mode=0o700)
+    script = snap / "skills" / "run.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o700)
+
+    fchown_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(isolation, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(isolation.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "getegid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "fchown", lambda _fd, uid, gid: fchown_calls.append((uid, gid)))
+
+    with assets.runtime_files(home, snap, ["models.json", "AGENTS.md", "skills"]):
+        pass
+
+    assert all(uid == 0 and gid == 0 for uid, gid in fchown_calls)
+    assert stat.S_IMODE((home / "models.json").stat().st_mode) == 0o644
+    assert stat.S_IMODE((home / "AGENTS.md").stat().st_mode) == 0o644
+    assert stat.S_IMODE((home / "skills").stat().st_mode) == 0o755
+    assert stat.S_IMODE((home / "skills" / "run.sh").stat().st_mode) == 0o755
+
+
+async def test_pi_adapter_safe_agents_md_and_extension_without_platform_model(tmp_path):
+    """OPT-07d: Pi 非平台模型也挂载 --extension，且安全阻断 AGENTS.md 符号链接/FIFO DoS。"""
+    settings = _make_settings(tmp_path, engine=EngineType.PI, platform_model=False)
+    snap_dir = tmp_path / "snap"
+    snap_dir.mkdir()
+    (snap_dir / "models.json").write_text("{}", encoding="utf-8")
+    (snap_dir / "settings.json").write_text("{}", encoding="utf-8")
+    (snap_dir / "AGENTS.md").write_text("be safe", encoding="utf-8")
+
+    pi_home = materialize_pi_home(settings.state_root, snap_dir)
+    snapshot = Snapshot(path=snap_dir, revision="rev-1", engine=EngineType.PI, model_code=None)
+    adapter = PiAdapter(settings, snapshot)
+    try:
+        cmd = adapter._build_command(pi_home)
+        assert "--model" not in cmd
+        assert "--extension" in cmd
+        assert cmd[cmd.index("--extension") + 1] == str(pi_home / "aidev-context.js")
+        assert "--append-system-prompt" in cmd
+
+        # 引擎篡改 pi_home/AGENTS.md 为指向 /dev/zero 的软链：不得跟随或 OOM，也不传入 --append-system-prompt
+        (pi_home / "AGENTS.md").unlink()
+        (pi_home / "AGENTS.md").symlink_to("/dev/zero")
+        cmd_symlink = adapter._build_command(pi_home)
+        assert "--append-system-prompt" not in cmd_symlink
+
+        # 引擎篡改 pi_home/AGENTS.md 为 FIFO：不得阻塞 Adapter
+        (pi_home / "AGENTS.md").unlink()
+        os.mkfifo(pi_home / "AGENTS.md")
+        cmd_fifo = adapter._build_command(pi_home)
+        assert "--append-system-prompt" not in cmd_fifo
+    finally:
+        await adapter.close()
 
 
 def test_grant_engine_readonly_access_keeps_root_owner_and_private_locks(tmp_path, monkeypatch):
