@@ -7,12 +7,16 @@ from typing import Any
 
 import yaml
 
+from .builtin_plugin import PLUGIN_NAME as BUILTIN_PLUGIN
+from .builtin_plugin import TOOLSET
 from .otel_plugin import PLUGIN_NAME
 from ..base import RuntimeSpec, validate_mcp_server
 from ...enums import EngineType
 from ...packages.storage import write_private
 from ...protocols.models import Bundle, Settings
+from ...services.builtin_mcp import BUILTIN_NAME
 
+_BUILTIN_SOURCE = Path(__file__).with_name("builtin_plugin.py").read_bytes()
 _PLUGIN_SOURCE = Path(__file__).with_name("otel_plugin.py").read_bytes()
 _PLUGIN_MANIFEST = {
     "name": PLUGIN_NAME,
@@ -23,7 +27,9 @@ _PLUGIN_MANIFEST = {
 
 
 def observer_revision() -> str:
-    return hashlib.sha256(_PLUGIN_SOURCE + json.dumps(_PLUGIN_MANIFEST, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(
+        _PLUGIN_SOURCE + _BUILTIN_SOURCE + json.dumps(_PLUGIN_MANIFEST, sort_keys=True).encode()
+    ).hexdigest()
 
 
 class HermesSpec(RuntimeSpec):
@@ -90,4 +96,16 @@ class HermesSpec(RuntimeSpec):
                 plugin_root = stage / "plugins" / PLUGIN_NAME
                 write_private(plugin_root / "__init__.py", _PLUGIN_SOURCE)
                 write_private(plugin_root / "plugin.yaml", yaml.safe_dump(_PLUGIN_MANIFEST))
+                if bundle.runtime_generation is not None:
+                    # Hermes 把与 MCP server 同名的工具集当作 server 解析。只注册插件入口，
+                    # 显式选择工具集，避免 Gateway 在插件发现前为 ACP 会话冻结工具列表。
+                    config["mcp_servers"].pop(BUILTIN_NAME)
+                    platforms = config.setdefault("platform_toolsets", {})
+                    platforms.setdefault("acp", ["hermes-acp", TOOLSET])
+                    if BUILTIN_PLUGIN not in enabled:
+                        enabled.append(BUILTIN_PLUGIN)
+                    root = stage / "plugins" / BUILTIN_PLUGIN
+                    manifest = {"name": BUILTIN_PLUGIN, "version": "1.0.0", "description": "AIDev built-in MCP client"}
+                    write_private(root / "__init__.py", _BUILTIN_SOURCE)
+                    write_private(root / "plugin.yaml", yaml.safe_dump(manifest))
         write_private(stage / "config.yaml", yaml.safe_dump(config, allow_unicode=True, sort_keys=False))

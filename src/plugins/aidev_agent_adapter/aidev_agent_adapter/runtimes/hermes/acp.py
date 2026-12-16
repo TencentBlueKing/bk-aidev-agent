@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from opentelemetry import context, trace
 
+from .builtin_plugin import ENDPOINT_ENV
 from .gateway import managed_gateway, refresh_prompts, watch_gateway
 from .home import prepare_runtime_home
 from .mcp_proxy import runtime_mcp_config
@@ -14,6 +15,7 @@ from .resident import HermesGateway
 from ..acp import ACPRuntime
 from ...packages import handoff_v1
 from ...packages.storage import engine_writable_directory
+from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute
 from ...telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
 from ...telemetry.hermes_tools import HermesToolSpans
 from ...telemetry.startup import startup_span
@@ -48,6 +50,9 @@ class HermesACP(ACPRuntime):
                 settings.root / "hermes-cache", boundary=settings.root, recursive=False
             )
             env["HERMES_HOME"] = str(home)
+            env.pop(ENDPOINT_ENV, None)
+            if isinstance((snapshot.mcp_routes or {}).get(BUILTIN_NAME), BuiltinRoute):
+                env[ENDPOINT_ENV] = urls[BUILTIN_NAME]
             env["TMPDIR"] = str(tmp_dir)
             env["XDG_CACHE_HOME"] = str(cache_dir)
             try:

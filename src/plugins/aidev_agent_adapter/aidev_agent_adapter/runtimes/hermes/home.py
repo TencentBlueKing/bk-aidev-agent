@@ -8,11 +8,13 @@ from pathlib import Path
 
 import yaml
 
+from .builtin_plugin import PLUGIN_NAME
 from .install_home import install as _install
 from .spec import HermesSpec
 from ..assets import copy_resource
 from ...packages.isolation import engine_identity, grant_engine_access, wrap_engine_command
 from ...packages.storage import engine_writable_directory
+from ...services.builtin_mcp import BUILTIN_NAME
 
 
 def prepare_runtime_home(
@@ -37,6 +39,11 @@ def prepare_runtime_home(
         if mcp_urls and config_path.exists():
             config = yaml.safe_load(config_path.read_text())
             for name, url in mcp_urls.items():
+                if name == BUILTIN_NAME and name not in config["mcp_servers"]:
+                    # 专用插件仅通过进程环境得到内置路由，原生配置不再重复注册。
+                    if PLUGIN_NAME not in config["plugins"]["enabled"]:
+                        raise ValueError("missing Hermes MCP plugin")
+                    continue
                 server = config["mcp_servers"][name]
                 server["url"] = url
                 server.pop("headers", None)

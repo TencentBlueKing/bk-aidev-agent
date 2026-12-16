@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from aiohttp import web
 
+from ..builtin_mcp import BuiltinMCP, BuiltinRoute
 from ...api.base import origin
 from ...exceptions import PlatformError
 
@@ -78,10 +79,14 @@ def _check_selected_tools(body: bytes, allowed_tools: frozenset[str] | None) -> 
 async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] | None = None):
     destinations = {}
     paths = {}
+    builtins = {}
     for name, server in routes.items():
-        origin(server["url"], allow_http=True, allow_local=False)
         key = secrets.token_urlsafe(24)
         paths[name] = "/" + key
+        if isinstance(server, BuiltinRoute):
+            builtins[key] = BuiltinMCP(server, token_provider)
+            continue
+        origin(server["url"], allow_http=True, allow_local=False)
         raw_selected = server.get("selected_tools")
         allowed_tools = frozenset(raw_selected) if isinstance(raw_selected, list) else None
         destinations[key] = (
@@ -93,7 +98,10 @@ async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] 
         )
 
     async def forward(request):
-        entry = destinations.get(request.match_info["key"])
+        key = request.match_info["key"]
+        if key in builtins:
+            return await builtins[key].handle(request)
+        entry = destinations.get(key)
         if entry is None or request.query_string or request.method not in ("GET", "POST", "DELETE"):
             raise web.HTTPNotFound()
         url, configured_headers, legacy, allowed_tools, post_only = entry
@@ -176,10 +184,13 @@ async def runtime_mcp_config(routes, access_token: str | Callable[[], str], *, s
     if not routes:
         yield {}
         return
-    token_provider = access_token if callable(access_token) else None
-    initial_token = access_token() if callable(access_token) else access_token
+    token_provider = access_token if callable(access_token) else lambda: access_token
+    initial_token = token_provider()
     authorized = {}
     for name, server in routes.items():
+        if isinstance(server, BuiltinRoute):
+            authorized[name] = server
+            continue
         headers = dict(server["headers"])
         for key in headers:
             if key.lower() == "x-bkapi-authorization":

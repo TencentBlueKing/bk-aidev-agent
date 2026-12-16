@@ -12,7 +12,7 @@ import httpx
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-from ..exceptions import PlatformAPIError, PlatformError
+from ..exceptions import PlatformAPIError, PlatformError, PlatformTransportError
 from ..protocols.models import Settings
 
 _PROPAGATOR = TraceContextTextMapPropagator()
@@ -199,7 +199,8 @@ class AsyncBaseClient:
         headers: dict[str, str] = {}
         _PROPAGATOR.inject(headers)
         try:
-            response = await self.client.request(operation.method, url, params=params, headers=headers)
+            payload_args = {"json": params} if operation.method == "POST" else {"params": params}
+            response = await self.client.request(operation.method, url, headers=headers, **payload_args)
             if span is not None:
                 span.set_attributes(
                     {"http.request.method": operation.method, "http.response.status_code": response.status_code}
@@ -219,7 +220,11 @@ class AsyncBaseClient:
                 payload = exc.response.json()
             except ValueError:
                 payload = None
-            raise PlatformAPIError(f"AIDev request failed: HTTP {exc.response.status_code}", payload) from None
+            raise PlatformAPIError(
+                f"AIDev request failed: HTTP {exc.response.status_code}", payload, status_code=exc.response.status_code
+            ) from None
+        except httpx.TransportError:
+            raise PlatformTransportError("AIDev request failed") from None
         except (httpx.HTTPError, ValueError):
             raise PlatformError("AIDev request failed") from None
 
