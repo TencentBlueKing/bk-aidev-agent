@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from jinja2 import BaseLoader, Template
 from jinja2.sandbox import SandboxedEnvironment as Environment
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.errors import GraphBubbleUp
 
 from aidev_agent.core.ag_ui.types import CONTEXT_COMPRESSION_TAG, CustomMessageType, InfoMessage
 from aidev_agent.packages.langchain_core.retrievers.utils import HUNYUAN_SPECIFIC_RESPONSE
@@ -172,6 +173,8 @@ class BaseCompressionMiddleware:
         try:
             formatted_prompt = ctx.chat_prompt_template._format_prompt_with_error_handling(ctx.variables)
             return ctx.llm.get_num_tokens_from_messages(formatted_prompt.messages)
+        except (GraphBubbleUp, concurrent.futures.CancelledError):
+            raise
         except Exception as e:
             logger.warning(f"【BaseCompressionMiddleware】_try_get_token_len 计算 token 长度失败: {e}")
             return None
@@ -957,6 +960,14 @@ class ChatHistoryCompressionMiddleware(BaseCompressionMiddleware):
             # 先应用历史累计移除量（确保跨 ReAct 循环可复用）
             removed = max(0, int(state.chat_history_removed or 0))
             chat_history = list(chat_history)[removed:] if removed else list(chat_history)
+
+            # 旧版累计偏移可能落在并行工具结果中间。调用已被移除时，跳过整组剩余结果。
+            def discard_leading_tools() -> None:
+                while chat_history and isinstance(chat_history[0], ToolMessage):
+                    chat_history.pop(0)
+                    state.chat_history_removed += 1
+
+            discard_leading_tools()
             ctx.variables["chat_history"] = chat_history
 
             if not self._is_overflow(ctx):
@@ -968,6 +979,7 @@ class ChatHistoryCompressionMiddleware(BaseCompressionMiddleware):
             while chat_history and self._is_overflow(ctx):
                 chat_history.pop(0)
                 state.chat_history_removed += 1
+                discard_leading_tools()
             ctx.variables["chat_history"] = chat_history
 
             compressed_tokens = sum(

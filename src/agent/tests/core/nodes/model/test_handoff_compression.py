@@ -18,11 +18,11 @@ from aidev_agent.core.nodes.model.basic_middleware import (
     SpecialVariablesMiddleware,
     SpecialVariablesPostMiddleware,
 )
+from aidev_agent.core.nodes.model.chat_history_assembly import convert_chat_history_to_messages
 from aidev_agent.core.nodes.model.context_assembly import ContextAssembly
 from aidev_agent.core.nodes.model.handoff import (
     HANDOFF_DONE_TEXT,
-    HANDOFF_FAILED_TEXT,
-    HandoffCompressionError,
+    HANDOFF_FALLBACK_TEXT,
     HandoffCompressionMiddleware,
     _estimate_tokens,
     dump_round,
@@ -30,9 +30,12 @@ from aidev_agent.core.nodes.model.handoff import (
     parse_handoff_summary,
     render_handoff_summary,
 )
+from aidev_agent.core.nodes.model.node import _build_node_result
 from aidev_agent.core.nodes.model.pydantic_models import ProcessorContext, PromptSlots
+from aidev_agent.core.tools.handoff_history import read_history, search_history
 from aidev_agent.packages.opentelemetry.context_obs import CompressionCall
-from aidev_agent.pydantic_models import HandoffSettings
+from aidev_agent.pydantic_models import ChatPrompt, HandoffSettings
+from aidev_agent.utils.migrations import migration_chat_session_context_from_chat_session_contents_v1
 
 SUMMARY_JSON = {"task_goal": "完成长任务。", "items": [], "key_message_indexes": []}
 SUMMARY_TEXT = json.dumps(SUMMARY_JSON, ensure_ascii=False)
@@ -586,17 +589,17 @@ def test_compression_does_not_mutate_state():
     assert ctx.metadata["_handoff_applied"] is True
 
 
-def test_unexpected_error_fails_request_and_restores_view():
+@pytest.mark.parametrize("existing", [False, True])
+def test_unexpected_error_restores_last_valid_view_and_continues(existing):
     ctx = make_ctx(interaction(4))
-    ctx.state["handoff"] = {"rounds": [{"summary": "old", "searchable_until": "missing"}]}
-    before = dict(ctx.variables)
+    if existing:
+        ctx.state["handoff"] = {"rounds": [{"summary": "old", "searchable_until": "t0"}]}
     next_step = MagicMock()
-    with (patch("aidev_agent.core.nodes.model.handoff.conditional_dispatch_custom_event") as dispatch,
-          pytest.raises(HandoffCompressionError) as raised):
+    with patch.object(HandoffCompressionMiddleware, "_summarize_with_retry", side_effect=RuntimeError("unexpected")):
         middleware(keep_last=1)(ctx, next_step)
-    assert raised.value.reason == "handoff_failed" and ctx.variables == before
-    assert [call.args[1]["content"] for call in dispatch.call_args_list] == [HANDOFF_FAILED_TEXT]
-    next_step.assert_not_called()
+    next_step.assert_called_once_with()
+    assert ctx.variables["query"] == ("old" if existing else "完成任务")
+    assert "result-3" in view(ctx) and "_handoff_state_update" not in ctx.metadata
 
 
 def test_estimate_prefilter_skips_precise_count(monkeypatch):
@@ -638,3 +641,176 @@ def test_key_message_char_limit_is_configurable(limit, truncated):
     rendered = render_handoff_summary(parsed, messages, [], limit)
     assert ("offset=10) 续读" in rendered) is truncated
     assert HandoffSettings().key_message_char_limit == 30000
+
+
+def platform_turn(user_content="完成任务"):
+    call = {"id": "c0", "function": {"name": "work", "arguments": "{}"}}
+    records = [
+        {"id": 100, "role": "user", "content": user_content, "property": {"builtin_property": {"message_id": "user"}}},
+        {"id": 101, "role": "assistant", "content": "", "tool_calls": [call]},
+        {"id": 102, "role": "tool", "content": "result-0", "tool_call_id": "c0", "status": "error"},
+        {"id": 103, "role": "assistant", "content": "已完成", "message_id": "final"},
+        {"id": 104, "role": "user", "content": "下一步"},
+    ]
+    history = migration_chat_session_context_from_chat_session_contents_v1(records)
+    return convert_chat_history_to_messages(
+        [ChatPrompt.model_validate(item) for item in history], model_context_options=None, model_name="test",
+        agent_info=None, generating_keyword=None, files=[], support_vision=False,
+    )
+
+
+def test_cross_turn_platform_ids_restore_summary_sources_and_history():
+    first = make_ctx(interaction(1))
+    item = {"section": "completed", "text": "检查", "source_indexes": [1, 2, 3]}
+    summary = {**SUMMARY_JSON, "items": [item], "key_message_indexes": [3]}
+    first.llm.invoke.return_value = AIMessage(content=json.dumps(summary))
+    run(first, keep_last=0)
+    second = make_ctx(platform_turn(), token_len=100)
+    second.state["handoff"] = json.loads(json.dumps(first.metadata["_handoff_state_update"]))
+    run(second)
+    stored = second.state["handoff"]["rounds"][0]
+    loaded = load_round(second.state["messages"], stored)
+    assert loaded.key_indexes == [2] and loaded.context_end == 2
+    assert loaded.items["R1-1"]["source_indexes"] == [0, 1, 2]
+    assert [m.content for m in second.variables["chat_history"]] == [stored["summary"], "已完成"]
+    assert second.variables["query"] == "下一步"
+    assert "result-0" in read_history("t0", state=second.state)
+    assert "result-0" in search_history("result", state=second.state)
+    assert "不在已压缩历史内" in read_history("final", state=second.state)
+    second.llm.invoke.assert_not_called()
+
+
+@pytest.mark.parametrize("content", ["完成任务", [{"type": "text", "text": "完成任务"}]])
+def test_legacy_user_boundary_survives_platform_reload(content):
+    ctx = make_ctx(platform_turn(content), token_len=100)
+    stored = {
+        "summary": "旧摘要", "searchable_until": "user", "context_end_id": "user",
+        "key_message_ids": ["user"], "items": [{"id": "R1-1", "source_ids": ["user"]}],
+    }
+    ctx.state["handoff"] = {"rounds": [stored]}
+    run(ctx)
+    assert ctx.state["messages"][0].id == "100"
+    assert ctx.metadata.get("_handoff_applied")
+    assert ctx.variables["chat_history"][0].content == "旧摘要"
+    assert ctx.variables["query"] == "下一步"
+    loaded = load_round(ctx.state["messages"], stored)
+    assert loaded.covered_end == 1 and loaded.context_end == 0
+    assert loaded.key_indexes == [0] and loaded.items["R1-1"]["source_indexes"] == [0]
+    assert "完成任务" in read_history("user", state=ctx.state)
+    ctx.llm.invoke.assert_not_called()
+
+
+@pytest.mark.parametrize("over_budget", [True, False])
+def test_unrecoverable_legacy_checkpoint_rebuilds_or_clears_handoff(over_budget):
+    ctx = make_ctx(platform_turn(), token_len=1000 if over_budget else 100)
+    old = {"rounds": [{"summary": "stale", "searchable_until": "lost-uuid"}]}
+    ctx.state["handoff"] = old
+    run(ctx, keep_last=1)
+    update = _build_node_result(ctx)["handoff"]
+    assert ctx.state["handoff"] == old
+    assert "stale" not in view(ctx) and "下一步" in view(ctx)
+    if over_budget:
+        assert len(update["rounds"]) == 1
+        assert update["rounds"][0]["searchable_until"] == "103"
+    else:
+        assert update == {} and "result-0" in view(ctx)
+
+@pytest.mark.parametrize("item", [{"id": []}, {"section": {}, "text": "bad"}])
+def test_invalid_unhashable_summary_fields_retry(item):
+    ctx = make_ctx(interaction(2))
+    bad = AIMessage(content=json.dumps({**SUMMARY_JSON, "items": [item]}))
+    ctx.llm.invoke.side_effect = [bad, AIMessage(content=SUMMARY_TEXT)]
+    run(ctx, keep_last=1, max_retries=1)
+    assert ctx.llm.invoke.call_count == 2
+    assert ctx.metadata["_handoff_state_update"]["rounds"][0]["searchable_until"] == "t0"
+
+
+@pytest.mark.parametrize("structured", [True, False])
+@pytest.mark.parametrize("failure", ["timeout", "invalid", "no_count"])
+def test_large_tool_fallback_keeps_user_and_tool_pair_without_mutating_state(structured, failure):
+    messages = interaction(1)
+    original = "head" + "长" * 10000 + "tail"
+    messages[-1].content = original
+    ctx = make_ctx(messages, structured=structured)
+    ctx.llm.get_num_tokens_from_messages.side_effect = lambda msgs: sum(len(str(m.content)) for m in msgs)
+    if failure == "no_count":
+        ctx.llm.get_num_tokens_from_messages.side_effect = NotImplementedError
+    elif failure == "timeout":
+        ctx.llm.invoke.side_effect = concurrent.futures.TimeoutError
+    else:
+        ctx.llm.invoke.return_value = AIMessage(content="invalid")
+    next_step = MagicMock()
+    with patch("aidev_agent.core.nodes.model.handoff.conditional_dispatch_custom_event") as dispatch:
+        middleware(keep_last=0, max_retries=0)(ctx, next_step)
+    next_step.assert_called_once_with()
+    assert dispatch.call_args.args[1]["content"] == HANDOFF_FALLBACK_TEXT
+    assert ctx.variables["query"] == "完成任务"
+    ai, result = ctx.metadata["tool_messages"]
+    assert ai.tool_calls[0]["id"] == result.tool_call_id
+    assert "head" in view(ctx) and "tail" in view(ctx) and original not in view(ctx)
+    assert ctx.state["messages"][-1].content == original
+    assert "_handoff_state_update" not in ctx.metadata and "_handoff_messages" not in ctx.metadata
+
+
+def test_history_fallback_does_not_persist_or_drop_current_query():
+    recent = [HumanMessage(content="上轮问题", id="prev"), AIMessage(content="上轮回复", id="answer")]
+    ctx = make_ctx([*interaction(1), *recent, HumanMessage(content="最新问题", id="new")])
+    ctx.llm.get_num_tokens_from_messages.side_effect = lambda msgs: 1001 if any(m.id == "t0" for m in msgs) else 100
+    ctx.llm.invoke.return_value = AIMessage(content="invalid")
+    run(ctx, keep_last=1, max_retries=0)
+    assert "最新问题" in view(ctx) and "较早的对话已省略" in view(ctx)
+    assert ctx.variables["chat_history"][1:] == recent
+    assert "_handoff_state_update" not in ctx.metadata
+
+
+def test_downstream_failure_is_not_retried_or_swallowed():
+    ctx = make_ctx(interaction(1), token_len=100)
+    next_step = MagicMock(side_effect=RuntimeError("downstream"))
+    with pytest.raises(RuntimeError, match="downstream"):
+        middleware()(ctx, next_step)
+    next_step.assert_called_once_with()
+
+
+@pytest.mark.parametrize("at_count", [True, False])
+def test_summary_cancellation_propagates(at_count):
+    ctx = make_ctx(interaction(1))
+    target = ctx.llm.get_num_tokens_from_messages if at_count else ctx.llm.invoke
+    target.side_effect = concurrent.futures.CancelledError
+    next_step = MagicMock()
+    with pytest.raises(concurrent.futures.CancelledError):
+        middleware(keep_last=0)(ctx, next_step)
+    next_step.assert_not_called()
+    target.assert_called_once()
+    if at_count:
+        ctx.llm.invoke.assert_not_called()
+
+
+@pytest.mark.parametrize("bad", [None, {"summary": []}, {"summary": "s", "searchable_until": []}])
+def test_malformed_checkpoint_recovers_without_dropping_question(bad):
+    ctx = make_ctx(platform_turn(), token_len=100)
+    ctx.state["handoff"] = {"rounds": [bad]}
+    run(ctx)
+    assert _build_node_result(ctx)["handoff"] == {}
+    assert ctx.variables["query"] == "下一步" and "result-0" in view(ctx)
+
+
+def test_late_compression_failure_rolls_back_pending_writes():
+    ctx = make_ctx(interaction(2))
+    ctx.state["handoff"] = {"rounds": [{"summary": "old", "searchable_until": "missing"}]}
+    with patch.object(HandoffCompressionMiddleware, "_record_compression", side_effect=RuntimeError("broken")):
+        run(ctx, keep_last=1)
+    assert _build_node_result(ctx)["handoff"] == {}
+    assert "_handoff_messages" not in ctx.metadata and not ctx.metadata.get("_handoff_applied")
+    assert "result-0" in view(ctx)
+
+def test_oversized_previous_summary_uses_fitting_raw_history_when_recompression_fails():
+    ctx = make_ctx(platform_turn())
+    original = dict(ctx.variables)
+    old = {"rounds": [{"summary": "长" * 2000, "searchable_until": "102"}]}
+    ctx.state["handoff"] = old
+    ctx.llm.get_num_tokens_from_messages.side_effect = lambda msgs: sum(len(str(m.content)) for m in msgs)
+    ctx.llm.invoke.return_value = AIMessage(content="invalid")
+    run(ctx, max_retries=0)
+    ctx.llm.invoke.assert_called_once()
+    assert ctx.variables == original and not ctx.metadata.get("_handoff_applied")
+    assert ctx.state["handoff"] == old and "_handoff_state_update" not in ctx.metadata

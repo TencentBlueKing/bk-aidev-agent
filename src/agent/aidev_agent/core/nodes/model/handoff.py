@@ -47,6 +47,7 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from langgraph.errors import GraphBubbleUp
 
 from aidev_agent.core.ag_ui.types import (
     CONTEXT_COMPRESSION_TAG,
@@ -71,7 +72,9 @@ from .handoff_ledger import (
     format_message,
     ledger_messages,
     message_header,
+    message_indexes,
     message_text,
+    with_message_refs,
 )
 from .pydantic_models import NextFunction, ProcessorContext
 from .token_compression import BaseCompressionMiddleware, _compression_executor
@@ -91,7 +94,7 @@ _REQUIRED_SUMMARY_KEYS = frozenset({"task_goal", "items", "key_message_indexes"}
 _JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 
 HANDOFF_DONE_TEXT = "上下文已压缩（Handoff）"
-HANDOFF_FAILED_TEXT = "上下文压缩失败，请重试"
+HANDOFF_FALLBACK_TEXT = "摘要暂不可用，本次仅使用精简上下文，原始记录已保留。"
 
 
 _CJK_RE = re.compile(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]")
@@ -115,7 +118,7 @@ def _estimate_tool_tokens(tools: Sequence[BaseTool]) -> int:
             schemas.append(convert_to_openai_tool(tool))
         except Exception:  # noqa: BLE001 - 个别工具无法转换时不影响整体估算
             logger.warning("【Handoff】工具 %s 无法转换为 schema，不计入 token 估算", getattr(tool, "name", tool))
-    return _estimate_tokens(json.dumps(schemas, ensure_ascii=False)) if schemas else 0
+    return _estimate_tokens(json.dumps(schemas, ensure_ascii=False, default=str)) if schemas else 0
 
 
 def _skip(reason: str) -> None:
@@ -142,7 +145,7 @@ class HandoffCompressionError(RuntimeError):
     """压缩未提交替换。
 
     reason 为低基数原因码，用于跳过指标与压缩 span 的 context.compression.reason。
-    _compress 内抛出的该异常由 _run 吸收：回到原视图并套用已生效的交接；其余异常视为压缩失败。
+    _compress 内抛出的该异常由 _run 吸收，调用方恢复到压缩前的有效视图。
     """
 
     retryable = True
@@ -247,13 +250,18 @@ def parse_handoff_summary(
             return None
         item_id = item.get("id")
         if item_id is not None:
+            if not isinstance(item_id, str):
+                return None
             # 带 id 一律按已有条目原样复制，忽略模型附带内容；未知或重复 id 丢弃
             if item_id in previous_items and item_id not in kept:
                 kept.add(item_id)
                 items.append(dict(previous_items[item_id]))
             continue
         text_value = item.get("text")
-        if item.get("section") not in _ITEM_SECTION_KEYS or not isinstance(text_value, str) or not text_value.strip():
+        section = item.get("section")
+        if not isinstance(section, str) or section not in _ITEM_SECTION_KEYS:
+            return None
+        if not isinstance(text_value, str) or not text_value.strip():
             return None
         created += 1
         new_item: Dict[str, Any] = {
@@ -346,7 +354,7 @@ class LoadedRound:
 
 def load_round(ledger: List[BaseMessage], round_data: Dict[str, Any]) -> LoadedRound:
     """读入边界：一次性把上一轮存储的消息 id 换成当前账本序号，找不到的 id 丢弃。"""
-    index_of = {str(message.id): index for index, message in enumerate(ledger) if getattr(message, "id", None)}
+    index_of = message_indexes(ledger, round_data)
 
     def to_indexes(message_ids: Any) -> List[int]:
         return sorted({index_of[mid] for mid in message_ids or [] if mid in index_of})
@@ -384,7 +392,7 @@ def dump_round(
         if item.get("source_indexes"):
             stored["source_ids"] = to_ids(item["source_indexes"])
         items.append(stored)
-    return {
+    result = {
         "summary": summary,
         "task_goal": parsed["task_goal"],
         "items": items,
@@ -394,6 +402,7 @@ def dump_round(
         "created_at": datetime.now(timezone.utc).isoformat(),
         "trigger_tokens": trigger_tokens,
     }
+    return with_message_refs(ledger, result)
 
 
 def _previous_round_input(
@@ -428,19 +437,20 @@ def _previous_round_input(
 
 
 def _snapshot_view(ctx: ProcessorContext) -> Callable[[], None]:
-    """记录当前视图，返回把 variables 与 _handoff_applied 还原到该时刻的函数。"""
+    """压缩试算会修改视图和待提交的元数据，失败时一起回滚。"""
     previous_variables = dict(ctx.variables)
-    previous_applied = ctx.metadata.get("_handoff_applied", False)
-    previous_tool_messages = ctx.metadata.get("tool_messages")
+    keys = ("_handoff_applied", "tool_messages", "_handoff_state_update", "_handoff_messages", "_compressed_items")
+    previous = {key: ctx.metadata[key] for key in keys if key in ctx.metadata}
+    for key in ("_handoff_messages", "_compressed_items"):
+        if key in previous:
+            previous[key] = previous[key].copy()
 
     def restore() -> None:
         ctx.variables.clear()
         ctx.variables.update(previous_variables)
-        ctx.metadata["_handoff_applied"] = previous_applied
-        if previous_tool_messages is None:
-            ctx.metadata.pop("tool_messages", None)
-        else:
-            ctx.metadata["tool_messages"] = previous_tool_messages
+        for key in keys:
+            ctx.metadata.pop(key, None)
+        ctx.metadata.update(previous)
 
     return restore
 
@@ -534,32 +544,114 @@ class HandoffCompressionMiddleware(BaseCompressionMiddleware):
             return None
         try:
             messages = ctx.chat_prompt_template._format_prompt_with_error_handling(ctx.variables).messages
+            return sum(_estimate_tokens(message_text(message)) for message in messages) + self.tool_tokens
+        except (GraphBubbleUp, concurrent.futures.CancelledError):
+            raise
         except Exception:  # noqa: BLE001 - 估算失败时退回精确计数
             return None
-        return sum(_estimate_tokens(message_text(message)) for message in messages) + self.tool_tokens
 
     # ------------------------------------------------------------------
     # 入口
     # ------------------------------------------------------------------
     def __call__(self, ctx: ProcessorContext, next: NextFunction) -> None:
-        restore = _snapshot_view(ctx)
-        # 单次处理内账本与已有交接状态都不变，只取一次；提交新一轮时整体替换 state["handoff"]，不原地修改
-        ledger = ledger_messages(ctx.state)
-        handoff = ctx.state.get("handoff") or {}
+        restore_raw = restore = _snapshot_view(ctx)
         try:
-            if not self._run(ctx, ledger, handoff):
-                # 本轮交接未提交：回到原视图，再套用已生效的交接
-                restore()
+            ledger = ledger_messages(ctx.state)
+            handoff = ctx.state.get("handoff") or {}
+            try:
                 self._apply_view(ctx, ledger, handoff)
-        except Exception as exc:
+            except (GraphBubbleUp, concurrent.futures.CancelledError):
+                raise
+            except Exception:
+                # 旧边界失效或存量格式异常，不能按序号猜测覆盖范围。
+                logger.warning("【Handoff】无法恢复旧摘要，使用当前消息重新评估压缩", exc_info=True)
+                restore()
+                handoff = {}
+                ctx.metadata["_handoff_state_update"] = handoff
+            # 保留已验证的旧摘要或待清空的失效记录，不重复执行可能失败的恢复逻辑。
+            restore = _snapshot_view(ctx)
+            if not self._run(ctx, ledger, handoff):
+                restore()
+                # 平台历史窗口可能已经缩短，旧摘要反而比当前原文更长。
+                if handoff and self.token_limit is not None:
+                    restore_raw()
+                    raw_tokens = self._count_tokens(ctx)
+                    if raw_tokens is None or raw_tokens > self.token_limit - self.token_margin:
+                        restore()
+                        self._fallback(ctx)
+                else:
+                    self._fallback(ctx)
+        except (GraphBubbleUp, concurrent.futures.CancelledError):
             restore()
-            _emit_info(ctx, HANDOFF_FAILED_TEXT, persist=False)
-            raise HandoffCompressionError("handoff_failed", "Handoff 压缩失败，原上下文未替换，请重试") from exc
+            raise
+        except Exception:
+            restore()
+            logger.exception("【Handoff】压缩异常，继续使用最近的有效上下文")
+            _skip("handoff_failed")
+        # 下游异常不能被当作压缩失败捕获或重试。
         next()
+
+    def _fallback(self, ctx: ProcessorContext) -> None:
+        """摘要失败时仅精简本次模型输入，保留当前问题、引导及工具调用配对，绝不提交替代摘要。"""
+        if self.token_limit is None:
+            return
+        budget = self.token_limit - self.token_margin
+        history = ctx.variables.get("chat_history") or []
+        tools = ctx.metadata.get("tool_messages") or []
+        structured = isinstance(ctx.variables.get("agent_scratchpad"), str)
+        # 限制重计数次数。先缩短大段工具输出，再尝试省略当前任务之前的历史。
+        results = [m for m in [*history, *tools] if isinstance(m, ToolMessage) and isinstance(m.content, str)]
+        # 给用户输入、调用参数和系统提示至少留一半预算，中文按每字符约一个 token 估算。
+        limit = max(64, min(4096, (budget - self.tool_tokens) // (2 * max(1, len(results)))))
+
+        def shorten(message: BaseMessage) -> BaseMessage:
+            if not isinstance(message, ToolMessage) or not isinstance(message.content, str) or len(message.content) <= limit:
+                return message
+            marker = "\n[工具输出中间部分已省略]\n"
+            half = (limit - len(marker)) // 2
+            content = message.content[:half] + marker + message.content[-half:]
+            return message.model_copy(update={"content": content})
+
+        def fits() -> bool:
+            tokens = self._count_tokens(ctx)
+            if tokens is None:
+                tokens = self._estimate_context_tokens(ctx)
+            return tokens is not None and tokens <= budget
+
+        restore = _snapshot_view(ctx)
+        if any(len(m.content) > limit for m in results):
+            ctx.variables["chat_history"] = [shorten(m) for m in history]
+            trimmed = [shorten(m) for m in tools]
+            ctx.metadata["tool_messages"] = trimmed
+            ctx.variables["agent_scratchpad"] = render_scratchpad(trimmed, structured)
+            if fits():
+                _emit_info(ctx, HANDOFF_FALLBACK_TEXT, persist=False)
+                return
+        if history:
+            notice = HumanMessage(content="[较早的对话已省略]")
+            # 只在普通用户提问处分割，不能把工具返回或引导从所属任务中拆出来。
+            history = ctx.variables["chat_history"]
+            remaining = (budget - self.tool_tokens) // 2
+            start = len(history)
+            for i in range(len(history) - 1, 0, -1):
+                remaining -= _estimate_tokens(message_text(history[i]))
+                if remaining < 0:
+                    break
+                if isinstance(history[i], HumanMessage) and not is_steering_input(history[i]):
+                    start = i
+            ctx.variables["chat_history"] = [notice, *history[start:]]
+            if fits():
+                _emit_info(ctx, HANDOFF_FALLBACK_TEXT, persist=False)
+                return
+            ctx.variables["chat_history"] = [notice]
+            if start < len(history) and fits():
+                _emit_info(ctx, HANDOFF_FALLBACK_TEXT, persist=False)
+                return
+        restore()
+        logger.warning("【Handoff】临时精简仍无法确认满足预算，保留原视图")
 
     def _run(self, ctx: ProcessorContext, ledger: List[BaseMessage], handoff: Dict[str, Any]) -> bool:
         """返回 False 表示尝试了压缩但未提交，由调用方统一恢复视图。"""
-        self._apply_view(ctx, ledger, handoff)
         if self.token_limit is None:
             return True
         budget = self.token_limit - self.token_margin
@@ -570,7 +662,7 @@ class HandoffCompressionMiddleware(BaseCompressionMiddleware):
         trigger_tokens = self._count_tokens(ctx)
         if trigger_tokens is None:
             _skip("token_count_unavailable")
-            return True
+            return estimated is None or estimated < budget
         if trigger_tokens < budget:
             return True
         # 一次压缩记录一个 span：未提交时上下文保持原样，前后 token 相同
@@ -583,19 +675,30 @@ class HandoffCompressionMiddleware(BaseCompressionMiddleware):
                 except HandoffCompressionError as exc:
                     call.set_error(exc.reason)
                     raise
+        except (GraphBubbleUp, concurrent.futures.CancelledError):
+            raise
         except HandoffCompressionError as exc:
             _skip(exc.reason)
             logger.info("【Handoff】本轮未交接（%s）：%s", exc.reason, exc)
+            return False
+        except Exception:
+            # 已知原视图超预算，摘要内部异常也必须尝试本地精简。
+            logger.exception("【Handoff】生成摘要异常，尝试临时精简上下文")
+            _skip("handoff_failed")
             return False
         return True
 
     @staticmethod
     def _apply_view(ctx: ProcessorContext, ledger: List[BaseMessage], handoff: Dict[str, Any]) -> None:
         """存在已生效的交接时套用其视图。"""
-        if not handoff.get("rounds"):
+        current = active_round(handoff)
+        if not current:
             return
-        _, current_round = active_round(handoff)
-        _set_handoff_view(ctx, current_round.get("summary") or "", ledger, covered_end(ledger, current_round))
+        _, current_round = current
+        summary = current_round.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("无效的 Handoff 摘要")
+        _set_handoff_view(ctx, summary, ledger, covered_end(ledger, current_round))
 
     def _measure(self, ctx: ProcessorContext, ledger: List[BaseMessage], summary: str, start: int) -> int:
         """以给定交接文本与尾部起点设置视图并计 token；不可计数时放弃本轮交接。"""
@@ -746,7 +849,7 @@ class HandoffCompressionMiddleware(BaseCompressionMiddleware):
                 time.sleep(attempt)
             try:
                 text = self._invoke_llm(ctx, target_tokens, user_prompt)
-            except HandoffCompressionError:
+            except (GraphBubbleUp, concurrent.futures.CancelledError, HandoffCompressionError):
                 raise
             except Exception as exc:  # noqa: BLE001 - 接口报错统一走重试
                 last_error = exc
@@ -772,6 +875,8 @@ class HandoffCompressionMiddleware(BaseCompressionMiddleware):
         retry_prompt = user_prompt + SUMMARY_RETRY_SUFFIX.format(tokens=summary_tokens, target_tokens=target_tokens)
         try:
             shrunk = parse(self._invoke_llm(ctx, target_tokens, retry_prompt))
+        except (GraphBubbleUp, concurrent.futures.CancelledError):
+            raise
         except Exception as exc:  # noqa: BLE001 - 二次压缩失败时沿用首版摘要
             logger.warning("【Handoff】摘要二次压缩失败，沿用首版摘要: %s", exc)
             shrunk = None
@@ -788,6 +893,8 @@ class HandoffCompressionMiddleware(BaseCompressionMiddleware):
     def _summary_token_len(ctx: ProcessorContext, text: str) -> Optional[int]:
         try:
             tokens = ctx.llm.get_num_tokens(text) if ctx.llm is not None else None
+        except (GraphBubbleUp, concurrent.futures.CancelledError):
+            raise
         except Exception:  # noqa: BLE001 - 不支持计数的模型不应阻断交接。
             tokens = None
         if tokens is None:

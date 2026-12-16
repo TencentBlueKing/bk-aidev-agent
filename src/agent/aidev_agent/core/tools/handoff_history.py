@@ -37,11 +37,11 @@ from aidev_agent.core.nodes.model.handoff_ledger import (
     HANDOFF_SEARCH_TOOL_NAME,
     active_round,
     covered_end,
-    find_message_index,
     format_message,
     ledger_messages,
     message_created_at,
     message_header,
+    message_indexes,
     message_role,
     message_text,
 )
@@ -199,10 +199,12 @@ def read_history(
     if upper <= 0:
         return "当前会话没有可读取的已压缩历史。"
 
-    start_index = find_message_index(ledger, start_id)
+    current = active_round(state.get("handoff") or {})
+    indexes = message_indexes(ledger, current[1] if current else {})
+    start_index = indexes.get(start_id, -1)
     if start_index < 0:
         return f"未找到消息 id: {start_id}"
-    end_index = find_message_index(ledger, end_id) if end_id else start_index
+    end_index = indexes.get(end_id, -1) if end_id else start_index
     if end_index < 0:
         return f"未找到消息 id: {end_id}"
     if end_index < start_index:
