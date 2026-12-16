@@ -8,11 +8,15 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import StructuredTool
+
 from aidev_agent.core.ag_ui.types import CONTEXT_COMPRESSION_TAG
 from aidev_agent.core.nodes.model.basic_middleware import (
     BaseVariablesMiddleware,
     DeepSeekR1VariablesMiddleware,
     SpecialVariablesMiddleware,
+    SpecialVariablesPostMiddleware,
 )
 from aidev_agent.core.nodes.model.context_assembly import ContextAssembly
 from aidev_agent.core.nodes.model.handoff import (
@@ -29,8 +33,6 @@ from aidev_agent.core.nodes.model.handoff import (
 from aidev_agent.core.nodes.model.pydantic_models import ProcessorContext, PromptSlots
 from aidev_agent.packages.opentelemetry.context_obs import CompressionCall
 from aidev_agent.pydantic_models import HandoffSettings
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.tools import StructuredTool
 
 SUMMARY_JSON = {"task_goal": "完成长任务。", "items": [], "key_message_indexes": []}
 SUMMARY_TEXT = json.dumps(SUMMARY_JSON, ensure_ascii=False)
@@ -149,6 +151,41 @@ def test_tool_loop_after_handoff_keeps_original_messages(structured):
         assert ctx.variables["agent_scratchpad"] == messages[-4:]
         assert [type(msg) for msg in rendered[1:]] == [HumanMessage, AIMessage, ToolMessage, AIMessage, ToolMessage]
     assert ctx.state["messages"] == messages
+
+
+@pytest.mark.parametrize("structured", [True, False])
+@pytest.mark.parametrize("handoff", [False, True])
+@pytest.mark.parametrize("rounds", [1, 2])
+def test_steering_preserves_assistant_replies_in_rendered_prompt(structured, handoff, rounds):
+    messages = interaction(3) if handoff else []
+    messages.append(HumanMessage(content="给两个方案", id="request"))
+    replies = [
+        AIMessage(content="1. 海运\n2. 铁路联运-X729", id="answer"),
+        HumanMessage(content="把第二点展开", id="s1", additional_kwargs={"steering_input": "1"}),
+        AIMessage(content="中转站-Y623", id="detail"),
+        HumanMessage(content="再说说中转站", id="s2", additional_kwargs={"steering_input": "2"}),
+    ]
+    messages.extend(replies[: 2 * rounds])
+    ctx = make_ctx(messages, structured=structured)
+    if handoff:
+        run(ctx, keep_last=1 + 2 * rounds)
+        assert ctx.metadata["_handoff_applied"]
+    else:
+        SpecialVariablesPostMiddleware(use_structured_response=structured)(ctx, lambda: None)
+
+    prompt = view(ctx)
+    markers = ["给两个方案", "X729", "把第二点展开", "Y623", "再说说中转站"][: 1 + 2 * rounds]
+    assert all(prompt.count(marker) == 1 for marker in markers), prompt
+    assert sorted(markers, key=prompt.index) == markers
+
+
+def test_structured_steering_does_not_repeat_tool_json():
+    messages = interaction(1)
+    messages[-2].content = '{"action": "work", "action_input": {"step": 0}}'
+    messages.append(HumanMessage(content="继续", additional_kwargs={"steering_input": "1"}))
+    prompt = view(make_ctx(messages, structured=True))
+    assert prompt.count('"action": "work"') == 1
+    assert prompt.index('"action": "work"') < prompt.index("result-0") < prompt.index("用户消息：继续")
 
 
 def test_multiple_users_are_not_compression_boundaries():

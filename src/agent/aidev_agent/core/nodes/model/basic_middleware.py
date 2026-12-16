@@ -154,20 +154,27 @@ def render_scratchpad(messages: List[BaseMessage], structured: bool) -> str | Li
 
 
 def extract_tool_calls_from_messages(tool_messages: List[BaseMessage]) -> str:
-    """将 AIMessage.tool_calls + ToolMessage 结果拼接为 structured agent_scratchpad 字符串。"""
+    """按时序渲染工具调用、结果以及引导所引用的助手回复。"""
 
     if not tool_messages:
         return ""
 
     tool_results: Dict[str, ToolMessage] = {}
-    for msg in tool_messages:
+    last_steering_index = -1
+    for index, msg in enumerate(tool_messages):
         if isinstance(msg, ToolMessage):
             tool_results[msg.tool_call_id] = msg
+        elif is_steering_input(msg):
+            last_steering_index = index
 
     parts: list[str] = []
-    for msg in tool_messages:
+    for index, msg in enumerate(tool_messages):
         if is_steering_input(msg):
             parts.append(f"\n{msg.content}\n")
+        elif isinstance(msg, AIMessage) and not msg.tool_calls:
+            # 结构化工具调用的 content 可能是原始 action JSON，仅回放引导前的独立回复。
+            if index < last_steering_index and (text := msg.text).strip():
+                parts.append(f"\n助手此前的回复：\n{text}\n")
         elif isinstance(msg, AIMessage) and msg.tool_calls:
             for tool_call in msg.tool_calls:
                 tool_name = tool_call.get("name", "")
