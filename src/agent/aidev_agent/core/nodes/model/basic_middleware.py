@@ -134,20 +134,48 @@ def get_context_type_from_state(state: Dict[str, Any]) -> str:
     return ""
 
 
+def is_steering_input(message: BaseMessage) -> bool:
+    return isinstance(message, HumanMessage) and "steering_input" in message.additional_kwargs
+
+
+def render_scratchpad(messages: List[BaseMessage], structured: bool) -> str | List[BaseMessage]:
+    """只在模型视图标注运行中收到的引导，保留事件、历史和检查点中的用户原文。"""
+    rendered = []
+    for message in messages:
+        if is_steering_input(message):
+            content = (
+                "用户在任务执行中补充了以下消息。按最新要求调整计划。若是临时提问，回答后请在本轮继续完成"
+                "未完成的任务。若用户要求暂停、取消或替换任务，或新要求与原任务冲突，以最新要求为准。"
+                f"\n用户消息：{message.content}"
+            )
+            message = message.model_copy(update={"content": content})
+        rendered.append(message)
+    return extract_tool_calls_from_messages(rendered) if structured else rendered
+
+
 def extract_tool_calls_from_messages(tool_messages: List[BaseMessage]) -> str:
-    """将 AIMessage.tool_calls + ToolMessage 结果拼接为 structured agent_scratchpad 字符串。"""
+    """按时序渲染工具调用、结果以及引导所引用的助手回复。"""
 
     if not tool_messages:
         return ""
 
     tool_results: Dict[str, ToolMessage] = {}
-    for msg in tool_messages:
+    last_steering_index = -1
+    for index, msg in enumerate(tool_messages):
         if isinstance(msg, ToolMessage):
             tool_results[msg.tool_call_id] = msg
+        elif is_steering_input(msg):
+            last_steering_index = index
 
     parts: list[str] = []
-    for msg in tool_messages:
-        if isinstance(msg, AIMessage) and msg.tool_calls:
+    for index, msg in enumerate(tool_messages):
+        if is_steering_input(msg):
+            parts.append(f"\n{msg.content}\n")
+        elif isinstance(msg, AIMessage) and not msg.tool_calls:
+            # 结构化工具调用的 content 可能是原始 action JSON，仅回放引导前的独立回复。
+            if index < last_steering_index and (text := msg.text).strip():
+                parts.append(f"\n助手此前的回复：\n{text}\n")
+        elif isinstance(msg, AIMessage) and msg.tool_calls:
             for tool_call in msg.tool_calls:
                 tool_name = tool_call.get("name", "")
                 tool_input = tool_call.get("args", {})
@@ -222,9 +250,7 @@ class BaseVariablesMiddleware:
 
         messages: List[BaseMessage] = ctx.state.get("messages") or []
         messages = [
-            each
-            for each in messages
-            if not isinstance(each, (ActivityMessage, InfoMessage, ReasoningLangChainMessage))
+            each for each in messages if not isinstance(each, (ActivityMessage, InfoMessage, ReasoningLangChainMessage))
         ]
         cache = ctx.assembly_cache
 
@@ -252,9 +278,9 @@ class BaseVariablesMiddleware:
 
     @staticmethod
     def _find_last_human_idx(messages: List[BaseMessage]) -> int:
-        """从尾部查找最后一条 HumanMessage/SystemMessage 的索引。"""
+        """引导属于当前轮，只有普通用户消息或系统消息开启新一轮。"""
         for i in range(len(messages) - 1, -1, -1):
-            if isinstance(messages[i], (HumanMessage, SystemMessage)):
+            if isinstance(messages[i], (HumanMessage, SystemMessage)) and not is_steering_input(messages[i]):
                 return i
         return -1
 
@@ -322,10 +348,7 @@ class SpecialVariablesMiddleware:
         )
         history_non_system_messages = [msg for msg in history_messages if not isinstance(msg, SystemMessage)]
 
-        if self.use_structured_response:
-            agent_scratchpad: Any = extract_tool_calls_from_messages(tool_messages)
-        else:
-            agent_scratchpad = tool_messages
+        agent_scratchpad = render_scratchpad(tool_messages, self.use_structured_response)
 
         beijing_now, timestamp = self._get_beijing_now_cached(ctx.assembly_cache)
 
@@ -367,10 +390,7 @@ class SpecialVariablesPostMiddleware:
     def __call__(self, ctx: ProcessorContext, next: NextFunction) -> None:
         tool_messages: List[BaseMessage] = ctx.metadata.get("tool_messages", [])
         # 只重新渲染agent_scratchpad变量
-        if self.use_structured_response:
-            agent_scratchpad: Any = extract_tool_calls_from_messages(tool_messages)
-        else:
-            agent_scratchpad = tool_messages
+        agent_scratchpad = render_scratchpad(tool_messages, self.use_structured_response)
 
         ctx.variables["agent_scratchpad"] = agent_scratchpad
         next()
