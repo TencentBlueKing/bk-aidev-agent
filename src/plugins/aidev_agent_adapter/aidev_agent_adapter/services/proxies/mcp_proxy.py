@@ -88,7 +88,12 @@ async def serve_mcp_routes(routes, client, *, token_provider: Callable[[], str] 
             continue
         origin(server["url"], allow_http=True, allow_local=False)
         raw_selected = server.get("selected_tools")
-        allowed_tools = frozenset(raw_selected) if isinstance(raw_selected, list) else None
+        if raw_selected is None:
+            allowed_tools: frozenset[str] | None = None
+        elif isinstance(raw_selected, (list, tuple, set, frozenset)):
+            allowed_tools = frozenset(raw_selected)
+        else:
+            raise ValueError("invalid MCP selected_tools")
         destinations[key] = (
             server["url"],
             server["headers"],

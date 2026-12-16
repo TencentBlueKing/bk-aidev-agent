@@ -107,6 +107,35 @@ async def test_mcp_proxy_enforces_selected_tools_allowlist():
         assert len(seen) == 1
 
 
+async def test_mcp_proxy_empty_selected_tools_rejects_all_tool_calls():
+    """OPT-08: selected_tools=[] 必须转为 frozenset() 并拒绝所有 tools/call 请求。"""
+    seen: list[dict] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    routes = {
+        "muted": {
+            "url": "https://mcp.example/api/v1/mcp",
+            "headers": {"Authorization": "Bearer tok"},
+            "selected_tools": [],
+        }
+    }
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        serve_mcp_routes(routes, client) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        denied = await caller.post(
+            urls["muted"],
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "any_tool"}},
+        )
+        assert denied.status_code == 403
+        assert denied.json()["error"]["code"] == -32602
+        assert seen == []
+
+
 def test_mcp_proxy_sse_endpoint_containment_blocks_sibling_path_and_traversal():
     base = "https://apigw.example/api/mcp-server-a/sse"
     assert _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-a/messages?session=1")
