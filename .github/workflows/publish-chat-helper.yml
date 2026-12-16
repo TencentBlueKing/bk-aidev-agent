@@ -12,7 +12,7 @@ on:
         description: '推送目标分支'
         required: false
         type: string
-        default: '2.0.0'
+        default: 'develop'
       npm_tag:
         description: 'npm dist-tag 覆盖（留空则按版本号自动解析：beta/rc/latest）'
         required: false
@@ -22,6 +22,10 @@ on:
 permissions:
   contents: write
   id-token: write
+
+concurrency:
+  group: npm-release-write
+  cancel-in-progress: false
 
 jobs:
   publish:
