@@ -273,14 +273,11 @@ class ToolRuntime:
                 return refs.result(data["result"], started)
         # 等待刷新时若另一个 tools/list 完成，仍按本次调用进入时的注册版本校验。
         registered = self._registered
+        if registered is None:
+            raise PlatformError("tool discovery required")
         async with self._refresh_lock:
             if self.catalog is None or time.monotonic() >= self._expires_at:
                 await self._refresh()
-            if self._registered is None:
-                # 支持引擎重连后直接使用已有工具名的首次调用。
-                self._registered = self._revisions()
-            if registered is None:
-                registered = self._registered
             catalog = self.catalog
         if len(registered) > _DIRECT_LIMIT:
             if name == _SEARCH and set(arguments) == {"query"} and isinstance(arguments["query"], str):

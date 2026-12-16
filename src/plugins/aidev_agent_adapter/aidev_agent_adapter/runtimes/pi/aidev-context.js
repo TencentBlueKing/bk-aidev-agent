@@ -25,6 +25,7 @@ async function registerBuiltinTools(pi, url) {
     throw new Error("Invalid Adapter MCP endpoint");
   }
   let id = 0;
+  const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
   async function rpc(method, params, signal) {
     const requestId = ++id;
     const timeout = AbortSignal.timeout(method === "tools/call" ? 65000 : 10000);
@@ -32,10 +33,15 @@ async function registerBuiltinTools(pi, url) {
       method: "POST",
       redirect: "error",
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }),
     });
     if (!response.ok) throw new Error("Adapter MCP request failed");
+    if (method === "initialize") {
+      const session = response.headers.get("Mcp-Session-Id");
+      if (!session) throw new Error("Adapter MCP session missing");
+      headers["Mcp-Session-Id"] = session;
+    }
     const reply = await response.json();
     if (reply.id !== requestId || reply.error || !reply.result) throw new Error("Adapter MCP error");
     return reply.result;
@@ -46,7 +52,7 @@ async function registerBuiltinTools(pi, url) {
   });
   const ready = await fetch(url, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    headers,
     body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
   });
   if (!ready.ok) throw new Error("Adapter MCP initialization failed");

@@ -105,6 +105,10 @@ async def test_concurrent_mcp_reference_events_and_replay(settings, platform, ap
                 )
                 return res.json()["result"]
 
+            init = await client.post(
+                urls[BUILTIN_NAME], json={"id": 0, "jsonrpc": "2.0", "method": "initialize", "params": {}}
+            )
+            client.headers["Mcp-Session-Id"] = init.headers["Mcp-Session-Id"]
             schema = (await rpc("tools/list"))["tools"][0]["inputSchema"]
             assert set(schema["required"]) == {"query", "reference_key"}
 

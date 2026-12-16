@@ -71,9 +71,10 @@ globalThis.fetch = async (url, options) => {
   options.signal.throwIfAborted();
   const {method, id, params} = JSON.parse(options.body);
   methods.push(method);
+  assert.equal(options.headers["Mcp-Session-Id"], method === "initialize" ? undefined : "pi-session");
   if (method === "tools/call") assert.deepEqual(params, {name:"probe", arguments:{x:1}});
   const result = {tools:[{name:"probe",inputSchema:{type:"object"}}],content:[{type:"text",text:"pong"}]};
-  return {ok:true,json:async()=>({jsonrpc:"2.0",id,result})};
+  return {ok:true,headers:new Headers({"Mcp-Session-Id":"pi-session"}),json:async()=>({jsonrpc:"2.0",id,result})};
 };
 await register(pi);
 assert.deepEqual(tool.parameters, {type:"object"});

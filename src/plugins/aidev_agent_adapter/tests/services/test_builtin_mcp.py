@@ -74,6 +74,70 @@ async def test_legacy_and_invalid_manifest(settings, platform, api_data):
         await ConfigSynchronizer(settings, platform).sync()
 
 
+@pytest.mark.parametrize("count", [1, 21])
+async def test_local_sessions_require_their_own_discovery(settings, monkeypatch, count):
+    routes = {BUILTIN_NAME: BuiltinRoute(settings, 1)}
+    revision = "v1"
+    calls, listings = [], []
+
+    async def request(self, token, action, **params):
+        if action == "list":
+            listings.append(self)
+            tools = [definition(f"item_{i}") for i in range(count)]
+            tools[0]["revision"] = revision
+            return {"tools": tools}
+        calls.append(params["revision"])
+        return {"result": params["revision"]}
+
+    monkeypatch.setattr(ToolRuntime, "_request", request)
+    header = "Mcp-Session-Id"
+    args = {"name": "item_0", "arguments": {"query__ip": "same"}}
+    if count > 20:
+        args = {"name": "tool_call", "arguments": {"tool_name": "item_0", "arguments": args["arguments"]}}
+
+    async def rpc(client, method, session=None, **params):
+        return await client.post(
+            url,
+            headers={header: session} if session else {},
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        )
+
+    async def call(client, session):
+        response = await rpc(client, "tools/call", session, **args)
+        return response.json()["result"]["isError"]
+
+    async with httpx.AsyncClient(trust_env=False) as a, httpx.AsyncClient(trust_env=False) as b:
+        async with runtime_mcp_config(routes, "test") as urls:
+            url = urls[BUILTIN_NAME]
+            first = (await rpc(a, "initialize")).headers[header]
+            assert await call(a, first)
+            assert not listings
+            assert (await rpc(a, "tools/list", first)).json()["result"]["tools"]
+            assert not await call(a, first)
+            revision = "v2"
+            listings[0]._expires_at = 0
+            assert await call(a, first)
+            second = (await rpc(b, "initialize")).headers[header]
+            assert second != first
+            assert (await rpc(b, "tools/list", second)).json()["result"]["tools"]
+            assert all(await asyncio.gather(*(call(a, first) for _ in range(5))))
+            assert not await call(b, second)
+            assert calls == ["v1", "v2"]
+            # A 改用新 HTTP 连接，只有自己重新发现后才能调用新版。
+            assert await call(b, first)
+            await rpc(b, "tools/list", first)
+            assert not await call(b, first)
+            assert (await b.delete(url, headers={header: second})).status_code == 204
+            assert (await rpc(b, "tools/call", second, **args)).status_code == 404
+        async with runtime_mcp_config(routes, "test") as urls:
+            url = urls[BUILTIN_NAME]
+            assert (await rpc(a, "tools/call", first, **args)).status_code == 404
+            assert (await rpc(a, "tools/call", **args)).status_code == 400
+            new = (await rpc(a, "initialize")).headers[header]
+            assert await call(a, new)
+            assert calls == ["v1", "v2", "v2"]
+
+
 async def test_mcp_session(settings, monkeypatch):
     async def request(self, token, action, **params):
         if action == "list":
@@ -89,6 +153,8 @@ async def test_mcp_session(settings, monkeypatch):
 
         async def rpc(method, **params):
             response = await client.post(url, json={"jsonrpc": "2.0", "id": 0, "method": method, "params": params})
+            if method == "initialize":
+                client.headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
             return response.json()["result"]
 
         assert "tools" in (await rpc("initialize", protocolVersion="2025-03-26"))["capabilities"]
@@ -319,6 +385,7 @@ async def test_no_redirect_or_token_echo(settings, monkeypatch):
     monkeypatch.setattr(ToolRuntime, "_request", request)
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     runtime = ToolRuntime(BuiltinRoute(settings, 3), lambda: "echoed-token")
+    await runtime.discover()
     status = 302
     with pytest.raises(httpx.HTTPStatusError):
         await runtime.call("lookup", {"query__ip": "test"})

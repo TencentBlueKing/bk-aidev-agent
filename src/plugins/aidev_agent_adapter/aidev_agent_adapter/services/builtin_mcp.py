@@ -1,6 +1,8 @@
-"""沙箱回环上的无状态 Streamable HTTP MCP，仅提供工具能力。"""
+"""沙箱回环上的Streamable HTTP MCP，仅提供工具能力。"""
 
 import json
+import secrets
+from collections import OrderedDict
 from contextlib import contextmanager
 
 import httpx
@@ -10,6 +12,8 @@ from .tool_runtime import BuiltinRoute, ToolRuntime
 from ..exceptions import PlatformError
 
 BUILTIN_NAME = "aidev_runtime"
+_SESSION = "Mcp-Session-Id"
+_MAX_SESSIONS = 64
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 
@@ -48,13 +52,40 @@ def _content(value, failed=False):
 
 class BuiltinMCP:
     def __init__(self, route: BuiltinRoute, token_provider):
-        self.runtime = ToolRuntime(route, token_provider)
+        self.route = route
+        self.token_provider = token_provider
+        self._sessions: OrderedDict[str, ToolRuntime] = OrderedDict()
+
+    def _initialize(self, rid, version):
+        # 一个回环地址可能服务多个 MCP 客户端，按协议会话隔离发现记录，不依赖 TCP 连接。
+        session_id = secrets.token_urlsafe(24)
+        self._sessions[session_id] = ToolRuntime(self.route, self.token_provider)
+        if len(self._sessions) > _MAX_SESSIONS:
+            self._sessions.popitem(last=False)
+        response = _reply(
+            rid,
+            {
+                "protocolVersion": version if version in _VERSIONS else _VERSIONS[0],
+                "serverInfo": {"name": BUILTIN_NAME, "version": "1.0.0"},
+                "capabilities": {"tools": {}},
+            },
+        )
+        response.headers[_SESSION] = session_id
+        return response
 
     async def handle(self, request):
-        if request.method != "POST":
-            raise web.HTTPMethodNotAllowed(request.method, ("POST",))
         if request.query_string or "Origin" in request.headers or not request.host.startswith("127.0.0.1:"):
             raise web.HTTPForbidden()
+        if request.method not in ("POST", "DELETE"):
+            raise web.HTTPMethodNotAllowed(request.method, ("POST", "DELETE"))
+        session_id = request.headers.get(_SESSION)
+        if session_id is not None and session_id not in self._sessions:
+            raise web.HTTPNotFound()
+        if request.method == "DELETE":
+            if not session_id:
+                raise web.HTTPBadRequest()
+            del self._sessions[session_id]
+            return web.Response(status=204)
         if request.content_type != "application/json":
             raise web.HTTPUnsupportedMediaType()
         if request.headers.get("MCP-Protocol-Version", _VERSIONS[0]) not in _VERSIONS:
@@ -66,32 +97,31 @@ class BuiltinMCP:
         if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0" or not isinstance(obj.get("method"), str):
             return _reply(None, error=(-32600, "Invalid request"))
         method, params, rid = obj["method"], obj.get("params", {}), obj.get("id")
+        if not isinstance(params, dict):
+            return _reply(rid, error=(-32602, "Invalid params"))
+        if method == "initialize" and type(rid) in (str, int):
+            return self._initialize(rid, params.get("protocolVersion"))
+        if not session_id:
+            raise web.HTTPBadRequest()
+        # 读取请求体期间可能收到 DELETE 或发生淘汰，旧会话不得自动重建。
+        runtime = self._sessions.get(session_id)
+        if runtime is None:
+            raise web.HTTPNotFound()
+        self._sessions.move_to_end(session_id)
         if "id" not in obj and method.startswith("notifications/"):
             return web.Response(status=202)
         if type(rid) not in (str, int):
             return _reply(None, error=(-32600, "Invalid request"))
-        if not isinstance(params, dict):
-            return _reply(rid, error=(-32602, "Invalid params"))
-        if method == "initialize":
-            version = params.get("protocolVersion")
-            return _reply(
-                rid,
-                {
-                    "protocolVersion": version if version in _VERSIONS else _VERSIONS[0],
-                    "serverInfo": {"name": BUILTIN_NAME, "version": "1.0.0"},
-                    "capabilities": {"tools": {}},
-                },
-            )
         if method == "ping":
             return _reply(rid, {})
         try:
             if method == "tools/list":
-                return _reply(rid, {"tools": await self.runtime.discover()})
+                return _reply(rid, {"tools": await runtime.discover()})
             if method == "tools/call":
                 name, arguments = params.get("name"), params.get("arguments", {})
                 if not isinstance(name, str) or not isinstance(arguments, dict):
                     return _reply(rid, error=(-32602, "Invalid params"))
-                return _reply(rid, _content(await self.runtime.call(name, arguments)))
+                return _reply(rid, _content(await runtime.call(name, arguments)))
         except (PlatformError, httpx.HTTPError, KeyError, TypeError, ValueError, RecursionError):
             # 不向引擎回传上游错误正文、请求地址或鉴权头。写操作失败不自动重试。
             if method == "tools/list":
