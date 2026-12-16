@@ -390,6 +390,7 @@ class Adapter:
         session_id = None
         started = time.monotonic()
         dispatched = False
+        cancel_sent = False
         outcome = "error"
         span = trace.get_current_span()
         span.set_attribute("aidev.engine", self.settings.engine)
@@ -436,8 +437,12 @@ class Adapter:
                 if new_session is not None:
                     await self._emit_session_bound(thread_id, run_id, new_session[1])
                 dispatched = True
-                with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
-                    response = await self._prompt(connection, session_id, prompt, mapping_failed)
+                cancel_state = [False]
+                try:
+                    with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
+                        response = await self._prompt(connection, session_id, prompt, mapping_failed, cancel_state)
+                finally:
+                    cancel_sent = cancel_state[0]
                 mapper.finish(response.stop_reason)
                 outcome = "completed"
                 self._start_standby(connection)
@@ -479,11 +484,23 @@ class Adapter:
             if session_id is not None:
                 if self._active.get(session_id) is entry:
                     self._active.pop(session_id, None)
-                if thread_id in self._unrecoverable and connection is not None and connection is self._connection:
+                if (
+                    not cancel_sent
+                    and thread_id in self._unrecoverable
+                    and connection is not None
+                    and connection is self._connection
+                ):
                     with suppress(Exception):
-                        await asyncio.wait_for(connection.cancel(session_id=session_id), timeout=2)
+                        await asyncio.wait_for(asyncio.shield(connection.cancel(session_id=session_id)), timeout=2)
 
-    async def _prompt(self, connection, session_id: str, text: str, mapping_failed: asyncio.Event):
+    async def _prompt(
+        self,
+        connection,
+        session_id: str,
+        text: str,
+        mapping_failed: asyncio.Event,
+        cancel_state: list[bool] | None = None,
+    ):
         prompt = asyncio.create_task(
             connection.prompt(
                 session_id=session_id,
@@ -498,6 +515,12 @@ class Adapter:
                 raise RuntimeError("ACP event conversion failed")
             return await prompt
         finally:
+            # 在取消内部 prompt 任务之前先向引擎发 cancel，确保 OpenClaw 等维护活跃 turn 表的客户端能命中并发送 chat.abort。
+            if not prompt.done() and connection is self._connection:
+                if cancel_state is not None:
+                    cancel_state[0] = True
+                with suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(connection.cancel(session_id=session_id)), timeout=2)
             for task in (prompt, failed):
                 if not task.done():
                     task.cancel()
