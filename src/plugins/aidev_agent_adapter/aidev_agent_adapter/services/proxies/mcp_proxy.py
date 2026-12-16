@@ -153,7 +153,7 @@ async def serve_mcp_routes(
         key = secrets.token_urlsafe(24)
         paths[name] = "/" + key
         if isinstance(server, BuiltinRoute):
-            builtins[key] = BuiltinMCP(server, token_provider)
+            builtins[key] = BuiltinMCP(server, token_provider, is_active=is_active)
             continue
         origin(server["url"], allow_http=True, allow_local=False)
         raw_selected = server.get("selected_tools")

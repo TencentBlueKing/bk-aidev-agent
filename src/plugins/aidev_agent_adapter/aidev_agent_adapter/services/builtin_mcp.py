@@ -3,7 +3,9 @@
 import json
 import secrets
 from collections import OrderedDict
+from collections.abc import Callable
 from contextlib import contextmanager
+from typing import Any
 
 import httpx
 from aiohttp import web
@@ -15,6 +17,15 @@ BUILTIN_NAME = "aidev_runtime"
 _SESSION = "Mcp-Session-Id"
 _MAX_SESSIONS = 64
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
 
 
 @contextmanager
@@ -51,9 +62,10 @@ def _content(value, failed=False):
 
 
 class BuiltinMCP:
-    def __init__(self, route: BuiltinRoute, token_provider):
+    def __init__(self, route: BuiltinRoute, token_provider, *, is_active: Callable[[], bool] | None = None):
         self.route = route
         self.token_provider = token_provider
+        self.is_active = is_active
         self._sessions: OrderedDict[str, ToolRuntime] = OrderedDict()
 
     def _initialize(self, rid, version):
@@ -91,7 +103,8 @@ class BuiltinMCP:
         if request.headers.get("MCP-Protocol-Version", _VERSIONS[0]) not in _VERSIONS:
             raise web.HTTPBadRequest()
         try:
-            obj = await request.json()
+            raw = await request.read()
+            obj = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
         except (UnicodeError, ValueError, RecursionError):
             return _reply(None, error=(-32700, "Parse error"))
         if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0" or not isinstance(obj.get("method"), str):
@@ -118,6 +131,15 @@ class BuiltinMCP:
             if method == "tools/list":
                 return _reply(rid, {"tools": await runtime.discover()})
             if method == "tools/call":
+                if self.is_active is not None and not self.is_active():
+                    return web.json_response(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": rid,
+                            "error": {"code": -32001, "message": "No active turn for MCP request"},
+                        },
+                        status=403,
+                    )
                 name, arguments = params.get("name"), params.get("arguments", {})
                 if not isinstance(name, str) or not isinstance(arguments, dict):
                     return _reply(rid, error=(-32602, "Invalid params"))

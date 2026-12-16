@@ -19,6 +19,7 @@ from aidev_agent_adapter.runtimes.base import validate_mcp_server
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
 from aidev_agent_adapter.runtimes.pi.adapter import PiAdapter, _PiEventTranslator, materialize_pi_home
+from aidev_agent_adapter.services.builtin_mcp import BUILTIN_NAME, BuiltinRoute
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
 from aidev_agent_adapter.services.proxies.mcp_proxy import _sse_endpoint_within_base, serve_mcp_routes
@@ -632,3 +633,64 @@ def test_validate_mcp_server_blocks_loopback_and_metadata_urls(bad_url):
 def test_origin_brackets_ipv6_literals():
     assert origin("https://[2001:db8::1]/api") == "https://[2001:db8::1]:443"
     assert origin("http://[2001:db8::1]:8080/api", allow_http=True) == "http://[2001:db8::1]:8080"
+
+
+async def test_builtin_mcp_enforces_active_turn_gate_and_rejects_duplicate_json_keys(tmp_path):
+    settings = _make_settings(tmp_path)
+    route = BuiltinRoute(settings=settings, generation=1, has_tools=False)
+    active = False
+
+    async with (
+        httpx.AsyncClient(trust_env=False) as client,
+        serve_mcp_routes({BUILTIN_NAME: route}, client, is_active=lambda: active) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        url = urls[BUILTIN_NAME]
+        # 1. 空闲期允许只读握手与发现（Hermes / Pi 启动期注册工具必需）
+        init_resp = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+        )
+        assert init_resp.status_code == 200
+        session_id = init_resp.headers["Mcp-Session-Id"]
+        headers = {"Content-Type": "application/json", "Mcp-Session-Id": session_id}
+
+        notif_resp = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+            headers=headers,
+        )
+        assert notif_resp.status_code == 202
+
+        list_resp = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers=headers,
+        )
+        assert list_resp.status_code == 200
+        assert list_resp.json()["result"]["tools"] == []
+
+        # 2. 空闲期严格阻断 tools/call
+        idle_call = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "demo", "arguments": {}}},
+            headers=headers,
+        )
+        assert idle_call.status_code == 403
+        assert idle_call.json()["error"]["code"] == -32001
+
+        # 3. 活跃轮次放行至工具执行边界（未注册工具返回 isError，而非 403 -32001）
+        active = True
+        active_call = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "demo", "arguments": {}}},
+            headers=headers,
+        )
+        assert active_call.status_code == 200
+        assert active_call.json()["result"]["isError"] is True
+
+        # 4. 拒绝重复 JSON key 走私
+        dup_payload = b'{"jsonrpc":"2.0","id":5,"method":"tools/call","method":"ping","params":{}}'
+        dup_resp = await caller.post(url, content=dup_payload, headers=headers)
+        assert dup_resp.status_code == 200
+        assert dup_resp.json()["error"]["code"] == -32700
