@@ -41,7 +41,11 @@ class HermesACP(ACPRuntime):
     async def connect(self, settings, snapshot, cwd, env, start_acp):
         async with AsyncExitStack() as stack:
             urls = await stack.enter_async_context(
-                runtime_mcp_config(snapshot.mcp_routes, lambda: settings.access_token.get_secret_value())
+                runtime_mcp_config(
+                    snapshot.mcp_routes,
+                    lambda: settings.access_token.get_secret_value(),
+                    is_active=self.has_active_turn,
+                )
             )
             with startup_span(tracer, "hermes.home.prepare"):
                 home = prepare_runtime_home(settings.state_root, snapshot.path, urls, staging_root=settings.root)
@@ -156,3 +160,6 @@ class HermesACP(ACPRuntime):
             self.receiver.drain()
         candidates = [turn for turn in self.turns.values() if turn.affinity == session]
         return candidates[0].parent if len(candidates) == 1 else None
+
+    def has_active_turn(self) -> bool:
+        return bool(self.turns)

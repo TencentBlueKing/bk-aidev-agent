@@ -9,9 +9,9 @@ serve_mcp_routes = _default_serve_mcp_routes
 
 
 @asynccontextmanager
-async def runtime_mcp_config(routes, access_token):
+async def runtime_mcp_config(routes, access_token, *, is_active=None):
     override = None if serve_mcp_routes is _default_serve_mcp_routes else serve_mcp_routes
-    async with _runtime_mcp_config(routes, access_token, serve_routes=override) as urls:
+    async with _runtime_mcp_config(routes, access_token, serve_routes=override, is_active=is_active) as urls:
         yield urls
 
 

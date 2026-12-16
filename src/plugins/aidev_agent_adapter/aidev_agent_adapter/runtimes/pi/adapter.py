@@ -389,7 +389,11 @@ class PiAdapter:
             await self._reset_process()
             mcp_routes = getattr(self.snapshot, "mcp_routes", None)
             mcp_urls = await self._stack.enter_async_context(
-                runtime_mcp_config(mcp_routes, lambda: self.settings.access_token.get_secret_value())
+                runtime_mcp_config(
+                    mcp_routes,
+                    lambda: self.settings.access_token.get_secret_value(),
+                    is_active=self.has_active_turn,
+                )
             )
             pi_home = materialize_pi_home(self.settings.state_root, self.snapshot.path, mcp_urls)
             self._pi_home = pi_home
@@ -562,6 +566,9 @@ class PiAdapter:
         if self._active_translator is not None and not self._active_translator.done:
             return self._active_translator.parent_ctx
         return None
+
+    def has_active_turn(self) -> bool:
+        return self._active_translator is not None and not self._active_translator.done
 
     async def ready(self, *, prewarm_sessions: bool = False) -> None:
         del prewarm_sessions

@@ -79,6 +79,9 @@ class Adapter:
     def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
         self._on_session_bound = callback
 
+    def has_active_turn(self) -> bool:
+        return bool(self._active)
+
     async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
         callback = self._on_session_bound
         if callback is None:

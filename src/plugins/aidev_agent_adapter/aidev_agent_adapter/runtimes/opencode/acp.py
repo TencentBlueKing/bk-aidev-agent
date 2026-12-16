@@ -50,7 +50,11 @@ class OpenCodeACP(ACPRuntime):
         async with AsyncExitStack() as stack:
             mcp_routes = getattr(snapshot, "mcp_routes", None)
             urls = await stack.enter_async_context(
-                runtime_mcp_config(mcp_routes, lambda: settings.access_token.get_secret_value())
+                runtime_mcp_config(
+                    mcp_routes,
+                    lambda: settings.access_token.get_secret_value(),
+                    is_active=self.has_active_turn,
+                )
             )
             runtime_root = engine_writable_directory(
                 settings.root / "opencode-runtime", boundary=settings.root, recursive=False
@@ -101,3 +105,6 @@ class OpenCodeACP(ACPRuntime):
                 active.observe(update)
             except Exception as exc:
                 logger.warning("OpenCode tool telemetry failed: error=%s", type(exc).__name__)
+
+    def has_active_turn(self) -> bool:
+        return bool(self._turns)

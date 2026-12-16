@@ -562,10 +562,14 @@ async def prepare_generation(
     applied = await _LAUNCHER.sync_snapshot(settings, preview, checkpoint=checkpoint, restore=restore)
     snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
+    active_adapter: list[Adapter | None] = [None]
+
+    def _has_active_turn() -> bool:
+        current = active_adapter[0]
+        return current.has_active_turn() if current is not None else False
+
     if model_proxy is not None and snapshot.model_code:
         # 延迟绑定至 Adapter 运行时，Gateway 启动及空闲期拒绝模型请求。
-        active_adapter: list[Adapter | None] = [None]
-
         def _active_model_parent(trace_id: int):
             current = active_adapter[0]
             runtime = getattr(current, "runtime", None) if current is not None else None
@@ -582,11 +586,9 @@ async def prepare_generation(
             generation_options=snapshot.generation_options,
         )
         stack.callback(setattr, model_proxy, "route", None)
-    else:
-        active_adapter = [None]
     mcp_routes = getattr(snapshot, "mcp_routes", None)
     if mcp_routes:
-        mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store))
+        mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store, is_active=_has_active_turn))
         _rewrite_openclaw_mcp_urls(snapshot, mcp_urls)
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}

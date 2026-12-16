@@ -143,6 +143,107 @@ def test_mcp_proxy_sse_endpoint_containment_blocks_sibling_path_and_traversal():
     assert not _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-a/../mcp-server-b/messages")
     assert not _sse_endpoint_within_base(base, "https://evil.example/api/mcp-server-a/messages")
 
+    # OPT-09b: 根路径配置（dirname == "/"）不得退化为放行同源任意 API 路径
+    root_sse = "https://apigw.example/sse"
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/messages?session_id=abc")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/message?session_id=abc")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/messages/sess-1")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/sse/messages")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/sse?session_id=abc")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/admin/delete")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/api/v1/other")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/sse-evil/messages")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/messages-evil")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/")
+    assert not _sse_endpoint_within_base("https://apigw.example/", "https://apigw.example/admin")
+    assert _sse_endpoint_within_base("https://apigw.example/", "https://apigw.example/messages?id=1")
+
+
+async def test_mcp_proxy_active_turn_gate_blocks_idle_and_allows_active():
+    """OPT-09a: 无活跃 turn 时拒绝转发 MCP 请求（返回 403 JSON-RPC 错误），活跃时正常放行。"""
+    seen: list[bytes] = []
+    active = False
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request.content)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    routes = {
+        "docs": {
+            "url": "https://mcp.example/api/v1/mcp",
+            "headers": {"Authorization": "Bearer secret"},
+            "selected_tools": ["search_docs"],
+        }
+    }
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        serve_mcp_routes(routes, client, is_active=lambda: active) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        idle_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_docs"}},
+        )
+        assert idle_resp.status_code == 403
+        assert idle_resp.json()["error"]["code"] == -32001
+        assert seen == []
+
+        active = True
+        ok_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_docs"}},
+        )
+        assert ok_resp.status_code == 200
+        assert len(seen) == 1
+
+
+async def test_mcp_proxy_rejects_duplicate_json_keys_and_forwards_canonical_bytes():
+    """OPT-09c: 拒绝重复 JSON key 绕过白名单，校验通过后转发规范化重序列化 JSON 字节。"""
+    forwarded_raw: list[bytes] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        forwarded_raw.append(request.content)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    routes = {
+        "docs": {
+            "url": "https://mcp.example/api/v1/mcp",
+            "headers": {"Authorization": "Bearer secret"},
+            "selected_tools": ["search_docs"],
+        }
+    }
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        serve_mcp_routes(routes, client) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        dup_name_payload = (
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_all","name":"search_docs"}}'
+        )
+        denied_name = await caller.post(
+            urls["docs"], content=dup_name_payload, headers={"Content-Type": "application/json"}
+        )
+        assert denied_name.status_code == 403
+        assert denied_name.json()["error"]["code"] == -32700
+
+        dup_method_payload = (
+            b'{"jsonrpc":"2.0","id":2,"method":"tools/call","method":"tools/list","params":{"name":"delete_all"}}'
+        )
+        denied_method = await caller.post(
+            urls["docs"], content=dup_method_payload, headers={"Content-Type": "application/json"}
+        )
+        assert denied_method.status_code == 403
+        assert denied_method.json()["error"]["code"] == -32700
+        assert forwarded_raw == []
+
+        # 合法请求经重新序列化后转发规范紧凑 JSON，且长度一致
+        spaced_payload = (
+            b'{\n  "jsonrpc" : "2.0", "id" : 3, "method" : "tools/call", "params" : { "name" : "search_docs" }\n}'
+        )
+        ok = await caller.post(urls["docs"], content=spaced_payload, headers={"Content-Type": "application/json"})
+        assert ok.status_code == 200
+        assert forwarded_raw == [b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_docs"}}']
+
 
 async def test_model_proxy_rejects_userinfo_url_and_idle_untracked_request(tmp_path):
     bad_settings = _make_settings(tmp_path, native_config={"model": {"base_url": "https://user:pass@llm.example/v1"}})
