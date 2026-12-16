@@ -42,12 +42,22 @@ def _knowledge_summary(items: list[dict]) -> str:
 
 def knowledge_options(data: dict) -> tuple[dict, str]:
     knowledge = data.get("knowledgebases") or {}
+    # resources 是平台过滤内容和授权后的就绪集合。仅旧协议缺少该字段时按 items 回退。
+    ready_ids = None
+    if "resources" in data:
+        ready_ids = {
+            resource["id"]
+            for resource in data["resources"]
+            if resource.get("type") == "knowledgebase" and type(resource.get("id")) is int
+        }
     ready = {}
     for item in knowledge.get("items") or []:
         if item.get("status", "ready") != "ready":
             continue
         if type(item.get("id")) is not int or item["id"] <= 0:
             raise PlatformError("invalid bound knowledge base")
+        if ready_ids is not None and item["id"] not in ready_ids:
+            continue
         ready.setdefault(item["id"], item)
     if not ready:
         return {}, ""

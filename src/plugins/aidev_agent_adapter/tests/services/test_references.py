@@ -10,6 +10,7 @@ from aidev_agent_adapter.exceptions import PlatformError
 from aidev_agent_adapter.services.builtin_mcp import BUILTIN_NAME, knowledge_prompt
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
 from aidev_agent_adapter.services.journal import Journal
+from aidev_agent_adapter.services.platform import knowledge_options
 from aidev_agent_adapter.services.proxies.mcp_proxy import runtime_mcp_config
 from aidev_agent_adapter.services.references import References, ReferenceTurns
 from aidev_agent_adapter.services.tool_runtime import ToolRuntime
@@ -155,7 +156,7 @@ async def test_agent_knowledge_query_direct(settings, platform, api_data, monkey
     api_data["agent"].update(
         runtime_mcp=True,
         config_generation=17,
-        resources=[{"type": "knowledgebase"}],
+        resources=[{"type": "knowledgebase", "id": 5}, {"type": "knowledgebase", "id": 6}],
         knowledgebases={
             "items": [
                 {"id": 5, "name": "作业平台", "description": "作业执行\n定时任务", "status": "ready"},
@@ -231,7 +232,7 @@ async def test_agent_knowledge_query_direct(settings, platform, api_data, monkey
 
 async def test_knowledge_scope_fallback_and_refresh(settings, platform, api_data):
     items = [{"id": 1, "name": "使用手册"}, {"id": 1, "name": "重复"}, {"id": 2, "name": "案例", "description": ""}]
-    api_data["agent"].update(runtime_mcp=True, config_generation=2, resources=[], knowledgebases={"items": items})
+    api_data["agent"].update(runtime_mcp=True, config_generation=2, knowledgebases={"items": items})
     sync = ConfigSynchronizer(settings, platform)
     first = (await sync.sync()).mcp_routes[BUILTIN_NAME]
     assert first.knowledge["knowledge_base_id"] == [1, 2]
@@ -241,6 +242,20 @@ async def test_knowledge_scope_fallback_and_refresh(settings, platform, api_data
     second = (await sync.sync()).mcp_routes[BUILTIN_NAME]
     assert "更新" in second.knowledge_summary and len(second.knowledge_summary) <= 1024
     assert second.knowledge["knowledge_base_id"] == list(range(1, 15))
+
+
+def test_knowledge_scope_uses_ready_resources():
+    items = [{"id": 7, "name": "空库", "knowledge_count": 0}, {"id": 8, "name": "就绪库"}]
+    data = {"knowledgebases": {"items": items}, "resources": []}
+    assert knowledge_options(data) == ({}, "")
+    data["resources"].append({"type": "tool", "id": 7})
+    assert knowledge_options(data) == ({}, "")
+    data["resources"].append({"type": "knowledgebase", "id": 8})
+    options, summary = knowledge_options(data)
+    assert options["knowledge_base_id"] == [8]
+    assert "就绪库" in summary and "空库" not in summary
+    del data["resources"]
+    assert knowledge_options(data)[0]["knowledge_base_id"] == [7, 8]
 
 
 def test_preview_citation_matches_only_one_original():

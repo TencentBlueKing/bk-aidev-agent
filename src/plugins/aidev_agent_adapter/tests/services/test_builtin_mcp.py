@@ -6,7 +6,7 @@ import httpx
 import pytest
 import yaml
 from aidev_agent_adapter.enums import EngineType
-from aidev_agent_adapter.exceptions import PlatformAPIError, PlatformError
+from aidev_agent_adapter.exceptions import PlatformAPIError, PlatformError, PlatformTransportError
 from aidev_agent_adapter.runtimes.hermes import builtin_plugin
 from aidev_agent_adapter.runtimes.hermes.home import prepare_runtime_home
 from aidev_agent_adapter.runtimes.openclaw.runner import _rewrite_openclaw_mcp_urls
@@ -174,6 +174,120 @@ async def test_catalog_expiry_and_revocation(settings, monkeypatch):
     assert runtime.catalog == {}
 
 
+@pytest.mark.parametrize("count", [1, 21])
+async def test_changed_revision_requires_rediscovery(settings, monkeypatch, count):
+    runtime = ToolRuntime(BuiltinRoute(settings, 3), lambda: "current")
+    tools = [definition(f"tool_{i}") for i in range(count)]
+    invoked, listings = [], []
+
+    async def request(token, action, **kwargs):
+        if action == "list":
+            listings.append(action)
+            await asyncio.sleep(0)
+            return {"tools": [dict(tool) for tool in tools]}
+        invoked.append(kwargs["revision"])
+        return {"result": "ok"}
+
+    monkeypatch.setattr(runtime, "_request", request)
+    await runtime.discover()
+    args = {"query__ip": "test"}
+    name = "tool_0"
+    if count > 20:
+        name, args = "tool_call", {"tool_name": name, "arguments": args}
+    tools[0]["revision"] = "v2"
+    runtime._expires_at = 0
+    results = await asyncio.gather(*(runtime.call(name, args) for _ in range(5)), return_exceptions=True)
+    assert all(isinstance(exc, PlatformError) and "definition changed" in str(exc) for exc in results)
+    assert len(listings) == 2
+    for _ in range(2):
+        with pytest.raises(PlatformError, match="definition changed"):
+            await runtime.call(name, args)
+    assert invoked == []
+    await runtime.discover()
+    assert await runtime.call(name, args) == "ok"
+    assert invoked == ["v2"]
+
+
+@pytest.mark.parametrize("before,after", [(20, 21), (21, 20)])
+async def test_registered_call_mode_survives_refresh(settings, monkeypatch, before, after):
+    runtime = ToolRuntime(BuiltinRoute(settings, 3), lambda: "current")
+    count = before
+
+    async def request(token, action, **kwargs):
+        if action == "list":
+            return {"tools": [definition(f"tool_{i}") for i in range(count)]}
+        return {"result": kwargs["code"]}
+
+    monkeypatch.setattr(runtime, "_request", request)
+    await runtime.discover()
+    count = after
+    runtime._expires_at = 0
+    args = {"query__ip": "test"}
+    for _ in range(2):
+        if before == 20:
+            assert await runtime.call("tool_0", args) == "tool_0"
+        else:
+            assert await runtime.call("tool_call", {"tool_name": "tool_0", "arguments": args}) == "tool_0"
+    names = [tool["name"] for tool in await runtime.discover()]
+    assert ("tool_call" in names) == (after == 21)
+
+
+@pytest.mark.parametrize("status", [None, 502, 503, 504])
+async def test_gateway_outage_keeps_only_knowledge(settings, monkeypatch, status):
+    runtime = ToolRuntime(BuiltinRoute(settings, 1, knowledge={"knowledge_base_id": [1]}), lambda: "current")
+    available = True
+
+    async def send(self, request, **kwargs):
+        if request.url.path.endswith("/knowledgebase/query/"):
+            return httpx.Response(200, request=request, json={"data": {"knowledge_content": ["found"]}})
+        assert json.loads(request.content)["action"] == "list"
+        if available:
+            return httpx.Response(200, request=request, json={"data": {"tools": [definition()]}})
+        if status is None:
+            raise httpx.ReadTimeout("offline")
+        return httpx.Response(status, request=request, text="unavailable")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    await runtime.discover()
+    available = False
+    assert [tool["name"] for tool in await runtime.discover()] == ["knowledge_retrieval"]
+    assert runtime.catalog is None
+    expected = PlatformAPIError if status else PlatformTransportError
+    with pytest.raises(expected):
+        await runtime.call("lookup", {"query__ip": "test"})
+    assert (await runtime.call("knowledge_retrieval", {"query": "question"}))["matched"]
+    with pytest.raises(expected):
+        await ToolRuntime(BuiltinRoute(settings, 1), lambda: "current").discover()
+
+
+@pytest.mark.parametrize("status,code", [(403, "NO_PERMISSION"), (200, "ABORTED"), (503, "IAM_NO_PERMISSION")])
+async def test_business_rejection_never_degrades_to_knowledge(settings, monkeypatch, status, code):
+    runtime = ToolRuntime(BuiltinRoute(settings, 1, knowledge={"knowledge_base_id": [1]}), lambda: "current")
+
+    async def send(self, request, **kwargs):
+        return httpx.Response(status, request=request, json={"result": False, "error": {"code": code}})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    with pytest.raises(PlatformAPIError):
+        await runtime.discover()
+    assert runtime.catalog is None
+
+
+async def test_malformed_catalog_does_not_degrade_to_knowledge(settings, monkeypatch):
+    runtime = ToolRuntime(BuiltinRoute(settings, 1, knowledge={"knowledge_base_id": [1]}), lambda: "current")
+    item = definition()
+
+    async def request(*args):
+        return {"tools": [item]}
+
+    monkeypatch.setattr(runtime, "_request", request)
+    await runtime.discover()
+    del item["revision"]
+    with pytest.raises(PlatformError, match="missing tool revision"):
+        await runtime.discover()
+    assert runtime.catalog is None
+
+
 async def test_bad_refresh_cannot_reuse_direct_target(settings, monkeypatch):
     runtime = ToolRuntime(BuiltinRoute(settings, 3), lambda: "current")
     item = definition(credential="blueapps")
@@ -278,7 +392,7 @@ async def test_knowledge_is_independent_of_tool_discovery(settings, monkeypatch)
     async def send(token, action, **payload):
         requests.append(action)
         if action == "list":
-            raise PlatformError("offline")
+            raise PlatformTransportError("offline")
         assert action == "knowledge"
         return {"result": {"passages": [], "sources": []}}
 

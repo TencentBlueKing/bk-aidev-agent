@@ -15,7 +15,7 @@ from pydantic import SecretStr
 
 from .references import References, ReferenceTurns
 from ..api.base import AsyncBaseClient, Operation, origin
-from ..exceptions import PlatformAPIError, PlatformError
+from ..exceptions import PlatformAPIError, PlatformError, PlatformTransportError
 from ..protocols.models import Settings
 
 _CATALOG_TTL_SECONDS = 60
@@ -154,6 +154,8 @@ class ToolRuntime:
         self.route = route
         self.token = token_provider or route.settings.access_token.get_secret_value
         self.catalog = None
+        # 引擎注册的版本和调用方式只能随 tools/list 更新，不能被 TTL 刷新覆盖。
+        self._registered: dict[str, str] | None = None
         self._expires_at = 0.0
         self._refresh_lock = asyncio.Lock()
         self.knowledge = bool(route.knowledge.get("knowledge_base_id"))
@@ -183,33 +185,46 @@ class ToolRuntime:
 
     async def discover(self):
         async with self._refresh_lock:
-            return await self._discover()
+            try:
+                await self._refresh()
+            except (PlatformTransportError, PlatformAPIError) as exc:
+                if not self.knowledge:
+                    raise
+                if isinstance(exc, PlatformAPIError) and (
+                    exc.status_code not in (502, 503, 504)
+                    or exc.api_code not in (None, "INTERNAL", "UNKNOWN", "REQUEST_TIMEOUT")
+                ):
+                    # 拒绝授权、配置变化等业务错误仍须向引擎报告。
+                    raise
+                self._registered = {}
+                return [self._knowledge_descriptor()]
+            self._registered = self._revisions()
+            return self._descriptors()
 
-    async def _discover(self):
-        # 目标只在本地目录中可见。更新失败时禁止回退到旧模板。
+    def _revisions(self):
+        return {name: item["revision"] for name, item in self.catalog.items()}
+
+    async def _refresh(self):
+        # 清空可执行目录后再请求，任何刷新失败都不能复用旧目标。
         self.catalog = None
-        try:
-            data = await self._request(self.token(), "list") if self.route.has_tools else {"tools": []}
-        except PlatformAPIError:
-            # 配置失效或权限拒绝时交给调用方处理，不能沿用旧目录。
-            raise
-        except PlatformError:
-            if not self.knowledge:
-                raise
-            # 工具目录暂不可达时，仍可使用独立的 Agent 知识查询接口。
-            return [self._knowledge_descriptor()]
+        data = await self._request(self.token(), "list") if self.route.has_tools else {"tools": []}
         catalog = {}
         for tool in data["tools"]:
             if tool.get("credential_type") == "blueapps":
                 target = tool.get("target")
                 if not isinstance(target, dict) or not target.get("url") or not target.get("method"):
                     raise PlatformError("missing gateway target")
+            if not isinstance(tool.get("revision"), str) or not tool["revision"]:
+                raise PlatformError("missing tool revision")
             alias = _alias(tool["name"])
             if alias in catalog:
                 raise PlatformError("ambiguous tool")
             catalog[alias] = tool
         self._expires_at = time.monotonic() + _CATALOG_TTL_SECONDS
         self.catalog = catalog
+
+    def _descriptors(self):
+        catalog = self.catalog
         if len(catalog) > _DIRECT_LIMIT:
             tools = [
                 _descriptor(_SEARCH, "按名称或描述搜索可用工具，空字符串列出目录", query="string"),
@@ -256,36 +271,32 @@ class ToolRuntime:
             with refs.retrieval():
                 data = await self._request(token, "knowledge", arguments=params)
                 return refs.result(data["result"], started)
-        # 常驻引擎可能只在初始化时请求 tools/list。到期后同批调用共用一次目录刷新。
-        previous = self.catalog
-        if previous is None or time.monotonic() >= self._expires_at:
-            async with self._refresh_lock:
-                if self.catalog is None or time.monotonic() >= self._expires_at:
-                    await self._discover()
-        catalog = self.catalog
-        if catalog is None:
-            raise PlatformError("tool catalog unavailable")
-        if len(catalog) > _DIRECT_LIMIT:
+        # 等待刷新时若另一个 tools/list 完成，仍按本次调用进入时的注册版本校验。
+        registered = self._registered
+        async with self._refresh_lock:
+            if self.catalog is None or time.monotonic() >= self._expires_at:
+                await self._refresh()
+            if self._registered is None:
+                # 支持引擎重连后直接使用已有工具名的首次调用。
+                self._registered = self._revisions()
+            if registered is None:
+                registered = self._registered
+            catalog = self.catalog
+        if len(registered) > _DIRECT_LIMIT:
             if name == _SEARCH and set(arguments) == {"query"} and isinstance(arguments["query"], str):
                 term = arguments["query"].casefold()
                 return [
                     {"name": key, "description": item["description"]}
                     for key, item in catalog.items()
-                    if term in (key + " " + item["description"]).casefold()
+                    if registered.get(key) == item["revision"] and term in (key + " " + item["description"]).casefold()
                 ]
             if name == _DESCRIBE and set(arguments) == {"tool_name"}:
                 key = arguments["tool_name"]
-                return _project(key, catalog[key])
+                return _project(key, self._registered_tool(catalog, registered, key))
             if name != _CALL or set(arguments) != {"tool_name", "arguments"}:
                 raise ValueError("unknown tool")
             name, arguments = arguments["tool_name"], arguments["arguments"]
-        tool = catalog[name]
-        if (
-            previous is not None
-            and previous is not catalog
-            and previous.get(name, {}).get("revision") != tool["revision"]
-        ):
-            raise PlatformError("tool definition changed")
+        tool = self._registered_tool(catalog, registered, name)
         schema = tool["inputSchema"]
         if (
             not isinstance(arguments, dict)
@@ -300,3 +311,10 @@ class ToolRuntime:
             raise ValueError("unsupported credential")
         data = await self._request(token, "invoke", arguments=arguments, **binding)
         return data["result"]
+
+    @staticmethod
+    def _registered_tool(catalog, registered, name):
+        tool = catalog[name]
+        if registered.get(name) != tool["revision"]:
+            raise PlatformError("tool definition changed")
+        return tool
