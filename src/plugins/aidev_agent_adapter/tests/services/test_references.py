@@ -117,6 +117,8 @@ async def test_concurrent_mcp_reference_events_and_replay(settings, platform, ap
                 with knowledge_prompt(snapshot, journal, run, "question") as prompt:
                     key = re.search(r'reference_key="([a-f0-9]+)"', prompt)[1]
                     assert "优先查阅已绑定的知识库" in prompt
+                    assert "直接回答，不要检索" in prompt
+                    assert "knowledge_retrieval" not in prompt
                     assert not (await call(key, run))["isError"]
                     assert (await call(key, "error"))["isError"]
                 assert (await call(key, run))["isError"]
@@ -207,6 +209,7 @@ async def test_agent_knowledge_query_direct(settings, platform, api_data, monkey
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     (tool,) = await runtime.discover()
     assert tool["name"] == "knowledge_retrieval"
+    assert "无需内部资料" in tool["description"]
     assert "作业平台：作业执行 定时任务" in tool["description"]
     assert "隐藏内容" not in tool["description"] and "禁用库" not in tool["description"]
     props = tool["inputSchema"]["properties"]

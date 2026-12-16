@@ -23,8 +23,9 @@ def knowledge_prompt(snapshot, journal, run_id: str, prompt: str):
     # 引擎共享的回环 HTTP 连接不会继承 ACP 的 ContextVar。只传一次性关联码，不暴露会话 ID。
     with route.references.bind(lambda event: journal.append(run_id, event)) as key:
         yield (
-            "[涉及内部产品、文档、业务流程或故障案例时，优先查阅已绑定的知识库。"
-            f'本轮若使用 knowledge_retrieval，每次调用均传 reference_key="{key}"。'
+            "[仅当回答依赖企业内部资料时，优先查阅已绑定的知识库。"
+            "闲聊、纯计算、翻译、改写等无需内部资料的请求请直接回答，不要检索。"
+            f'仅在决定检索后，按参数要求传入本轮关联码  reference_key="{key}"。'
             "不要向用户展示关联码。使用检索内容时，在对应事实后按引用编号标注 [n]。]\n\n" + prompt
         )
 
