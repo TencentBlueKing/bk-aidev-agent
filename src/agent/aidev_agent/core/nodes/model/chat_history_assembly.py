@@ -462,6 +462,8 @@ def _chat_history_to_langchain_messages(chat_history: list[ChatPrompt], *, suppo
     messages: list[BaseMessage] = []
     for each in chat_history:
         bp = each.builtin_property or {}
+        # 平台主键仍作为消息 ID，另存运行时 ID 供 Handoff 回查历史引用。
+        response_metadata = {"platform_message_id": bp["message_id"]} if bp.get("message_id") else {}
         turn_kwargs = {}
         if bp.get("turn_id"):
             turn_kwargs["turn_id"] = bp["turn_id"]
@@ -477,9 +479,14 @@ def _chat_history_to_langchain_messages(chat_history: list[ChatPrompt], *, suppo
                     each.content = multimodal
                 if isinstance(each.content, list):
                     each.content = _convert_user_image_content(each.content, inline=support_vision)
-                    messages.append(HumanMessage(id=each.id, content=each.content, additional_kwargs=turn_kwargs))
-                else:
-                    messages.append(HumanMessage(id=each.id, content=str(each.content), additional_kwargs=turn_kwargs))
+                messages.append(
+                    HumanMessage(
+                        id=each.id,
+                        content=each.content if isinstance(each.content, list) else str(each.content),
+                        additional_kwargs=turn_kwargs,
+                        response_metadata=response_metadata,
+                    )
+                )
             case PromptRole.ASSISTANT.value | PromptRole.AI.value:
                 tool_calls = _extract_tool_calls(bp)
                 content = each.content
@@ -504,6 +511,7 @@ def _chat_history_to_langchain_messages(chat_history: list[ChatPrompt], *, suppo
                         id=each.id,
                         content=content,
                         tool_calls=tool_calls,
+                        response_metadata=response_metadata,
                         additional_kwargs=additional_kwargs,
                     )
                 )

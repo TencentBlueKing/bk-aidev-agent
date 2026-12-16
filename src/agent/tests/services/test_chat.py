@@ -4613,3 +4613,33 @@ def test_terminal_only_settles_assistant_text_from_shared_buffer(terminal, with_
     elif terminal.startswith("cancelled"):
         assert any(record["content"] == writer.PAUSED_CONTENT_MESSAGE for record in writer.created_contents)
     assert not writer._streaming_messages
+
+
+@pytest.mark.parametrize("malformed", [True, False])
+def test_sync_checkpoint_preserves_legacy_handoff_before_removing_tool_messages(malformed):
+    from langgraph.graph import StateGraph
+
+    from aidev_agent.core.graphs.react.graph import DefaultState
+    from aidev_agent.core.nodes.model.handoff_ledger import covered_end
+
+    builder = StateGraph(DefaultState)
+    builder.add_node("model", lambda state: {})
+    builder.set_entry_point("model")
+    builder.set_finish_point("model")
+    graph = builder.compile(checkpointer=MemorySaver())
+    cfg = {"configurable": {"thread_id": "legacy-handoff"}}
+    tool = ToolMessage(id="old-uuid", content="offline", tool_call_id="call-1")
+    original = {"rounds": [{"searchable_until": tool.id, "summary": "已检查"}]}
+    if malformed:
+        original["rounds"][0]["items"] = [None]
+    graph.invoke({"messages": [tool], "handoff": original}, cfg)
+
+    ChatCompletionAgent._sync_checkpoint_messages(MagicMock(), graph, cfg)
+    assert not graph.get_state(cfg).values["messages"]
+    restored = tool.model_copy(update={"id": "102"})
+    state = graph.invoke({"messages": [restored, HumanMessage(content="继续")]}, cfg)
+    assert [m.id for m in state["messages"][:1]] == ["102"]
+    if malformed:
+        assert state["handoff"] == {}
+    else:
+        assert covered_end(state["messages"], state["handoff"]["rounds"][0]) == 1

@@ -4,6 +4,8 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
 from aidev_agent.core.ag_ui.types import InfoMessage
 from aidev_agent.core.nodes.model.pydantic_models import ProcessorContext
 from aidev_agent.core.nodes.model.token_compression import (
@@ -18,7 +20,6 @@ from aidev_agent.core.nodes.model.token_compression import (
     ToolOutputTokenCompressionMiddleware,
     _ensure_compression_state,
 )
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 
 # ============================================================================
@@ -236,6 +237,27 @@ class TestKnowledgeCompressionMiddleware:
 # ChatHistoryCompressionMiddleware 测试
 # ============================================================================
 class TestChatHistoryCompressionMiddleware:
+    @pytest.mark.parametrize("removed", [0, 3])
+    @patch("aidev_agent.core.nodes.model.token_compression.conditional_dispatch_custom_event")
+    def test_trim_parallel_tools_and_reuse_offset(self, mock_dispatch, removed):
+        middleware = ChatHistoryCompressionMiddleware(token_limit=1000)
+        state = CompressionState(chat_history_removed=removed)
+        history = [
+            HumanMessage(content="first"),
+            AIMessage(content="", tool_calls=[dict(id=i, name="f", args={}) for i in ("a", "b")]),
+            ToolMessage(content="one", tool_call_id="a"),
+            ToolMessage(content="two", tool_call_id="b"),
+            AIMessage(content="", tool_calls=[dict(id="c", name="f", args={})]),
+            ToolMessage(content="three", tool_call_id="c"),
+        ]
+        ctx = ProcessorContext(state={"messages": []}, config={}, metadata={"_compression_state": state})
+        with patch.object(middleware, "_is_overflow", side_effect=lambda c: len(c.variables["chat_history"]) > 3):
+            for extra in ([], [HumanMessage(content="next")]):
+                ctx.variables["chat_history"] = history + extra
+                middleware(ctx, lambda: None)
+                assert ctx.variables["chat_history"] == history[4:] + extra
+                assert state.chat_history_removed == 4
+
     def test_skips_when_no_chat_history(self):
         middleware = ChatHistoryCompressionMiddleware(token_limit=1000)
         ctx = ProcessorContext(

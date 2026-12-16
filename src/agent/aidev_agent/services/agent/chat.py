@@ -41,6 +41,7 @@ from aidev_agent.core.ag_ui.utils import (
 )
 from aidev_agent.core.citations import uses_citations
 from aidev_agent.core.nodes.model import convert_chat_history_to_messages
+from aidev_agent.core.nodes.model.handoff_ledger import upgrade_handoff
 from aidev_agent.core.nodes.steering import SteeringController, SteeringRun
 from aidev_agent.core.tools.a2a_tools.types import AgentBackendType, AgentSpec
 from aidev_agent.core.tools.ptc.session import PtcSessionManager
@@ -813,9 +814,19 @@ class ChatCompletionAgent(BaseModel):
                     )
 
                 if remove_ops:
+                    update: dict[str, Any] = {"messages": remove_ops}
+                    handoff = agent_state.values.get("handoff") or {}
+                    try:
+                        upgraded = upgrade_handoff(handoff, checkpoint_messages)
+                    except (TypeError, ValueError, AttributeError, KeyError, IndexError):
+                        # 异常的旧摘要不能阻止 RemoveMessage，否则会把旧消息与平台历史重复拼接。
+                        logger.warning("sync_checkpoint: invalid handoff, thread_id=%s", self.thread_id, exc_info=True)
+                        upgraded = {}
+                    if upgraded is not handoff:
+                        update["handoff"] = upgraded
                     agent_e.update_state(
                         cfg,
-                        {"messages": remove_ops},
+                        update,
                         as_node="__start__",
                     )
 
