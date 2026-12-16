@@ -180,13 +180,26 @@ async def test_mcp_proxy_active_turn_gate_blocks_idle_and_allows_active():
         serve_mcp_routes(routes, client, is_active=lambda: active) as urls,
         httpx.AsyncClient(trust_env=False) as caller,
     ):
+        # 启动期只读握手与工具发现放行，避免引擎初始化 MCP 失败
+        init_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}},
+        )
+        assert init_resp.status_code == 200
+        list_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 0, "method": "tools/list", "params": {}},
+        )
+        assert list_resp.status_code == 200
+        assert len(seen) == 2
+
         idle_resp = await caller.post(
             urls["docs"],
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_docs"}},
         )
         assert idle_resp.status_code == 403
         assert idle_resp.json()["error"]["code"] == -32001
-        assert seen == []
+        assert len(seen) == 2
 
         active = True
         ok_resp = await caller.post(
@@ -194,7 +207,7 @@ async def test_mcp_proxy_active_turn_gate_blocks_idle_and_allows_active():
             json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_docs"}},
         )
         assert ok_resp.status_code == 200
-        assert len(seen) == 1
+        assert len(seen) == 3
 
 
 async def test_mcp_proxy_rejects_duplicate_json_keys_and_forwards_canonical_bytes():

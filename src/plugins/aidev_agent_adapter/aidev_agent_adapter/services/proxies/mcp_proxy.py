@@ -19,6 +19,16 @@ _REQUEST_HEADERS = ("Accept", "Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Ve
 _RESPONSE_HEADERS = ("Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Retry-After")
 _MAX_SSE_LINE_BYTES = 256 * 1024
 _ROOT_SSE_MESSAGE_ENDPOINTS = ("/messages", "/message")
+_IDLE_ALLOWED_MCP_METHODS = frozenset(
+    {
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "ping",
+        "resources/list",
+        "prompts/list",
+    }
+)
 
 
 def _resolve_headers(configured_headers: dict[str, str], token_provider: Callable[[], str] | None) -> dict[str, str]:
@@ -71,10 +81,21 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _validate_and_canonicalize_mcp_body(
-    body: bytes, allowed_tools: frozenset[str] | None
+    body: bytes,
+    allowed_tools: frozenset[str] | None,
+    *,
+    require_active_turn: bool = False,
 ) -> tuple[bytes | None, dict | None]:
-    """在可信代理边界校验 MCP tools/call 白名单，拒绝重复 JSON key 并返回规范化重序列化字节。"""
-    if allowed_tools is None or not body:
+    """在可信代理边界校验 MCP 策略：空闲期仅允许只读握手/发现方法，tools/call 强制白名单并拒绝重复 JSON key。"""
+    if not body:
+        if require_active_turn:
+            return None, {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32001, "message": "No active turn for MCP request"},
+            }
+        return body, None
+    if allowed_tools is None and not require_active_turn:
         return body, None
     try:
         payload = json.loads(body, object_pairs_hook=_reject_duplicate_keys)
@@ -85,17 +106,28 @@ def _validate_and_canonicalize_mcp_body(
             "error": {"code": -32700, "message": "Invalid JSON payload for MCP tools/call policy"},
         }
     items = payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else []
-    for item in items:
-        if not isinstance(item, dict) or item.get("method") != "tools/call":
-            continue
-        params = item.get("params")
-        tool_name = params.get("name") if isinstance(params, dict) else None
-        if not isinstance(tool_name, str) or tool_name not in allowed_tools:
-            return None, {
-                "jsonrpc": "2.0",
-                "id": item.get("id"),
-                "error": {"code": -32602, "message": "MCP tool is not allowed for this agent"},
-            }
+    if require_active_turn and (
+        not items
+        or not all(isinstance(item, dict) and item.get("method") in _IDLE_ALLOWED_MCP_METHODS for item in items)
+    ):
+        first_id = items[0].get("id") if items and isinstance(items[0], dict) else None
+        return None, {
+            "jsonrpc": "2.0",
+            "id": first_id,
+            "error": {"code": -32001, "message": "No active turn for MCP request"},
+        }
+    if allowed_tools is not None:
+        for item in items:
+            if not isinstance(item, dict) or item.get("method") != "tools/call":
+                continue
+            params = item.get("params")
+            tool_name = params.get("name") if isinstance(params, dict) else None
+            if not isinstance(tool_name, str) or tool_name not in allowed_tools:
+                return None, {
+                    "jsonrpc": "2.0",
+                    "id": item.get("id"),
+                    "error": {"code": -32602, "message": "MCP tool is not allowed for this agent"},
+                }
     canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return canonical, None
 
@@ -146,21 +178,17 @@ async def serve_mcp_routes(
         entry = destinations.get(key)
         if entry is None or request.query_string or request.method not in ("GET", "POST", "DELETE"):
             raise web.HTTPNotFound()
-        if is_active is not None and not is_active():
-            return web.json_response(
-                {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32001, "message": "No active turn for MCP request"},
-                },
-                status=403,
-            )
         url, configured_headers, legacy, allowed_tools, post_only = entry
         if post_only and request.method != "POST":
             raise web.HTTPMethodNotAllowed(request.method, ("POST",))
         body = await request.read()
+        idle_blocked = is_active is not None and not is_active()
         if request.method == "POST":
-            canonical_body, denied = _validate_and_canonicalize_mcp_body(body, allowed_tools)
+            canonical_body, denied = _validate_and_canonicalize_mcp_body(
+                body,
+                allowed_tools,
+                require_active_turn=idle_blocked,
+            )
             if denied is not None:
                 return web.json_response(denied, status=403)
             assert canonical_body is not None
