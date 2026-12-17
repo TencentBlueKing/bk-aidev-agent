@@ -1,6 +1,8 @@
 """安全文件、私有目录与文件锁公共工具。"""
 
+import errno
 import os
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,11 +10,32 @@ from pathlib import Path
 from .isolation import _make_ancestors_traversable, engine_identity, grant_engine_access
 
 PROJECT_WORKSPACE = Path("/app/workspace")
+_SYMLINK_OPEN_ERRNOS = frozenset({errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", -1)})
+
+
+def _open_directory_nofollow(path: Path, *, symlink_error: str) -> tuple[int, os.stat_result]:
+    """以 O_NOFOLLOW | O_DIRECTORY 打开目录并返回 (fd, fstat)，消除路径级 lstat -> chmod/chown TOCTOU。"""
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno in _SYMLINK_OPEN_ERRNOS:
+            raise ValueError(symlink_error) from exc
+        raise
+    try:
+        st = os.fstat(fd)
+    except Exception:
+        os.close(fd)
+        raise
+    if not stat.S_ISDIR(st.st_mode):
+        os.close(fd)
+        raise ValueError(symlink_error)
+    return fd, st
 
 
 @contextmanager
 def directory_fd(path: Path):
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
     try:
         yield descriptor
     finally:
@@ -25,9 +48,14 @@ def private_directory(path: Path) -> Path:
         if part.is_symlink():
             raise ValueError("symlinked state path is not allowed")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.stat().st_uid != os.getuid():
-        raise ValueError("state directory must belong to the adapter user")
-    path.chmod(0o700)
+    fd, st = _open_directory_nofollow(path, symlink_error="symlinked state path is not allowed")
+    try:
+        if st.st_uid != os.getuid():
+            raise ValueError("state directory must belong to the adapter user")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
     return path
 
 
@@ -37,25 +65,31 @@ def engine_writable_directory(path: Path, *, boundary: Path | None = None, recur
     for part in (path, *path.parents):
         if part.is_symlink():
             raise ValueError("symlinked engine directory is not allowed")
-    existed = path.exists()
+    try:
+        path.lstat()
+        existed = True
+    except FileNotFoundError:
+        existed = False
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     identity = engine_identity()
-    if identity is None:
-        st = path.stat()
-        if st.st_uid != os.getuid():
-            raise ValueError("engine directory must belong to the adapter user")
-        if (st.st_mode & 0o777) != 0o700:
-            path.chmod(0o700)
-        return path
-    uid, gid = identity
-    st = path.stat()
-    owner = st.st_uid
-    if owner not in (os.getuid(), uid):
-        raise ValueError("engine directory must belong to the adapter or engine user")
-    if owner != uid or st.st_gid != gid:
-        os.chown(path, uid, gid, follow_symlinks=False)
-    if (st.st_mode & 0o777) != 0o700:
-        path.chmod(0o700)
+    fd, st = _open_directory_nofollow(path, symlink_error="symlinked engine directory is not allowed")
+    try:
+        if identity is None:
+            if st.st_uid != os.getuid():
+                raise ValueError("engine directory must belong to the adapter user")
+            if stat.S_IMODE(st.st_mode) != 0o700:
+                os.fchmod(fd, 0o700)
+            return path
+        uid, gid = identity
+        owner = st.st_uid
+        if owner not in (os.getuid(), uid):
+            raise ValueError("engine directory must belong to the adapter or engine user")
+        if owner != uid or st.st_gid != gid:
+            os.fchown(fd, uid, gid)
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
     if recursive and (not existed or owner != uid):
         grant_engine_access(path, boundary=boundary)
     elif boundary is not None:
@@ -68,16 +102,21 @@ def resolve_writable_directory(preferred: Path, fallback: Path, *, boundary: Pat
     target = preferred.absolute()
     identity = engine_identity()
     allowed_uids = {os.getuid()} if identity is None else {os.getuid(), identity[0]}
-    if (
-        not any(part.is_symlink() for part in (target, *target.parents))
-        and target.is_dir()
-        and target.stat().st_uid in allowed_uids
-        and os.access(target, os.W_OK)
-    ):
+    if not any(part.is_symlink() for part in (target, *target.parents)):
         try:
-            return engine_writable_directory(target)
-        except OSError:
-            pass
+            fd, st = _open_directory_nofollow(target, symlink_error="symlinked engine directory is not allowed")
+        except (OSError, ValueError):
+            fd = None
+        if fd is not None:
+            try:
+                usable = st.st_uid in allowed_uids and os.access(target, os.W_OK)
+            finally:
+                os.close(fd)
+            if usable:
+                try:
+                    return engine_writable_directory(target)
+                except OSError:
+                    pass
     return engine_writable_directory(fallback, boundary=boundary)
 
 

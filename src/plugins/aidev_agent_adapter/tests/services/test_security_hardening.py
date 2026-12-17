@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import httpx
@@ -12,10 +14,12 @@ from aidev_agent_adapter.api.bk_aidev import PlatformClient
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.packages import isolation, storage
 from aidev_agent_adapter.protocols.models import Settings
+from aidev_agent_adapter.runtimes import assets
 from aidev_agent_adapter.runtimes.base import validate_mcp_server
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
 from aidev_agent_adapter.runtimes.pi.adapter import PiAdapter, _PiEventTranslator, materialize_pi_home
+from aidev_agent_adapter.services.builtin_mcp import BUILTIN_NAME, BuiltinRoute
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
 from aidev_agent_adapter.services.proxies.mcp_proxy import _sse_endpoint_within_base, serve_mcp_routes
@@ -104,12 +108,155 @@ async def test_mcp_proxy_enforces_selected_tools_allowlist():
         assert len(seen) == 1
 
 
+async def test_mcp_proxy_empty_selected_tools_rejects_all_tool_calls():
+    """OPT-08: selected_tools=[] 必须转为 frozenset() 并拒绝所有 tools/call 请求。"""
+    seen: list[dict] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    routes = {
+        "muted": {
+            "url": "https://mcp.example/api/v1/mcp",
+            "headers": {"Authorization": "Bearer tok"},
+            "selected_tools": [],
+        }
+    }
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        serve_mcp_routes(routes, client) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        denied = await caller.post(
+            urls["muted"],
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "any_tool"}},
+        )
+        assert denied.status_code == 403
+        assert denied.json()["error"]["code"] == -32602
+        assert seen == []
+
+
 def test_mcp_proxy_sse_endpoint_containment_blocks_sibling_path_and_traversal():
     base = "https://apigw.example/api/mcp-server-a/sse"
     assert _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-a/messages?session=1")
     assert not _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-b/messages")
     assert not _sse_endpoint_within_base(base, "https://apigw.example/api/mcp-server-a/../mcp-server-b/messages")
     assert not _sse_endpoint_within_base(base, "https://evil.example/api/mcp-server-a/messages")
+
+    # OPT-09b: 根路径配置（dirname == "/"）不得退化为放行同源任意 API 路径
+    root_sse = "https://apigw.example/sse"
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/messages?session_id=abc")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/message?session_id=abc")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/messages/sess-1")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/sse/messages")
+    assert _sse_endpoint_within_base(root_sse, "https://apigw.example/sse?session_id=abc")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/admin/delete")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/api/v1/other")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/sse-evil/messages")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/messages-evil")
+    assert not _sse_endpoint_within_base(root_sse, "https://apigw.example/")
+    assert not _sse_endpoint_within_base("https://apigw.example/", "https://apigw.example/admin")
+    assert _sse_endpoint_within_base("https://apigw.example/", "https://apigw.example/messages?id=1")
+
+
+async def test_mcp_proxy_active_turn_gate_blocks_idle_and_allows_active():
+    """OPT-09a: 无活跃 turn 时拒绝转发 MCP 请求（返回 403 JSON-RPC 错误），活跃时正常放行。"""
+    seen: list[bytes] = []
+    active = False
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request.content)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    routes = {
+        "docs": {
+            "url": "https://mcp.example/api/v1/mcp",
+            "headers": {"Authorization": "Bearer secret"},
+            "selected_tools": ["search_docs"],
+        }
+    }
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        serve_mcp_routes(routes, client, is_active=lambda: active) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        # 启动期只读握手与工具发现放行，避免引擎初始化 MCP 失败
+        init_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}},
+        )
+        assert init_resp.status_code == 200
+        list_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 0, "method": "tools/list", "params": {}},
+        )
+        assert list_resp.status_code == 200
+        assert len(seen) == 2
+
+        idle_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_docs"}},
+        )
+        assert idle_resp.status_code == 403
+        assert idle_resp.json()["error"]["code"] == -32001
+        assert len(seen) == 2
+
+        active = True
+        ok_resp = await caller.post(
+            urls["docs"],
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_docs"}},
+        )
+        assert ok_resp.status_code == 200
+        assert len(seen) == 3
+
+
+async def test_mcp_proxy_rejects_duplicate_json_keys_and_forwards_canonical_bytes():
+    """OPT-09c: 拒绝重复 JSON key 绕过白名单，校验通过后转发规范化重序列化 JSON 字节。"""
+    forwarded_raw: list[bytes] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        forwarded_raw.append(request.content)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    routes = {
+        "docs": {
+            "url": "https://mcp.example/api/v1/mcp",
+            "headers": {"Authorization": "Bearer secret"},
+            "selected_tools": ["search_docs"],
+        }
+    }
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        serve_mcp_routes(routes, client) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        dup_name_payload = (
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_all","name":"search_docs"}}'
+        )
+        denied_name = await caller.post(
+            urls["docs"], content=dup_name_payload, headers={"Content-Type": "application/json"}
+        )
+        assert denied_name.status_code == 403
+        assert denied_name.json()["error"]["code"] == -32700
+
+        dup_method_payload = (
+            b'{"jsonrpc":"2.0","id":2,"method":"tools/call","method":"tools/list","params":{"name":"delete_all"}}'
+        )
+        denied_method = await caller.post(
+            urls["docs"], content=dup_method_payload, headers={"Content-Type": "application/json"}
+        )
+        assert denied_method.status_code == 403
+        assert denied_method.json()["error"]["code"] == -32700
+        assert forwarded_raw == []
+
+        # 合法请求经重新序列化后转发规范紧凑 JSON，且长度一致
+        spaced_payload = (
+            b'{\n  "jsonrpc" : "2.0", "id" : 3, "method" : "tools/call", "params" : { "name" : "search_docs" }\n}'
+        )
+        ok = await caller.post(urls["docs"], content=spaced_payload, headers={"Content-Type": "application/json"})
+        assert ok.status_code == 200
+        assert forwarded_raw == [b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_docs"}}']
 
 
 async def test_model_proxy_rejects_userinfo_url_and_idle_untracked_request(tmp_path):
@@ -293,7 +440,7 @@ def test_engine_writable_directory_allows_repeated_calls_with_engine_uid(tmp_pat
     )
     monkeypatch.setattr(isolation.os, "fchown", lambda fd, u, g: chown_calls.append((Path(str(fd)), u, g)))
 
-    real_stat = Path.stat
+    real_fstat = os.fstat
 
     class _FakeStat:
         def __init__(self, st, uid):
@@ -304,9 +451,98 @@ def test_engine_writable_directory_allows_repeated_calls_with_engine_uid(tmp_pat
             return getattr(self._st, name)
 
     # 模拟目录已由引擎 UID 1000 拥有（如已有 NFS user PV 或第 2 轮调用）
-    monkeypatch.setattr(Path, "stat", lambda self, *a, **kw: _FakeStat(real_stat(self, *a, **kw), 1000))
+    monkeypatch.setattr(storage.os, "fstat", lambda fd: _FakeStat(real_fstat(fd), 1000))
     result = storage.engine_writable_directory(target, boundary=root)
     assert result == target.absolute()
+
+
+def test_storage_directory_open_nofollow_blocks_symlink_toctou(tmp_path, monkeypatch):
+    """OPT-07b: private_directory 与 engine_writable_directory 使用 O_NOFOLLOW 阻断 symlink 替换 TOCTOU。"""
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o755)
+    target = tmp_path / "target"
+
+    # 模拟在 is_symlink 预检之后、os.open 之前目录被替换为符号链接
+    real_mkdir = Path.mkdir
+
+    def race_swap(self, *args, **kwargs):
+        if self == target.absolute():
+            self.symlink_to(outside)
+            return None
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", race_swap)
+    with pytest.raises(ValueError, match="symlinked state path"):
+        storage.private_directory(target)
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+
+    target.unlink()
+    with pytest.raises(ValueError, match="symlinked engine directory"):
+        storage.engine_writable_directory(target)
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+
+
+def test_runtime_files_keeps_managed_assets_root_readonly(tmp_path, monkeypatch):
+    """OPT-07c: runtime_files 安装受管只读资产时保持 root 属主（0o644/0o755），不移交引擎 UID。"""
+    home = tmp_path / "pi-runtime"
+    home.mkdir(mode=0o700)
+    snap = tmp_path / "snap"
+    snap.mkdir(mode=0o700)
+    (snap / "models.json").write_text("{}", encoding="utf-8")
+    (snap / "AGENTS.md").write_text("rules", encoding="utf-8")
+    (snap / "skills").mkdir(mode=0o700)
+    script = snap / "skills" / "run.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o700)
+
+    fchown_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(isolation, "engine_identity", lambda: (1000, 1000))
+    monkeypatch.setattr(isolation.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "getegid", lambda: 0)
+    monkeypatch.setattr(isolation.os, "fchown", lambda _fd, uid, gid: fchown_calls.append((uid, gid)))
+
+    with assets.runtime_files(home, snap, ["models.json", "AGENTS.md", "skills"]):
+        pass
+
+    assert all(uid == 0 and gid == 0 for uid, gid in fchown_calls)
+    assert stat.S_IMODE((home / "models.json").stat().st_mode) == 0o644
+    assert stat.S_IMODE((home / "AGENTS.md").stat().st_mode) == 0o644
+    assert stat.S_IMODE((home / "skills").stat().st_mode) == 0o755
+    assert stat.S_IMODE((home / "skills" / "run.sh").stat().st_mode) == 0o755
+
+
+async def test_pi_adapter_safe_agents_md_and_extension_without_platform_model(tmp_path):
+    """OPT-07d: Pi 非平台模型也挂载 --extension，且安全阻断 AGENTS.md 符号链接/FIFO DoS。"""
+    settings = _make_settings(tmp_path, engine=EngineType.PI, platform_model=False)
+    snap_dir = tmp_path / "snap"
+    snap_dir.mkdir()
+    (snap_dir / "models.json").write_text("{}", encoding="utf-8")
+    (snap_dir / "settings.json").write_text("{}", encoding="utf-8")
+    (snap_dir / "AGENTS.md").write_text("be safe", encoding="utf-8")
+
+    pi_home = materialize_pi_home(settings.state_root, snap_dir)
+    snapshot = Snapshot(path=snap_dir, revision="rev-1", engine=EngineType.PI, model_code=None)
+    adapter = PiAdapter(settings, snapshot)
+    try:
+        cmd = adapter._build_command(pi_home)
+        assert "--model" not in cmd
+        assert "--extension" in cmd
+        assert cmd[cmd.index("--extension") + 1] == str(pi_home / "aidev-context.js")
+        assert "--append-system-prompt" in cmd
+
+        # 引擎篡改 pi_home/AGENTS.md 为指向 /dev/zero 的软链：不得跟随或 OOM，也不传入 --append-system-prompt
+        (pi_home / "AGENTS.md").unlink()
+        (pi_home / "AGENTS.md").symlink_to("/dev/zero")
+        cmd_symlink = adapter._build_command(pi_home)
+        assert "--append-system-prompt" not in cmd_symlink
+
+        # 引擎篡改 pi_home/AGENTS.md 为 FIFO：不得阻塞 Adapter
+        (pi_home / "AGENTS.md").unlink()
+        os.mkfifo(pi_home / "AGENTS.md")
+        cmd_fifo = adapter._build_command(pi_home)
+        assert "--append-system-prompt" not in cmd_fifo
+    finally:
+        await adapter.close()
 
 
 def test_grant_engine_readonly_access_keeps_root_owner_and_private_locks(tmp_path, monkeypatch):
@@ -397,3 +633,64 @@ def test_validate_mcp_server_blocks_loopback_and_metadata_urls(bad_url):
 def test_origin_brackets_ipv6_literals():
     assert origin("https://[2001:db8::1]/api") == "https://[2001:db8::1]:443"
     assert origin("http://[2001:db8::1]:8080/api", allow_http=True) == "http://[2001:db8::1]:8080"
+
+
+async def test_builtin_mcp_enforces_active_turn_gate_and_rejects_duplicate_json_keys(tmp_path):
+    settings = _make_settings(tmp_path)
+    route = BuiltinRoute(settings=settings, generation=1, has_tools=False)
+    active = False
+
+    async with (
+        httpx.AsyncClient(trust_env=False) as client,
+        serve_mcp_routes({BUILTIN_NAME: route}, client, is_active=lambda: active) as urls,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        url = urls[BUILTIN_NAME]
+        # 1. 空闲期允许只读握手与发现（Hermes / Pi 启动期注册工具必需）
+        init_resp = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+        )
+        assert init_resp.status_code == 200
+        session_id = init_resp.headers["Mcp-Session-Id"]
+        headers = {"Content-Type": "application/json", "Mcp-Session-Id": session_id}
+
+        notif_resp = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+            headers=headers,
+        )
+        assert notif_resp.status_code == 202
+
+        list_resp = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers=headers,
+        )
+        assert list_resp.status_code == 200
+        assert list_resp.json()["result"]["tools"] == []
+
+        # 2. 空闲期严格阻断 tools/call
+        idle_call = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "demo", "arguments": {}}},
+            headers=headers,
+        )
+        assert idle_call.status_code == 403
+        assert idle_call.json()["error"]["code"] == -32001
+
+        # 3. 活跃轮次放行至工具执行边界（未注册工具返回 isError，而非 403 -32001）
+        active = True
+        active_call = await caller.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "demo", "arguments": {}}},
+            headers=headers,
+        )
+        assert active_call.status_code == 200
+        assert active_call.json()["result"]["isError"] is True
+
+        # 4. 拒绝重复 JSON key 走私
+        dup_payload = b'{"jsonrpc":"2.0","id":5,"method":"tools/call","method":"ping","params":{}}'
+        dup_resp = await caller.post(url, content=dup_payload, headers=headers)
+        assert dup_resp.status_code == 200
+        assert dup_resp.json()["error"]["code"] == -32700

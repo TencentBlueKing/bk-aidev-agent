@@ -171,8 +171,8 @@ class PlatformConfigService:
                 for tool in tools
                 if isinstance(tool, dict) and isinstance(tool.get("tool_name"), str) and tool["tool_name"]
             ]
-            # 与平台运行时一致：只有未全选且确有工具时才收窄工具列表。
-            if item.get("is_selected_all") is False and names:
+            # is_selected_all=False 时无条件写入 selected_tools；空列表表示禁用全部工具（Fail-Closed）。
+            if item.get("is_selected_all") is False:
                 server["selected_tools"] = names
             servers[code] = server
         return servers

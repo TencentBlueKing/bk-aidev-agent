@@ -239,7 +239,7 @@ def test_dual_uid_fresh_empty_volumes_keep_user_root_0711_and_init_session_and_j
     os.chmod(user_vol, 0o755)
     os.chmod(session_vol, 0o755)
 
-    chowned: list[tuple[str, int, int]] = []
+    chowned_inodes: list[tuple[int, int, int]] = []
     monkeypatch.setattr(storage_mod, "engine_identity", lambda: (1000, 1000))
     monkeypatch.setattr(isolation_mod, "engine_identity", lambda: (1000, 1000))
     monkeypatch.setattr(openclaw_runner_mod, "engine_identity", lambda: (1000, 1000))
@@ -249,12 +249,12 @@ def test_dual_uid_fresh_empty_volumes_keep_user_root_0711_and_init_session_and_j
     monkeypatch.setattr(
         storage_mod.os,
         "chown",
-        lambda path, uid, gid, **_kw: chowned.append((str(path), uid, gid)),
+        lambda path, uid, gid, **_kw: chowned_inodes.append((os.lstat(path).st_ino, uid, gid)),
     )
     monkeypatch.setattr(
         isolation_mod.os,
         "fchown",
-        lambda _fd, uid, gid: chowned.append(("fd", uid, gid)),
+        lambda fd, uid, gid: chowned_inodes.append((os.fstat(fd).st_ino, uid, gid)),
     )
 
     # 1. OpenClaw: 根目录保持 adapter 属主 + 0711，仅 state/ 移交给 UID 1000 (0700)
@@ -276,8 +276,8 @@ def test_dual_uid_fresh_empty_volumes_keep_user_root_0711_and_init_session_and_j
     assert settings.engine_env["OPENCLAW_STATE_DIR"] == str(state_dir)
     assert stat.S_IMODE(user_vol.stat().st_mode) == 0o711
     assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
-    assert (str(state_dir), 1000, 1000) in chowned
-    assert (str(user_vol), 1000, 1000) not in chowned
+    assert (state_dir.stat().st_ino, 1000, 1000) in chowned_inodes
+    assert (user_vol.stat().st_ino, 1000, 1000) not in chowned_inodes
 
     # 2. Adapter.session_directory 自动初始化全新 /app/.storage/session 与会话子目录为 1000:1000 0700
     snap = Snapshot(path=tmp_path / "snap", revision="rev", engine=EngineType.HERMES)
@@ -287,8 +287,8 @@ def test_dual_uid_fresh_empty_volumes_keep_user_root_0711_and_init_session_and_j
         assert sess_dir == session_vol / "sess-01"
         assert stat.S_IMODE(session_vol.stat().st_mode) == 0o700
         assert stat.S_IMODE(sess_dir.stat().st_mode) == 0o700
-        assert (str(session_vol), 1000, 1000) in chowned
-        assert (str(sess_dir), 1000, 1000) in chowned
+        assert (session_vol.stat().st_ino, 1000, 1000) in chowned_inodes
+        assert (sess_dir.stat().st_ino, 1000, 1000) in chowned_inodes
     finally:
         adapter.journal.close()
 
@@ -296,4 +296,4 @@ def test_dual_uid_fresh_empty_volumes_keep_user_root_0711_and_init_session_and_j
     assert settings.journal_path == settings.root / "journal"
     assert stat.S_IMODE(settings.journal_path.stat().st_mode) == 0o700
     assert not (user_vol / ".aidev-adapter").exists()
-    assert (str(settings.journal_path), 1000, 1000) not in chowned
+    assert (settings.journal_path.stat().st_ino, 1000, 1000) not in chowned_inodes

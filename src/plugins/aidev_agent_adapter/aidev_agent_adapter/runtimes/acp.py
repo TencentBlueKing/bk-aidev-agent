@@ -36,3 +36,6 @@ class ACPRuntime:
 
     def prompt_metadata(self) -> dict[str, str]:
         return {}
+
+    def has_active_turn(self) -> bool:
+        return False

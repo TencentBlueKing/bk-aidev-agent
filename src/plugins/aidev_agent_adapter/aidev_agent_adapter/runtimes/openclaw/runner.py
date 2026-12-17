@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -38,7 +38,7 @@ from ...packages.isolation import (
     store_runner_ticket,
     wrap_engine_command,
 )
-from ...packages.process import run_until_terminated
+from ...packages.process import run_until_terminated, terminate_process_group
 from ...packages.storage import (
     atomic_write_private,
     engine_writable_directory,
@@ -238,20 +238,13 @@ async def _run_lock_recover(binary: str, env: dict[str, str], *extra_args: str) 
         env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
         async with asyncio.timeout(LOCK_RECOVER_TIMEOUT):
             stdout, _ = await proc.communicate()
     except TimeoutError as exc:
-        if proc.returncode is None:
-            with suppress(ProcessLookupError):
-                proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), 5)
-            except TimeoutError:
-                with suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.wait()
+        await terminate_process_group(proc, term_timeout=5.0, isolated=True)
         raise RuntimeError("OpenClaw lock recovery timed out") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"OpenClaw lock recovery failed with status {proc.returncode}")
@@ -353,19 +346,12 @@ async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
         env=env,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=stderr_stream,
+        start_new_session=True,
     )
     try:
         yield gateway
     finally:
-        if gateway.returncode is None:
-            with suppress(ProcessLookupError):
-                gateway.terminate()
-            try:
-                await asyncio.wait_for(gateway.wait(), 10)
-            except TimeoutError:
-                with suppress(ProcessLookupError):
-                    gateway.kill()
-                await gateway.wait()
+        await terminate_process_group(gateway, term_timeout=10.0, isolated=True)
 
 
 def _gateway_token() -> str:
@@ -420,8 +406,12 @@ class OpenClawLauncher(BaseRuntimeRunner):
             if identity is not None:
                 # 双 UID 模式保持 /app/.storage/user 根目录归 root (0711)，避免引擎 UID 1000 接触卷根或存量残留 .aidev-adapter；
                 # 兼容存量已归 UID 1000 的旧卷，不强行破坏其属主。
-                if user_volume.stat().st_uid == os.getuid():
-                    user_volume.chmod(0o711)
+                vol_fd = os.open(user_volume, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    if os.fstat(vol_fd).st_uid == os.getuid():
+                        os.fchmod(vol_fd, 0o711)
+                finally:
+                    os.close(vol_fd)
                 state_dir = engine_writable_directory(user_volume / "state", boundary=user_volume)
             else:
                 user_root = engine_writable_directory(user_volume)
@@ -572,10 +562,14 @@ async def prepare_generation(
     applied = await _LAUNCHER.sync_snapshot(settings, preview, checkpoint=checkpoint, restore=restore)
     snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.trace_target))
+    active_adapter: list[Adapter | None] = [None]
+
+    def _has_active_turn() -> bool:
+        current = active_adapter[0]
+        return current.has_active_turn() if current is not None else False
+
     if model_proxy is not None and snapshot.model_code:
         # 延迟绑定至 Adapter 运行时，Gateway 启动及空闲期拒绝模型请求。
-        active_adapter: list[Adapter | None] = [None]
-
         def _active_model_parent(trace_id: int):
             current = active_adapter[0]
             runtime = getattr(current, "runtime", None) if current is not None else None
@@ -592,11 +586,9 @@ async def prepare_generation(
             generation_options=snapshot.generation_options,
         )
         stack.callback(setattr, model_proxy, "route", None)
-    else:
-        active_adapter = [None]
     mcp_routes = getattr(snapshot, "mcp_routes", None)
     if mcp_routes:
-        mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store))
+        mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store, is_active=_has_active_turn))
         _rewrite_openclaw_mcp_urls(snapshot, mcp_urls)
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}

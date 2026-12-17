@@ -547,6 +547,13 @@ async def test_agent_info_selected_all_keeps_full_tool_list(tmp_path):
     assert "selected_tools" not in bundle.mcp_servers["ops_mcp"]
 
 
+async def test_agent_info_empty_selected_tools_with_not_selected_all_fails_closed(tmp_path):
+    """OPT-08: is_selected_all=False 且 selected_tools 为空时必须显式保留空列表，拒绝全部工具。"""
+    item = {**_agent_info()["mcps"][0], "is_selected_all": False, "selected_tools": []}
+    bundle = await _fetch_bundle(tmp_path, _agent_info(mcps=[item]))
+    assert bundle.mcp_servers["ops_mcp"]["selected_tools"] == []
+
+
 async def test_agent_info_credential_proxy_requires_allowed_origin(tmp_path):
     item = {**_agent_info()["mcps"][0], "url": "https://proxy.example/mcp/", "credential_type": "blueapps"}
     with pytest.raises(PlatformError, match="MCP credential destination is not explicitly allowed"):

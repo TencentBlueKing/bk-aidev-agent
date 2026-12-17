@@ -11,21 +11,22 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
+from acp import PROTOCOL_VERSION, RequestError, connect_to_agent, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
 from opentelemetry import context, metrics, trace
 
 from .builtin_mcp import knowledge_prompt
 from .config_sync import Snapshot
 from .journal import Journal
-from ..enums import EngineType
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
+from ..packages.process import spawn_isolated_stdio_transport
 from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
 from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
+from ..runtimes.driver import EngineDriver, get_engine_driver
 from ..runtimes.specs import create_acp_runtime
 from ..telemetry.startup import runtime_attributes, startup_span
 
@@ -77,6 +78,9 @@ class Adapter:
 
     def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
         self._on_session_bound = callback
+
+    def has_active_turn(self) -> bool:
+        return bool(self._active)
 
     async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
         callback = self._on_session_bound
@@ -133,29 +137,36 @@ class Adapter:
             self._stack = AsyncExitStack()
 
     @cached_property
+    def driver(self) -> EngineDriver:
+        return get_engine_driver(self.settings.engine)
+
+    @cached_property
     def runtime(self):
         return create_acp_runtime(self.settings.engine)
 
     @asynccontextmanager
     async def _start_acp(self, environment):
         command = wrap_engine_command(self.settings.command or [self.settings.engine, "acp"])
-        async with spawn_agent_process(
-            self,
+        async with spawn_isolated_stdio_transport(
             *command,
             env=environment,
             cwd=self.working_directory,
-            transport_kwargs={"stderr": asyncio.subprocess.DEVNULL},
-        ) as (connection, process):
-            await connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities())
-            yield connection, process
+            stderr=asyncio.subprocess.DEVNULL,
+        ) as (reader, writer, process):
+            connection = connect_to_agent(self, writer, reader)
+            try:
+                await connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities())
+                yield connection, process
+            finally:
+                await connection.close()
 
     async def _connect(self) -> None:
         await self._reset_dead_connection()
         if self._connection is not None:
             return
         engine_home = engine_writable_directory(self.settings.root / "engine-home", boundary=self.settings.root)
-        # Hermes / OpenCode 仅消费运行副本，沙箱的渲染目录保持 Adapter 私有。
-        reads_snapshot = not self.settings.mounted_storage or self.settings.engine == EngineType.OPENCLAW
+        # 仅直接读取快照的引擎需要开放快照目录只读权限；消费运行副本的引擎保持渲染目录 Adapter 私有。
+        reads_snapshot = self.driver.reads_snapshot_directly(self.settings)
         if reads_snapshot and self._granted_snapshot_path != self.snapshot.path:
             grant_engine_readonly_access(self.snapshot.path, boundary=self.settings.root)
             self._granted_snapshot_path = self.snapshot.path
@@ -296,8 +307,7 @@ class Adapter:
         }
         if session_model is not None:
             if (
-                self.settings.engine != EngineType.OPENCLAW
-                or not self.settings.openclaw_model_provider
+                not self.driver.supports_session_model_for(self.settings)
                 or not isinstance(session_model, str)
                 or not SAFE_MODEL_CODE.fullmatch(session_model)
             ):
@@ -390,6 +400,7 @@ class Adapter:
         session_id = None
         started = time.monotonic()
         dispatched = False
+        cancel_sent = False
         outcome = "error"
         span = trace.get_current_span()
         span.set_attribute("aidev.engine", self.settings.engine)
@@ -436,8 +447,12 @@ class Adapter:
                 if new_session is not None:
                     await self._emit_session_bound(thread_id, run_id, new_session[1])
                 dispatched = True
-                with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
-                    response = await self._prompt(connection, session_id, prompt, mapping_failed)
+                cancel_state = [False]
+                try:
+                    with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
+                        response = await self._prompt(connection, session_id, prompt, mapping_failed, cancel_state)
+                finally:
+                    cancel_sent = cancel_state[0]
                 mapper.finish(response.stop_reason)
                 outcome = "completed"
                 self._start_standby(connection)
@@ -479,11 +494,23 @@ class Adapter:
             if session_id is not None:
                 if self._active.get(session_id) is entry:
                     self._active.pop(session_id, None)
-                if thread_id in self._unrecoverable and connection is not None and connection is self._connection:
+                if (
+                    not cancel_sent
+                    and thread_id in self._unrecoverable
+                    and connection is not None
+                    and connection is self._connection
+                ):
                     with suppress(Exception):
-                        await asyncio.wait_for(connection.cancel(session_id=session_id), timeout=2)
+                        await asyncio.wait_for(asyncio.shield(connection.cancel(session_id=session_id)), timeout=2)
 
-    async def _prompt(self, connection, session_id: str, text: str, mapping_failed: asyncio.Event):
+    async def _prompt(
+        self,
+        connection,
+        session_id: str,
+        text: str,
+        mapping_failed: asyncio.Event,
+        cancel_state: list[bool] | None = None,
+    ):
         prompt = asyncio.create_task(
             connection.prompt(
                 session_id=session_id,
@@ -498,6 +525,12 @@ class Adapter:
                 raise RuntimeError("ACP event conversion failed")
             return await prompt
         finally:
+            # 在取消内部 prompt 任务之前先向引擎发 cancel，确保 OpenClaw 等维护活跃 turn 表的客户端能命中并发送 chat.abort。
+            if not prompt.done() and connection is self._connection:
+                if cancel_state is not None:
+                    cancel_state[0] = True
+                with suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(connection.cancel(session_id=session_id)), timeout=2)
             for task in (prompt, failed):
                 if not task.done():
                     task.cancel()

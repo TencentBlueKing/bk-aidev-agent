@@ -5,7 +5,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..packages.isolation import grant_engine_access
+from ..packages.isolation import grant_engine_readonly_access
 
 
 def copy_resource(source: Path, destination: Path) -> None:
@@ -42,7 +42,7 @@ def runtime_files(home: Path, snapshot: Path, names: list[str]):
                     target.rename(backup / name)
                     moved.append(name)
                 if (stage / name).exists():
-                    grant_engine_access(stage / name)
+                    grant_engine_readonly_access(stage / name)
                     (stage / name).rename(target)
                     installed.append(name)
         except OSError:

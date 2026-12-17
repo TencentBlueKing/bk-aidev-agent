@@ -6,9 +6,8 @@ import tempfile
 from pathlib import Path
 
 from .base import RuntimeLauncher
-from .hermes.resident import HermesGateway
+from .driver import EngineDriver, get_engine_driver
 from .hermes.runner import HermesLauncher
-from .openclaw.reload import ResidentGateway
 from .openclaw.runner import OpenClawLauncher
 from .opencode.runner import OpenCodeLauncher
 from .pi.runner import PiLauncher
@@ -46,20 +45,19 @@ async def run_from_env() -> None:
     """从 PaaS 沙箱环境变量读取引导配置与 Runner 票据，按引擎类型路由启动常驻 Runner。"""
     harden_process()
     profile = json.loads(os.environ.get("AIDEV_ADAPTER_CONFIG", "{}"))
-    managed_hermes = (
-        profile.get("engine") == EngineType.HERMES and os.environ.get("AIDEV_HERMES_MANAGED_GATEWAY") == "1"
-    )
-    if (managed_hermes or profile.get("engine") == EngineType.OPENCLAW) and os.environ.get("SANDBOX_ID"):
+    engine = profile.get("engine")
+    driver = get_engine_driver(engine) if isinstance(engine, str) and engine in _LAUNCHERS else None
+    if driver is not None and driver.should_enable_handoff(profile, os.environ):
         async with handoff_v1.lifetime() as (state, incoming):
             if incoming:
-                state.gateway = HermesGateway.adopt(incoming) if managed_hermes else ResidentGateway.adopt(incoming)
+                state.gateway = driver.adopt_handoff_gateway(incoming)
                 state.stack.push_async_callback(state.gateway.close)
-            await _run_from_env()
+            await _run_from_env(driver=driver)
     else:
-        await _run_from_env()
+        await _run_from_env(driver=driver)
 
 
-async def _run_from_env() -> None:
+async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
     environment = os.environ.copy()
     target = os.environ.pop("AIDEV_TARGET_ADAPTER_VERSION", "")
     try:
@@ -85,9 +83,11 @@ async def _run_from_env() -> None:
         state = handoff_v1.current()
         if state and state.gateway:
             package = directory / "aidev_agent_adapter"
-            compatible = (package / "packages/handoff_v1.py").is_file()
-            if isinstance(state.gateway, HermesGateway):
-                compatible = compatible and (package / "runtimes/hermes/resident.py").is_file()
+            compatible = (
+                driver.is_handoff_target_compatible(state.gateway, package)
+                if driver is not None
+                else (package / "packages/handoff_v1.py").is_file()
+            )
             if state.gateway.live and compatible:
                 with state.transfer(environment) as inherited:
                     upgrade.restart(directory, inherited)

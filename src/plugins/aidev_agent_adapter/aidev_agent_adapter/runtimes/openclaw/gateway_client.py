@@ -79,6 +79,7 @@ class _PendingTurn:
     sent_preambles: dict[str, str] = field(default_factory=dict)
     preamble_needs_separator: bool = False
     tool_calls: set[str] = field(default_factory=set)
+    abort_sent: bool = False
 
 
 def _format_tool_title(name: str | None, args: Any) -> str:
@@ -451,6 +452,10 @@ class OpenClawGatewayClient:
             elif status in {"error", "timeout"}:
                 raise EngineExecutionError
             return await turn.future
+        except (asyncio.CancelledError, TimeoutError):
+            # 外部取消、chat.send 等待 ACK 超时或轮次超时：确保在清理 _pending_turns 前补发一次 chat.abort。
+            await asyncio.shield(self._send_abort(turn, timeout=2.0))
+            raise
         finally:
             if self._pending_turns.get(session_id) is turn:
                 self._pending_turns.pop(session_id, None)
@@ -458,18 +463,24 @@ class OpenClawGatewayClient:
             if turn.future.done() and not turn.future.cancelled():
                 turn.future.exception()
 
+    async def _send_abort(self, turn: _PendingTurn, *, timeout: float = 5.0) -> None:
+        if turn.abort_sent or self._ws is None or self._closed or self.process_handle.returncode is not None:
+            return
+        turn.abort_sent = True
+        with suppress(Exception):
+            await self._request(
+                "chat.abort",
+                {"sessionKey": turn.session_key, "runId": turn.idempotency_key},
+                timeout=timeout,
+            )
+
     async def cancel(self, *, session_id: str) -> None:
         session = self._sessions.get(session_id)
         turn = self._pending_turns.get(session_id)
         if session is None or turn is None:
             return
         self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
-        with suppress(Exception):
-            await self._request(
-                "chat.abort",
-                {"sessionKey": session.session_key, "runId": turn.idempotency_key},
-                timeout=5.0,
-            )
+        await self._send_abort(turn, timeout=5.0)
 
     def _resolve_turn(self, turn: _PendingTurn, response: PromptResponse) -> None:
         if self._pending_turns.get(turn.session_id) is turn:

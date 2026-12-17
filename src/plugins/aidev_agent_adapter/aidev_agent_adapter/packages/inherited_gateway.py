@@ -2,7 +2,8 @@
 
 import asyncio
 import os
-import signal
+
+from .process import terminate_process_group
 
 
 class InheritedGateway:
@@ -34,10 +35,4 @@ class InheritedGateway:
     async def close(self):
         if self.returncode is not None:
             return
-        os.kill(self.pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(self.wait(), 10)
-        except TimeoutError:
-            if self.returncode is None:
-                os.kill(self.pid, signal.SIGKILL)
-                await self.wait()
+        await terminate_process_group(self, term_timeout=10.0)

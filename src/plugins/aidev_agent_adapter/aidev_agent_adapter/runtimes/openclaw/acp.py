@@ -79,3 +79,6 @@ class OpenClawACP(ACPRuntime):
         carrier = {}
         TraceContextTextMapPropagator().inject(carrier)
         return carrier
+
+    def has_active_turn(self) -> bool:
+        return bool(self._turns)
