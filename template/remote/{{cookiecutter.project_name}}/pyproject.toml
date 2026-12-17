@@ -1,12 +1,12 @@
 [project]
 name = "ai-plugin"
-version = "3.2.0rc250"
+version = "3.2.0rc304"
 description = "Thin PaaS SaaS wrapper for third-party runtime agents (AI BlueKing UI + Channel Gateway adapter)"
 readme = "readme.md"
 authors = [{ name = "blueking" }]
 requires-python = "~=3.11.9"
 dependencies = [
-    "aidev-bkplugin==3.2.0rc250",
+    "aidev-bkplugin==3.2.0rc304",
     "aidev-ai-blueking==3.2.0b5",
     "blueapps[opentelemetry]==4.16rc8",
     "bk-plugin-framework==2.3.15",
