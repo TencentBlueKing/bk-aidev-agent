@@ -47,7 +47,7 @@ wheels = [
 
 [[package]]
 name = "aidev-agent"
-version = "3.2.0rc283"
+version = "3.2.0rc304"
 source = { editable = "." }
 dependencies = [
     { name = "ag-ui-protocol" },
