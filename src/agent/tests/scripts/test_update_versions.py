@@ -145,7 +145,6 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
         "src/plugins/aidev_bkplugin/pyproject.toml",
         "src/plugins/aidev_wxbot/pyproject.toml",
         "src/plugins/aidev_wxbot/aidev_wxbot/__init__.py",
-        "src/plugins/aidev_ai_blueking/pyproject.toml",
         "template/builtin/{{cookiecutter.project_name}}/pyproject.toml",
         "template/builtin/{{cookiecutter.project_name}}/requirements.txt",
         "template/builtin/{{cookiecutter.project_name}}/VERSION",
@@ -163,7 +162,8 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
     assert '__version__ = "2.0.0b1"' in (repo_root / "src/plugins/aidev_wxbot/aidev_wxbot/__init__.py").read_text(
         encoding="utf-8"
     )
-    assert '"aidev-agent>=2.0.0b1"' in (repo_root / "src/plugins/aidev_ai_blueking/pyproject.toml").read_text(
+    # aidev-ai-blueking 的 aidev-agent 依赖下限独立维护，不随统一发版抬高
+    assert '"aidev-agent>=1.1.0b5"' in (repo_root / "src/plugins/aidev_ai_blueking/pyproject.toml").read_text(
         encoding="utf-8"
     )
     assert 'version = "2.0.0b1"' in (
