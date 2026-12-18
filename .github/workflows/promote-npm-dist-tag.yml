@@ -1,0 +1,128 @@
+name: Promote npm dist-tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "要提升到的 dist-tag"
+        required: true
+        type: choice
+        options:
+          - beta
+          - latest
+          - rc
+        default: "beta"
+      stage_tag:
+        description: "提升完成后清理的临时 dist-tag（需形如 steer-next；留空则直接改标）"
+        required: false
+        type: string
+        default: ""
+      chat_helper_version:
+        description: "@blueking/chat-helper 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      chat_x_version:
+        description: "@blueking/chat-x 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      ai_blueking_version:
+        description: "@blueking/ai-blueking 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      docs_version:
+        description: "ai-blueking-docs 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      version_wait_seconds:
+        description: "等待目标版本在 npm 可见的最长秒数（处理发布后 validating 延迟）"
+        required: false
+        type: string
+        default: "900"
+      dry_run:
+        description: "仅校验版本与打印计划，不改动 dist-tag（不注入任何凭据，不进入写 job）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run promote script tests
+        run: node --test scripts/promote_npm_dist_tags.test.mjs
+
+      - name: Plan dist-tag promotion (dry-run)
+        if: ${{ inputs.dry_run == true }}
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
+          STAGE_TAG: ${{ inputs.stage_tag }}
+          VERSION_WAIT_SECONDS: ${{ inputs.version_wait_seconds }}
+          DRY_RUN: "true"
+          INPUT_CHAT_HELPER_VERSION: ${{ inputs.chat_helper_version }}
+          INPUT_CHAT_X_VERSION: ${{ inputs.chat_x_version }}
+          INPUT_AI_BLUEKING_VERSION: ${{ inputs.ai_blueking_version }}
+          INPUT_DOCS_VERSION: ${{ inputs.docs_version }}
+        run: node scripts/promote_npm_dist_tags.mjs
+
+  promote:
+    needs: check
+    if: ${{ inputs.dry_run != true && github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' }}
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      # 与所有 npm 发布 workflow 共用同一组，保证写操作串行，避免并发改 tag/发布互相干扰
+      group: npm-release-write
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      # dist-tag 的 Trusted Publishing（OIDC）需要 npm 11 系列 >= 11.21.0（或 12 系列 >= 12.2.0）
+      - name: Use npm with dist-tag Trusted Publishing support
+        run: |
+          npm install -g npm@11.21.3
+          echo "npm version: $(npm --version)"
+
+      - name: Promote dist-tags
+        env:
+          # OIDC Trusted Publishing 优先；仅在未配置 Trusted Publishing 时作为 fallback（建议配置为 npm-release 环境 Secret）
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+          STAGE_TAG: ${{ inputs.stage_tag }}
+          VERSION_WAIT_SECONDS: ${{ inputs.version_wait_seconds }}
+          DRY_RUN: "false"
+          INPUT_CHAT_HELPER_VERSION: ${{ inputs.chat_helper_version }}
+          INPUT_CHAT_X_VERSION: ${{ inputs.chat_x_version }}
+          INPUT_AI_BLUEKING_VERSION: ${{ inputs.ai_blueking_version }}
+          INPUT_DOCS_VERSION: ${{ inputs.docs_version }}
+        run: node scripts/promote_npm_dist_tags.mjs

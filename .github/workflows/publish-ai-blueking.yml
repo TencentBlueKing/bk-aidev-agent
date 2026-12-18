@@ -12,7 +12,7 @@ on:
         description: "推送目标分支（仅手动触发有效）"
         required: false
         type: string
-        default: "2.0.0"
+        default: "develop"
       npm_tag:
         description: "npm dist-tag 覆盖（留空则按版本号自动解析：beta/rc/latest）"
         required: false
@@ -22,6 +22,10 @@ on:
 permissions:
   contents: write
   id-token: write
+
+concurrency:
+  group: npm-release-write
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -58,6 +62,122 @@ jobs:
         working-directory: src/frontend/ai-blueking
         run: node scripts/bump-version.mjs packages/ai-blueking "${{ inputs.version }}" "${{ inputs.npm_tag }}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify workspace manifest and peer versions
+        working-directory: src/frontend/ai-blueking/packages/ai-blueking
+        run: |
+          set -eo pipefail
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const REQUIRED_WORKSPACE_DEPS = ["@blueking/chat-helper", "@blueking/chat-x"];
+            const REQUIRED_PEERS = ["@blueking/chat-x"];
+            const SIBLING_FILES = {
+              "@blueking/chat-helper": "../chat-helper/package.json",
+              "@blueking/chat-x": "../chat-x/package.json",
+            };
+            const workspaceDeps = new Set();
+            for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+              for (const [name, version] of Object.entries(pkg[field] || {})) {
+                if (typeof version === "string" && version.startsWith("workspace:")) workspaceDeps.add(name);
+              }
+            }
+            let failed = false;
+            for (const name of REQUIRED_WORKSPACE_DEPS) {
+              if (pkg.dependencies?.[name] !== "workspace:*") {
+                console.error(`::error::dependencies 缺少必需 workspace 依赖 ${name}: workspace:*`);
+                failed = true;
+              }
+            }
+            for (const name of workspaceDeps) {
+              if (!SIBLING_FILES[name]) {
+                console.error(`::error::发现未在发布校验映射中的 workspace 依赖 ${name}，请更新 verify 步骤`);
+                failed = true;
+              }
+            }
+            for (const name of REQUIRED_PEERS) {
+              if (!pkg.peerDependencies?.[name]) {
+                console.error(`::error::peerDependencies 缺少必需 peer ${name}`);
+                failed = true;
+              }
+            }
+            const checkedSiblings = new Set([...workspaceDeps, ...Object.keys(pkg.peerDependencies || {}).filter(name => name.startsWith("@blueking/"))]);
+            for (const name of checkedSiblings) {
+              const siblingPath = SIBLING_FILES[name];
+              if (!siblingPath) {
+                console.error(`::error::${name} 没有对应的 sibling 映射，请更新 verify 步骤`);
+                failed = true;
+                continue;
+              }
+              if (!fs.existsSync(siblingPath)) {
+                console.error(`::error::缺少 sibling 包文件 ${siblingPath}`);
+                failed = true;
+                continue;
+              }
+              const sibling = JSON.parse(fs.readFileSync(siblingPath, "utf8"));
+              if (sibling.name !== name) {
+                console.error(`::error::sibling 包名异常：${sibling.name}（预期 ${name}）`);
+                failed = true;
+              }
+              const peerRange = pkg.peerDependencies?.[name];
+              if (peerRange !== undefined) {
+                if (peerRange === "workspace:*") {
+                  console.error(`::error::peer ${name} 不能写 workspace:*，应写将与 sibling 对齐的精确版本`);
+                  failed = true;
+                } else if (peerRange !== sibling.version) {
+                  console.error(`::error::${name} peer "${peerRange}" 与 sibling 版本 "${sibling.version}" 不一致，请先对齐 peerDependencies`);
+                  failed = true;
+                }
+              }
+              console.log(`${name}@${sibling.version}`);
+            }
+            if (failed) process.exit(1);
+          ' | tee "$RUNNER_TEMP/workspace-siblings.txt"
+
+      # 校验 workspace 依赖与 @blueking/* peer 兄弟包均已在 npm 发布；带 registry 传播等待（最长约 900s）
+      - name: Verify workspace dependencies are published
+        working-directory: src/frontend/ai-blueking/packages/ai-blueking
+        run: |
+          set -eo pipefail
+          DEADLINE=$(( $(date +%s) + 900 ))
+          while IFS= read -r spec; do
+            [ -z "$spec" ] && continue
+            expected_version="${spec##*@}"
+            echo "Checking ${spec} on npm..."
+            ok=""
+            i=0
+            while true; do
+              i=$((i + 1))
+              OUT_FILE="$RUNNER_TEMP/npm-view.out"
+              ERR_FILE="$RUNNER_TEMP/npm-view.err"
+              if npm view "${spec}" version >"$OUT_FILE" 2>"$ERR_FILE"; then
+                out="$(tr -d '\r\n' < "$OUT_FILE")"
+                if [ "$out" = "$expected_version" ]; then
+                  ok="1"; echo "  ✓ ${spec} exists on npm"; break
+                fi
+                echo "::error::npm 返回 ${spec} 版本为 ${out}，预期 ${expected_version}"
+                exit 1
+              fi
+              err_text="$(tr '\n' ' ' < "$ERR_FILE" | tr -d '\r' | head -c 400)"
+              if printf '%s' "$err_text" | grep -Eq 'E401|E403|Unauthorized|Forbidden'; then
+                echo "::error::查询 ${spec} 遇到 npm 认证/权限错误：${err_text}"
+                exit 1
+              fi
+              NOW=$(date +%s)
+              if [ "$NOW" -ge "$DEADLINE" ]; then
+                break
+              fi
+              if [ $((i % 6)) -eq 1 ]; then
+                echo "  … 未可见（${err_text:-无输出}），等待 registry 传播（第 ${i} 次，剩余约 $((DEADLINE - NOW))s）"
+              fi
+              sleep 10
+            done
+            if [ -z "$ok" ]; then
+              echo "::error::${spec} 尚未在 npm 可见（或版本不一致，已到共享 900s deadline），请先发布并通过验收再发布 ai-blueking"
+              exit 1
+            fi
+          done < "$RUNNER_TEMP/workspace-siblings.txt"
+
       - name: Build chat-x (dependency)
         working-directory: src/frontend/ai-blueking
         run: pnpm --filter @blueking/chat-x build
@@ -69,37 +189,6 @@ jobs:
       - name: Build ai-blueking
         working-directory: src/frontend/ai-blueking
         run: pnpm --filter @blueking/ai-blueking build
-
-      # 校验 workspace 依赖已在 npm（chat-x/chat-helper 由各自的独立 workflow 先行发布；带 registry 传播重试）
-      - name: Verify workspace dependencies are published
-        working-directory: src/frontend/ai-blueking/packages/ai-blueking
-        run: |
-          set -eo pipefail
-          # pnpm publish 会将 workspace:* 替换为本地 package.json 中的版本号，但不检查是否已发布。
-          # 刚发布的包在 npm registry 有数秒可见延迟，这里带重试。
-          node -e '
-            const pkg = require("./package.json");
-            const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
-            for (const [name, version] of Object.entries(deps)) {
-              if (version.startsWith("workspace:")) {
-                const depPkg = require("../" + name.split("/").pop() + "/package.json");
-                console.log(name + "@" + depPkg.version);
-              }
-            }
-          ' | while IFS='@' read -r name version; do
-            echo "Checking ${name}@${version} on npm..."
-            ok=""
-            for i in 1 2 3 4 5 6; do
-              if npm view "${name}@${version}" version >/dev/null 2>&1; then
-                ok="1"; echo "  ✓ ${name}@${version} exists on npm"; break
-              fi
-              echo "  … 未可见，等待 registry 传播（第 ${i} 次）"; sleep 10
-            done
-            if [ -z "$ok" ]; then
-              echo "::error::${name}@${version} 尚未发布到 npm，请先发布 ${name} 再发布 ai-blueking"
-              exit 1
-            fi
-          done
 
       - name: Publish ai-blueking to npm
         working-directory: src/frontend/ai-blueking/packages/ai-blueking
