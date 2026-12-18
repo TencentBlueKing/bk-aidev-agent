@@ -9,6 +9,8 @@
 
 import { type Ref, computed, ref } from 'vue';
 
+import { readFloatingWindowCache } from '../utils/floating-window-cache';
+
 import type { EventCallback, InternalEvent, InternalEventData } from './event-types';
 import type {
   ComponentManagerConfig,
@@ -51,25 +53,29 @@ export class ComponentManager {
   // 容器引用（用于执行实际的压缩/尺寸/侧面板操作）
   private containerRef: null | {
     abortSidePanelSequence?: () => void;
+    applyPersistedLayout?: () => void;
     collapseSidePanel?: (hooks?: { onBeforeSizeChange?: () => void }) => Promise<void>;
     expandForSidePanel?: (extraWidth: number, hooks?: { onBeforeSizeChange?: () => void }) => Promise<void>;
-    setSidePanelWidth?: (width: number) => void;
-    isCompressed?: { value: boolean };
+    isCompressed?: boolean | { value: boolean };
     isSidePanelExpanded?: Ref<boolean>;
-    positionAndSize?: { value: PositionAndSize };
+    positionAndSize?: PositionAndSize | { value: PositionAndSize };
+    setSidePanelWidth?: (width: number) => void;
     toggleCompression: () => void;
     updatePosition?: (x: number, y: number) => void;
     updatePositionAndSize?: (x: number, y: number, w: number, h: number) => void;
     updateSize?: (w: number, h: number) => void;
   } = null;
+
   // 调试模式
   private debugMode: boolean;
   // ==================== 事件系统 ====================
   // 统一的事件监听器
   private listeners: Map<InternalEvent, Set<EventCallback<any>>>;
-
   // 一次性事件监听器
   private onceListeners: Map<InternalEvent, Set<EventCallback<any>>>;
+
+  /** 浮窗从隐藏变为显示之前执行，用来恢复全屏等展示前必须决定的状态 */
+  private prepareShow: (() => void) | null = null;
 
   // ==================== 状态访问器 ====================
 
@@ -82,9 +88,13 @@ export class ComponentManager {
 
     // 初始化状态
     this._panelVisible = ref(config.initialPanelVisible ?? false);
-    this._nimbusMinimized = ref(config.initialNimbusMinimized ?? false);
+    const cachedNimbusMinimized = readFloatingWindowCache()?.nimbusMinimized;
+    this._nimbusMinimized = ref(
+      typeof cachedNimbusMinimized === 'boolean' ? cachedNimbusMinimized : (config.initialNimbusMinimized ?? false),
+    );
     this._isDraggingOrResizing = ref(false);
-    this._isCompressed = ref(false);
+    // 头部图标读的是这里。容器自己会从缓存恢复缩小状态，但 watch 不会在首次就通知，所以这里同时读缓存。
+    this._isCompressed = ref(readFloatingWindowCache()?.compressed === true);
     this._positionAndSize = ref({
       x: 0,
       y: 0,
@@ -106,7 +116,9 @@ export class ComponentManager {
       collapseSidePanel: this.collapseSidePanel.bind(this),
       setSidePanelWidth: this.setSidePanelWidth.bind(this),
       abortSidePanelSequence: this.abortSidePanelSequence.bind(this),
-      positionAndSize: computed(() => this.containerRef?.positionAndSize?.value ?? this._positionAndSize.value),
+      positionAndSize: computed(
+        () => readExposedPosition(this.containerRef?.positionAndSize) ?? this._positionAndSize.value,
+      ),
       isCompressed: computed(() => this._isCompressed.value),
       isSidePanelExpanded: computed(() => this.containerRef?.isSidePanelExpanded?.value ?? false),
     };
@@ -138,14 +150,14 @@ export class ComponentManager {
     };
   }
 
+  // ==================== 面板控制 ====================
+
   /**
    * Nimbus 是否最小化
    */
   get nimbusMinimized(): Ref<boolean> {
     return this._nimbusMinimized;
   }
-
-  // ==================== 面板控制 ====================
 
   /**
    * 获取面板控制器
@@ -182,6 +194,8 @@ export class ComponentManager {
     this.containerRef?.abortSidePanelSequence?.();
   }
 
+  // ==================== Nimbus 控制 ====================
+
   /**
    * 折叠侧面板：先从右侧缩宽，再移回展开前的位置
    *
@@ -195,8 +209,6 @@ export class ComponentManager {
     return Promise.resolve();
   }
 
-  // ==================== Nimbus 控制 ====================
-
   /**
    * 销毁管理器
    */
@@ -204,6 +216,7 @@ export class ComponentManager {
     // 清理事件监听器
     this.listeners.clear();
     this.onceListeners.clear();
+    this.prepareShow = null;
 
     // 执行清理函数
     this.cleanupFunctions.forEach(fn => fn());
@@ -273,13 +286,6 @@ export class ComponentManager {
     }
     hooks?.onBeforeSizeChange?.();
     return Promise.resolve();
-  }
-
-  /**
-   * 侧栏宽度变化后抬高或降低浮窗下限，保证主聊天区不被挤没。
-   */
-  setSidePanelWidth(width: number): void {
-    this.containerRef?.setSidePanelWidth?.(width);
   }
 
   /**
@@ -500,12 +506,13 @@ export class ComponentManager {
   setContainerRef(
     ref: null | {
       abortSidePanelSequence?: () => void;
+      applyPersistedLayout?: () => void;
       collapseSidePanel?: (hooks?: { onBeforeSizeChange?: () => void }) => Promise<void>;
       expandForSidePanel?: (extraWidth: number, hooks?: { onBeforeSizeChange?: () => void }) => Promise<void>;
-      setSidePanelWidth?: (width: number) => void;
-      isCompressed?: { value: boolean };
+      isCompressed?: boolean | { value: boolean };
       isSidePanelExpanded?: Ref<boolean>;
-      positionAndSize?: { value: PositionAndSize };
+      positionAndSize?: PositionAndSize | { value: PositionAndSize };
+      setSidePanelWidth?: (width: number) => void;
       toggleCompression: () => void;
       updatePosition?: (x: number, y: number) => void;
       updatePositionAndSize?: (x: number, y: number, w: number, h: number) => void;
@@ -513,9 +520,7 @@ export class ComponentManager {
     },
   ): void {
     this.containerRef = ref;
-    if (ref?.isCompressed) {
-      this._isCompressed.value = ref.isCompressed.value;
-    }
+    syncContainerShadow(ref, this._positionAndSize, this._isCompressed);
   }
 
   /**
@@ -534,9 +539,28 @@ export class ComponentManager {
   }
 
   /**
+   * 注册浮窗打开前的回调。悬浮球、快捷键和 show() 都走 showPanel，只在这里读一次缓存。
+   */
+  setPrepareShow(callback: () => void): void {
+    this.prepareShow = callback;
+  }
+
+  /**
+   * 侧栏宽度变化后抬高或降低浮窗下限，保证主聊天区不被挤没。
+   */
+  setSidePanelWidth(width: number): void {
+    this.containerRef?.setSidePanelWidth?.(width);
+  }
+
+  /**
    * 显示面板
    */
   showPanel(sessionCode?: string): void {
+    if (!this._panelVisible.value) {
+      this.containerRef?.applyPersistedLayout?.();
+      syncContainerShadow(this.containerRef, this._positionAndSize, this._isCompressed);
+      this.prepareShow?.();
+    }
     this._panelVisible.value = true;
     this.emit('panel-show', { sessionCode });
   }
@@ -615,6 +639,64 @@ export class ComponentManager {
 /**
  * 创建组件管理器
  */
-export function createComponentManager(config: ComponentManagerConfig): ComponentManager {
+export function createComponentManager(config: ComponentManagerConfig = {}): ComponentManager {
   return new ComponentManager(config);
+}
+
+/** 把容器上的位置和压缩状态抄回管理器，供头部图标等读取 */
+function syncContainerShadow(
+  container: null | {
+    isCompressed?: boolean | { value: boolean };
+    positionAndSize?: PositionAndSize | { value: PositionAndSize };
+  },
+  positionAndSize: Ref<PositionAndSize>,
+  isCompressed: Ref<boolean>,
+): void {
+  const position = readExposedPosition(container?.positionAndSize);
+  if (position) {
+    positionAndSize.value = {
+      x: position.x,
+      y: position.y,
+      width: position.width,
+      height: position.height,
+    };
+  }
+  const compressed = readExposedBoolean(container?.isCompressed);
+  if (compressed !== undefined) {
+    isCompressed.value = compressed;
+  }
+}
+
+/** 模板 ref 上暴露的 ref 会被解包成布尔值，不能再取 .value。 */
+function readExposedPosition(
+  position: PositionAndSize | { value: PositionAndSize } | undefined,
+): PositionAndSize | undefined {
+  if (!position) {
+    return undefined;
+  }
+  if (isPositionFrame(position)) {
+    return position;
+  }
+  if ('value' in position && isPositionFrame(position.value)) {
+    return position.value;
+  }
+  return undefined;
+}
+
+function isPositionFrame(value: unknown): value is PositionAndSize {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const frame = value as PositionAndSize;
+  return [frame.x, frame.y, frame.width, frame.height].every(item => typeof item === 'number');
+}
+
+function readExposedBoolean(flag: boolean | { value: boolean } | undefined): boolean | undefined {
+  if (typeof flag === 'boolean') {
+    return flag;
+  }
+  if (flag && typeof flag.value === 'boolean') {
+    return flag.value;
+  }
+  return undefined;
 }
