@@ -23,11 +23,6 @@ SOURCE_VERSION_RULES: list[tuple[str, str, str]] = [
     ),
     ("src/plugins/aidev_wxbot/aidev_wxbot/__init__.py", r'^__version__ = "[^"]*"$', "wxbot"),
     ("src/plugins/aidev_ai_blueking/pyproject.toml", r'^version = "[^"]*"$', "ai_blueking"),
-    (
-        "src/plugins/aidev_ai_blueking/pyproject.toml",
-        r'"aidev-agent>=[^"]*"',
-        "agent",
-    ),
 ]
 
 TEMPLATE_VERSION_RULES: dict[str, list[tuple[str, str, str]]] = {
