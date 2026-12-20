@@ -3,32 +3,13 @@ from unittest.mock import MagicMock
 
 import pytest
 from aidev_agent.core.graphs.react.graph import ReActAgentBuilder
-from aidev_agent.enums import AGENT_CAPABILITY_KEYS, AgentBuildType, AgentCapability, AgentType
+from aidev_agent.enums import AgentBuildType, AgentCapability, AgentType
 from aidev_agent.packages.interrupt_manager import ASK_USER_QUESTION_TOOL_NAME
 from aidev_agent.pydantic_models import AgentConfig, AgentExecutorKwargs, ExecuteKwargs
 from aidev_agent.services.agent import AgentInstanceFactory
 from aidev_agent.services.agent.chat import ChatCompletionAgent
 from aidev_agent.services.agent.registry import ChatBuildExtras
 from langgraph.checkpoint.memory import MemorySaver
-
-EXPECTED_11_KEYS = (
-    "session_steer",
-    "msg_edit",
-    "msg_delete",
-    "msg_rebuild",
-    "session_fork",
-    "tool_approval",
-    "tool_approval_run_as_approver",
-    "memory_personal",
-    "agent_sub_link",
-    "prompt_collection",
-    "ask_user_question",
-)
-
-
-def test_agent_capability_enum_keys():
-    assert AGENT_CAPABILITY_KEYS == EXPECTED_11_KEYS
-    assert len(AGENT_CAPABILITY_KEYS) == 11
 
 
 def test_react_builder_disables_ask_user_question_orthogonal_to_mode_default():

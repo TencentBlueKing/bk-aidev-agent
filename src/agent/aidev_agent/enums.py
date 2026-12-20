@@ -124,22 +124,10 @@ class ChannelType(str, enum.Enum):
 
 
 class AgentCapability(enum.StrEnum):
-    """智能体产品能力开关（与 bk-aidev 平台枚举键保持一致）。"""
+    """SDK 和插件需要主动控制的能力。"""
 
     SESSION_STEER = "session_steer"
-    MSG_EDIT = "msg_edit"
-    MSG_DELETE = "msg_delete"
-    MSG_REBUILD = "msg_rebuild"
-    SESSION_FORK = "session_fork"
-    TOOL_APPROVAL = "tool_approval"
-    TOOL_APPROVAL_RUN_AS_APPROVER = "tool_approval_run_as_approver"
-    MEMORY_PERSONAL = "memory_personal"
-    AGENT_SUB_LINK = "agent_sub_link"
-    PROMPT_COLLECTION = "prompt_collection"
     ASK_USER_QUESTION = "ask_user_question"
-
-
-AGENT_CAPABILITY_KEYS: tuple[str, ...] = tuple(cap.value for cap in AgentCapability)
 
 
 def normalize_disabled_capabilities(value: Iterable[str] | None) -> tuple[str, ...]:

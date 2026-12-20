@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
-from aidev_agent.enums import PromptRole
+from aidev_agent.enums import AgentCapability, PromptRole
+from aidev_agent.services.messages_handler.factory import message_handler_factory
 from django.conf import settings
 from rest_framework.decorators import action
 from rest_framework.views import Response
@@ -8,9 +9,16 @@ from rest_framework.views import Response
 from aidev_bkplugin.serializers.agent import AgentInfoSerializer
 from aidev_bkplugin.services.agent_config import AgentConfigFetcher
 from aidev_bkplugin.services.agent_helpers import AgentHelper
-from aidev_bkplugin.services.capabilities import PluginCapabilityService
 from aidev_bkplugin.utils import is_local_dev, set_user_access_token
 from aidev_bkplugin.views.base import PluginViewSet
+
+
+def _supports_session_steer() -> bool:
+    try:
+        handler = message_handler_factory.get()
+    except Exception:
+        return False
+    return callable(getattr(handler, "publish_current_control", None))
 
 
 class AgentInfoViewSet(PluginViewSet):
@@ -21,7 +29,7 @@ class AgentInfoViewSet(PluginViewSet):
 
         # 根据agent code获取agent配置信息
         agent_code = slz.validated_data.get("agent_code")
-        agent_info = AgentConfigFetcher.get_info(username=request.user.username, app_code=agent_code)
+        agent_info = AgentConfigFetcher.get_info(username=request.user.username, app_code=agent_code).copy()
 
         conversation_settings = agent_info.get("conversation_settings", {})
         commands = conversation_settings.get("commands", [])
@@ -48,7 +56,11 @@ class AgentInfoViewSet(PluginViewSet):
         ]
         agent_info["prompt_setting"] = prompt_setting
         agent_info.pop("otel_info", None)
-        agent_info["capabilities"] = PluginCapabilityService.build(agent_info)
+        # 保留平台原始协议，仅关闭当前消息通道无法执行的引导能力。
+        capabilities = agent_info.get("capabilities")
+        steer = AgentCapability.SESSION_STEER.value
+        if isinstance(capabilities, dict) and capabilities.get(steer) is True and not _supports_session_steer():
+            agent_info["capabilities"] = {**capabilities, steer: False}
         return Response(data=agent_info)
 
     @action(detail=False, methods=["GET"], url_path="ping", url_name="ping")
