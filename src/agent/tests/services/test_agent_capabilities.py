@@ -127,3 +127,37 @@ def test_direct_construction_keeps_whole_capability_name(value):
 
 def test_missing_disabled_capabilities_are_empty():
     assert ChatBuildExtras(disabled_capabilities=None).disabled_capabilities == ()
+
+
+def test_chat_agent_merges_platform_disabled_capabilities():
+    agent_cls = MagicMock()
+    agent_cls.get_agent_executor.return_value = (MagicMock(), {})
+    agent = ChatCompletionAgent(
+        agent_cls=agent_cls,
+        agent_info={
+            "capabilities": {
+                "ask_user_question": False,
+                "session_fork": True,
+                "msg_edit": "false",
+            }
+        },
+        disabled_capabilities=("session_steer", "ask_user_question"),
+    )
+
+    agent._get_agent([], execute_kwargs=ExecuteKwargs(mode="default"))
+    assert agent_cls.get_agent_executor.call_args.kwargs["disabled_capabilities"] == (
+        "session_steer",
+        "ask_user_question",
+    )
+
+
+def test_chat_agent_respects_platform_ask_user_question_false_without_channel_override():
+    agent_cls = MagicMock()
+    agent_cls.get_agent_executor.return_value = (MagicMock(), {})
+    agent = ChatCompletionAgent(
+        agent_cls=agent_cls,
+        agent_info={"capabilities": {"ask_user_question": False}},
+    )
+
+    agent._get_agent([], execute_kwargs=ExecuteKwargs(mode="default"))
+    assert agent_cls.get_agent_executor.call_args.kwargs["disabled_capabilities"] == ("ask_user_question",)

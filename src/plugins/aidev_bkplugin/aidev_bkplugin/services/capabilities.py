@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from aidev_agent.enums import AGENT_CAPABILITY_KEYS, AgentCapability
+from aidev_agent.enums import AGENT_CAPABILITY_KEYS, AgentCapability, normalize_disabled_capabilities
 from aidev_agent.services.messages_handler.factory import message_handler_factory
 
 
@@ -14,8 +14,8 @@ class PluginCapabilityService:
     """将平台下发的能力字典与独立插件本地约束收敛为完整 11 键只读布尔字典。
 
     规则：
-    - 平台返回 ``dict`` 时，仅接受已知键的布尔值 True，缺失或类型异常的能力保持关闭。
-    - 平台缺失 ``capabilities`` 或返回旧版 ``list`` 时，回退本地基线：
+    - 平台返回非空 ``dict`` 时，仅接受已知键的布尔值 True，缺失或类型异常的能力保持关闭。
+    - 平台缺失 ``capabilities``、返回空字典或旧版 ``list`` 时，回退本地基线：
       第三方框架全 ``False``；Flow 仅 ``msg_edit / msg_delete`` 为 ``True``；
       原生单智能体除 ``memory_personal=False`` 外其余为 ``True``。
     - 叠加插件本地约束：
@@ -58,10 +58,12 @@ class PluginCapabilityService:
         return {key: (key != AgentCapability.MEMORY_PERSONAL.value) for key in AGENT_CAPABILITY_KEYS}
 
     @classmethod
-    def build(cls, agent_info: dict[str, Any] | None, disabled_capabilities: Iterable[str] = ()) -> dict[str, bool]:
+    def build(
+        cls, agent_info: dict[str, Any] | None, disabled_capabilities: Iterable[str] | None = ()
+    ) -> dict[str, bool]:
         info = agent_info if isinstance(agent_info, dict) else {}
         raw = info.get("capabilities")
-        if isinstance(raw, dict):
+        if isinstance(raw, dict) and raw:
             result = {key: raw.get(key) is True for key in AGENT_CAPABILITY_KEYS}
         else:
             result = cls._fallback_capabilities(info)
@@ -69,9 +71,7 @@ class PluginCapabilityService:
         if result.get(AgentCapability.SESSION_STEER.value) and not cls._supports_session_steer():
             result[AgentCapability.SESSION_STEER.value] = False
 
-        if isinstance(disabled_capabilities, str):
-            disabled_capabilities = (disabled_capabilities,)
-        for capability in disabled_capabilities:
+        for capability in normalize_disabled_capabilities(disabled_capabilities):
             if capability in result:
                 result[capability] = False
 

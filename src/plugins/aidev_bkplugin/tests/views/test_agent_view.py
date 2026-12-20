@@ -148,3 +148,19 @@ def test_missing_agent_info_uses_native_defaults(mocker):
     mocker.patch.object(capabilities_mod.message_handler_factory, "get", return_value=handler)
     caps = capabilities_mod.PluginCapabilityService.build(None)
     assert caps == {key: key != "memory_personal" for key in AGENT_CAPABILITY_KEYS}
+
+
+def test_empty_capabilities_dict_falls_back_to_local_baseline(mocker):
+    handler = SimpleNamespace(publish_current_control=lambda: None)
+    mocker.patch.object(capabilities_mod.message_handler_factory, "get", return_value=handler)
+    caps = capabilities_mod.PluginCapabilityService.build({"capabilities": {}})
+    assert caps == {key: key != "memory_personal" for key in AGENT_CAPABILITY_KEYS}
+
+
+def test_plugin_disabled_capabilities_accepts_none(mocker):
+    handler = SimpleNamespace(publish_current_control=lambda: None)
+    mocker.patch.object(capabilities_mod.message_handler_factory, "get", return_value=handler)
+    caps = capabilities_mod.PluginCapabilityService.build(
+        {"capabilities": dict.fromkeys(AGENT_CAPABILITY_KEYS, True)}, disabled_capabilities=None
+    )
+    assert caps == dict.fromkeys(AGENT_CAPABILITY_KEYS, True)

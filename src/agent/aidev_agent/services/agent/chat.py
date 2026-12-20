@@ -1755,6 +1755,7 @@ class ChatCompletionAgent(BaseModel):
             self._tool_usage = ToolUsage(
                 self.tool_popularity_store, self.memory_agent_code or execute_kwargs.agent_code
             )
+        effective_disabled = self._effective_disabled_capabilities()
         with recording_span("agent.chat.graph.build", attributes={"agent.session.code": self.thread_id}):
             return self.agent_cls.get_agent_executor(
                 steering_controller=steering_controller,
@@ -1782,9 +1783,19 @@ class ChatCompletionAgent(BaseModel):
                 security_settings=self.security_settings,
                 runtime_backend_resolver=self.runtime_backend_resolver,
                 hook_handlers=self.hook_handlers,
-                **({"disabled_capabilities": self.disabled_capabilities} if self.disabled_capabilities else {}),
+                **({"disabled_capabilities": effective_disabled} if effective_disabled else {}),
                 **({"tool_usage": self._tool_usage} if self._tool_usage is not None else {}),
             )
+
+    def _effective_disabled_capabilities(self) -> tuple[str, ...]:
+        """合并通道本地禁用与平台下发显式关闭的能力键。"""
+        disabled = list(self.disabled_capabilities)
+        raw_caps = (self.agent_info or {}).get("capabilities")
+        if isinstance(raw_caps, dict):
+            for key, enabled in raw_caps.items():
+                if isinstance(key, str) and enabled is False and key not in disabled:
+                    disabled.append(key)
+        return tuple(disabled)
 
     def _refresh_llm_history_image_urls(self, chat_history: list[ChatPrompt]) -> None:
         """主模型支持多模态时，重签历史用户图片的 download_url（只改本轮模型输入副本）。
