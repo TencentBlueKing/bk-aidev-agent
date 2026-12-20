@@ -91,7 +91,7 @@ from aidev_agent.core.tools.skill.types import SkillOptions, SkillProviderBacken
 from aidev_agent.core.tools.task import TeamTaskRecord, get_task_tools, merge_task_list
 from aidev_agent.core.tools.tool_lazy_loading import LazyToolCatalog, make_meta_tools
 from aidev_agent.core.tools.tool_lazy_loading.meta_tools import CALL_TOOL_NAME, DESCRIBE_TOOL_NAME
-from aidev_agent.enums import Decision
+from aidev_agent.enums import AgentCapability, Decision
 from aidev_agent.packages.langchain_core.models.utils import is_model_without_function_calling
 from aidev_agent.packages.langchain_core.retrievers.bk_retriever import BkRetriever
 from aidev_agent.packages.langchain_core.tools.dedupe import dedupe_tool_names
@@ -703,6 +703,8 @@ class ReActAgentBuilder:
         # 请求级执行参数：工具加载模式（mode）在装配期用于裁剪会中断的工具
         if options.execute_kwargs is not None:
             self._execute_kwargs = options.execute_kwargs
+        if AgentCapability.ASK_USER_QUESTION.value in options.disabled_capabilities:
+            self.set_enable_ask_user_question_tool(False)
 
         self._tool_usage = options.tool_usage if settings.BKAI_TOOL_POPULARITY_ENABLED else None
         # hook 处理器集合（由 AgentInstanceFactory 注入）；None 时不改变装配形状

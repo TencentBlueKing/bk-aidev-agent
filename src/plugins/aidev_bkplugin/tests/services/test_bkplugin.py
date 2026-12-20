@@ -24,6 +24,7 @@ sys.modules.setdefault("bk_plugin_framework.kit.decorators", _bk_plugin_framewor
 
 from aidev_agent.enums import (  # noqa: E402
     AgentBuildType,
+    AgentCapability,
     AgentType,
     ChannelType,
     ChatContentStatus,
@@ -464,3 +465,48 @@ def test_worker_chat_selects_resume_history(monkeypatch, resume):
         assert producer is run_producer_inline
     else:
         assert producer.publish_to_queue is False
+
+
+def test_bkplugin_chat_disables_ask_user_question_capability(monkeypatch):
+    build = MagicMock()
+    monkeypatch.setattr(agent_bkplugin, "build_chat_agent_for_session", build)
+    monkeypatch.setattr(agent_bkplugin.AgentExecutor, "run_agent_to_completion", MagicMock())
+    monkeypatch.setattr(agent_bkplugin, "SessionManager", MagicMock())
+    monkeypatch.setattr(
+        agent_bkplugin.BkpluginChat,
+        "_prepare_execution_context",
+        lambda self: (
+            "session-1",
+            "turn-1",
+            agent_bkplugin.build_execute_kwargs({"mode": "default"}, "alice"),
+            MagicMock(),
+        ),
+    )
+    monkeypatch.setattr(agent_bkplugin.BkpluginChat, "_build_chat_context", lambda self: [])
+    executor_instance = MagicMock()
+    executor_instance.execute_with_save.return_value = "ok"
+    monkeypatch.setattr(agent_bkplugin, "AgentExecutor", MagicMock(return_value=executor_instance))
+    monkeypatch.setattr(agent_bkplugin.AgentExecutor, "run_agent_to_completion", MagicMock())
+
+    runner = agent_bkplugin.BkpluginChat(chat_history=[], execute_kwargs={"mode": "default"}, username="alice")
+    assert runner._do_execute() == "ok"
+    assert build.call_args.kwargs["disabled_capabilities"] == (AgentCapability.ASK_USER_QUESTION,)
+
+    build.reset_mock()
+    runner.run_worker("session-1", {"stream": True, "mode": "default"})
+    assert build.call_args.kwargs["disabled_capabilities"] == (AgentCapability.ASK_USER_QUESTION,)
+
+
+def test_build_chat_agent_for_session_forwards_disabled_capabilities(monkeypatch):
+    build = MagicMock()
+    monkeypatch.setattr(agent_bkplugin.AgentInstanceFactory, "build_agent", build)
+    monkeypatch.setattr(agent_bkplugin.AgentHelper, "get_client", MagicMock())
+    monkeypatch.setattr(agent_bkplugin.AgentHelper, "get_checkpointer", MagicMock())
+    agent_bkplugin.build_chat_agent_for_session(
+        session_code="session",
+        chat_context=[],
+        username="user",
+        resource_manager=MagicMock(),
+        disabled_capabilities=(AgentCapability.ASK_USER_QUESTION,),
+    )
+    assert build.call_args.kwargs["disabled_capabilities"] == (AgentCapability.ASK_USER_QUESTION,)

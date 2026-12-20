@@ -1,4 +1,5 @@
 import enum
+from collections.abc import Iterable
 
 
 class PromptRole(enum.Enum):
@@ -120,6 +121,34 @@ class ChannelType(str, enum.Enum):
     BKPLUGIN = "bkplugin"
     # 企微机器人渠道（aidev_wxbot）
     RTX = "rtx"
+
+
+class AgentCapability(enum.StrEnum):
+    """智能体产品能力开关（与 bk-aidev 平台枚举键保持一致）。"""
+
+    SESSION_STEER = "session_steer"
+    MSG_EDIT = "msg_edit"
+    MSG_DELETE = "msg_delete"
+    MSG_REBUILD = "msg_rebuild"
+    SESSION_FORK = "session_fork"
+    TOOL_APPROVAL = "tool_approval"
+    TOOL_APPROVAL_RUN_AS_APPROVER = "tool_approval_run_as_approver"
+    MEMORY_PERSONAL = "memory_personal"
+    AGENT_SUB_LINK = "agent_sub_link"
+    PROMPT_COLLECTION = "prompt_collection"
+    ASK_USER_QUESTION = "ask_user_question"
+
+
+AGENT_CAPABILITY_KEYS: tuple[str, ...] = tuple(cap.value for cap in AgentCapability)
+
+
+def normalize_disabled_capabilities(value: Iterable[str] | None) -> tuple[str, ...]:
+    """单个能力名和 StrEnum 都按一个完整键处理。"""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (str(value),)
+    return tuple(str(item) for item in value)
 
 
 class ExecutorIdentity(enum.StrEnum):

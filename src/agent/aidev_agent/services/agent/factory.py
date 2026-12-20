@@ -1,5 +1,6 @@
 import logging
 import uuid
+from collections.abc import Iterable
 from typing import Any, Callable, List, Optional, cast
 
 from ag_ui.core import BaseEvent
@@ -7,7 +8,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from aidev_agent.config import settings
 from aidev_agent.core.tools.tool_lazy_loading.popularity import ToolPopularityStore
-from aidev_agent.enums import AgentBuildType, AgentType
+from aidev_agent.enums import AgentBuildType, AgentCapability, AgentType, normalize_disabled_capabilities
 from aidev_agent.packages.resource_manager.registry import ResourceManagerProtocol
 from aidev_agent.packages.resource_manager.registry import resource_manager as resource_manager_factory
 from aidev_agent.pydantic_models import AgentConfig
@@ -69,6 +70,7 @@ class AgentInstanceFactory:
         reasoning_effort: str | None = None,
         hook_handlers: Any = None,
         tool_popularity_store: ToolPopularityStore | None = None,
+        disabled_capabilities: Iterable[AgentCapability | str] = (),
         *,
         _token: object = None,
     ):
@@ -123,6 +125,7 @@ class AgentInstanceFactory:
         self.reasoning_effort = reasoning_effort or None
         self.tool_popularity_store = tool_popularity_store
         self.hook_handlers = hook_handlers
+        self.disabled_capabilities = normalize_disabled_capabilities(disabled_capabilities)
         self._agent_configs: dict[str, AgentConfig] = {}
 
     @classmethod
@@ -150,6 +153,7 @@ class AgentInstanceFactory:
         reasoning_effort: str | None = None,
         hook_handlers: Any = None,
         tool_popularity_store: ToolPopularityStore | None = None,
+        disabled_capabilities: Iterable[AgentCapability | str] = (),
         **extra: Any,
     ):
         """
@@ -205,6 +209,7 @@ class AgentInstanceFactory:
             reasoning_effort=reasoning_effort,
             tool_popularity_store=tool_popularity_store,
             hook_handlers=hook_handlers,
+            disabled_capabilities=disabled_capabilities,
             _token=_FACTORY_TOKEN,
         )
 
@@ -414,6 +419,7 @@ class AgentInstanceFactory:
                 checkpointer=self.checkpointer,
                 tool_popularity_store=self.tool_popularity_store,
                 hook_handlers=self.hook_handlers,
+                disabled_capabilities=self.disabled_capabilities,
             )
         elif self.agent_type == AgentType.FLOW:
             # FLOW 路径不依赖 agent 配置（与原行为保持一致），跳过预读
