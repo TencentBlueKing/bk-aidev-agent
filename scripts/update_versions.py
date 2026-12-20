@@ -134,7 +134,7 @@ TEMPLATE_VERSION_TARGETS: dict[str, set[Path]] = {
 EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
 
 
-DEFAULT_TEMPLATES: tuple[str, ...] = ("builtin",)
+DEFAULT_TEMPLATES: tuple[str, ...] = ("builtin", "remote")
 _SAFE_VERSION_RE = re.compile(
     r"^[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|dev|post|\.dev|\.post|-dev\.|-rc\.|-beta\.|-alpha\.)[0-9]+)*$"
 )
@@ -315,7 +315,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--templates",
         default=None,
-        help=f"Comma-separated template names to update (available: {', '.join(AVAILABLE_TEMPLATES)}; default: builtin unless --sync-template-sdk-versions is set).",
+        help=f"Comma-separated template names to update "
+        f"(available: {', '.join(AVAILABLE_TEMPLATES)}; default: {','.join(DEFAULT_TEMPLATES)}).",
     )
     parser.add_argument(
         "--repo-root",

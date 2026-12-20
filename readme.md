@@ -113,11 +113,11 @@ pnpm prettier
 - Chrome 开发者工具
 
 ### 版本更新
-发布前使用 Makefile 的 `release_versions` 指令更新仓库内各组件版本，需通过 `TEMPLATES` 显式指定要更新的模板目录（多个用逗号分隔，如 `builtin,remote`，为空时报错）。默认只生成版本文件，不同步刷新各组件发布依赖：
+发布前使用 Makefile 的 `release_versions` 指令更新仓库内各组件版本，默认同时更新 `builtin` 和 `remote`。可通过 `TEMPLATES=builtin` 或 `TEMPLATES=remote` 只更新一个模板，显式传入空值会报错。默认只生成版本文件，不同步刷新各组件发布依赖：
 
 **方式一：所有组件使用同一版本**
 ```bash
-make release_versions VERSION=2.0.0b1 TEMPLATES=builtin,remote
+make release_versions VERSION=2.0.0b1
 ```
 > 该方式会同时更新指定模板下的 `VERSION` 文件，但**不会**更新 `aidev-ai-blueking`（其版本节奏与其他组件解耦）。如需同时发布 `aidev-ai-blueking`，请走方式二或使用 `make release_ai_blueking VERSION=...`。
 
