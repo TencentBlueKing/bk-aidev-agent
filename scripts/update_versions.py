@@ -78,6 +78,11 @@ TEMPLATE_VERSION_RULES: dict[str, list[tuple[str, str, str]]] = {
         ("template/remote/{{cookiecutter.project_name}}/pyproject.toml", r'^version = "[^"]*"$', "template"),
         (
             "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
+            r'"aidev-agent(?P<agent_extras>\[[^"]+\])?==[^"]*"',
+            "agent",
+        ),
+        (
+            "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
             r'"aidev-bkplugin==[^"]*"',
             "bkplugin",
         ),
@@ -85,6 +90,11 @@ TEMPLATE_VERSION_RULES: dict[str, list[tuple[str, str, str]]] = {
             "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
             r'"aidev-ai-blueking==[^"]*"',
             "ai_blueking",
+        ),
+        (
+            "template/remote/{{cookiecutter.project_name}}/requirements.txt",
+            r'^"?aidev-agent(?P<agent_extras>\[[^\]"]+\])?==.*"?$',
+            "agent",
         ),
         (
             "template/remote/{{cookiecutter.project_name}}/requirements.txt",

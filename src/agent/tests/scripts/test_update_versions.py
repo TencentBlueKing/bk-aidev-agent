@@ -115,6 +115,7 @@ def create_repo_fixture(repo_root: Path) -> None:
         [project]
         version = "1.1.0rc5"
         dependencies = [
+            "aidev-agent==1.1.0b12",
             "aidev-bkplugin==1.1.0b9",
             "aidev-ai-blueking==2.0.0.dev31",
         ]
@@ -123,6 +124,7 @@ def create_repo_fixture(repo_root: Path) -> None:
     write_file(
         repo_root / "template/remote/{{cookiecutter.project_name}}/requirements.txt",
         """
+        aidev-agent==1.1.0b12
         aidev-bkplugin==1.1.0b9
         aidev-ai-blueking==2.0.0.dev31
         """,
@@ -185,11 +187,13 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
         encoding="utf-8"
     )
     assert 'version = "2.0.0b1"' in remote_pyproject
+    assert '"aidev-agent==2.0.0b1"' in remote_pyproject
     assert '"aidev-bkplugin==2.0.0b1"' in remote_pyproject
     assert '"aidev-ai-blueking==2.0.0.dev31"' in remote_pyproject
     remote_requirements = (repo_root / "template/remote/{{cookiecutter.project_name}}/requirements.txt").read_text(
         encoding="utf-8"
     )
+    assert "aidev-agent==2.0.0b1" in remote_requirements
     assert "aidev-bkplugin==2.0.0b1" in remote_requirements
     assert "aidev-ai-blueking==2.0.0.dev31" in remote_requirements
     assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
@@ -325,6 +329,9 @@ def test_sync_template_sdk_versions_supports_selected_templates(tmp_path):
         "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
     }
+    for filename in ("pyproject.toml", "requirements.txt"):
+        remote = repo_root / "template/remote/{{cookiecutter.project_name}}" / filename
+        assert "aidev-agent==1.1.0b13" in remote.read_text(encoding="utf-8")
     assert '"aidev-bkplugin==1.1.0b9"' in (
         repo_root / "template/remote/{{cookiecutter.project_name}}/pyproject.toml"
     ).read_text(encoding="utf-8")
