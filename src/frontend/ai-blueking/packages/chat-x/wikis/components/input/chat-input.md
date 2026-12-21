@@ -204,7 +204,7 @@ ai-chat-input-container（padding: 0 16px 16px）
 - **去重**：已插入编辑器的标签按 `type:id` 从候选中剔除，不会重复出现。
 - **空面板不弹出**：初始化或搜索后没有任何匹配条目时，面板不会展示。空分组也不会被算进结果（见 [InputMenuPanel](/components/input/input-menu-panel)）。
 - **内置「文件」项**：`features.fileUpload` 为 `true` 时注入，**不要**写进 `menuSources`。选中后唤起隐藏文件选择器并走 `onUpload`；`accept` 与入队校验见 [文件上传](#file-upload)。
-- **+ 号显隐**：`features.fileUpload` 为 `false` 且 `menuSources` 为空时不渲染 + 号。
+- **+ 号显隐**取决于 `features.fileUpload` 和 `menuSources`。允许上传或列表中至少有一个已启用的条目时，显示 + 号。例如，同时关闭 `fileUpload` 和 `promptMenu` 后，只有 `prompt` 的列表会隐藏 + 号，含 `skill` 等其他资源的列表仍会显示 + 号。
 - **选中动作**：`prompt` 整体替换输入框内容（取 `content`，缺省取 `name`）；`file` 唤起文件选择器；其余类型插入资源标签并补一个空格。
 
 ```vue
@@ -302,7 +302,7 @@ const menuSources: IInputMenuItem[] = [
 
 ## 占位符
 
-未传 `placeholder` 时，按 `menuSources` 中**实际存在的类型**动态拼接提示行（没有对应资源就不显示该行），最后一行始终保留：
+未传 `placeholder` 时，组件按功能开关过滤后的菜单类型生成提示行。关闭 `features.promptMenu` 会移除 Prompt 提示，最后一行始终保留。
 
 ```
 输入 "/" 唤出 Skill，工具，MCP        // menuSources 含 skill / tool / mcp 任一

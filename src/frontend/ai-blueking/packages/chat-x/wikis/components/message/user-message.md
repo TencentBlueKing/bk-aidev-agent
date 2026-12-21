@@ -485,27 +485,27 @@ binaryFiles 有值   → 进入编辑模式（editContent 可为空）
 
 ## 全局配置透传
 
-编辑态 `ChatInput` 的上传能力与菜单数据源都来自 `injectGlobalConfig()`——`features.fileUpload`、`menuSources`、`onUpload` 与 `onDeleteFile`（通常由 `ChatContainer` 注册）。自定义 `#message` 插槽时须把同一配置链路保留，否则编辑态会与主输入区不一致（菜单为空、无法调用 upload 接口）。
+`UserMessage` 优先使用传入的 `features`，未传时读取 `ChatContainer` 注入的配置。自定义 `#message` 时，将 `slotProps` 整体传给 `MessageRender`，保留当前消息的功能开关、用户侧工具和已绑定的操作回调。下例的 `inputValue` 使用 `ref<string | TagSchema>('')`，可接收文本和带资源标签的内容。
 
 删除原消息回填附件（无本地 `File`）只影响即将重发的草稿，不立刻 DELETE 远端；删除本次新选文件或点「取消」时，才对带 `File` 的附件调用 `onDeleteFile`。上传未完成或存在失败项时 `triggerSendMessage` 返回 `false`，保持编辑态；`#send-icon` 的 `sendDisabledTip` 会禁用「发送」并展示拦截文案。成功发送不调用 `onDeleteFile`。
 
 ```vue
 <template>
   <ChatContainer
+    v-model="inputValue"
     :messages="messages"
     :features="{ fileUpload: true }"
+    :menu-sources="menuSources"
+    :on-upload="handleUpload"
     :on-agent-action="handleAgentAction"
+    :on-interrupt-resume="handleInterruptResume"
     :on-user-action="handleUserAction"
+    :on-user-input-confirm="handleUserInputConfirm"
+    :on-user-shortcut-confirm="handleUserShortcutConfirm"
+    @delete-file="handleDeleteFile"
   >
-    <template #message="{ message, messageToolsStatus, onInterruptResume }">
-      <MessageRender
-        :message="message"
-        :message-tools-status="messageToolsStatus"
-        :on-action="handleUserAction"
-        :on-input-confirm="(content, docSchema) => handleUserInputConfirm(message, content, docSchema)"
-        :on-shortcut-confirm="formModel => handleUserShortcutConfirm(message, formModel)"
-        :on-interrupt-resume="onInterruptResume"
-      />
+    <template #message="slotProps">
+      <MessageRender v-bind="slotProps" />
     </template>
   </ChatContainer>
 </template>
@@ -534,7 +534,7 @@ binaryFiles 有值   → 进入编辑模式（editContent 可为空）
 
 ### 全局配置依赖
 
-编辑态 `ChatInput` 通过 `injectGlobalConfig()` 读取 `features.fileUpload`、`menuSources`、`onUpload` 与 `onDeleteFile`（`menuSources` 缺省为空数组，即编辑态无菜单）。祖先需已 `useGlobalConfig()`（通常由 `ChatContainer` 注册）。
+`UserMessage` 通过 `injectGlobalConfig()` 获取 `menuSources`、`onUpload` 和 `onDeleteFile`，通常由 `ChatContainer` 注册。编辑时沿用 [ChatInput 的菜单规则](/components/input/chat-input#关键行为)。即使 `menuSources` 为空，开启 `features.fileUpload` 后仍会显示 + 号和内置「文件」项。
 
 ## 类型定义
 

@@ -309,7 +309,7 @@ sinceVersion: 1.0.0
 | `messageCollapse` | `true` | 顶层过程折叠和状态栏。 |
 | `messageMinimap` | `true` | 内置消息区左侧的消息定位器。 |
 
-`messageDelete: false` 同时关闭两侧。`messageDelete: { user: false }` 保留 AI 侧入口。分项省略时按 `true` 处理，复制和反馈遵循相同规则。`resolveChatFeatures(features, renderMode?)` 返回已考虑调试模式的布尔子项，供自定义渲染直接读取。`#default`、`#message` 插槽可读取 `features` 和已绑定的操作回调。
+`messageDelete: false` 同时关闭两侧。`messageDelete: { user: false }` 保留 AI 侧入口。分项省略时按 `true` 处理，复制和反馈遵循相同规则。`#default`、`#message` 插槽可读取已解析的 `features` 和已绑定的操作回调。自绘工具栏可用 [`resolveChatFeatures`](/utils/#resolve-chat-features) 补齐默认值和调试模式限制，再用 [`isMessageToolEnabled`](/utils/#is-message-tool-enabled) 按消息侧过滤内置按钮。
 
 独立使用 `ChatInput` 时传 `ChatInputFeatures`，上传默认开启。独立使用 `MessageContainer` 时传 `MessageContainerFeatures`。`messageStatus`、`messageToolsStatus` 和 `renderMode` 仍处理临时状态。功能开关不授予服务端权限。
 
@@ -1115,7 +1115,7 @@ ai-chat-container（:data-ai-size="size"）
 
 ### 自定义按钮触发多选（triggerSelection）
 
-除内置「分享」外，任意自定义工具按钮标记 `triggerSelection: true` 后，点击即可复用同一套多选流程（勾选消息 → `SelectionFooter` 确认），确认时同样触发 `confirmShare`。配合 `messageTools` / `updateTools` / `userMessageTools`（合并规则见 [MessageContainer · 自定义消息工具栏](/components/setup/message-container)）即可扩展如「保存」「收藏到空间」等批量操作，或隐藏用户消息上的编辑 / 删除。
+在助手侧的 `messageTools` 或 `updateTools` 中追加「保存」「收藏到空间」等按钮，并设置 `triggerSelection: true`，即可复用内置分享的多选流程。用户勾选消息并在 `SelectionFooter` 确认后，组件触发 `confirmShare`。用户侧的 `userMessageTools` 通过 `onUserAction` 处理点击。合并规则见 [MessageContainer · 自定义消息工具栏](/components/setup/message-container#自定义消息工具栏)。
 
 ```vue
 <template>
@@ -1168,7 +1168,7 @@ ai-chat-container（:data-ai-size="size"）
 
 **分享流程**：
 
-1. 用户点击消息工具栏中的「分享」按钮（或任意 `triggerSelection: true` 的自定义按钮）
+1. 用户点击助手消息工具栏中的「分享」按钮或带 `triggerSelection: true` 的自定义按钮
 2. 进入多选模式，并默认勾选当前轮次（用户问题 + 对应回复）；`enterShareMode()` 进入时不预选
 3. 底部 `SelectionFooter` 提供全选、取消、确认操作
 4. 确认后触发 `confirmShare` 事件，携带选中的消息列表与触发按钮对象（`source`）
@@ -1181,7 +1181,7 @@ ai-chat-container（:data-ai-size="size"）
 
 **2. 资源引用入口**：容器通过 [useInputMention](/composables/use-input-mention) 提供 `insertMention`，消息区的文件卡片与侧栏产物面板因此能直接把文件「@ 进输入框」，无需逐层透传输入框实例。没有输入框的场景（`Share` 只读态）自动不显示引用按钮。
 
-**3. 编辑态菜单与上传下发**：`menuSources` 经 [useGlobalConfig](/composables/use-global-config) 注入，用户消息进入编辑态时就地渲染的 `ChatInput` 也能拿到同一份数据源。`features.fileUpload` 同样下发，编辑态输入框也会出现内置「文件」项。主输入框的 `onUpload` 与 `deleteFile` 一并注入，编辑态新选文件会走同一套 upload / DELETE，无需再向 `UserMessage` 透传。
+**3. 编辑态菜单与上传**通过 [useGlobalConfig](/composables/use-global-config) 复用主输入框的 `menuSources`、`onUpload` 和 `onDeleteFile`。历史编辑和主输入共用 `features.fileUpload` 与 `features.promptMenu`，开启上传时才显示内置「文件」项。
 
 ```vue
 <template>
@@ -1330,7 +1330,9 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 
 > 分支会话：AI 消息工具栏内置「新建分支会话」（`tool.id === 'fork'`，经 `onAgentAction` 通知业务方调用接口并切换会话，返回未决 `Promise` 期间按钮自动展示 loading 并保持工具栏可见）；分支会话中的「从其他会话中继续」分隔线点击经继承自 MessageContainer 的 `onForkSourceClick(forkInfo, message)` 回调（支持返回 `Promise` 自动展示分隔线 loading），容器透传给默认 `MessageContainer`，自定义 `#default` 时也在作用域里提供。
 
-> 其余 Props（如 `messages`、`messageStatus`、`onSendMessage`、`menuSources`、`shortcuts`、`userMessageTools` 等）继承自 [ChatInput](/components/input/chat-input) 与 [MessageContainer](/components/setup/message-container)。`menuSources` 由容器补齐会话产物后再下发（见 [输入框菜单与资源引用](#输入框菜单与资源引用)）；`userMessageTools` 透传给内部 `MessageContainer`，用于按 id 覆盖或隐藏用户消息工具栏。
+> 其余 Props（如 `messages`、`messageStatus`、`onSendMessage`、`menuSources`、`shortcuts`、`userMessageTools` 等）继承自 [ChatInput](/components/input/chat-input) 与 [MessageContainer](/components/setup/message-container)。容器为 `menuSources` 补齐[会话产物](#输入框菜单与资源引用)后再下发。
+>
+> `userMessageTools` 按 `id` 覆盖用户侧按钮的文案、图标、加载状态等字段，或追加自定义按钮。用户侧复制、编辑、删除入口分别由 `features.messageCopy`、`features.messageEdit`、`features.messageDelete` 控制。例如 `:features="{ messageEdit: false, messageDelete: { user: false } }"` 关闭编辑和用户侧删除，保留助手侧删除。
 
 ### v-model
 

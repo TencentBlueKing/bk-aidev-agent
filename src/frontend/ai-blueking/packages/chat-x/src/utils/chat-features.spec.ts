@@ -40,6 +40,8 @@ describe('resolveChatFeatures', () => {
     const resolved = resolveChatFeatures(config);
     expect(resolved.messageDelete).toEqual({ user: false, assistant: true });
     expect(resolved.messageFeedback).toEqual({ like: true, unlike: false });
+    expect(isMessageToolEnabled(resolved, 'assistant', { id: 'like' })).toBe(true);
+    expect(isMessageToolEnabled(resolved, 'assistant', { id: 'unlike' })).toBe(false);
     expect(resolved.messageCopy).toEqual({ user: false, assistant: false });
     expect(resolveChatFeatures(resolved)).toEqual(resolved);
   });

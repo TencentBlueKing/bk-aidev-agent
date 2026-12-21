@@ -20,7 +20,7 @@ const resolveSides = (value?: MessageSides) => ({
 export type ResolvedChatFeatures = ReturnType<typeof resolveChatFeatures>;
 
 /** 按操作而非所在工具组判断，支持把删除等按钮移动到主工具组。自定义 id 由调用方决定是否传入。 */
-export function isMessageToolEnabled(features: ResolvedChatFeatures, side: 'assistant' | 'user', tool: IToolBtn) {
+export function isMessageToolEnabled(features: ResolvedChatFeatures, side: 'assistant' | 'user', tool: IToolBtn): boolean {
   switch (tool.id) {
     case 'copy':
       return features.messageCopy[side];
@@ -35,8 +35,9 @@ export function isMessageToolEnabled(features: ResolvedChatFeatures, side: 'assi
     case 'share':
       return features.messageShare;
     case 'like':
+      return features.messageFeedback.like;
     case 'unlike':
-      return features.messageFeedback[tool.id];
+      return features.messageFeedback.unlike;
     default:
       return true;
   }
