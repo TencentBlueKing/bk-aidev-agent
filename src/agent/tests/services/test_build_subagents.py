@@ -107,6 +107,19 @@ def test_empty_related_agents_returns_empty():
     assert specs == []
 
 
+def test_local_subagent_inherits_disabled_capabilities():
+    disabled = ("ask_user_question",)
+    builder = _make_parent_builder(
+        parent_related_agents=[{"agent_code": "child_code"}],
+        parent_chat_extras=ChatBuildExtras(checkpointer=MemorySaver(), disabled_capabilities=disabled),
+    )
+    with patch("aidev_agent.api.bk_agent.BkAgentApi.get_client") as get_client:
+        get_client.return_value.ping.side_effect = ConnectionError
+        (child,) = builder.build_subagents("parent_code")
+    assert child.backend_type == AgentBackendType.LOCAL
+    assert child.params["ctx"].chat.disabled_capabilities == disabled
+
+
 # ============== Test 2 ==============
 
 

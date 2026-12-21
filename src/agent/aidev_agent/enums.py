@@ -1,4 +1,5 @@
 import enum
+from collections.abc import Iterable
 
 
 class PromptRole(enum.Enum):
@@ -120,6 +121,22 @@ class ChannelType(str, enum.Enum):
     BKPLUGIN = "bkplugin"
     # 企微机器人渠道（aidev_wxbot）
     RTX = "rtx"
+
+
+class AgentCapability(enum.StrEnum):
+    """SDK 和插件需要主动控制的能力。"""
+
+    SESSION_STEER = "session_steer"
+    ASK_USER_QUESTION = "ask_user_question"
+
+
+def normalize_disabled_capabilities(value: Iterable[str] | None) -> tuple[str, ...]:
+    """单个能力名和 StrEnum 都按一个完整键处理。"""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (str(value),)
+    return tuple(str(item) for item in value)
 
 
 class ExecutorIdentity(enum.StrEnum):

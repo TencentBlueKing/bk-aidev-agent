@@ -115,6 +115,7 @@ def create_repo_fixture(repo_root: Path) -> None:
         [project]
         version = "1.1.0rc5"
         dependencies = [
+            "aidev-agent==1.1.0b12",
             "aidev-bkplugin==1.1.0b9",
             "aidev-ai-blueking==2.0.0.dev31",
         ]
@@ -123,6 +124,7 @@ def create_repo_fixture(repo_root: Path) -> None:
     write_file(
         repo_root / "template/remote/{{cookiecutter.project_name}}/requirements.txt",
         """
+        aidev-agent==1.1.0b12
         aidev-bkplugin==1.1.0b9
         aidev-ai-blueking==2.0.0.dev31
         """,
@@ -185,11 +187,13 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
         encoding="utf-8"
     )
     assert 'version = "2.0.0b1"' in remote_pyproject
+    assert '"aidev-agent==2.0.0b1"' in remote_pyproject
     assert '"aidev-bkplugin==2.0.0b1"' in remote_pyproject
     assert '"aidev-ai-blueking==2.0.0.dev31"' in remote_pyproject
     remote_requirements = (repo_root / "template/remote/{{cookiecutter.project_name}}/requirements.txt").read_text(
         encoding="utf-8"
     )
+    assert "aidev-agent==2.0.0b1" in remote_requirements
     assert "aidev-bkplugin==2.0.0b1" in remote_requirements
     assert "aidev-ai-blueking==2.0.0.dev31" in remote_requirements
     assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
@@ -204,26 +208,25 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
     assert "invoke/1.0.0assistant" in readme_text
 
 
-def test_update_repo_versions_updates_only_selected_template(tmp_path):
+@pytest.mark.parametrize("selected, skipped", [("builtin", "remote"), ("remote", "builtin")])
+def test_update_repo_versions_updates_only_selected_template(tmp_path, selected, skipped):
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
     create_repo_fixture(repo_root)
+    untouched = repo_root / "template" / skipped / "{{cookiecutter.project_name}}"
+    before = {path: path.read_bytes() for path in untouched.iterdir() if path.is_file()}
 
-    updated_files = module.update_repo_versions(repo_root, "2.0.0b1", templates="remote")
+    module.update_repo_versions(repo_root, "2.0.0b1", templates=selected)
 
-    assert "template/remote/{{cookiecutter.project_name}}/VERSION" in {p.as_posix() for p in updated_files}
-    assert "template/builtin/{{cookiecutter.project_name}}/VERSION" not in {p.as_posix() for p in updated_files}
-    assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
-        encoding="utf-8"
-    ) == "2.0.0b1"
-    assert (repo_root / "template/builtin/{{cookiecutter.project_name}}/VERSION").read_text(
-        encoding="utf-8"
-    ) == "2.0.0rc12"
+    target = repo_root / "template" / selected / "{{cookiecutter.project_name}}"
+    assert (target / "VERSION").read_text(encoding="utf-8") == "2.0.0b1"
+    assert "aidev-bkplugin==2.0.0b1" in (target / "requirements.txt").read_text(encoding="utf-8")
+    assert all(path.read_bytes() == content for path, content in before.items())
 
 
-def test_parse_templates_defaults_to_builtin():
+def test_parse_templates_defaults_to_builtin_and_remote():
     module = load_update_versions_module()
-    assert module.parse_templates(None) == ("builtin",)
+    assert module.parse_templates(None) == ("builtin", "remote")
 
 
 @pytest.mark.parametrize("raw_templates", ["", "   ", "builtin,", ",remote", "unknown"])
@@ -233,7 +236,7 @@ def test_parse_templates_rejects_empty_or_unknown(raw_templates):
         module.parse_templates(raw_templates)
 
 
-def test_main_defaults_to_builtin_when_templates_omitted(tmp_path, monkeypatch, capsys):
+def test_main_updates_both_templates_by_default(tmp_path, monkeypatch, capsys):
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
     create_repo_fixture(repo_root)
@@ -244,12 +247,11 @@ def test_main_defaults_to_builtin_when_templates_omitted(tmp_path, monkeypatch, 
         ["update_versions.py", "2.0.0b1", "--repo-root", str(repo_root)],
     )
     assert module.main() == 0
-    assert (repo_root / "template/builtin/{{cookiecutter.project_name}}/VERSION").read_text(
-        encoding="utf-8"
-    ) == "2.0.0b1"
-    assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
-        encoding="utf-8"
-    ) == "2.0.0rc12"
+    for name in ("builtin", "remote"):
+        template = repo_root / "template" / name / "{{cookiecutter.project_name}}"
+        assert (template / "VERSION").read_text(encoding="utf-8") == "2.0.0b1"
+        for filename in ("pyproject.toml", "requirements.txt"):
+            assert "aidev-bkplugin==2.0.0b1" in (template / filename).read_text(encoding="utf-8")
     assert "Error:" not in capsys.readouterr().out
 
 
@@ -327,6 +329,9 @@ def test_sync_template_sdk_versions_supports_selected_templates(tmp_path):
         "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
     }
+    for filename in ("pyproject.toml", "requirements.txt"):
+        remote = repo_root / "template/remote/{{cookiecutter.project_name}}" / filename
+        assert "aidev-agent==1.1.0b13" in remote.read_text(encoding="utf-8")
     assert '"aidev-bkplugin==1.1.0b9"' in (
         repo_root / "template/remote/{{cookiecutter.project_name}}/pyproject.toml"
     ).read_text(encoding="utf-8")

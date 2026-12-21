@@ -4,10 +4,19 @@ import os
 from enum import Enum
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, StrictInt, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from aidev_agent.config import env, settings
-from aidev_agent.enums import FineGrainedScoreType, IndependentQueryMode
+from aidev_agent.enums import FineGrainedScoreType, IndependentQueryMode, normalize_disabled_capabilities
 
 
 class ExecuteKwargs(BaseModel):
@@ -1199,6 +1208,16 @@ class AgentExecutorKwargs(BaseModel):
         default=None,
         description="hook 处理器集合（HookSet）；由 AgentInstanceFactory.build_agent(hook_handlers=...) 注入",
     )
+
+    disabled_capabilities: tuple[str, ...] = Field(
+        default=(),
+        description="通道本地禁用的运行时能力键列表；由 ChatCompletionAgent 透传给 ReActAgentBuilder 消费。",
+    )
+
+    @field_validator("disabled_capabilities", mode="before")
+    @classmethod
+    def _normalize_disabled_capabilities(cls, value: Any) -> tuple[str, ...]:
+        return normalize_disabled_capabilities(value)
 
 
 class AgentConfig(BaseModel):

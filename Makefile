@@ -96,7 +96,7 @@ release_ai_blueking:
 	echo "  - ${TEMPLATE_PROJECT_DIR}/pyproject.toml"
 
 .PHONY: release_versions
-TEMPLATES ?= builtin
+TEMPLATES ?= builtin,remote
 release_versions:
 	@if [ -z "$(strip $(TEMPLATES))" ]; then \
 		echo "Error: TEMPLATES cannot be empty (comma-separated, e.g. TEMPLATES=builtin,remote)"; \

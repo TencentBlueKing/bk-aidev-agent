@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Optional, Protocol, Type
 
-from aidev_agent.enums import AgentType
+from aidev_agent.enums import AgentType, normalize_disabled_capabilities
 from aidev_agent.pydantic_models import ExecuteKwargs
 from aidev_agent.utils.factory import SimpleFactory
 
@@ -49,6 +49,11 @@ class ChatBuildExtras:
     hook_handlers: Any = None
     """进程内 hook 处理器集合（HookSet）；None 表示未注入，全链路保持基线行为。"""
     tool_popularity_store: ToolPopularityStore | None = None
+    disabled_capabilities: tuple[str, ...] = ()
+    """通道本地禁用的运行时能力键集合；SDK 核心按能力位消费，不硬编码渠道类型。"""
+
+    def __post_init__(self) -> None:
+        self.disabled_capabilities = normalize_disabled_capabilities(self.disabled_capabilities)
 
 
 @dataclass

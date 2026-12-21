@@ -19,11 +19,12 @@ import logging
 import threading
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from typing import Any, ClassVar
 
 from aidev_agent.config import settings as agent_settings
 from aidev_agent.core.graphs.react.tool_loading_mode import apply_channel_mode_default
-from aidev_agent.enums import AgentBuildType, AgentType, ChannelType, PromptRole, SessionsStatus
+from aidev_agent.enums import AgentBuildType, AgentCapability, AgentType, ChannelType, PromptRole, SessionsStatus
 from aidev_agent.packages.resource_manager.agent import AgentResourceManager
 from aidev_agent.packages.resource_manager.registry import ResourceManagerProtocol
 from aidev_agent.packages.resource_manager.registry import resource_manager as resource_manager_factory
@@ -106,6 +107,7 @@ def build_chat_agent_for_session(
     channel_type: str | None = None,
     resource_manager: ResourceManagerProtocol | None = None,
     resume: bool = False,
+    disabled_capabilities: Iterable[AgentCapability | str] = (),
 ):
     """构建带 AG-UI 回写器的 Chat Agent 实例（供同步执行与 Celery worker 共用）。
 
@@ -135,6 +137,7 @@ def build_chat_agent_for_session(
         username=user,
         version=version,
         channel_type=channel_type or ChannelType.BKPLUGIN.value,
+        disabled_capabilities=disabled_capabilities,
     )
 
 
@@ -376,6 +379,7 @@ class BkpluginChat(BkpluginAgentRunner):
             resume=bool(ek.resume),
             turn_id=turn_id,
             channel_type=ChannelType.BKPLUGIN.value,
+            disabled_capabilities=(AgentCapability.ASK_USER_QUESTION,),
         )
         result = AgentExecutor(manager).execute_with_save(agent_instance, ek, session_code, turn_id=turn_id)
         return self._extract_chat_output(result)
@@ -428,6 +432,7 @@ class BkpluginChat(BkpluginAgentRunner):
             turn_id=turn_id,
             channel_type=ChannelType.BKPLUGIN.value,
             resource_manager=resources,
+            disabled_capabilities=(AgentCapability.ASK_USER_QUESTION,),
         )
         AgentExecutor.run_agent_to_completion(agent, ek, session_code, manager, turn_id=turn_id)
 

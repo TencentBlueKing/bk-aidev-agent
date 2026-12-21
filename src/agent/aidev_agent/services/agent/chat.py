@@ -20,7 +20,7 @@ from langchain_core.stores import ByteStore
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from aidev_agent.api.bk_agent import BkAgentApi
 from aidev_agent.config import settings
@@ -48,7 +48,7 @@ from aidev_agent.core.tools.ptc.session import PtcSessionManager
 from aidev_agent.core.tools.runtime_tools import RuntimeBackendResolver
 from aidev_agent.core.tools.runtime_tools.defer_manager import default_runtime_backend_defer_manager
 from aidev_agent.core.tools.tool_lazy_loading.popularity import ToolUsage
-from aidev_agent.enums import AgentType, PromptRole
+from aidev_agent.enums import AgentType, PromptRole, normalize_disabled_capabilities
 from aidev_agent.exceptions import AgentDeadlineExceededError, AgentException
 from aidev_agent.packages.interrupt_manager import (
     ASK_USER_QUESTION_SKIPPED_CONTENT,
@@ -220,6 +220,16 @@ class ChatCompletionAgent(BaseModel):
             "注入。None 表示不启用 hook，运行态不写任何键。"
         ),
     )
+    disabled_capabilities: tuple[str, ...] = Field(
+        default=(),
+        exclude=True,
+        description="通道本地禁用的运行时能力键列表；透传给执行器构建器按能力位关闭对应运行时能力。",
+    )
+
+    @field_validator("disabled_capabilities", mode="before")
+    @classmethod
+    def _normalize_disabled_capabilities(cls, value: Any) -> tuple[str, ...]:
+        return normalize_disabled_capabilities(value)
 
     event_handler: Callable[[BaseEvent], None] | None = None
     mcp_fetch_failures: list[dict] = Field(default_factory=list, description="MCP 工具拉取失败记录，用于流式事件")
@@ -341,6 +351,8 @@ class ChatCompletionAgent(BaseModel):
             self.tool_popularity_store = chat.tool_popularity_store
         if chat.hook_handlers is not None:
             self.hook_handlers = chat.hook_handlers
+        if chat.disabled_capabilities:
+            self.disabled_capabilities = chat.disabled_capabilities
         if ctx.session_code is not None:
             self.thread_id = ctx.session_code
         if ctx.event_handler is not None:
@@ -1743,6 +1755,7 @@ class ChatCompletionAgent(BaseModel):
             self._tool_usage = ToolUsage(
                 self.tool_popularity_store, self.memory_agent_code or execute_kwargs.agent_code
             )
+        effective_disabled = self._effective_disabled_capabilities()
         with recording_span("agent.chat.graph.build", attributes={"agent.session.code": self.thread_id}):
             return self.agent_cls.get_agent_executor(
                 steering_controller=steering_controller,
@@ -1770,8 +1783,19 @@ class ChatCompletionAgent(BaseModel):
                 security_settings=self.security_settings,
                 runtime_backend_resolver=self.runtime_backend_resolver,
                 hook_handlers=self.hook_handlers,
+                **({"disabled_capabilities": effective_disabled} if effective_disabled else {}),
                 **({"tool_usage": self._tool_usage} if self._tool_usage is not None else {}),
             )
+
+    def _effective_disabled_capabilities(self) -> tuple[str, ...]:
+        """合并通道本地禁用与平台下发显式关闭的能力键。"""
+        disabled = list(self.disabled_capabilities)
+        raw_caps = (self.agent_info or {}).get("capabilities")
+        if isinstance(raw_caps, dict):
+            for key, enabled in raw_caps.items():
+                if isinstance(key, str) and enabled is False and key not in disabled:
+                    disabled.append(key)
+        return tuple(disabled)
 
     def _refresh_llm_history_image_urls(self, chat_history: list[ChatPrompt]) -> None:
         """主模型支持多模态时，重签历史用户图片的 download_url（只改本轮模型输入副本）。
@@ -2457,6 +2481,7 @@ class ChatAgentBuilder:
                     max_tokens=None,  # 同上
                     retry_strategy=parent_chat.retry_strategy if parent_chat is not None else None,
                     checkpointer=shared_checkpointer,  # 共享父 checkpointer，使 member 模式可跨调用续接
+                    disabled_capabilities=(parent_chat.disabled_capabilities if parent_chat is not None else ()),
                 )
 
                 # 4. 构造子 AgentBuildContext
