@@ -39,6 +39,7 @@
   "files": [
     "dist",
     "README.md",
+    "scripts/check-features-migration.mjs",
     "skills"
   ],
   "keywords": [],

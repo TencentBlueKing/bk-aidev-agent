@@ -17,7 +17,7 @@
       >
         <DeleteTool
           v-if="tool.id === 'delete'"
-          v-bind="tool"
+          v-bind="buttonProps(tool)"
           :disabled="isToolDisabled(tool)"
           :loading="isToolLoading(tool)"
           :tippy-options="tippyOptions"
@@ -25,7 +25,7 @@
         />
         <ToolBtn
           v-else
-          v-bind="tool"
+          v-bind="buttonProps(tool)"
           :disabled="isToolDisabled(tool)"
           :loading="isToolLoading(tool)"
           :tippy-options="tippyOptions"
@@ -53,7 +53,7 @@
           @show="handleTippyShow(tool.id)"
         >
           <ToolBtn
-            v-bind="tool"
+            v-bind="buttonProps(tool)"
             :id="getSubmitToolId(tool.id as 'like' | 'unlike')"
             :active="submitId === tool.id"
             :disabled="isToolDisabled(tool)"
@@ -76,7 +76,7 @@
         </Tippy>
         <DeleteTool
           v-else-if="tool.id === 'delete'"
-          v-bind="tool"
+          v-bind="buttonProps(tool)"
           :disabled="isToolDisabled(tool)"
           :loading="isToolLoading(tool)"
           :tippy-options="tippyOptions"
@@ -84,7 +84,7 @@
         />
         <ToolBtn
           v-else
-          v-bind="tool"
+          v-bind="buttonProps(tool)"
           :disabled="isToolDisabled(tool)"
           :loading="isToolLoading(tool)"
           :tippy-options="tippyOptions"
@@ -144,6 +144,9 @@
     // 工具图标左侧的附加内容，如用户消息的时间
     prepend?: () => unknown;
   }>();
+
+  // 仅下发按钮展示字段。其余业务元数据只随回调返回，避免透传成 hidden 等原生属性。
+  const buttonProps = ({ id, name, description, icon }: IToolBtn) => ({ id, name, description, icon });
 
   // 纯本地交互按钮不进入按钮级 loading（like/unlike 已有独立反馈弹窗 loading）
   const LOCAL_ACTION_TOOL_IDS = new Set<string>(['copy', 'share', 'edit', 'cite']);

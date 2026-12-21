@@ -183,7 +183,7 @@ exportStatus: internal
 
 ## 使用场景
 
-仅在**自建输入区**时使用。若使用 `ChatInput`，上传能力由 `supportUpload`（默认 `true`）开启，入口是 + 号菜单里的「文件」项、拖拽与粘贴，无需再挂本按钮。
+仅在**自建输入区**时使用。若使用 `ChatInput`，上传能力由 `features.fileUpload`（默认 `true`）开启，入口是 + 号菜单里的「文件」项、拖拽与粘贴，无需再挂本按钮。
 
 ## 类型定义
 

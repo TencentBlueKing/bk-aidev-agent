@@ -65,7 +65,7 @@
       }"
       :shortcuts="shortcuts"
       :size="'small'"
-      :support-upload="true"
+      :features="{ fileUpload: true, messageShare: false }"
       :timezone="timezone"
       :update-tools="customUpdateTools"
       @confirm-share="handleConfirmShare"
@@ -1124,13 +1124,11 @@
 
   // ── 自定义 AI 消息工具栏 mock ────────────────────────────────
   // 合并语义：以内置工具为基底，按 id 覆盖同名项、追加新项，其余保留
-  // 主工具组：新增「保存」按钮（自定义图标），并覆盖内置 copy 的 tooltip 文案；cite/rebuild/share 保留
+  // 主工具组：新增「保存」按钮（自定义图标），并覆盖内置 copy 的 tooltip 文案；内置分享由 features.messageShare 关闭
   const customMessageTools: IToolBtn[] = [
     // triggerSelection: 点击后复用 share 的多选态，确认走 confirmShare
     { id: 'save', name: '保存', description: '保存该回答', icon: DownloadIcon, triggerSelection: true },
     { id: 'copy', description: '复制全文（自定义文案）' },
-    // hidden 标记可移除内置按钮：这里隐藏「分享」
-    { id: 'share', hidden: true },
   ];
   // 反馈工具组：在内置 like/unlike/delete 基础上追加「收藏」按钮
   const customUpdateTools: IToolBtn[] = [

@@ -198,7 +198,7 @@ sinceVersion: '1.0.0'
 
 **所需组件**：`ChatInput`（`onUpload` + 内部 `uploadFiles` / `UserMessage` 的 `inputContent`）
 
-为 `ChatInput` 提供 `onUpload`，返回带 `download_url` 的结果；发送消息时由组件将文件并入用户消息内容。`supportUpload` 默认 `true` 时，+ 号菜单「添加」分组会注入内置的「文件」项（不要写进 `menuSources`），系统选择器、拖拽、粘贴与入队校验都走 `accept`（默认 `DEFAULT_UPLOAD_ACCEPT`，已含图片）。
+为 `ChatInput` 提供 `onUpload`，返回带 `download_url` 的结果；发送消息时由组件将文件并入用户消息内容。`features.fileUpload` 默认 `true` 时，+ 号菜单「添加」分组会注入内置的「文件」项（不要写进 `menuSources`），系统选择器、拖拽、粘贴与入队校验都走 `accept`（默认 `DEFAULT_UPLOAD_ACCEPT`，已含图片）。
 
 ```vue
 <script setup lang="ts">

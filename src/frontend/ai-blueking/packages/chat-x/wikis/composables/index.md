@@ -33,7 +33,7 @@
 | ------------------------ | ----------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------- |
 | `useMenuKeydown`         | `InputMenuPanel`、`ModelSelectorPanel` | 在 `window` 捕获阶段注册键盘监听，管理菜单 `activeIndex`，支持 ↑↓ 循环导航和 Enter 确认 | [查看](./use-menu-keydown.md)          |
 | `useObserverVisibleList` | `ShortcutBtns`                | 基于 `ResizeObserver` + 贪心算法计算容器内可见项子集，为"更多"按钮动态预留空间          | [查看](./use-observer-visible-list.md) |
-| `useGlobalConfig`        | 根容器组件                    | 向后代 provide 全局展示配置（`size` / `supportUpload` / `timezone` / `menuSources`）    | [查看](./use-global-config.md)         |
+| `useGlobalConfig`        | 根容器组件                    | 向后代 provide 全局展示配置（`size` / `features` / `timezone` / `menuSources`）    | [查看](./use-global-config.md)         |
 | `injectGlobalConfig`     | 任意后代组件                  | 取出全局展示配置，无 Provider 时返回 `undefined`                                        | [查看](./use-global-config.md)         |
 | `useCommandSelection`    | `AiSlashInput`                | edix 编辑器的光标位置快照工具；返回 `GetCursorPosition` 命令和 `commandSelection`       | [查看](./use-command-selection.md)     |
 | `useMessageMinimap`      | `MessageMinimap`；`ChatContainer` 挂载，`MessageContainer` 提供滚动容器与 `locate` | 消息定位器的轮次划分、可视区高亮（IntersectionObserver）与问答摘要提取              | [查看](./use-message-minimap.md)       |

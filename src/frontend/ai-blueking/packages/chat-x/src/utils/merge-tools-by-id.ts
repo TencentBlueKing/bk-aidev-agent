@@ -10,7 +10,7 @@ import type { IToolBtn } from '../types';
 
 /**
  * 按 id 合并工具列表：以内置列表为基底，同 id 覆盖（字段级合并）、新 id 追加，其余保留；
- * 最后过滤掉标记 hidden 的项，实现「隐藏内置按钮」（如 { id: 'share', hidden: true }）。
+ * 功能开关由消息组件在合并后根据 features 统一应用。
  */
 export const mergeToolsById = (base: IToolBtn[], extra?: IToolBtn[]): IToolBtn[] => {
   if (!extra?.length) return base;
@@ -19,5 +19,5 @@ export const mergeToolsById = (base: IToolBtn[], extra?: IToolBtn[]): IToolBtn[]
     return override ? { ...tool, ...override } : tool;
   });
   const appended = extra.filter(item => !base.some(tool => tool.id === item.id));
-  return [...merged, ...appended].filter(tool => !tool.hidden);
+  return [...merged, ...appended];
 };
