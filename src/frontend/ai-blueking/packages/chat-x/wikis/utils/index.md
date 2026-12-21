@@ -12,7 +12,7 @@
 | `MarkdownCompleteOptions` / `MarkdownCompleteResult` | 行切分补全器的选项与结果类型；同名函数已被 stream 版覆盖 |
 | `getCookieByName` | 获取 Cookie 值 |
 | `formatDuration` / `formatElapsedTime` / `generateUUID` | 耗时格式化与 id |
-| `mergeToolsById` | 按 id 合并消息工具栏按钮，`hidden: true` 可隐藏 |
+| `mergeToolsById` | 按 id 合并消息工具栏按钮，只合并工具配置 |
 | `collectMessageArtifacts` | 从会话消息收集产物菜单条目 |
 | `getMessageArtifacts` | 从单条消息提取带 `outputId` 的产物 |
 | `toArtifactMenuItem` | 把单个文件产物转成输入框菜单条目 |
@@ -58,7 +58,7 @@ const { content, suffix } = completeMarkdownSyntax(incomplete);
 
 ### mergeToolsById
 
-按 `id` 将自定义工具按钮合并到内置列表：同 id 字段级覆盖，新 id 追加到末尾，`hidden: true` 的项会被过滤。
+按 `id` 将自定义工具按钮合并到内置列表：同 id 字段级覆盖，新 id 追加到末尾。合并后由消息组件根据 `features` 控制内置操作。
 
 ```typescript
 import { mergeToolsById } from '@blueking/chat-x';
@@ -70,8 +70,8 @@ const tools = mergeToolsById(
     { id: 'delete', name: '删除' },
   ],
   [
-    { id: 'edit', hidden: true },
-    { id: 'delete', hidden: true },
+    { id: 'edit', name: '修改问题' },
+    { id: 'save', name: '收藏', triggerSelection: true },
   ],
 );
 ```

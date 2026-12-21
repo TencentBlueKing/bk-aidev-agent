@@ -6,11 +6,11 @@ domain: setup
 description: 完整对话容器，组合消息列表、输入区、模型选择、快捷指令、文件产物预览、分享选择和自定义 Tab。
 aiSummary: >
   完整对话容器，组合消息列表、输入区、模型选择、快捷指令、文件产物预览、分享选择和自定义 Tab。
-  透传 models / selectedModel；支持 welcomeTitle 与 #welcome。
+  通过 features 控制引导、停止、消息工具、输入、折叠和定位器。透传 models / selectedModel；支持 welcomeTitle 与 #welcome。
   侧栏展开/折叠由外部 v-model:asideCollapsed 严格受控（传入后以外部值为准，内部展开动作仅发 update 事件），不再依赖执行数据或文件产物有无；无数据时侧栏照常展开并展示空态。
   侧栏固定从右侧展开（无 placement prop），且不再内置折叠按钮。
   「文件产物」Tab 常驻挂载。
-  enableMessageMinimap（默认 true）把内部消息定位器挂在主栏左侧；提问超过 4 条且未替换默认消息槽时展示，hover 预览问答，点击只滚动消息列表。
+  features.messageMinimap（默认 true）把内部消息定位器挂在主栏左侧；提问超过 4 条且未替换默认消息槽时展示，hover 预览问答，点击只滚动消息列表。
   源码位置：src/components/chat-container/chat-container.vue。
 relatedComponents:
   - slug: message-container
@@ -262,6 +262,91 @@ sinceVersion: 1.0.0
 
 顶层聊天容器，整合 `MessageContainer`（消息列表）、`ChatInput`（输入框）、侧栏自定义 Tab（默认「文件产物」）、`ShortcutRender`（快捷指令表单）和 `SelectionFooter`（多选操作栏），提供完整 AI 对话界面布局。
 
+## 功能开关 {#features}
+
+通过 `features` 配置当前实例的常驻功能，支持运行时更新。省略整个对象、传入空对象或只写部分键，其他项都使用组件默认值。
+
+```vue
+<script setup lang="ts">
+  import { ref } from 'vue';
+  import { ChatContainer, type ChatFeatures, type Message, type TagSchema } from '@blueking/chat-x';
+
+  // 消息列表和发送请求由接入方提供。
+  defineProps<{
+    messages: Message[];
+    send: InstanceType<typeof ChatContainer>['$props']['onSendMessage'];
+  }>();
+  const input = ref<string | TagSchema>('');
+  const features = ref<ChatFeatures>({
+    sessionSteer: true,
+    sessionFork: false,
+    messageDelete: { user: false, assistant: true },
+    messageFeedback: { unlike: false },
+    messageMinimap: false,
+  });
+</script>
+
+<template>
+  <ChatContainer v-model="input" :features="features" :messages="messages" :on-send-message="send" />
+</template>
+```
+
+| `ChatFeatures` 字段 | 容器默认值 | 控制范围 |
+| --- | --- | --- |
+| `sessionSteer` | `false` | 生成中追加指令。宿主负责提交引导请求。 |
+| `stopGeneration` | `true` | 输入框和消息区的停止按钮。关闭不代表允许发送。 |
+| `sessionFork` | `true` | 创建分支。测试模式关闭创建入口，已有分支的来源链接保留。 |
+| `messageCopy` | `true` | 消息复制，可按 `user` 和 `assistant` 分开配置。 |
+| `messageEdit` | `true` | 编辑用户消息。编辑中撤销时保留草稿和取消按钮，禁止提交。 |
+| `messageDelete` | `true` | 删除入口，可按 `user` 和 `assistant` 分开配置。两侧入口都可能删除整轮消息。 |
+| `messageRebuild` | `true` | 重新生成回复。 |
+| `messageShare` | `true` | 内置消息分享。测试模式隐藏该按钮，收藏等自定义多选仍可使用。 |
+| `messageFeedback` | `true` | 赞和踩，可按 `like` 和 `unlike` 分开配置。 |
+| `fileUpload` | `false` | 新增附件，覆盖文件选择、拖放、粘贴和历史编辑。已有附件仍可查看。 |
+| `modelSelector` | `true` | 模型选择器和对应插槽。内置选择器需要 `models`。 |
+| `shortcuts` | `true` | 快捷指令栏和表单。临时关闭保留表单草稿，取消时清空。`shortcuts` 属性继续提供指令列表。 |
+| `promptMenu` | `true` | 输入菜单中 `type: 'prompt'` 的候选项，保留其他资源和历史标签。 |
+| `messageCollapse` | `true` | 顶层过程折叠和状态栏。 |
+| `messageMinimap` | `true` | 内置消息区左侧的消息定位器。 |
+
+`messageDelete: false` 同时关闭两侧。`messageDelete: { user: false }` 保留 AI 侧入口。分项省略时按 `true` 处理，复制和反馈遵循相同规则。`resolveChatFeatures(features, renderMode?)` 返回已考虑调试模式的布尔子项，供自定义渲染直接读取。`#default`、`#message` 插槽可读取 `features` 和已绑定的操作回调。
+
+独立使用 `ChatInput` 时传 `ChatInputFeatures`，上传默认开启。独立使用 `MessageContainer` 时传 `MessageContainerFeatures`。`messageStatus`、`messageToolsStatus` 和 `renderMode` 仍处理临时状态。功能开关不授予服务端权限。
+
+### 平台能力与组件开关
+
+`chat-x` 只读取接入方传入的 `features`。接入方根据平台返回的能力、当前场景和业务限制计算最终值，平台权限变化时更新对应字段。
+
+| 平台键 | 对应的 `features` 字段 | 组件行为 |
+| --- | --- | --- |
+| `session_steer` | `sessionSteer` | 控制生成中提交和重试。停止按钮由 `stopGeneration` 单独控制。 |
+| `msg_edit` | `messageEdit` | 控制用户消息编辑入口和提交。 |
+| `msg_delete` | `messageDelete` | 不允许删除时传 `false` 关闭两侧入口。 |
+| `msg_rebuild` | `messageRebuild` | 控制重新生成回复的入口。 |
+| `session_fork` | `sessionFork` | 测试模式会关闭创建入口。预览时请传 `false`。 |
+
+审批配置、审批人身份、个人记忆、关联子智能体和角色提示词集合由接入方处理。`promptMenu` 仅控制输入模板。已有提问和审批按中断消息展示，保留回答及恢复执行的路径。
+
+### 旧版迁移 {#features-migration}
+
+**破坏性变更。** 旧属性已移除。只升级包而未迁移调用方时，原来隐藏的删除或分享按钮可能重新出现。升级 `chat-x` 时请同步迁移接入代码。
+
+| 旧入口 | 改为 |
+| --- | --- |
+| `sendWhileStreaming` | `features.sessionSteer` |
+| 组件布尔属性 `supportUpload` | `features.fileUpload`。保留接口和快捷指令中的同名数据对象。 |
+| `enableMessageCollapse`、`enableMessageMinimap` | `features.messageCollapse`、`features.messageMinimap` |
+| `edit`、`rebuild`、`fork`、`share` 工具上的 `hidden` | 取反后分别设置 `messageEdit`、`messageRebuild`、`sessionFork`、`messageShare` |
+| `copy`、`delete`、`like`、`unlike` 工具上的 `hidden` | 取反后设置 `messageCopy`、`messageDelete`、`messageFeedback` 的对应子项 |
+| 自定义工具上的 `hidden` | 按条件加入工具数组。`messageTools`、`userMessageTools`、`updateTools` 仍可设置文案、图标和加载状态。 |
+| `useGlobalConfig({ supportUpload })` | `useGlobalConfig({ features })`，其中 `features` 是计算属性。 |
+
+在接入项目根目录执行只读检查，参数为待扫描的目录或文件。脚本使用文本匹配，会提示旧属性、工具项及需核对的动态绑定。动态计算的键和二次封装还需检查调用来源。
+
+```sh
+node node_modules/@blueking/chat-x/scripts/check-features-migration.mjs src
+```
+
 ## 核心能力
 
 - **分栏布局**：基于 `ResizeLayout`，侧栏固定从右侧展开且无内置折叠按钮；未传 `asideCollapsed` 时内部管理展开态，传入后严格受控，通过 `v-model:asideCollapsed` 回写。无文件时也可展开，由面板展示空态
@@ -269,7 +354,7 @@ sinceVersion: 1.0.0
 - **消息分组**：内置 `useMessageGroup`，自动分组、Tool 合并、Loading 注入
 - **输入区状态推导**：对内 `messageStatus` 取 `inputStatus`——分组中存在 `LOADING_MESSAGE_ID`（`'__loading__'`）时用 `MessageStatus.Fetching`，否则用外部 `messageStatus`，保证「已发未流式」阶段也能停止、并避免重复发送
 - **待审批发送阻塞**：存在 `AIDevToolApproval` 且为 `pending` / `draft` 时，输入区上方提示，并通过 `ChatInput.sendDisabledTip` 禁止发送
-- **Agent Steering**：`pendingSteers` 非空时在输入框 `#interrupt` 槽挂载 [SteerPendingList](/components/input/steer-pending-list)；`sendWhileStreaming` 透传给 `ChatInput`，生成中有输入内容时可继续发送（由业务侧提交改道）。失败条目的「重试」与输入框发送共用 `isComposerSendBlocked` 门控：待审批、活跃 UserQuestion、`Disabled` / `StopLoading`，以及生成中但未开 `sendWhileStreaming` 时禁用重试，解除后恢复
+- **Agent Steering**：`pendingSteers` 非空时在输入框 `#interrupt` 槽挂载 [SteerPendingList](/components/input/steer-pending-list)；`features.sessionSteer` 透传给 `ChatInput`，生成中有输入内容时可继续发送（由业务侧提交改道）。失败条目的「重试」与输入框发送共用 `isComposerSendBlocked` 门控：待审批、活跃 UserQuestion、`Disabled` / `StopLoading`，以及生成中但未开 `features.sessionSteer` 时禁用重试，解除后恢复
 - **附件草稿同步**：内部 `ChatInput` 的 `@upload-files-change` 原样转发为 `uploadFilesChange`，业务可跟踪待发送附件列表（加入、删除都会发出快照）
 - **用户问题中断**：待回答 `UserQuestion` 时挂载 `UserQuestionCard`；结构化作答走 `onInterruptResume`，输入框直接发送走 `onSendMessage`（第三参数带 skip `payload` 与 `interrupt`），且不自动清空输入框
 - **文件产物 / 侧栏全屏 / 自定义 Tab**：默认侧栏聚合文件列表与预览；节点详情可通过动态 Tab 打开并定位到对话，Tab 栏支持全屏
@@ -281,16 +366,16 @@ sinceVersion: 1.0.0
 - **消息时间时区**：`timezone` 经 `useGlobalConfig` 下传给 `MessageTime`，统一整个会话的时间展示时区；未配置时按浏览器时区
 - **空状态欢迎页**：无消息时展示 Banner、`welcomeTitle`（默认「你好，我是小鲸」）与 `openingRemark`
 
-`enableMessageCollapse` 默认为 `true`，控制所有轮次消息组的顶层折叠及过程状态栏。设为 `false` 后完整展示每组消息，并隐藏整个过程状态栏，包括折叠箭头、状态文案（如「已完成」「处理中」）和耗时；工具栏及消息内部的折叠行为保持不变。动态重新开启时恢复折叠、状态栏和耗时。分享模式同样遵循此配置。
+`features.messageCollapse` 默认为 `true`，控制所有轮次消息组的顶层折叠及过程状态栏。设为 `false` 后完整展示每组消息，并隐藏整个过程状态栏，包括折叠箭头、状态文案（如「已完成」「处理中」）和耗时；工具栏及消息内部的折叠行为保持不变。动态重新开启时恢复折叠、状态栏和耗时。分享模式同样遵循此配置。
 
 ```vue
-<ChatContainer :messages="messages" :enable-message-collapse="false" />
+<ChatContainer :messages="messages" :features="{ messageCollapse: false }" />
 ```
 
-`enableMessageMinimap` 默认为 `true`，由容器自己挂载[消息定位器](#消息定位器)，不再透传给 `MessageContainer`。设为 `false` 关闭。
+`features.messageMinimap` 默认为 `true`，由容器自己挂载[消息定位器](#消息定位器)，不再透传给 `MessageContainer`。设为 `false` 关闭。
 
 ```vue
-<ChatContainer :messages="messages" :enable-message-minimap="false" />
+<ChatContainer :messages="messages" :features="{ messageMinimap: false }" />
 ```
 
 ## 组件结构
@@ -308,7 +393,7 @@ ai-chat-container（:data-ai-size="size"）
     │   │   ├── FileArtifactPanel（文件产物 Tab 内容）
     │   │   └── 自定义 Tab 组件（getSideRenderComponent 优先，否则 data.component；可注入 #locateButton）
     └── main（主内容区）
-        ├── MessageMinimap（enableMessageMinimap 且内置 MessageContainer 已挂载；贴左缘，不占位）
+        ├── MessageMinimap（features.messageMinimap 且内置 MessageContainer 已挂载；贴左缘，不占位）
         ├── #default（有消息时；未自定义时为 MessageContainer，#group / #message 可再自定义组内内容）
         ├── 欢迎页（无消息时 .ai-welcome-content）
         │   └── #welcome（默认：Banner + welcomeTitle + openingRemark；自定义则整块替换）
@@ -319,7 +404,7 @@ ai-chat-container（:data-ai-size="size"）
 
 ## 消息定位器
 
-`enableMessageMinimap` 是 `ChatContainer` 自己的 prop，默认 `true`。内部组件 `MessageMinimap` 不从包入口导出，挂在主栏上，不占布局。单独使用 `MessageContainer` 时不会出现定位器。
+`features.messageMinimap` 仅作用于 `ChatContainer`，默认 `true`。内部组件 `MessageMinimap` 不从包入口导出，挂在主栏上，不占布局。单独使用 `MessageContainer` 时不会出现定位器。
 
 - **出现条件**：开关打开、已有消息，且默认消息槽里的 `MessageContainer` 已经挂上（能拿到它的滚动容器）。提问超过 4 条才画出刻度。用 `#default` 换掉默认消息列表后没有内置滚动容器，定位器不会出现。
 - **位置**：绝对定位贴主栏左缘，垂直范围跟消息可视区对齐，不把输入框算进去。
@@ -331,7 +416,7 @@ ai-chat-container（:data-ai-size="size"）
 
 ```vue
 <template>
-  <ChatContainer :messages="messages" :enable-message-minimap="true" />
+  <ChatContainer :messages="messages" :features="{ messageMinimap: true }" />
 </template>
 <script setup lang="ts">
   import { ref } from 'vue';
@@ -1096,7 +1181,7 @@ ai-chat-container（:data-ai-size="size"）
 
 **2. 资源引用入口**：容器通过 [useInputMention](/composables/use-input-mention) 提供 `insertMention`，消息区的文件卡片与侧栏产物面板因此能直接把文件「@ 进输入框」，无需逐层透传输入框实例。没有输入框的场景（`Share` 只读态）自动不显示引用按钮。
 
-**3. 编辑态菜单与上传下发**：`menuSources` 经 [useGlobalConfig](/composables/use-global-config) 注入，用户消息进入编辑态时就地渲染的 `ChatInput` 也能拿到同一份数据源。`supportUpload` 同样下发，编辑态输入框也会出现内置「文件」项。主输入框的 `onUpload` 与 `deleteFile` 一并注入，编辑态新选文件会走同一套 upload / DELETE，无需再向 `UserMessage` 透传。
+**3. 编辑态菜单与上传下发**：`menuSources` 经 [useGlobalConfig](/composables/use-global-config) 注入，用户消息进入编辑态时就地渲染的 `ChatInput` 也能拿到同一份数据源。`features.fileUpload` 同样下发，编辑态输入框也会出现内置「文件」项。主输入框的 `onUpload` 与 `deleteFile` 一并注入，编辑态新选文件会走同一套 upload / DELETE，无需再向 `UserMessage` 透传。
 
 ```vue
 <template>
@@ -1224,13 +1309,12 @@ ai-chat-container（:data-ai-size="size"）
 
 ### Props
 
-ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`（排除 `enableSelection`、`messageGroups`、`messageToolsTippyOptions`），另外新增：
+ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`（排除子组件的 `features`、`enableSelection`、`messageGroups`、`messageToolsTippyOptions`），另外新增：
 
 | 属性名                    | 类型                                                                                     | 默认值    | 说明                                                                                                                                 |
 | ------------------------- | ---------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | chatLoading               | `boolean`                                                                                | —         | 整体加载状态，`true` 时显示 Loading 遮罩                                                                                             |
-| enableMessageCollapse     | `boolean`                                                                                | `true`    | 继承自 MessageContainer，是否启用所有轮次消息的顶层折叠及过程状态栏。关闭时展示全部消息并隐藏状态栏和耗时，工具栏和消息内部的折叠行为不变 |
-| enableMessageMinimap      | `boolean`                                                                                | `true`    | 是否在主栏左侧挂[消息定位器](#消息定位器)。提问超过 4 条且使用默认消息列表时展示；hover 预览问答，点击只滚动消息列表。替换 `#default` 后不出现 |
+| features | `ChatFeatures` | `{}` | [功能开关与迁移表](#features)，支持运行时更新和分侧配置。 |
 | commonTippyOptions        | `AITippyProps`                                                                           | —         | 通用 Tippy 配置，注入到所有使用 `v-overflow-tips` 的子组件。原样透传，仅全屏态强制把 `appendTo` 改为全屏容器；未传 `appendTo` 时不注入该字段，各浮层沿用自身默认挂载点 |
 | getSideRenderComponent    | `(h, props?) => VNode \| undefined`                                                      | —         | 自定义侧栏内容区渲染；未返回时使用 `selectedTab.data.component`                                                                      |
 | getSideTabRenderComponent | `(h, tab, { removeCustomTab }) => VNode \| undefined`                                    | —         | 自定义侧栏 Tab 标签渲染；未返回时使用默认图标 + 文案 + 关闭按钮                                                                      |
@@ -1246,7 +1330,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 
 > 分支会话：AI 消息工具栏内置「新建分支会话」（`tool.id === 'fork'`，经 `onAgentAction` 通知业务方调用接口并切换会话，返回未决 `Promise` 期间按钮自动展示 loading 并保持工具栏可见）；分支会话中的「从其他会话中继续」分隔线点击经继承自 MessageContainer 的 `onForkSourceClick(forkInfo, message)` 回调（支持返回 `Promise` 自动展示分隔线 loading），容器透传给默认 `MessageContainer`，自定义 `#default` 时也在作用域里提供。
 
-> 其余 Props（如 `messages`、`messageStatus`、`onSendMessage`、`sendWhileStreaming`、`menuSources`、`shortcuts`、`userMessageTools` 等）继承自 [ChatInput](/components/input/chat-input) 与 [MessageContainer](/components/setup/message-container)。`menuSources` 由容器补齐会话产物后再下发（见 [输入框菜单与资源引用](#输入框菜单与资源引用)）；`userMessageTools` 透传给内部 `MessageContainer`，用于按 id 覆盖或隐藏用户消息工具栏。
+> 其余 Props（如 `messages`、`messageStatus`、`onSendMessage`、`menuSources`、`shortcuts`、`userMessageTools` 等）继承自 [ChatInput](/components/input/chat-input) 与 [MessageContainer](/components/setup/message-container)。`menuSources` 由容器补齐会话产物后再下发（见 [输入框菜单与资源引用](#输入框菜单与资源引用)）；`userMessageTools` 透传给内部 `MessageContainer`，用于按 id 覆盖或隐藏用户消息工具栏。
 
 ### v-model
 
@@ -1407,6 +1491,6 @@ interface Shortcut {
 - [ToolBtn](/components/feedback/tool-btn) — 侧栏全屏按钮
 - [useFullScreen](/composables/use-full-screen) — 侧栏全屏控制
 - [useToast](/composables/use-toast) — 统一提示与 toast 挂载容器
-- [useGlobalConfig](/composables/use-global-config) — 注入 `size`、`supportUpload`、`timezone` 与 `menuSources`
+- [useGlobalConfig](/composables/use-global-config) — 注入 `size`、`features.fileUpload`、`timezone` 与 `menuSources`
 - [useInputMention](/composables/use-input-mention) — 开放「资源插入输入框」能力
 - [主题配置](/theme/theme) — 字号主题 CSS 变量

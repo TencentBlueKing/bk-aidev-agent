@@ -64,7 +64,7 @@ ChatContainer                          ← 一站式对话布局
 └── AiSelection                        ← 划词选择浮窗（独立于 ChatContainer）
 ```
 
-Assistant 消息组由内部 `MessageProcessList` / `MessageProcessHeader` 管理顶层过程折叠与状态展示。`ChatContainer` 和 `MessageContainer` 的 `enableMessageCollapse` 默认开启；设为 `false` 时展示全部组内消息，同时隐藏“已完成 / 处理中 / 耗时”等过程头部。具体边界见 [MessageContainer 折叠规则](./components/setup/message-container.md)。
+Assistant 消息组由内部 `MessageProcessList` / `MessageProcessHeader` 管理顶层过程折叠与状态展示。`ChatContainer` 和 `MessageContainer` 的 `features.messageCollapse` 默认开启；设为 `false` 时展示全部组内消息，同时隐藏“已完成 / 处理中 / 耗时”等过程头部。具体边界见 [MessageContainer 折叠规则](./components/setup/message-container.md)。
 
 ## 数据流
 

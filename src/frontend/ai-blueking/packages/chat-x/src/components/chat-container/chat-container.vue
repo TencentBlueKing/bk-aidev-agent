@@ -133,7 +133,7 @@
       <template #main>
         <!-- 内置消息容器挂上后才显示；业务换掉默认消息槽时没有滚动容器 -->
         <MessageMinimap
-          v-if="enableMessageMinimap && messages?.length && messageScrollElement"
+          v-if="resolvedFeatures.messageMinimap && messages?.length && messageScrollElement"
           :container="messageScrollElement"
           :message-groups="minimapMessageGroups"
           @locate="handleMinimapLocate"
@@ -143,6 +143,7 @@
           name="default"
           v-bind="{
             messages,
+            features: resolvedFeatures,
             messageStatus,
             messageGroups,
             selectedUserMessages,
@@ -150,20 +151,20 @@
             isShareMode,
             commonTippyOptions,
             handleAgentAction,
-            onAgentFeedback,
+            onAgentFeedback: onAgentFeedback && messageActions.onAgentFeedback,
             onForkSourceClick,
             onInterruptResume,
-            onUserAction,
-            onUserInputConfirm,
-            onUserShortcutConfirm,
+            onUserAction: onUserAction && messageActions.onUserAction,
+            onUserInputConfirm: onUserInputConfirm && messageActions.onUserInputConfirm,
+            onUserShortcutConfirm: onUserShortcutConfirm && messageActions.onUserShortcutConfirm,
           }"
         >
           <MessageContainer
             v-if="messages?.length"
             ref="messageContainerRef"
             v-model:selected-user-messages="selectedUserMessages"
-            :enable-message-collapse="enableMessageCollapse"
             :enable-selection="isShareMode"
+            :features="resolvedFeatures"
             :message-groups="messageGroups"
             :message-status="inputStatus"
             :message-tools="messageTools"
@@ -180,7 +181,7 @@
             :render-mode="renderMode"
             :update-tools="updateTools"
             :user-message-tools="userMessageTools"
-            @stop-streaming="emits('stopStreaming')"
+            @stop-streaming="resolvedFeatures.stopGeneration && emits('stopStreaming')"
           >
             <template #group="{ group }">
               <slot
@@ -237,19 +238,27 @@
               @toggle-all="onToggleShareAll"
             />
           </template>
-          <ShortcutRender
+          <!-- 临时禁用时移出表单并保留草稿。关闭或更换指令时销毁缓存，避免带入下一次填写。 -->
+          <KeepAlive
             v-else-if="selectedShortcut?.components?.length"
-            v-bind="selectedShortcut"
-            :class="{ 'is-welcome-overlay': !messages?.length }"
-            @close="handleShortcutRenderClose"
-            @submit="handleShortcutRenderSubmit"
-          />
-          <template v-else>
+            :key="selectedShortcut.id"
+          >
+            <ShortcutRender
+              v-if="resolvedFeatures.shortcuts"
+              v-bind="selectedShortcut"
+              :class="{ 'is-welcome-overlay': !messages?.length }"
+              :submit-disabled="steerRetryDisabled"
+              @close="handleShortcutRenderClose"
+              @submit="handleShortcutRenderSubmit"
+            />
+          </KeepAlive>
+          <template v-if="!isShareMode && !(resolvedFeatures.shortcuts && selectedShortcut?.components?.length)">
             <ChatInput
               ref="chatInputRef"
               v-model:cite="cite"
               v-model:reasoning-effort="reasoningEffort"
               v-model:selected-model="selectedModel"
+              :features="resolvedFeatures"
               :menu-sources="resolvedMenuSources"
               :message-status="inputStatus"
               :model-value="modelValue"
@@ -259,10 +268,8 @@
               :on-upload="onUpload"
               :placeholder="placeholder"
               :send-disabled-tip="pendingApprovalTipText"
-              :send-while-streaming="sendWhileStreaming"
-              :shortcut-id="selectedShortcut?.id"
+              :shortcut-id="resolvedFeatures.shortcuts ? selectedShortcut?.id : undefined"
               :shortcuts="shortcuts"
-              :support-upload="supportUpload"
               :tippy-options="commonTippyOptions"
               @delete-file="emits('deleteFile', $event)"
               @delete-shortcut="handleCloseShortcut"
@@ -344,6 +351,7 @@
   import { AIBluekingBannerIcon, ArtifactTabIcon } from '../../icons';
   import { t } from '../../lang/lang';
   import { collectMessageArtifacts } from '../../utils';
+  import { type ResolvedChatFeatures, isMessageToolEnabled, resolveChatFeatures } from '../../utils/chat-features';
   import ToolBtn from '../ai-buttons/tool-btn/tool-btn.vue';
   import ShortcutRender from '../ai-shortcut/shortcut-render/shortcut-render.vue';
   import ContentRender from '../chat-content/content-render/content-render.vue';
@@ -354,6 +362,7 @@
   import FileArtifactPanel from '../chat-message/assistant-message/message-artifacts/file-artifact-panel.vue';
   import { buildSkipResumePayload, UserQuestionCard } from '../chat-message/interrupt-message/user-question';
   import { getVisibleMessageGroups } from '../chat-message/message-container/get-visible-message-groups';
+  import { guardMessageActions } from '../chat-message/message-container/message-actions';
   import MessageContainer, {
     type MessageContainerEmits,
     type MessageContainerProps,
@@ -367,6 +376,7 @@
   import type { OnArtifactClick } from '../../ag-ui/types/file';
   import type {
     AITippyProps,
+    ChatFeatures,
     CustomBkFlowTabData,
     CustomTab,
     IInputMenuItem,
@@ -386,8 +396,8 @@
     asideCollapsed?: boolean;
     chatLoading?: boolean;
     commonTippyOptions?: AITippyProps;
-    /** 是否启用左侧消息定位器；提问超过 4 条时贴在主栏左侧，可预览并定位到历史问答 */
-    enableMessageMinimap?: boolean;
+    /** 当前聊天实例的常驻功能。未指定的键使用组件默认值。 */
+    features?: ChatFeatures;
     // 用于获取侧边栏组件的渲染
     getSideRenderComponent?: (createElement: typeof h, props?: Record<string, unknown>) => undefined | VNode;
     // 用于获取侧边栏 tab 的渲染
@@ -415,6 +425,7 @@
     codeHeader: (props: { language: string; token: Token[] }) => null | undefined | VNode;
     default: (props: {
       commonTippyOptions?: AITippyProps;
+      features: ResolvedChatFeatures;
       handleAgentAction: typeof handleAgentAction;
       isShareMode: boolean;
       messageGroups: MessageContainerProps['messageGroups'];
@@ -441,14 +452,12 @@
   const props = withDefaults(
     defineProps<
       ChatContainerProps &
-        ChatInputProps &
-        Omit<MessageContainerProps, 'enableSelection' | 'messageGroups' | 'messageToolsTippyOptions'>
+        Omit<ChatInputProps, 'features'> &
+        Omit<MessageContainerProps, 'enableSelection' | 'features' | 'messageGroups' | 'messageToolsTippyOptions'>
     >(),
     {
       // 显式给 undefined，避免 Boolean 类型 prop 在未传时被 Vue 转成 false，从而无法区分「外部受控」与「内部自持」
       asideCollapsed: undefined,
-      enableMessageCollapse: true,
-      enableMessageMinimap: true,
       size: 'small',
     },
   );
@@ -456,6 +465,8 @@
     required: false,
     default: RenderMode.Chat,
   });
+  const resolvedFeatures = computed(() => resolveChatFeatures(props.features, renderMode.value));
+  const messageActions = guardMessageActions(props, resolvedFeatures);
   const fullScreenRef = useTemplateRef<HTMLElement>('fullScreenRef');
   const { isFullScreen, enter, exit } = useFullScreen(fullScreenRef);
 
@@ -497,7 +508,7 @@
     onDeleteFile: file => emits('deleteFile', file),
     onUpload: props.onUpload,
     size: computed(() => props.size ?? 'small'),
-    supportUpload: computed(() => props.supportUpload ?? false),
+    features: resolvedFeatures,
     timezone: computed(() => props.timezone),
   });
   // 浮层（tippy / Teleport 内容）会挂载到 body，脱离 .ai-chat-container 的 data-ai-size 作用域。
@@ -721,7 +732,7 @@
       Boolean(pendingApprovalTipText.value || activeUserQuestionInterrupt.value) ||
       isComposerSendBlocked({
         messageStatus: inputStatus.value,
-        sendWhileStreaming: props.sendWhileStreaming,
+        sessionSteer: resolvedFeatures.value.sessionSteer,
       }),
   );
   const handleShortcutRenderClose = () => {
@@ -729,13 +740,13 @@
     emits('shortcutClose');
   };
   const handleShortcutRenderSubmit = (formModel: Record<string, unknown>) => {
-    emits('shortcutSubmit', formModel);
+    if (resolvedFeatures.value.shortcuts && !steerRetryDisabled.value) emits('shortcutSubmit', formModel);
   };
   const handleCloseShortcut = () => {
     emits('deleteShortcut');
   };
   const handleSelectShortcut = (shortcut: Shortcut) => {
-    emits('selectShortcut', shortcut);
+    if (resolvedFeatures.value.shortcuts) emits('selectShortcut', shortcut);
   };
   const handleUpdateModelValue = (value: string | TagSchema, selectedResourceList: IInputMenuItem[]) => {
     emits('update:modelValue', value, selectedResourceList);
@@ -823,6 +834,7 @@
    * @param messages - 消息
    */
   const handleAgentAction = (tool: IToolBtn, messages: Message[]) => {
+    if (!isMessageToolEnabled(resolvedFeatures.value, 'assistant', tool)) return;
     // 点击分享，或业务标记了 triggerSelection 的自定义按钮（如保存），进入多选态；确认复用 confirmShare
     if (tool.id === 'share' || tool.triggerSelection) {
       selectionSource.value = tool;
@@ -836,6 +848,7 @@
    * 点击确认分享
    */
   const handleConfirmShare = () => {
+    if (selectionSource.value?.id === 'share' && !resolvedFeatures.value.messageShare) return;
     // 第二个参数为来源按钮对象，业务据此区分 share / save 等不同确认场景
     emits('confirmShare', onConfirmShare(), selectionSource.value);
     nextTick(() => {
@@ -849,6 +862,14 @@
     onCancelShare();
     selectionSource.value = undefined;
   };
+
+  // 自定义工具和手动多选也使用 SelectionFooter，关闭消息分享时只退出内置分享。
+  watch(
+    () => resolvedFeatures.value.messageShare,
+    enabled => {
+      if (!enabled && selectionSource.value?.id === 'share') handleCancelShare();
+    },
+  );
 
   // 拖拽期间关闭侧栏宽度过渡，避免动画与鼠标不跟手
   const handleResizing = (w: number) => {
@@ -874,11 +895,12 @@
     removeCustomTab,
     selectCustomTab,
     enterShareMode: () => {
+      // 手动进入时不覆盖已经触发多选的工具来源。
+      if (isShareMode.value) return;
+      selectionSource.value = undefined;
       isShareMode.value = true;
     },
-    exitShareMode: () => {
-      handleCancelShare();
-    },
+    exitShareMode: handleCancelShare,
   });
 </script>
 <style lang="scss">

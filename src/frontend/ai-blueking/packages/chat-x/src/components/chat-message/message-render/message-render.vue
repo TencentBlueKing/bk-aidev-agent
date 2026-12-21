@@ -53,6 +53,7 @@
           onAction: props.onAction,
           onInputConfirm: props.onInputConfirm,
           onShortcutConfirm: props.onShortcutConfirm,
+          features: props.features,
           messageTools: props.messageTools,
           messageToolsStatus: props.messageToolsStatus,
           tippyOptions: props.tippyOptions,

@@ -198,6 +198,18 @@ describe('MessageTools', () => {
       expect(wrapper.find('.ai-message-tools-container').exists()).toBe(true);
     });
 
+    it('旧工具配置里的 hidden 不透传为原生 HTML 属性', () => {
+      const legacy = [
+        { id: 'copy', hidden: true },
+        { id: 'delete', hidden: true },
+      ];
+      wrapper = mount(MessageTools, {
+        props: { messageTools: legacy, updateTools: [{ id: 'like', hidden: true } as any] },
+      });
+      expect(wrapper.findAll('[data-tool-id]')).toHaveLength(3);
+      expect(wrapper.find('[hidden]').exists()).toBe(false);
+    });
+
     it('应该渲染默认的 messageTools', () => {
       wrapper = mount(MessageTools);
 

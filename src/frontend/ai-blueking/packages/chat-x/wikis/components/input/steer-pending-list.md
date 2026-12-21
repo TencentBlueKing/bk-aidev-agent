@@ -75,7 +75,7 @@ sinceVersion: 3.2.0
 ```vue
 <ChatContainer
   :pending-steers="pendingSteers"
-  send-while-streaming
+  :features="{ sessionSteer: true }"
 />
 ```
 

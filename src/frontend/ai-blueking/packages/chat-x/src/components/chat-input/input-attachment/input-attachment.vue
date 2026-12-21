@@ -6,7 +6,10 @@
     <div class="ai-input-attachment-before-send">
       <slot name="before-send" />
     </div>
-    <slot name="send-icon">
+    <slot
+      v-if="!isStopState || canStop !== false"
+      name="send-icon"
+    >
       <div
         class="send-message-icon"
         :class="[
@@ -41,33 +44,32 @@
   import { MessageStatus } from '../../../ag-ui/types';
   import { LoadingMessageIcon, SendMessageIcon } from '../../../icons/messages';
   import { t } from '../../../lang/lang';
+  import { STOP_MESSAGE_STATUSES } from '../send-status';
 
   import type { AITippyProps } from '../../../types';
 
   import 'tippy.js/dist/tippy.css';
 
-  const props = defineProps<{
-    messageState?: MessageStatus;
-    sendDisabledTip?: string;
-    tippyOptions?: AITippyProps;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      canStop?: boolean;
+      messageState?: MessageStatus;
+      sendDisabledTip?: string;
+      tippyOptions?: AITippyProps;
+    }>(),
+    { canStop: true },
+  );
   const emit = defineEmits<{
     (e: 'sendMessage'): void;
     (e: 'stopSending'): void;
   }>();
   // Fetching 出现在助手消息落地前：输入已清空，但按钮仍可点。漏掉它时连点会把空内容当成新的用户消息。
-  const STOP_MESSAGE_STATUSES = [
-    MessageStatus.Pending,
-    MessageStatus.Streaming,
-    MessageStatus.Fetching,
-    MessageStatus.StopLoading,
-  ];
   const isStopState = computed(
     () => props.messageState !== undefined && STOP_MESSAGE_STATUSES.includes(props.messageState),
   );
   const handleButtonClick = () => {
     if (isStopState.value) {
-      emit('stopSending');
+      if (props.canStop !== false) emit('stopSending');
       return;
     }
     if (props.sendDisabledTip || props.messageState === MessageStatus.Disabled) {

@@ -28,7 +28,13 @@ import { h } from 'vue';
 import { mount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 
-import { APPROVAL_STATUS, InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
+import {
+  APPROVAL_STATUS,
+  InterruptReason,
+  MessageContentType,
+  MessageRole,
+  MessageStatus,
+} from '../../../ag-ui/types/constants';
 import MessageProcessList from './message-process-list.vue';
 
 import type { ActivityMessage, AssistantMessage, InterruptMessage, Message } from '../../../ag-ui/types';
@@ -66,8 +72,8 @@ const approvalMessage: InterruptMessage = {
 };
 
 type MountOptions = {
-  enableMessageCollapse?: boolean;
   enabled?: boolean;
+  features?: { messageCollapse: boolean };
   generating?: boolean;
   requestCreatedAt?: number | string;
 };
@@ -75,10 +81,10 @@ type MountOptions = {
 describe('MessageProcessList', () => {
   const mountList = (
     messages: Message[],
-    { enableMessageCollapse, enabled = true, generating = false, requestCreatedAt }: MountOptions = {},
+    { features, enabled = true, generating = false, requestCreatedAt }: MountOptions = {},
   ) =>
     mount(MessageProcessList, {
-      props: { enableMessageCollapse, enabled, generating, messages, requestCreatedAt },
+      props: { features, enabled, generating, messages, requestCreatedAt },
       slots: {
         message: ({ message }: { message: Message }) =>
           h('div', { class: 'msg', 'data-message-id': message.id }, String(message.content)),
@@ -124,10 +130,13 @@ describe('MessageProcessList', () => {
   });
 
   it('关闭顶层折叠应展示全部消息并隐藏状态栏和耗时，重新开启后恢复', async () => {
-    const wrapper = mountList([
-      createMessage('1', '前序过程', MessageStatus.Complete, START + 1_000),
-      createMessage('2', '回答', MessageStatus.Complete, START + 8_000),
-    ], { enableMessageCollapse: false, requestCreatedAt: START });
+    const wrapper = mountList(
+      [
+        createMessage('1', '前序过程', MessageStatus.Complete, START + 1_000),
+        createMessage('2', '回答', MessageStatus.Complete, START + 8_000),
+      ],
+      { features: { messageCollapse: false }, requestCreatedAt: START },
+    );
 
     expect(wrapper.findAll('.msg').map(node => node.text())).toEqual(['前序过程', '回答']);
     expect(wrapper.find('.ai-message-process-header').exists()).toBe(false);
@@ -138,15 +147,15 @@ describe('MessageProcessList', () => {
     expect(wrapper.findAll('.msg')).toHaveLength(2);
     expect(wrapper.find('.ai-message-process-header').exists()).toBe(false);
 
-    await wrapper.setProps({ enableMessageCollapse: true });
+    await wrapper.setProps({ features: { messageCollapse: true } });
     expect(wrapper.findAll('.msg').map(node => node.text())).toEqual(['回答']);
     expect(wrapper.find('.ai-message-process-header-text').text()).toBe('已完成，耗时 8s');
     await wrapper.find('.ai-message-process-header').trigger('click');
     expect(wrapper.findAll('.msg')).toHaveLength(2);
-    await wrapper.setProps({ enableMessageCollapse: false });
+    await wrapper.setProps({ features: { messageCollapse: false } });
     expect(wrapper.findAll('.msg')).toHaveLength(2);
     expect(wrapper.find('.ai-message-process-header').exists()).toBe(false);
-    await wrapper.setProps({ enableMessageCollapse: true });
+    await wrapper.setProps({ features: { messageCollapse: true } });
     expect(wrapper.findAll('.msg').map(node => node.text())).toEqual(['回答']);
     expect(wrapper.find('.ai-message-process-header-text').text()).toBe('已完成，耗时 8s');
     wrapper.unmount();

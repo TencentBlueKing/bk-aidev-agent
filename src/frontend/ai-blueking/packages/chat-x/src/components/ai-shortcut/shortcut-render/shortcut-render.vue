@@ -36,6 +36,7 @@
         <Form.FormItem class="shortcut-footer-item">
           <div class="shortcut-footer">
             <Button
+              :disabled="submitDisabled"
               theme="primary"
               @click="handleSubmit"
             >
@@ -60,7 +61,7 @@
   import { t } from '../../../lang/lang';
 
   import type { Shortcut, ShortcutComponent } from '../../../types';
-  const props = defineProps<Partial<Shortcut>>();
+  const props = defineProps<Partial<Shortcut> & { submitDisabled?: boolean }>();
   const commonTippyOptions = useCommonTippyInject();
   export type ShortcutRenderEmits = {
     (e: 'close'): void;
@@ -205,7 +206,10 @@
     }
   };
   const handleSubmit = async () => {
-    if (!(await formRef.value?.validate?.().catch(() => false))) {
+    if (props.submitDisabled) return;
+    const valid = await formRef.value?.validate?.().catch(() => false);
+    // 校验期间可能撤销编辑权限，此时保留表单，允许用户取消。
+    if (!valid || props.submitDisabled) {
       return;
     }
     emits('submit', {

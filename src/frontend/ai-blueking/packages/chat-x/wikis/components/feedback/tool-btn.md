@@ -372,7 +372,6 @@ interface IToolBtn {
   name?: string;
   description?: string;
   icon?: Component | VNode; // 自定义图标，优先级高于内置 ToolIconsMap
-  hidden?: boolean; // 按 id 合并时隐藏该按钮（如 { id: 'share', hidden: true } 移除内置项）
   loading?: boolean; // 是否处于加载中态（图标切换为 mini spin 并禁用点击）
   triggerSelection?: boolean; // 标记点击后进入多选态（复用 share 选择流程），确认走 confirmShare
 }

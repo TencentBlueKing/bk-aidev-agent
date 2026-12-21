@@ -39,8 +39,8 @@ describe('use-global-config', () => {
 
   describe('useGlobalConfig', () => {
     it('调用后应通过 provide 将 options 交给后代（子组件 inject 与入参为同一引用）', async () => {
-      const supportUpload = computed(() => true);
-      const options = { supportUpload };
+      const features = computed(() => ({ fileUpload: true }));
+      const options = { features };
       let injected: ReturnType<typeof injectGlobalConfig> | undefined;
 
       const Child = defineComponent({
@@ -69,13 +69,13 @@ describe('use-global-config', () => {
       wrapper.unmount();
     });
 
-    it('返回值应包含与入参一致的 supportUpload', () => {
+    it('返回值应包含与入参一致的 features', () => {
       let returned: ReturnType<typeof useGlobalConfig> | undefined;
-      const supportUpload = computed(() => false);
+      const features = computed(() => ({ fileUpload: false }));
 
       const Parent = defineComponent({
         setup() {
-          returned = useGlobalConfig({ supportUpload });
+          returned = useGlobalConfig({ features });
           return {};
         },
         render() {
@@ -84,13 +84,13 @@ describe('use-global-config', () => {
       });
 
       mount(Parent);
-      expect(returned?.supportUpload).toBe(supportUpload);
-      expect(returned?.supportUpload?.value).toBe(false);
+      expect(returned?.features).toBe(features);
+      expect(returned?.features?.value.fileUpload).toBe(false);
     });
 
     it('应透传 size 配置给后代', async () => {
       const size = computed<'normal' | 'small'>(() => 'normal');
-      const supportUpload = computed(() => false);
+      const features = computed(() => ({ fileUpload: false }));
       let injected: ReturnType<typeof injectGlobalConfig> | undefined;
 
       const Child = defineComponent({
@@ -104,7 +104,7 @@ describe('use-global-config', () => {
       });
       const Parent = defineComponent({
         setup() {
-          useGlobalConfig({ supportUpload, size });
+          useGlobalConfig({ features, size });
           return {};
         },
         render() {
@@ -120,7 +120,7 @@ describe('use-global-config', () => {
 
     it('应透传 menuSources 配置给后代', async () => {
       const menuSources = computed(() => [{ id: 's1', type: 'skill' as const, name: 'Code Review' }]);
-      const supportUpload = computed(() => false);
+      const features = computed(() => ({ fileUpload: false }));
       let injected: ReturnType<typeof injectGlobalConfig> | undefined;
 
       const Child = defineComponent({
@@ -134,7 +134,7 @@ describe('use-global-config', () => {
       });
       const Parent = defineComponent({
         setup() {
-          useGlobalConfig({ supportUpload, menuSources });
+          useGlobalConfig({ features, menuSources });
           return {};
         },
         render() {
@@ -151,7 +151,7 @@ describe('use-global-config', () => {
 
     it('应透传 timezone 配置给后代', async () => {
       const timezone = computed<string | undefined>(() => 'Asia/Shanghai');
-      const supportUpload = computed(() => false);
+      const features = computed(() => ({ fileUpload: false }));
       let injected: ReturnType<typeof injectGlobalConfig> | undefined;
 
       const Child = defineComponent({
@@ -165,7 +165,7 @@ describe('use-global-config', () => {
       });
       const Parent = defineComponent({
         setup() {
-          useGlobalConfig({ supportUpload, timezone });
+          useGlobalConfig({ features, timezone });
           return {};
         },
         render() {
@@ -182,7 +182,7 @@ describe('use-global-config', () => {
     it('应透传 onUpload / onDeleteFile 给后代', async () => {
       const onUpload = vi.fn();
       const onDeleteFile = vi.fn();
-      const supportUpload = computed(() => true);
+      const features = computed(() => ({ fileUpload: true }));
       let injected: ReturnType<typeof injectGlobalConfig> | undefined;
 
       const Child = defineComponent({
@@ -196,7 +196,7 @@ describe('use-global-config', () => {
       });
       const Parent = defineComponent({
         setup() {
-          useGlobalConfig({ supportUpload, onUpload, onDeleteFile });
+          useGlobalConfig({ features, onUpload, onDeleteFile });
           return {};
         },
         render() {
@@ -215,7 +215,7 @@ describe('use-global-config', () => {
   describe('injectGlobalConfig', () => {
     it('有 Provider 时子组件应能 inject 到相同配置', async () => {
       let injected: ReturnType<typeof injectGlobalConfig> | undefined;
-      const supportUpload = computed(() => true);
+      const features = computed(() => ({ fileUpload: true }));
 
       const Child = defineComponent({
         setup() {
@@ -229,7 +229,7 @@ describe('use-global-config', () => {
 
       const Parent = defineComponent({
         setup() {
-          useGlobalConfig({ supportUpload });
+          useGlobalConfig({ features });
           return {};
         },
         render() {
@@ -239,8 +239,8 @@ describe('use-global-config', () => {
 
       const wrapper = mount(Parent);
       await nextTick();
-      expect(injected?.supportUpload).toBe(supportUpload);
-      expect(injected?.supportUpload?.value).toBe(true);
+      expect(injected?.features).toBe(features);
+      expect(injected?.features?.value.fileUpload).toBe(true);
       wrapper.unmount();
     });
 
