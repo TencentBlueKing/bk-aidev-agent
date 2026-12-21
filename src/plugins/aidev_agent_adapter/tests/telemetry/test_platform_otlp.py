@@ -379,3 +379,49 @@ def test_extra_processor_direct_and_relay_share_capacity():
         processor._pending.release()
     finally:
         provider.shutdown()
+
+
+@pytest.fixture
+def serving_collector():
+    collector = _Collector(0)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        server = grpc.server(executor)
+        add_TraceServiceServicer_to_server(collector, server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        endpoint = f"http://127.0.0.1:{port}"
+        try:
+            yield endpoint, collector
+        finally:
+            server.stop(0).wait()
+
+
+@pytest.mark.parametrize("with_caller", [False, True])
+async def test_serving_exports_same_engine_span_to_configured_targets(monkeypatch, serving_collector, with_caller):
+    endpoint, collector = serving_collector
+    provider = TracerProvider()
+    relay = otel.RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(otel, "_relay", relay)
+    raw = json.dumps([{"endpoint": endpoint, "token": "caller"}]) if with_caller else None
+    tracer = provider.get_tracer(__name__)
+    try:
+        async with (
+            otel.extra_otel_export(parse_extra_trace_targets(raw)),
+            otel.platform_engine_export(PlatformTraceTarget(endpoint, "platform", "grpc")),
+        ):
+            with tracer.start_as_current_span("agent.run"), tracer.start_as_current_span("hermes.model.call") as span:
+                trace_id = span.context.trace_id.to_bytes(16, "big")
+                span_id = span.context.span_id.to_bytes(8, "big")
+    finally:
+        provider.shutdown()
+    deliveries = sorted(
+        (metadata["x-bk-token"], exported.trace_id, exported.span_id)
+        for metadata, request in collector.received
+        for resource in request.resource_spans
+        for scope in resource.scope_spans
+        for exported in scope.spans
+        if exported.name == "hermes.model.call"
+    )
+    expected = ["caller", "platform"] if with_caller else ["platform"]
+    assert deliveries == [(target, trace_id, span_id) for target in expected]

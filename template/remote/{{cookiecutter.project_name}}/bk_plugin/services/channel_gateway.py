@@ -89,8 +89,8 @@ def _normalize_otel_target(endpoint: Any, token: Any, protocol: Any) -> dict[str
         or "#" in endpoint
     ):
         return None
-    parsed = urlsplit(endpoint if "://" in endpoint else f"//{endpoint}")
     try:
+        parsed = urlsplit(endpoint if "://" in endpoint else f"//{endpoint}")
         port = parsed.port
     except ValueError:
         return None
@@ -114,7 +114,7 @@ def _parse_otel_endpoints_env(raw: str) -> list[dict[str, str]]:
     if text.startswith("["):
         try:
             parsed = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             logger.warning("Ignoring invalid BKAI_AGENT_OTEL_ENDPOINTS JSON")
             return []
         if not isinstance(parsed, list):
