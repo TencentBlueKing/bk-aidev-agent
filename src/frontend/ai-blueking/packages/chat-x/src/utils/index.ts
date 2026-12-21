@@ -25,6 +25,7 @@
  */
 
 export * from './artifact-tags';
+export * from './chat-features';
 export * from './collect-message-artifacts';
 export * from './file';
 export * from './file-type';

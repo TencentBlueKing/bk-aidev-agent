@@ -203,8 +203,8 @@ ai-chat-input-container（padding: 0 16px 16px）
 - **折叠**：每个分组默认展示 `menuGroupItemLimit`（默认 4）条，超出折叠为「更多 +N」，点击展开；关键字或触发方式变化后折叠状态重置。
 - **去重**：已插入编辑器的标签按 `type:id` 从候选中剔除，不会重复出现。
 - **空面板不弹出**：初始化或搜索后没有任何匹配条目时，面板不会展示。空分组也不会被算进结果（见 [InputMenuPanel](/components/input/input-menu-panel)）。
-- **内置「文件」项**：`supportUpload` 为 `true` 时注入，**不要**写进 `menuSources`。选中后唤起隐藏文件选择器并走 `onUpload`；`accept` 与入队校验见 [文件上传](#file-upload)。
-- **+ 号显隐**：`supportUpload` 为 `false` 且 `menuSources` 为空时不渲染 + 号。
+- **内置「文件」项**：`features.fileUpload` 为 `true` 时注入，**不要**写进 `menuSources`。选中后唤起隐藏文件选择器并走 `onUpload`；`accept` 与入队校验见 [文件上传](#file-upload)。
+- **+ 号显隐**取决于 `features.fileUpload` 和 `menuSources`。允许上传或列表中至少有一个已启用的条目时，显示 + 号。例如，同时关闭 `fileUpload` 和 `promptMenu` 后，只有 `prompt` 的列表会隐藏 + 号，含 `skill` 等其他资源的列表仍会显示 + 号。
 - **选中动作**：`prompt` 整体替换输入框内容（取 `content`，缺省取 `name`）；`file` 唤起文件选择器；其余类型插入资源标签并补一个空格。
 
 ```vue
@@ -302,7 +302,7 @@ const menuSources: IInputMenuItem[] = [
 
 ## 占位符
 
-未传 `placeholder` 时，按 `menuSources` 中**实际存在的类型**动态拼接提示行（没有对应资源就不显示该行），最后一行始终保留：
+未传 `placeholder` 时，组件按功能开关过滤后的菜单类型生成提示行。关闭 `features.promptMenu` 会移除 Prompt 提示，最后一行始终保留。
 
 ```
 输入 "/" 唤出 Skill，工具，MCP        // menuSources 含 skill / tool / mcp 任一
@@ -336,7 +336,7 @@ const menuSources: IInputMenuItem[] = [
 
 内部由 `messageState` 计算：`pending` / `streaming` / `fetching` / `stop-loading` 默认直接沿用传入状态（保证停止按钮始终可用）；否则**已有上传附件即视为可发送**（纯附件消息无需文字）；再否则输入为空或仅空白字符时强制为 `disabled`。`fetching` 时按 Enter **不会**触发发送，避免请求中重复提交。
 
-开启 `sendWhileStreaming` 后，`streaming` / `pending` / `fetching` 且输入框有文字或附件时，`messageState` 会切成 `complete`，右下角变成发送按钮，点击或回车走 `onSendMessage`（业务侧据此提交 Agent Steering）。输入清空后立刻回到停止按钮。`stop-loading` / `disabled` 即使有内容也保持停止，不发送。停止态与可改道态集合抽到 `send-status.ts`（`STOP_MESSAGE_STATUSES` / `STEERABLE_MESSAGE_STATUSES` / `isComposerSendBlocked`），与 [ChatContainer](/components/setup/chat-container) 失败改道重试按钮共用同一套门控。
+开启 `features.sessionSteer` 后，`streaming` / `pending` / `fetching` 且输入框有文字或附件时，`messageState` 会切成 `complete`，右下角变成发送按钮，点击或回车走 `onSendMessage`（业务侧据此提交 Agent Steering）。输入清空后立刻回到停止按钮。`stop-loading` / `disabled` 即使有内容也保持停止，不发送。停止态与可改道态集合抽到 `send-status.ts`（`STOP_MESSAGE_STATUSES` / `STEERABLE_MESSAGE_STATUSES` / `isComposerSendBlocked`），与 [ChatContainer](/components/setup/chat-container) 失败改道重试按钮共用同一套门控。
 
 <div class="demo">
   <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">messageStatus = "streaming"，显示停止按钮（无论输入框是否为空）</p>
@@ -349,11 +349,11 @@ const menuSources: IInputMenuItem[] = [
 </div>
 
 <div class="demo">
-  <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">sendWhileStreaming + streaming：有内容时显示发送按钮</p>
+  <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">features.sessionSteer + streaming：有内容时显示发送按钮</p>
   <ChatInputComp
     v-model="inputSteer"
     message-status="streaming"
-    send-while-streaming
+    :features="{ sessionSteer: true }"
     :on-send-message="handleSendMessage"
     :on-stop-sending="handleStopSending"
   />
@@ -470,7 +470,7 @@ const handleSendMessage = async (
 
 ## 文件上传 {#file-upload}
 
-`supportUpload` 默认 `true`。附件入口有三条路径：**+ 号菜单的「文件」项**、**拖拽到输入框**、**粘贴（Ctrl+V）**。`type: 'file'` 是组件内置动作项，不要写进 `menuSources`。
+`features.fileUpload` 默认 `true`。附件入口有三条路径：**+ 号菜单的「文件」项**、**拖拽到输入框**、**粘贴（Ctrl+V）**。`type: 'file'` 是组件内置动作项，不要写进 `menuSources`。
 
 选中「文件」后唤起隐藏 `input[type=file]`，与拖拽 / 粘贴共用同一套 `handleUpload` / `onUpload`。系统选择器与入队校验都走 `accept` prop（默认 `DEFAULT_UPLOAD_ACCEPT`，含图片 / 文档 / 文本 / 代码扩展名）。
 
@@ -725,8 +725,7 @@ const defaultFiles: UploadFile[] = [
 | inputMaxHeight     | `number`                                             | `280`    | -    | 框体最大高度（px），有文件时自动叠加文件预览区高度                   |
 | defaultUploadFiles | `UploadFile[]`                                       | -        | -    | 预设已上传的文件列表                                                 |
 | sendDisabledTip    | `string`                                             | -        | -    | 阻塞发送时的 tooltip；传入后点击、Enter 与 `triggerSendMessage()` 均不发送 |
-| sendWhileStreaming | `boolean`                                            | `false`  | -    | 生成中（`streaming` / `pending` / `fetching`）有输入内容或附件时切为发送按钮并允许 `onSendMessage`；空输入或 `stop-loading` 仍为停止 |
-| supportUpload      | `boolean`                                            | `true`   | -    | 是否开启上传能力（内置「文件」菜单项、拖拽与粘贴）                   |
+| features | `ChatInputFeatures` | `{}` | - | [输入区功能](../setup/chat-container#features)，独立输入框默认开启上传，默认关闭引导。 |
 | accept             | `string`                                             | `DEFAULT_UPLOAD_ACCEPT` | - | 「文件」项 / 拖拽 / 粘贴的过滤类型，同时用于入队后的扩展名校验；空字符串表示不限制 |
 | tippyOptions       | `AITippyProps`                                       | -        | -    | 透传给 AddMenuBtn、InputAttachment、ModelSelector 的 tooltip 配置    |
 | onSendMessage      | `(content: UserMessage['content'], docSchema: TagSchema, options?: { interrupt?: Interrupt; payload?: InterruptResume }) => Promise<void>` | - | - | 发送回调；无文件时 `content` 为字符串，有文件时为数组；第三参数由 [ChatContainer](/components/setup/chat-container) 在 UserQuestion 场景注入 |
@@ -784,7 +783,7 @@ const defaultFiles: UploadFile[] = [
 
 ## 类型定义
 
-> `MessageStatus` 完整取值见 [常量枚举](../../types/constants)。与输入区相关：`pending` / `streaming` / `fetching` / `stop-loading` → 停止按钮；`complete` / `completed` / `error` / `stop` → 发送；`disabled` → 置灰。开启 `sendWhileStreaming` 且 `streaming` / `pending` / `fetching` 有内容时内部切为发送。
+> `MessageStatus` 完整取值见 [常量枚举](../../types/constants)。与输入区相关：`pending` / `streaming` / `fetching` / `stop-loading` → 停止按钮；`complete` / `completed` / `error` / `stop` → 发送；`disabled` → 置灰。开启 `features.sessionSteer` 且 `streaming` / `pending` / `fetching` 有内容时内部切为发送。
 
 ```typescript
 import type { Component } from 'vue';

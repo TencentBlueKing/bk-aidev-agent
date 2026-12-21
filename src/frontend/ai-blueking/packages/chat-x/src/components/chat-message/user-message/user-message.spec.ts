@@ -153,7 +153,7 @@ vi.mock('../../chat-input/chat-input.vue', () => ({
       defaultUploadFiles: { type: Array, default: () => [] },
       menuSources: { type: Array, default: () => [] },
       onUpload: { type: Function, default: undefined },
-      supportUpload: { type: Boolean, default: false },
+      features: Object,
     },
     emits: ['update:modelValue', 'deleteFile'],
     setup(props, { slots, expose }) {
@@ -169,7 +169,7 @@ vi.mock('../../chat-input/chat-input.vue', () => ({
             class: 'mock-chat-input',
             'data-files': JSON.stringify(props.defaultUploadFiles),
             'data-menu-sources': JSON.stringify(props.menuSources),
-            'data-support-upload': String(props.supportUpload),
+            'data-support-upload': String(props.features?.fileUpload),
           },
           [
             slots['send-icon']?.({ sendDisabledTip: mockSendDisabledTip }),
@@ -578,17 +578,25 @@ describe('UserMessage', () => {
       expect(readToolIds()).toEqual(['copy', 'edit', 'delete']);
     });
 
-    it('传入 hidden 的 edit/delete 后应只保留 copy', () => {
+    it('关闭编辑和用户侧删除后只保留复制', () => {
       wrapper = mount(UserMessage, {
         props: {
           content: '消息',
-          messageTools: [
-            { id: 'edit', hidden: true },
-            { id: 'delete', hidden: true },
-          ],
+          features: { messageEdit: false, messageDelete: { user: false } },
         },
       });
       expect(readToolIds()).toEqual(['copy']);
+    });
+
+    it('AI 侧禁用删除不影响用户侧，关闭复制不删除自定义操作', () => {
+      wrapper = mount(UserMessage, {
+        props: {
+          content: '消息',
+          features: { messageDelete: { assistant: false }, messageCopy: false },
+          messageTools: [{ id: 'save' }],
+        },
+      });
+      expect(readToolIds()).toEqual(['edit', 'delete', 'save']);
     });
 
     it('非编辑工具调用 onAction 应原样返回外部 Promise 以便 MessageTools 追踪 loading', () => {
@@ -611,6 +619,17 @@ describe('UserMessage', () => {
       await nextTick();
     };
 
+    it('编辑期间撤销编辑能力，保留草稿和取消操作，禁止继续提交', async () => {
+      await triggerEdit({ content: '消息' });
+      await wrapper.setProps({ features: { messageEdit: false } });
+      expect(wrapper.find('.mock-chat-input').exists()).toBe(true);
+      expect(wrapper.get('.user-edit-footer button:last-of-type').exists()).toBe(true);
+      const buttons = wrapper.findAll('.user-edit-footer button');
+      expect(buttons.at(-1)?.attributes('disabled')).toBeDefined();
+      await buttons[0].trigger('click');
+      expect(wrapper.find('.mock-chat-input').exists()).toBe(false);
+    });
+
     it('点击编辑后切换到输入框并聚焦', async () => {
       await triggerEdit({ content: '原始消息' });
 
@@ -623,7 +642,7 @@ describe('UserMessage', () => {
       vi.mocked(injectGlobalConfig).mockReturnValue({
         menuItemSlot: ({ item, active }) => [h('strong', active ? item.name : '')],
         menuSources: computed(() => menuSources),
-        supportUpload: computed(() => true),
+        features: computed(() => ({ fileUpload: true })),
       });
 
       await triggerEdit({ content: '原始消息' });
@@ -653,7 +672,7 @@ describe('UserMessage', () => {
       const onUpload = vi.fn();
       vi.mocked(injectGlobalConfig).mockReturnValue({
         onUpload,
-        supportUpload: computed(() => true),
+        features: computed(() => ({ fileUpload: true })),
       });
 
       await triggerEdit({ content: '原始消息' });
@@ -665,7 +684,7 @@ describe('UserMessage', () => {
       const onDeleteFile = vi.fn();
       vi.mocked(injectGlobalConfig).mockReturnValue({
         onDeleteFile,
-        supportUpload: computed(() => true),
+        features: computed(() => ({ fileUpload: true })),
       });
 
       await triggerEdit({
@@ -684,7 +703,7 @@ describe('UserMessage', () => {
       const onDeleteFile = vi.fn();
       vi.mocked(injectGlobalConfig).mockReturnValue({
         onDeleteFile,
-        supportUpload: computed(() => true),
+        features: computed(() => ({ fileUpload: true })),
       });
       const newFile = { file: new File(['x'], 'new.pdf'), id: 'files/new.pdf' };
 
@@ -700,7 +719,7 @@ describe('UserMessage', () => {
       mockGetUploadFiles.mockReturnValue([{ id: 'files/old.pdf', outputId: 'files/old.pdf' }, newFile]);
       vi.mocked(injectGlobalConfig).mockReturnValue({
         onDeleteFile,
-        supportUpload: computed(() => true),
+        features: computed(() => ({ fileUpload: true })),
       });
 
       await triggerEdit({
@@ -734,7 +753,7 @@ describe('UserMessage', () => {
       mockGetUploadFiles.mockReturnValue([{ id: 'files/old.pdf', outputId: 'files/old.pdf' }, newFile]);
       vi.mocked(injectGlobalConfig).mockReturnValue({
         onDeleteFile,
-        supportUpload: computed(() => true),
+        features: computed(() => ({ fileUpload: true })),
       });
 
       await triggerEdit({

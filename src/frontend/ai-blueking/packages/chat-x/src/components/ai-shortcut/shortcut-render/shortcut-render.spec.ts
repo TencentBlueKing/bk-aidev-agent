@@ -30,8 +30,8 @@ import { computed, defineComponent, h, nextTick } from 'vue';
 import { type VueWrapper, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import ShortcutRender from './shortcut-render.vue';
 import { COMMON_TIPPY_OPTIONS_TOKEN } from '../../../composables/use-common';
+import ShortcutRender from './shortcut-render.vue';
 
 import type { Shortcut, ShortcutComponent } from '../../../types';
 
@@ -455,6 +455,16 @@ describe('ShortcutRender', () => {
       await cancelBtn?.trigger('click');
 
       expect(wrapper.emitted('close')).toBeTruthy();
+    });
+
+    it('编辑许可被撤销后只能取消，不能再提交快捷表单', async () => {
+      wrapper = mount(ShortcutRender, { props: { id: 'test', name: '测试', submitDisabled: true } });
+      const buttons = wrapper.findAll('.mock-button');
+      await buttons.find(btn => btn.text() === '提交')?.trigger('click');
+      await nextTick();
+      expect(wrapper.emitted('submit')).toBeUndefined();
+      await buttons.find(btn => btn.text() === '取消')?.trigger('click');
+      expect(wrapper.emitted('close')).toHaveLength(1);
     });
 
     it('点击提交按钮应该触发 submit 事件', async () => {

@@ -6,7 +6,7 @@ domain: setup
 description: 负责按传入的 `messageGroups` 渲染、过程状态栏、滚动控制、工具栏和消息插槽透传。
 aiSummary: >
   负责按传入的 `messageGroups` 渲染、滚动控制、工具栏和消息插槽透传。
-  每一轮助手组默认展示过程状态栏：生成中为「处理中」，终态按最后一条显示已完成 / 失败 / 已停止 / 已禁用，默认保留最后一条 assistant 或更早的 flow_agent / 第三方审批及后续全部消息。enableMessageCollapse 为 false 时展示全部消息并隐藏过程状态栏和耗时。
+  每一轮助手组默认展示过程状态栏：生成中为「处理中」，终态按最后一条显示已完成 / 失败 / 已停止 / 已禁用，默认保留最后一条 assistant 或更早的 flow_agent / 第三方审批及后续全部消息。features.messageCollapse 为 false 时展示全部消息并隐藏过程状态栏和耗时。
   不渲染消息定位器。expose getScrollElement 与 locate，供定位器判断可视区并滚动。visibleMessageGroups 是当前实际渲染的分组，分享态不含 Loading，定位器使用同一规则、不回读这份 expose。
   源码位置：src/components/chat-message/message-container/message-container.vue。
 relatedComponents:
@@ -436,7 +436,7 @@ sinceVersion: 1.0.0
   - 消息组的 `pause` 为 `true`（来源于 `message.property?.extra?.pause`）
   - 多选模式（`enableSelection`）开启且消息组不是 Loading 类型
 - AI 消息组的时间通过 `MessageTools` 的 `#append` 插槽渲染在工具图标右侧，取值为组内**最后一条**带 `createdAt` 的消息（即本轮回答完成时间）；组内 `reasoning` / `activity` 等子消息不单独展示时间，全组都没有 `createdAt` 时不展示
-- `renderMode === RenderMode.Test` 时，工具栏会过滤掉「分享」按钮，其余正常
+- `renderMode === RenderMode.Test` 时，工具栏会过滤掉「分享」和「创建分支」按钮
 - `renderMode === RenderMode.Share` 时，`message-group-messages` 自动添加 `message-group-enabled-selection` 类名（与 `enableSelection: true` 一致的多选视觉效果）
 - Loading 消息组的 `type` 是 `MessageRole.Loading`，不显示工具栏和多选 Checkbox
 - 带 `property.fork_info` 的 `info` 消息（分支会话的分叉点提示）与 user 消息一样，先结束当前 assistant 组再**单独成组**（`type: MessageRole.Info`），渲染为「从其他会话中继续」分隔线，位于上一轮回复的工具栏之后；该组不显示工具栏和多选 Checkbox，也不进入 AI 组的复制 / 删除 / 反馈范围。普通 `info` 消息仍并入 assistant 组
@@ -462,7 +462,7 @@ document.querySelectorAll('[data-message-group-id="xxx"] [data-message-id]');
 
 `.ai-message-item` 是 `MessageContainer` 统一包裹的容器，`#default` 插槽自定义渲染的消息同样被它包裹，因此无论用默认 `MessageRender` 还是自定义渲染，标识都一致存在。
 
-启用顶层折叠时，终态的过程状态栏默认折叠本轮[展示起点](#助手过程状态栏)之前的消息，它们不会进入 DOM，对应的 `[data-message-id]` 暂时不存在；点击状态栏展开后恢复。最后一条 `assistant` 或更早的 `flow_agent` / 第三方审批及后续全部消息始终保留；没有 `assistant` 时全部展示。`enableMessageCollapse` 为 `false` 时所有消息都参与渲染。
+启用顶层折叠时，终态的过程状态栏默认折叠本轮[展示起点](#助手过程状态栏)之前的消息，它们不会进入 DOM，对应的 `[data-message-id]` 暂时不存在；点击状态栏展开后恢复。最后一条 `assistant` 或更早的 `flow_agent` / 第三方审批及后续全部消息始终保留；没有 `assistant` 时全部展示。`features.messageCollapse` 为 `false` 时所有消息都参与渲染。
 
 ## 提问吸附置顶
 
@@ -617,9 +617,9 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## 助手过程状态栏
 
-启用 `enableMessageCollapse` 时，有内容的助手消息组会在消息上方显示过程状态栏（内部组件 `MessageProcessList` / `MessageProcessHeader`，不从包入口导出）。用户消息组和空组不显示。
+启用 `features.messageCollapse` 时，有内容的助手消息组会在消息上方显示过程状态栏（内部组件 `MessageProcessList` / `MessageProcessHeader`，不从包入口导出）。用户消息组和空组不显示。
 
-`enableMessageCollapse` 默认为 `true`。设为 `false` 时，所有轮次（包括分享模式）的消息均完整展示，整个过程状态栏不再渲染，包括折叠箭头、状态文案（如「已完成」「处理中」）和耗时。工具栏及消息自身的折叠行为不受影响；动态重新开启时恢复过程状态栏、耗时和以下折叠规则。
+`features.messageCollapse` 默认为 `true`。设为 `false` 时，所有轮次（包括分享模式）的消息均完整展示，整个过程状态栏不再渲染，包括折叠箭头、状态文案（如「已完成」「处理中」）和耗时。工具栏及消息自身的折叠行为不受影响；动态重新开启时恢复过程状态栏、耗时和以下折叠规则。
 
 | 条件 | 文案 | 消息是否折叠 |
 | ---- | ---- | ------------ |
@@ -860,7 +860,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## 消息定位器
 
-本组件不再接收 `enableMessageMinimap`，也不再渲染 `MessageMinimap`。定位器由 [ChatContainer](/components/setup/chat-container#消息定位器) 挂在主栏左侧。
+`features.messageMinimap` 仅在顶层容器生效。定位器由 [ChatContainer](/components/setup/chat-container#消息定位器) 挂在主栏左侧。
 
 单独使用 `MessageContainer` 时不会出现定位器。需要接入时，用 expose：`getScrollElement()` 交出滚动容器，`locate(uid)` 只滚动到对应消息组并暂停自动贴底。`visibleMessageGroups` 是当前实际渲染的分组，分享态不含 Loading。详见 [Expose](#expose)。
 
@@ -870,7 +870,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 - **覆盖**：`id` 命中内置项时，做字段级浅合并（仅覆盖传入的字段，其余保留），不新增条目
 - **追加**：`id` 为内置列表中不存在的新值时，追加到该组末尾（如自定义「保存」「收藏」按钮）
-- **隐藏**：传入 `{ id: 'xxx', hidden: true }` 可移除对应内置项（如隐藏「分享」；不需要分支会话时传 `{ id: 'fork', hidden: true }`）
+- 按操作 ID 设置 `features`，例如 `messageShare: false` 或 `sessionFork: false`。自定义工具可按条件加入数组。
 - **自定义图标**：通过 `icon`（组件/VNode）为自定义按钮提供图标，优先级高于内置 `ToolIconsMap`
 - 不传 `messageTools` / `updateTools` 时，各自使用内置默认列表
 
@@ -880,6 +880,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
     :messages="messages"
     :message-groups="messageGroups"
     message-status="complete"
+    :features="{ messageShare: false }"
     :message-tools="customMessageTools"
     :update-tools="customUpdateTools"
     :on-agent-action="handleAgentAction"
@@ -893,7 +894,6 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
   const customMessageTools: IToolBtn[] = [
     { id: 'save', name: '保存', description: '保存该回答', icon: DownloadIcon }, // 追加新按钮
     { id: 'copy', description: '复制全文' }, // 覆盖内置 copy 的 description
-    { id: 'share', hidden: true }, // 隐藏内置「分享」
   ];
   const customUpdateTools: IToolBtn[] = [
     { id: 'collect', name: '收藏', description: '收藏到我的空间', icon: DownloadIcon },
@@ -907,7 +907,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 </script>
 ```
 
-> **合并优先级**：`RenderMode.Test` 下仍会额外过滤掉「分享」按钮（即便合并后存在）；即测试模式对 `share` 的过滤在自定义合并之后生效。
+> `RenderMode.Test` 下关闭消息分享和创建分支。合并工具组后仍会过滤 `share` 和 `fork`，已有分支的来源链接保留。
 
 ## 工具栏状态控制
 
@@ -1198,11 +1198,11 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | messages                 | `Message[]`                                                                                  | —       | **必填**，消息列表                                                                                                                       |
 | messageGroups            | `MessageGroup[]`                                                                             | —       | **必填**。本组件不分组；由调用方用 `useMessageGroup` 算好后传入。`ChatContainer` 会代为计算。 |
-| enableMessageCollapse    | `boolean`                                                                                   | `true`  | 是否启用消息组的顶层折叠及过程状态栏；关闭时展示全部消息并隐藏状态栏和耗时，工具栏及消息自身的折叠行为不变 |
+| features | `MessageContainerFeatures` | `{}` | [消息工具、过程折叠和历史编辑功能](./chat-container#features)。 |
 | messageStatus            | `MessageStatus`                                                                              | —       | 当前整体消息状态。为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，并让最后一组助手过程状态显示「处理中」。`ChatContainer` 会结合末尾 Loading 占位推导 `fetching` 等再传入 |
-| messageTools             | `IToolBtn[]`                                                                                 | —       | AI 消息左侧工具（复制/引用等）的自定义配置；按 `id` 与内置 `CONST_MESSAGE_TOOLS` 合并（覆盖同 id、追加新 id、`hidden` 过滤），详见「自定义消息工具栏」 |
+| messageTools             | `IToolBtn[]`                                                                                 | —       | 助手侧主工具组。按 `id` 与 `CONST_MESSAGE_TOOLS` 合并后，由 `features` 控制内置项显隐，详见[自定义消息工具栏](#自定义消息工具栏) |
 | updateTools              | `IToolBtn[]`                                                                                 | —       | AI 消息右侧反馈工具（点赞/踩/删除等）的自定义配置；按 `id` 与内置 `CONST_UPDATE_TOOLS` 合并，规则同上                                     |
-| userMessageTools         | `IToolBtn[]`                                                                                 | —       | 自定义用户消息工具组，透传给 `MessageRender` → `UserMessage`；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，`{ id, hidden: true }` 可隐藏     |
+| userMessageTools         | `IToolBtn[]`                                                                                 | —       | 自定义用户消息工具组，透传给 `MessageRender` → `UserMessage`；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，内置项显隐由 `features` 控制     |
 | messageToolsStatus       | `MessageToolsStatus`                                                                         | —       | 工具栏状态，透传给 `MessageTools` 和 `MessageRender`                                                                                     |
 | messageToolsTippyOptions | `AITippyProps`                                                                               | —       | 透传给 `MessageTools` 和 `MessageRender`（进而透传给 `UserMessage` 的工具栏）的 Tippy 配置，用于自定义 tooltip 挂载点、位置等（如 `appendTo`、`placement`、`zIndex`） |
 | enableSelection          | `boolean`                                                                                    | `false` | 是否启用多选模式                                                                                                                         |

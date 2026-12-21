@@ -501,16 +501,16 @@ describe('MessageRender', () => {
             content: '用户消息',
           },
           messageTools: [
-            { id: 'edit', hidden: true },
-            { id: 'delete', hidden: true },
+            { id: 'edit', name: '修改' },
+            { id: 'delete', name: '移除' },
           ],
         },
       });
 
       const userMessage = wrapper.find('.mock-user-message');
       expect(JSON.parse(userMessage.attributes('data-tools-json') ?? '[]')).toEqual([
-        { id: 'edit', hidden: true },
-        { id: 'delete', hidden: true },
+        { id: 'edit', name: '修改' },
+        { id: 'delete', name: '移除' },
       ]);
     });
   });

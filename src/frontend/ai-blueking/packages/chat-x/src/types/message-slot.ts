@@ -26,6 +26,7 @@
 
 import type { Message, MessageForkInfo, UserMessage } from '../ag-ui/types';
 import type { OnInterruptResume } from '../ag-ui/types/interrupt';
+import type { ResolvedChatFeatures } from '../utils/chat-features';
 import type { TagSchema } from './input';
 import type { AITippyProps, IToolBtn, MessageToolsStatus } from './tool';
 
@@ -35,6 +36,8 @@ import type { AITippyProps, IToolBtn, MessageToolsStatus } from './tool';
  * `onAction` / `onInputConfirm` / `onShortcutConfirm` 已绑定当前 message。
  */
 export interface MessageSlotProps {
+  /** 默认渲染和自定义消息共用的当前开关。 */
+  features?: ResolvedChatFeatures;
   message: Message;
   messageTools?: IToolBtn[];
   messageToolsStatus?: MessageToolsStatus;

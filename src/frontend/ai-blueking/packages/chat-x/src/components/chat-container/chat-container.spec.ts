@@ -266,7 +266,7 @@ vi.mock('../chat-message/assistant-message/message-artifacts/file-artifact-panel
 
 vi.mock('../../composables/use-global-config', () => ({
   useGlobalConfig: vi.fn(() => ({
-    supportUpload: { value: false },
+    features: { value: { fileUpload: false } },
   })),
 }));
 
@@ -444,14 +444,13 @@ vi.mock('../chat-input/chat-input.vue', () => ({
       models: Array,
       reasoningEffort: String,
       selectedModel: String,
-      supportUpload: Boolean,
+      features: Object,
       cite: String,
       shortcutId: String,
       sendDisabledTip: String,
       onSendMessage: Function,
       onStopSending: Function,
       onUpload: Function,
-      sendWhileStreaming: Boolean,
       tippyOptions: Object,
     },
     emits: [
@@ -536,8 +535,7 @@ vi.mock('../chat-message/message-container/message-container.vue', () => ({
       messageStatus: String,
       messageToolsStatus: String,
       messageToolsTippyOptions: Object,
-      enableMessageCollapse: Boolean,
-      enableMessageMinimap: Boolean,
+      features: Object,
       enableSelection: Boolean,
       selectedUserMessages: Array,
       onAgentAction: Function,
@@ -929,6 +927,38 @@ describe('ChatContainer', () => {
       expect(wrapper.find('.mock-default-message').text()).toBe('Hello');
     });
 
+    it('替换默认消息区时，保存的操作和反馈回调仍受最新配置约束', async () => {
+      const onUserAction = vi.fn();
+      const onUserInputConfirm = vi.fn();
+      const onUserShortcutConfirm = vi.fn();
+      const onAgentFeedback = vi.fn();
+      const messages = [createUserMessage('1', '消息')];
+      let captured: Record<string, (...args: unknown[]) => unknown> = {};
+      wrapper = mount(ChatContainer, {
+        props: { ...defaultProps, messages, onUserAction, onUserInputConfirm, onUserShortcutConfirm, onAgentFeedback },
+        slots: {
+          default: scope => {
+            captured = scope;
+            return h('div');
+          },
+        },
+      });
+      const original = captured;
+      await wrapper.setProps({
+        features: { messageDelete: false, messageEdit: false, messageFeedback: { like: false } },
+      });
+      await original.onUserAction({ id: 'delete' }, messages[0]);
+      await original.onUserInputConfirm(messages[0], '编辑', []);
+      await original.onUserShortcutConfirm(messages[0], {});
+      await original.onAgentFeedback({ id: 'like' }, messages, [], '');
+      expect(onUserAction).not.toHaveBeenCalled();
+      expect(onUserInputConfirm).not.toHaveBeenCalled();
+      expect(onUserShortcutConfirm).not.toHaveBeenCalled();
+      expect(onAgentFeedback).not.toHaveBeenCalled();
+      await original.onAgentFeedback({ id: 'unlike' }, messages, [], '');
+      expect(onAgentFeedback).toHaveBeenCalledOnce();
+    });
+
     it('#message 作用域应包含工具回调，且调用会触发对应 prop', async () => {
       const messages = [createUserMessage('1', 'Hello')];
       const onUserAction = vi.fn();
@@ -1066,16 +1096,60 @@ describe('ChatContainer', () => {
       expect(ci.props('messageStatus')).toBe(MessageStatus.Streaming);
     });
 
+    it('容器只接受 features 功能开关，未配置时禁用上传和生成中引导', async () => {
+      wrapper = mount(ChatContainer, { props: defaultProps });
+      const input = wrapper.findComponent({ name: 'ChatInput' });
+      expect(input.props('features')).toMatchObject({ fileUpload: false, sessionSteer: false });
+      for (const key of ['supportUpload', 'sendWhileStreaming', 'enableMessageMinimap', 'enableMessageCollapse']) {
+        expect(wrapper.props()).not.toHaveProperty(key);
+      }
+      await wrapper.setProps({ features: { fileUpload: true } });
+      expect(input.props('features')).toMatchObject({ fileUpload: true, sessionSteer: false });
+    });
+
+    it('不能引导时拒绝生成中快捷表单提交，生成结束后可以继续提交', async () => {
+      wrapper = mount(ChatContainer, {
+        props: {
+          ...defaultProps,
+          messageStatus: MessageStatus.Streaming,
+          selectedShortcut: { id: 'form', name: '填写', components: [{ key: 'k', type: 'input' }] },
+        },
+      });
+      const form = wrapper.getComponent({ name: 'ShortcutRender' });
+      form.vm.$emit('submit', { k: '草稿' });
+      expect(wrapper.emitted('shortcutSubmit')).toBeUndefined();
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      form.vm.$emit('submit', { k: '草稿' });
+      expect(wrapper.emitted('shortcutSubmit')).toEqual([[{ k: '草稿' }]]);
+    });
+
+    it('关闭快捷指令后已有表单不可继续提交，并恢复主输入框', async () => {
+      wrapper = mount(ChatContainer, {
+        props: {
+          ...defaultProps,
+          selectedShortcut: { id: 'x', name: '填写', components: [{ key: 'k', type: 'input' }] },
+        },
+      });
+      const form = wrapper.getComponent({ name: 'ShortcutRender' });
+      await wrapper.setProps({ features: { shortcuts: false } });
+      expect(wrapper.find('.mock-shortcut-render').exists()).toBe(false);
+      expect(wrapper.find('.mock-chat-input').exists()).toBe(true);
+      form.vm.$emit('submit', { k: '草稿' });
+      expect(wrapper.emitted('shortcutSubmit')).toBeUndefined();
+      await wrapper.setProps({ features: { shortcuts: true } });
+      expect(wrapper.getComponent({ name: 'ShortcutRender' }).vm === form.vm).toBe(true);
+    });
+
     it('消息顶层折叠应默认开启，并将动态开关透传给 MessageContainer', async () => {
       const messages = [createUserMessage('1', 'Hello'), createAssistantMessage('2', 'Hi')];
       wrapper = mount(ChatContainer, { props: { ...defaultProps, messages } });
       const messageContainer = wrapper.findComponent({ name: 'MessageContainer' });
 
-      expect(messageContainer.props('enableMessageCollapse')).toBe(true);
-      await wrapper.setProps({ enableMessageCollapse: false });
-      expect(messageContainer.props('enableMessageCollapse')).toBe(false);
-      await wrapper.setProps({ enableMessageCollapse: true });
-      expect(messageContainer.props('enableMessageCollapse')).toBe(true);
+      expect(messageContainer.props('features').messageCollapse).toBe(true);
+      await wrapper.setProps({ features: { messageCollapse: false } });
+      expect(messageContainer.props('features').messageCollapse).toBe(false);
+      await wrapper.setProps({ features: { messageCollapse: true } });
+      expect(messageContainer.props('features').messageCollapse).toBe(true);
     });
 
     it('消息定位器应默认挂在主栏，关闭开关后不渲染', async () => {
@@ -1087,7 +1161,7 @@ describe('ChatContainer', () => {
       expect(minimap.exists()).toBe(true);
       expect(minimap.attributes('data-has-container')).toBe('true');
 
-      await wrapper.setProps({ enableMessageMinimap: false });
+      await wrapper.setProps({ features: { messageMinimap: false } });
       expect(wrapper.find('.mock-message-minimap').exists()).toBe(false);
     });
 
@@ -1335,12 +1409,12 @@ describe('ChatContainer', () => {
       expect(onSendMessage).toHaveBeenCalledWith('普通消息', docSchema, undefined);
     });
 
-    it('应将 sendWhileStreaming 透传给 ChatInput', () => {
+    it('应将 features.sessionSteer 透传给 ChatInput', () => {
       wrapper = mount(ChatContainer, {
-        props: { ...defaultProps, sendWhileStreaming: true },
+        props: { ...defaultProps, features: { sessionSteer: true } },
       });
       const ci = wrapper.findComponent({ name: 'ChatInput' });
-      expect(ci.props('sendWhileStreaming')).toBe(true);
+      expect(ci.props('features').sessionSteer).toBe(true);
     });
 
     it('pendingSteers 非空时应在输入框 interrupt 槽渲染改道待插入列表', () => {
@@ -1401,31 +1475,31 @@ describe('ChatContainer', () => {
       await button().trigger('click');
       expect(retry).not.toHaveBeenCalled();
 
-      // 3. StopLoading 状态禁止重试（即使开启 sendWhileStreaming）
+      // 3. StopLoading 状态禁止重试（即使开启 features.sessionSteer）
       await wrapper.setProps({
         messages: [],
         messageStatus: MessageStatus.StopLoading,
-        sendWhileStreaming: true,
+        features: { sessionSteer: true },
       });
       expect(button().attributes('disabled')).toBeDefined();
       await button().trigger('click');
       expect(retry).not.toHaveBeenCalled();
 
-      // 4. Streaming / Pending / Fetching 且 sendWhileStreaming=false 禁止重试
+      // 4. Streaming / Pending / Fetching 且 features.sessionSteer=false 禁止重试
       for (const status of [MessageStatus.Streaming, MessageStatus.Pending, MessageStatus.Fetching]) {
         await wrapper.setProps({
           messageStatus: status,
-          sendWhileStreaming: false,
+          features: { sessionSteer: false },
         });
         expect(button().attributes('disabled')).toBeDefined();
         await button().trigger('click');
         expect(retry).not.toHaveBeenCalled();
       }
 
-      // 5. 生成中开启 sendWhileStreaming=true 允许重试
+      // 5. 生成中开启 features.sessionSteer=true 允许重试
       await wrapper.setProps({
         messageStatus: MessageStatus.Streaming,
-        sendWhileStreaming: true,
+        features: { sessionSteer: true },
       });
       expect(button().attributes('disabled')).toBeUndefined();
       await button().trigger('click');
@@ -1434,7 +1508,7 @@ describe('ChatContainer', () => {
       // 6. Complete 且无中断门控允许重试
       await wrapper.setProps({
         messageStatus: MessageStatus.Complete,
-        sendWhileStreaming: false,
+        features: { sessionSteer: false },
       });
       expect(button().attributes('disabled')).toBeUndefined();
       await button().trigger('click');
@@ -1911,11 +1985,12 @@ describe('ChatContainer', () => {
 
       const mc = wrapper.findComponent({ name: 'MessageContainer' });
       expect(mc.attributes('data-render-mode')).toBe(RenderMode.Test);
+      expect(mc.props('features')).toMatchObject({ sessionFork: false, messageShare: false });
     });
 
     it('传入 userMessageTools 应透传给 MessageContainer', () => {
       const messages = [createUserMessage('1', 'Hello'), createAssistantMessage('2', 'Hi')];
-      const userMessageTools = [{ id: 'edit', hidden: true }];
+      const userMessageTools = [{ id: 'edit', name: '修改提问' }];
 
       wrapper = mount(ChatContainer, {
         props: { ...defaultProps, messages, userMessageTools },
@@ -2154,6 +2229,32 @@ describe('ChatContainer', () => {
         tool: Record<string, unknown>,
         msgs: Message[],
       ) => Promise<unknown>;
+
+    it('关闭内置消息分享不影响手动进入和退出多选', async () => {
+      wrapper = mount(ChatContainer, { props: { ...defaultProps, messages } });
+      const api = getChatContainerExposed(wrapper);
+      api.enterShareMode();
+      await wrapper.setProps({ features: { messageShare: false } });
+      expect(wrapper.find('.mock-selection-footer').exists()).toBe(true);
+      api.exitShareMode();
+      await nextTick();
+      expect(wrapper.find('.mock-selection-footer').exists()).toBe(false);
+    });
+
+    it('关闭分享后应退出内置分享，拒绝过期操作，同时保留自定义多选', async () => {
+      wrapper = mount(ChatContainer, { props: { ...defaultProps, messages } });
+      const action = getAgentAction();
+      await action({ id: 'share' }, []);
+      await nextTick();
+      expect(wrapper.find('.mock-selection-footer').exists()).toBe(true);
+      await wrapper.setProps({ features: { messageShare: false } });
+      await action({ id: 'share' }, []);
+      await nextTick();
+      expect(wrapper.find('.mock-selection-footer').exists()).toBe(false);
+      await action({ id: 'save', triggerSelection: true }, []);
+      await nextTick();
+      expect(wrapper.find('.mock-selection-footer').exists()).toBe(true);
+    });
 
     it('点击标记 triggerSelection 的工具应进入多选态（渲染 SelectionFooter）', async () => {
       wrapper = mount(ChatContainer, { props: { ...defaultProps, messages } });

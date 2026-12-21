@@ -28,7 +28,7 @@ import { type ComputedRef, inject, provide } from 'vue';
 
 import type ChatInput from '../components/chat-input/chat-input.vue';
 import type { ChatInputUploadResult } from '../components/chat-input/chat-input.vue';
-import type { UploadFile } from '../types';
+import type { ChatFeatures, UploadFile } from '../types';
 import type { IInputMenuItem } from '../types/input-menu';
 
 export const GLOBAL_CONFIG_TOKEN = Symbol('GLOBAL_CONFIG_TOKEN');
@@ -36,6 +36,8 @@ export const GLOBAL_CONFIG_TOKEN = Symbol('GLOBAL_CONFIG_TOKEN');
 export type AiSizeMode = 'normal' | 'small';
 
 export type GlobalConfig = {
+  /** 仅在当前容器及其插槽子树内生效。 */
+  features?: ComputedRef<ChatFeatures>;
   /** 历史消息编辑时复用当前容器的菜单项内容插槽 */
   menuItemSlot?: InstanceType<typeof ChatInput>['$slots']['menu-item'];
   /** 输入框菜单数据源；消息编辑态的内嵌输入框据此渲染 @ / \ 与 + 号菜单 */
@@ -45,7 +47,6 @@ export type GlobalConfig = {
   /** 编辑态内嵌输入框复用主输入框的上传实现 */
   onUpload?: (files: File[]) => Promise<ChatInputUploadResult | ChatInputUploadResult[]>;
   size?: ComputedRef<AiSizeMode>;
-  supportUpload: ComputedRef<boolean>;
   /** IANA 时区名，用于消息时间展示；未配置时按浏览器时区展示 */
   timezone?: ComputedRef<string | undefined>;
 };
@@ -60,7 +61,7 @@ export const useGlobalConfig = (options: GlobalConfig) => {
     onDeleteFile: options.onDeleteFile,
     onUpload: options.onUpload,
     size: options.size,
-    supportUpload: options.supportUpload,
+    features: options.features,
     timezone: options.timezone,
   };
 };

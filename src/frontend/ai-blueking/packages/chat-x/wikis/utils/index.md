@@ -12,7 +12,9 @@
 | `MarkdownCompleteOptions` / `MarkdownCompleteResult` | 行切分补全器的选项与结果类型；同名函数已被 stream 版覆盖 |
 | `getCookieByName` | 获取 Cookie 值 |
 | `formatDuration` / `formatElapsedTime` / `generateUUID` | 耗时格式化与 id |
-| `mergeToolsById` | 按 id 合并消息工具栏按钮，`hidden: true` 可隐藏 |
+| `mergeToolsById` | 按 id 合并消息工具栏按钮，只合并工具配置 |
+| [`resolveChatFeatures`](#resolve-chat-features) | 补齐功能默认值，展开分项开关并应用调试模式限制 |
+| [`isMessageToolEnabled`](#is-message-tool-enabled) | 按消息侧和工具 `id` 判断内置操作是否开启 |
 | `collectMessageArtifacts` | 从会话消息收集产物菜单条目 |
 | `getMessageArtifacts` | 从单条消息提取带 `outputId` 的产物 |
 | `toArtifactMenuItem` | 把单个文件产物转成输入框菜单条目 |
@@ -58,22 +60,42 @@ const { content, suffix } = completeMarkdownSyntax(incomplete);
 
 ### mergeToolsById
 
-按 `id` 将自定义工具按钮合并到内置列表：同 id 字段级覆盖，新 id 追加到末尾，`hidden: true` 的项会被过滤。
+按 `id` 将自定义按钮合并到内置列表。同 `id` 的按钮只覆盖传入的字段，新 `id` 追加到末尾。内置消息组件会在合并后应用 `features`。自绘工具栏可按下例自行过滤。
+
+### resolveChatFeatures {#resolve-chat-features}
+
+`resolveChatFeatures(features?: ChatFeatures, renderMode?: RenderMode): ResolvedChatFeatures`
+
+省略 `features` 或传入 `{}` 时使用 [ChatContainer 默认值](/components/setup/chat-container#features)。`fileUpload` 和 `sessionSteer` 默认关闭，其余开关默认开启。独立使用 `ChatInput` 时，组件会将上传默认值设为开启。
+
+- `messageCopy` 和 `messageDelete` 展开为 `{ user, assistant }`，`messageFeedback` 展开为 `{ like, unlike }`。布尔值控制两项，对象中未指定的子项默认为 `true`。
+- `RenderMode.Test` 会将 `sessionFork` 和 `messageShare` 设为 `false`，即使调用方显式开启这两项。切换模式时，用原始配置重新解析。
+
+### isMessageToolEnabled {#is-message-tool-enabled}
+
+`isMessageToolEnabled(features: ResolvedChatFeatures, side: 'assistant' | 'user', tool: IToolBtn): boolean`
+
+传入解析结果或消息插槽提供的 `features`。`copy` 和 `delete` 按 `side` 读取对应开关，`edit`、`rebuild`、`fork`、`share`、`like`、`unlike` 按 `tool.id` 判断，与工具所在的分组无关。自定义 `id` 默认返回 `true`，由调用方决定是否加入列表。自绘工具栏还需处理分享页只读状态和 `messageToolsStatus`。
 
 ```typescript
-import { mergeToolsById } from '@blueking/chat-x';
+import { isMessageToolEnabled, mergeToolsById, RenderMode, resolveChatFeatures } from '@blueking/chat-x';
 
+const features = resolveChatFeatures({ messageDelete: { user: false }, sessionFork: true }, RenderMode.Test);
 const tools = mergeToolsById(
   [
     { id: 'copy', name: '复制' },
-    { id: 'edit', name: '编辑' },
+    { id: 'fork', name: '创建分支' },
     { id: 'delete', name: '删除' },
   ],
   [
-    { id: 'edit', hidden: true },
-    { id: 'delete', hidden: true },
+    { id: 'copy', name: '复制全文' },
+    { id: 'save', name: '收藏', triggerSelection: true },
   ],
 );
+
+// 助手侧保留「复制全文」「删除」「收藏」。调试模式关闭「创建分支」。
+const visibleTools = tools.filter(tool => isMessageToolEnabled(features, 'assistant', tool));
+const canDeleteUserMessage = isMessageToolEnabled(features, 'user', { id: 'delete' }); // false
 ```
 
 ## 会话产物收集

@@ -42,7 +42,7 @@ const createHost = (globalTimezone?: string, props?: Record<string, unknown>) =>
   defineComponent({
     setup() {
       useGlobalConfig({
-        supportUpload: computed(() => false),
+        features: computed(() => ({ fileUpload: false })),
         timezone: computed(() => globalTimezone),
       });
       return () => h(MessageTime, props);
