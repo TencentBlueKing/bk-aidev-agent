@@ -1,6 +1,6 @@
 [project]
 name = "aidev-rag"
-version = "0.0.1rc1"
+version = "0.0.1rc2"
 description = "AIDev 知识库智能切块与图生文 SDK"
 authors = [{name = "blueking"}]
 license = {text = "MIT"}

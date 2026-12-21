@@ -1,21 +1,10 @@
-"""智能切块的公共输入、输出、配置和异常。长度按字符计，上下文预算单独按字节计。"""
+"""智能切块的公共输入、输出与配置。长度按字符计，上下文预算单独按字节计。"""
 
 import math
 from dataclasses import dataclass
 
-from ..runtime import valid_retries
-
-
-class AutoChunkError(Exception):
-    """智能切块异常基类。"""
-
-
-class InvalidOptionsError(AutoChunkError):
-    """切块参数不合法。"""
-
-
-class LLMCallError(AutoChunkError):
-    """模型调用重试耗尽；粗切阶段上抛，细切阶段仅降级当前批次。"""
+from .llm import valid_retries
+from ..exceptions import InvalidOptionsError
 
 
 @dataclass(frozen=True)

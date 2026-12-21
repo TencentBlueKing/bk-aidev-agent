@@ -6,8 +6,11 @@ from typing import Literal
 from .prediction import Batch, batches, parse_points
 from .prompts import COARSE_PROMPT, REFINE_PROMPT
 from .structure import Document, partition
-from .types import AutoChunkOptions, ChunkInput, ChunkResult, ChunkStats, LLMCallError
-from ..runtime import LLMInvoker, LLMRequest, RuntimeHooks, invoke
+from ...enums import LLMStage
+from ...exceptions import LLMCallError
+from ...packages.retry import invoke
+from ...protocols.autochunk import AutoChunkOptions, ChunkInput, ChunkResult, ChunkStats
+from ...protocols.llm import LLMInvoker, LLMRequest, RuntimeHooks
 
 
 @dataclass(frozen=True)
@@ -28,7 +31,7 @@ class _Session:
         self.hooks = hooks
         self.stats = ChunkStats()
 
-    def _predict(self, batch: Batch, stage: Literal["coarse", "refine"] = "coarse") -> _Prediction:
+    def _predict(self, batch: Batch, stage: Literal[LLMStage.COARSE, LLMStage.REFINE] = LLMStage.COARSE) -> _Prediction:
         """粗切调用失败使整篇失败；细切重试耗尽时，仅放弃本批模型切点。"""
         if batch.prompt is None:
             return _Prediction(set(), ChunkStats(context_overflow_skips=1))
@@ -38,7 +41,7 @@ class _Session:
         except self.hooks.fatal_exceptions:
             raise
         except LLMCallError:
-            if stage == "coarse":
+            if stage == LLMStage.COARSE:
                 raise
             return _Prediction(set(), ChunkStats(self.options.max_retries + 1, refine_fallbacks=1))
         return _Prediction(parse_points(raw, batch.span), ChunkStats(llm_calls=calls))
@@ -60,7 +63,7 @@ class _Session:
         """串行细切。先按模型建议重组，剩余超长部分退回符号行与长度切分。"""
         points: set[int] = set()
         for batch in batches(self.doc, span, REFINE_PROMPT):
-            prediction = self._predict(batch, "refine")
+            prediction = self._predict(batch, LLMStage.REFINE)
             self._record(prediction.stats)
             if batch.span.start != span.start:
                 points.add(batch.span.start)

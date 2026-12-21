@@ -4,8 +4,11 @@ import json
 import re
 
 from .prompts import INGEST_PROMPT, QUERY_PROMPT
-from .types import ImageDescription, ImageInput, ImageTextOptions, InvalidOptionsError, LLMCallError
-from ..runtime import LLMInvoker, LLMRequest, RuntimeHooks, invoke
+from ...enums import ImageScene, LLMStage
+from ...exceptions import InvalidOptionsError, LLMCallError
+from ...packages.retry import invoke
+from ...protocols.image_text import ImageDescription, ImageInput, ImageTextOptions
+from ...protocols.llm import LLMInvoker, LLMRequest, RuntimeHooks
 
 _PROMPT_REVISION = "image-semantics-20260813-v1"
 _RESPONSE = re.compile(r"摘要：([^\r\n]+)\n描述：([^\r\n]+)")
@@ -61,9 +64,9 @@ class ImageTextExtractor:
             模型输出的摘要和描述。无有效信息时 usable 为 False。
         """
         # 1. 查询没有文档上下文，使用专用双行短模板，用户文本始终由平台拼接。
-        if image.scene == "ingest":
+        if image.scene == ImageScene.INGEST:
             prompt = INGEST_PROMPT.replace("{context}", image.context[: self.options.max_context_chars])
-        elif image.scene == "query":
+        elif image.scene == ImageScene.QUERY:
             prompt = QUERY_PROMPT
         else:
             raise InvalidOptionsError("图片场景只支持 ingest 或 query")
@@ -73,7 +76,12 @@ class ImageTextExtractor:
 
         # 3. 格式错误和调用失败使用同一个重试预算；无有效信息是成功响应。
         result, _ = invoke(
-            lambda: _parse(llm(request)), request, "describe", hooks or RuntimeHooks(), self.options, LLMCallError
+            lambda: _parse(llm(request)),
+            request,
+            LLMStage.DESCRIBE,
+            hooks or RuntimeHooks(),
+            self.options,
+            LLMCallError,
         )
         return result
 

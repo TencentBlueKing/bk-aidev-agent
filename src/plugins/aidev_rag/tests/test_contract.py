@@ -1,13 +1,33 @@
-"""契约回放：对模板做指纹校验，按请求内容匹配响应，不依赖调用顺序。"""
+"""契约回放与公共门面导入校验：锁死模板指纹，核验新分层路径与原有协议完全一致。"""
 
+from dataclasses import fields
 from hashlib import sha256
 
+import aidev_rag
 import pytest
-from aidev_rag.autochunk import AutoChunker, ChunkInput, ChunkStats
-from aidev_rag.autochunk.prompts import COARSE_PROMPT, REFINE_PROMPT
-from aidev_rag.image_text import ImageInput, ImageTextExtractor
-from aidev_rag.image_text.prompts import INGEST_PROMPT, QUERY_PROMPT
-from aidev_rag.runtime import LLMInvoker, LLMRequest, RuntimeHooks
+from aidev_rag.enums import ImageScene, LLMAttemptStatus, LLMStage
+from aidev_rag.exceptions import AIDevRAGError, InvalidOptionsError, LLMCallError
+from aidev_rag.protocols import (
+    BLANK_IMAGE_TEXT,
+    AutoChunkOptions,
+    Chunk,
+    ChunkInput,
+    ChunkResult,
+    ChunkStats,
+    ImageDescription,
+    ImageInput,
+    ImageTextOptions,
+    LLMInvoker,
+    LLMRequest,
+    OrderedMap,
+    RetryOptions,
+    RuntimeHooks,
+)
+from aidev_rag.services.autochunk import AutoChunker
+from aidev_rag.services.autochunk.prompts import COARSE_PROMPT, REFINE_PROMPT
+from aidev_rag.services.image_text import ImageTextExtractor
+from aidev_rag.services.image_text.prompts import INGEST_PROMPT, QUERY_PROMPT
+from aidev_rag.telemetry import LLMAttempt
 
 
 def _digest(text: str) -> str:
@@ -21,6 +41,48 @@ def _replay(responses: dict[str, str]) -> LLMInvoker:
         return responses[_digest("\n".join((request.prompt, *request.images)))]
 
     return invoke
+
+
+def test_facade_imports_and_protocol_field_order():
+    """校验包根极简、分层门面导出完整，且所有协议 dataclass 字段顺序不变。"""
+    assert not hasattr(aidev_rag, "AutoChunker")
+    assert not hasattr(aidev_rag, "ImageTextExtractor")
+    assert not hasattr(aidev_rag, "LLMRequest")
+    assert OrderedMap is not None and RetryOptions is not None and BLANK_IMAGE_TEXT == "无可提取的有效信息。"
+    assert issubclass(InvalidOptionsError, AIDevRAGError) and issubclass(LLMCallError, AIDevRAGError)
+    assert [f.name for f in fields(LLMRequest)] == ["prompt", "images", "temperature", "enable_thinking", "max_tokens"]
+    assert [f.name for f in fields(LLMAttempt)] == ["stage", "attempt", "status", "duration_seconds", "prompt_bytes"]
+    assert [f.name for f in fields(RuntimeHooks)] == [
+        "check_cancelled",
+        "fatal_exceptions",
+        "map_ordered",
+        "on_llm_attempt",
+    ]
+    assert [f.name for f in fields(ChunkInput)] == ["text", "doc_name"]
+    assert [f.name for f in fields(Chunk)] == ["chunk_id", "text", "chunk_path"]
+    assert [f.name for f in fields(ChunkStats)] == ["llm_calls", "refine_fallbacks", "context_overflow_skips"]
+    assert [f.name for f in fields(ChunkResult)] == ["chunks", "stats"]
+    assert [f.name for f in fields(AutoChunkOptions)] == [
+        "max_chunk_length",
+        "min_chunk_length",
+        "overflow_ratio",
+        "structure_max_level",
+        "model_context_tokens",
+        "context_safety_margin",
+        "max_chunk_path_entry_chars",
+        "max_retries",
+        "retry_backoff_seconds",
+        "max_concurrency",
+    ]
+    assert [f.name for f in fields(ImageInput)] == ["image", "context", "scene"]
+    assert [f.name for f in fields(ImageDescription)] == ["summary", "description"]
+    assert [f.name for f in fields(ImageTextOptions)] == [
+        "max_context_chars",
+        "max_tokens",
+        "max_retries",
+        "retry_backoff_seconds",
+    ]
+    assert LLMStage.COARSE == "coarse" and LLMAttemptStatus.SUCCEEDED == "succeeded" and ImageScene.INGEST == "ingest"
 
 
 @pytest.mark.parametrize(

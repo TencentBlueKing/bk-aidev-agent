@@ -4,18 +4,18 @@ import re
 from unittest.mock import Mock, call
 
 import pytest
-from aidev_rag.autochunk import (
-    AutoChunker,
+from aidev_rag.exceptions import InvalidOptionsError, LLMCallError
+from aidev_rag.protocols import (
     AutoChunkOptions,
     Chunk,
     ChunkInput,
     ChunkStats,
-    InvalidOptionsError,
-    LLMCallError,
+    LLMRequest,
+    RuntimeHooks,
 )
-from aidev_rag.autochunk.prediction import parse_points
-from aidev_rag.autochunk.prompts import COARSE_PROMPT
-from aidev_rag.runtime import LLMRequest, RuntimeHooks
+from aidev_rag.services.autochunk import AutoChunker
+from aidev_rag.services.autochunk.prediction import parse_points
+from aidev_rag.services.autochunk.prompts import COARSE_PROMPT
 
 _DOCUMENT = ChunkInput("第一行文本\n第二行文本\n第三行文本", "手册.md")
 
@@ -64,7 +64,7 @@ def test_parse_points(raw, points):
 
 def test_coarse_retry_and_attempt_metrics(monkeypatch):
     sleep = Mock()
-    monkeypatch.setattr("aidev_rag.runtime.time.sleep", sleep)
+    monkeypatch.setattr("aidev_rag.packages.retry.time.sleep", sleep)
     check = Mock()
     attempts = []
     llm = Mock(side_effect=[OSError(), RuntimeError(), "<split>p1,p2</split>"])

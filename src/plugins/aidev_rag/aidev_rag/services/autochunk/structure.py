@@ -5,7 +5,7 @@ import re
 from collections.abc import Iterable, Iterator
 from itertools import accumulate, pairwise
 
-from .types import AutoChunkOptions, Chunk, ChunkInput
+from ...protocols.autochunk import AutoChunkOptions, Chunk, ChunkInput
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.+)$")
 _CONTENT = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")

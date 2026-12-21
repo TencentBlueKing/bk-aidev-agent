@@ -4,7 +4,7 @@ requires-python = "==3.11.*"
 
 [[package]]
 name = "aidev-rag"
-version = "0.0.1rc1"
+version = "0.0.1rc2"
 source = { editable = "." }
 
 [package.dev-dependencies]

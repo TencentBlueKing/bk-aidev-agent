@@ -3,17 +3,18 @@
 from unittest.mock import Mock
 
 import pytest
-from aidev_rag.image_text import (
+from aidev_rag.enums import ImageScene
+from aidev_rag.exceptions import InvalidOptionsError, LLMCallError
+from aidev_rag.protocols import (
     BLANK_IMAGE_TEXT,
     ImageDescription,
     ImageInput,
-    ImageTextExtractor,
     ImageTextOptions,
-    InvalidOptionsError,
-    LLMCallError,
+    LLMRequest,
+    RuntimeHooks,
 )
-from aidev_rag.image_text.prompts import INGEST_PROMPT, QUERY_PROMPT
-from aidev_rag.runtime import LLMRequest, RuntimeHooks
+from aidev_rag.services.image_text import ImageTextExtractor
+from aidev_rag.services.image_text.prompts import INGEST_PROMPT, QUERY_PROMPT
 
 _URI = "data:image/png;base64,AA=="
 _TEXT = "摘要：任务状态\n描述：任务名称：发布；状态：成功"
@@ -38,16 +39,22 @@ def test_ingest_request_and_cache():
     assert extractor.cache_identity(image) == extractor.cache_identity(ImageInput(_URI, context))
 
 
-def test_query_uses_two_line_prompt_without_context():
+@pytest.mark.parametrize("scene", ["query", ImageScene.QUERY])
+def test_query_uses_two_line_prompt_without_context(scene):
     """纯图片返回两行；用户问题和“图片信息”前缀均由平台拼接。"""
     llm = Mock(return_value=_TEXT)
-    image = ImageInput(_URI, scene="query")
+    image = ImageInput(_URI, scene=scene)
     extractor = ImageTextExtractor()
     result = extractor.describe(image, llm)
     llm.assert_called_once_with(LLMRequest(QUERY_PROMPT, (_URI,), max_tokens=2048))
     assert result == ImageDescription("任务状态", "任务名称：发布；状态：成功")
     assert result.as_text() == _TEXT
     assert extractor.cache_identity(image) == f"image-semantics-20260813-v1:{_URI}:"
+
+
+def test_invalid_scene_raises():
+    with pytest.raises(InvalidOptionsError):
+        ImageTextExtractor().describe(ImageInput(_URI, scene="unknown"), Mock())  # type: ignore[arg-type]
 
 
 def test_blank_is_valid_and_not_retried():

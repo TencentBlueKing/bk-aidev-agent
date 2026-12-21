@@ -3,21 +3,11 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from ..runtime import valid_retries
+from .llm import valid_retries
+from ..enums import ImageScene
+from ..exceptions import InvalidOptionsError
 
 BLANK_IMAGE_TEXT = "无可提取的有效信息。"
-
-
-class ImageTextError(Exception):
-    """图生文异常基类。"""
-
-
-class InvalidOptionsError(ImageTextError):
-    """图生文参数不合法。"""
-
-
-class LLMCallError(ImageTextError):
-    """模型调用或双行解析连续失败。"""
 
 
 @dataclass(frozen=True)
@@ -26,7 +16,7 @@ class ImageInput:
 
     image: str
     context: str = ""
-    scene: Literal["ingest", "query"] = "ingest"
+    scene: ImageScene | Literal["ingest", "query"] = ImageScene.INGEST
 
 
 @dataclass(frozen=True)
