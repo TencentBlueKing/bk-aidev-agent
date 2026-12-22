@@ -40,8 +40,7 @@
       "require": "./dist/standalone/index.umd.min.js",
       "default": "./dist/standalone/index.es.min.js"
     },
-    "./dist/*": "./dist/*",
-    "./src/*": "./src/*"
+    "./dist/*": "./dist/*"
   },
   "typesVersions": {
     "*": {

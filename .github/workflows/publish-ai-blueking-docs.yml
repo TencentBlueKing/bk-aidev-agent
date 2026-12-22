@@ -1,0 +1,304 @@
+name: Publish ai-blueking-docs
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（如 3.2.1-beta.4），留空则自动递增 prerelease 号"
+        required: false
+        type: string
+        default: ""
+      batch_id:
+        description: "发布批次 ID（生成正式候选 tag：rel-<batch_id>-stage；仅小写字母数字 . -，不含 preview）"
+        required: true
+        type: string
+        default: ""
+      verify_timeout_seconds:
+        description: "发布后等待 npm 可见并核对 integrity / tag 的最长秒数"
+        required: false
+        type: string
+        default: "900"
+      dry_run:
+        description: "仅测试、构建、打包校验，不发布、不回写（只运行只读 build job）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.bump-version.outputs.version }}
+      stage_tag: ${{ steps.meta.outputs.stage_tag }}
+      tarball_integrity: ${{ steps.pack.outputs.tarball_integrity }}
+    steps:
+      - name: Validate dispatch repo/ref, batch id and rerun guard
+        env:
+          BATCH_ID: ${{ inputs.batch_id }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -eo pipefail
+          if [ -z "$INPUT_VERSION" ] && [ "${RUN_ATTEMPT:-1}" != "1" ]; then
+            echo "::error::version 留空的自动选版禁止在重跑（run_attempt=${RUN_ATTEMPT}）时重新计算版本号（会跳过已发布版本并多发一版）；请显式填写首次选定的 version 后重跑，或只重跑原 run 中失败的后续任务"
+            exit 1
+          fi
+          if [ "$GITHUB_REPOSITORY" != "TencentBlueKing/bk-aidev-agent" ]; then
+            echo "::error::仅允许在上游仓库 TencentBlueKing/bk-aidev-agent 运行，当前：$GITHUB_REPOSITORY"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "::error::仅允许 workflow_dispatch 手动触发"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/develop" ]; then
+            echo "::error::ai-blueking-docs 仅允许从上游 develop 分支发布，当前 ref：$GITHUB_REF"
+            exit 1
+          fi
+          if ! printf '%s' "$BATCH_ID" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
+            echo "::error::batch_id 不合法（仅小写字母数字 . -，不能以符号开头/结尾）"
+            exit 1
+          fi
+          if printf '%s' "$BATCH_ID" | grep -Eiq 'preview|^pv-'; then
+            echo "::error::batch_id 不能包含 preview 或以 pv- 开头"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: "src/frontend/pnpm-lock.yaml"
+
+      - name: Install dependencies
+        working-directory: src/frontend
+        run: pnpm install --no-frozen-lockfile --ignore-scripts
+
+      - name: Check release version config
+        run: node scripts/frontend-release-version.mjs check
+
+      - name: Compute stage tag
+        id: meta
+        env:
+          BATCH_ID: ${{ inputs.batch_id }}
+        run: |
+          set -eo pipefail
+          echo "stage_tag=rel-${BATCH_ID}-stage" >> "$GITHUB_OUTPUT"
+
+      - name: Bump version
+        id: bump-version
+        working-directory: src/frontend
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NPM_TAG: ${{ steps.meta.outputs.stage_tag }}
+        run: |
+          set -eo pipefail
+          OUT="$(node ai-blueking/scripts/bump-version.mjs web "$INPUT_VERSION" "$INPUT_NPM_TAG")"
+          printf '%s\n' "$OUT"
+          printf '%s\n' "$OUT" >> "$GITHUB_OUTPUT"
+          BUMPED_VERSION="$(printf '%s\n' "$OUT" | sed -n 's/^version=//p')"
+          BUMPED_TAG="$(printf '%s\n' "$OUT" | sed -n 's/^npm_tag=//p')"
+          if [ "$BUMPED_TAG" != "$INPUT_NPM_TAG" ]; then
+            echo "::error::bump 输出的 npm_tag（${BUMPED_TAG:-空}）与输入（$INPUT_NPM_TAG）不一致"
+            exit 1
+          fi
+          # 严格 semver：拒绝 v 前缀与 prerelease 数字段前导 0（如 1.2.3-01）
+          if ! printf '%s' "$BUMPED_VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+            echo "::error::bump 后的版本号不合法：$BUMPED_VERSION"
+            exit 1
+          fi
+          # web 目录残留历史 package-lock.json（仓库实际使用 pnpm-lock.yaml），npm version 会顺带改它，丢弃避免无关变更
+          if git ls-files --error-unmatch web/package-lock.json >/dev/null 2>&1; then
+            git checkout -- web/package-lock.json
+          fi
+          cp web/package.json "$RUNNER_TEMP/bumped-package.json"
+
+      - name: Test ai-blueking-docs
+        working-directory: src/frontend
+        run: pnpm --filter ai-blueking-docs test
+
+      - name: Build ai-blueking-docs
+        working-directory: src/frontend
+        run: pnpm --filter ai-blueking-docs build:npm
+
+      - name: Pack and verify tarball
+        id: pack
+        working-directory: src/frontend/web
+        env:
+          EXPECTED_VERSION: ${{ steps.bump-version.outputs.version }}
+        run: |
+          set -eo pipefail
+          TARBALL_NAME="$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -n 1)"
+          TARBALL_PATH="$RUNNER_TEMP/$TARBALL_NAME"
+          echo "Packed $TARBALL_PATH"
+          FILES="$RUNNER_TEMP/tarball-files.txt"
+          tar -tzf "$TARBALL_PATH" > "$FILES"
+          tar -xzOf "$TARBALL_PATH" package/package.json | FILES="$FILES" EXPECTED_VERSION="$EXPECTED_VERSION" node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync(0, "utf8"));
+            const files = new Set(fs.readFileSync(process.env.FILES, "utf8").trim().split("\n"));
+            const expectedVersion = process.env.EXPECTED_VERSION;
+            const fail = message => {
+              console.error(`::error::${message}`);
+              process.exit(1);
+            };
+            if (pkg.name !== "ai-blueking-docs") fail(`tarball package name 异常: ${pkg.name}`);
+            if (pkg.version !== expectedVersion) {
+              fail(`tarball version ${pkg.version} 与预期 ${expectedVersion} 不一致`);
+            }
+            const runtime = { ...(pkg.dependencies || {}), ...(pkg.optionalDependencies || {}) };
+            const forbidden = Object.keys(runtime).filter(name => name.startsWith("@blueking/"));
+            if (forbidden.length) fail(`ai-blueking-docs 运行时不依赖不应包含 SDK: ${forbidden.join(", ")}`);
+            const existsInTarball = target => {
+              if (typeof target !== "string" || !target.startsWith("./")) return false;
+              return files.has("package/" + target.slice(2));
+            };
+            for (const key of ["main", "module", "types"]) {
+              if (!pkg[key]) fail(`package.json 缺少 ${key}`);
+              if (!existsInTarball("./" + pkg[key].replace(/^\.\//, ""))) fail(`${key} 指向的文件不在 tarball 中: ${pkg[key]}`);
+            }
+            if (!pkg.exports || typeof pkg.exports !== "object" || Array.isArray(pkg.exports)) {
+              fail("package.json 缺少合法 exports");
+            }
+            const dot = pkg.exports["."];
+            if (!dot || typeof dot !== "object" || Array.isArray(dot)) fail(`exports 缺少 "." 入口对象`);
+            for (const cond of ["types", "import", "require"]) {
+              if (!dot[cond]) fail(`exports["."] 缺少 ${cond}`);
+              if (!existsInTarball(dot[cond])) fail(`exports["."].${cond} 指向的文件不在 tarball 中: ${dot[cond]}`);
+            }
+            for (const [key, value] of Object.entries(pkg.exports)) {
+              const opts = typeof value === "string" ? { default: value } : value || {};
+              for (const [cond, target] of Object.entries(opts)) {
+                if (!existsInTarball(target)) fail(`exports.${key}.${cond} 指向的文件不在 tarball 中: ${target}`);
+              }
+            }
+            for (const required of [
+              "package/package.json",
+              "package/dist/static/index.html",
+            ]) {
+              if (!files.has(required)) fail(`tarball 缺少 ${required}`);
+            }
+          '
+          echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
+          INTEGRITY="$(node -e 'const fs=require("fs"),c=require("crypto");process.stdout.write("sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$TARBALL_PATH")"
+          echo "tarball_integrity=$INTEGRITY" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifacts
+        if: ${{ inputs.dry_run != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-blueking-docs-build
+          path: |
+            ${{ runner.temp }}/${{ steps.pack.outputs.tarball_name }}
+            ${{ runner.temp }}/bumped-package.json
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ inputs.dry_run != true && github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' }}
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: npm-release-write
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      - name: Use npm with Trusted Publishing support
+        run: |
+          npm install -g npm@11.21.3
+          echo "npm version: $(npm --version)"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-blueking-docs-build
+          path: ${{ runner.temp }}/ai-blueking-docs-artifacts
+
+      - name: Publish tarball and verify
+        env:
+          PACKAGE_NAME: ai-blueking-docs
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ runner.temp }}/ai-blueking-docs-artifacts/ai-blueking-docs-${{ needs.build.outputs.version }}.tgz
+          TARGET_TAG: ${{ needs.build.outputs.stage_tag }}
+          VERIFY_WAIT_SECONDS: ${{ inputs.verify_timeout_seconds }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/publish_npm_tarball.mjs
+
+  commit-release:
+    needs: [build, publish]
+    if: ${{ inputs.dry_run != true && github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' }}
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: npm-release-write
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-blueking-docs-build
+          path: ${{ runner.temp }}/ai-blueking-docs-artifacts
+
+      - name: Commit and push version bump
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eo pipefail
+          TARGET_BRANCH="develop"
+          git fetch origin "refs/heads/$TARGET_BRANCH:refs/remotes/origin/$TARGET_BRANCH"
+          REMOTE_SHA="$(git rev-parse "origin/$TARGET_BRANCH")"
+          if [ "$REMOTE_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::目标分支 $TARGET_BRANCH 已前进到 $REMOTE_SHA（预期 $GITHUB_SHA），未回写版本提交。版本 $VERSION 已发布并核对完成；请人工核对后用新的普通提交补齐 src/frontend/web/package.json 版本，不要 force push。"
+            exit 1
+          fi
+          cp "${{ runner.temp }}/ai-blueking-docs-artifacts/bumped-package.json" src/frontend/web/package.json
+          git add src/frontend/web/package.json
+          if git diff --cached --quiet; then
+            echo "No version change to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): ai-blueking-docs@${VERSION} [skip ci]"
+          git push origin "HEAD:refs/heads/$TARGET_BRANCH"

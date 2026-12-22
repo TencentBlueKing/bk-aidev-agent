@@ -2,7 +2,7 @@
   "name": "@blueking/chat-x",
   "version": "3.2.0-beta.8",
   "description": "蓝鲸智云 AI Chat 组件库 —— 遵循 AG-UI，为 AI Agent 和人类开发者共同设计的对话 UI 组件库。",
-  "main": "index.js",
+  "main": "dist/index.js",
   "scripts": {
     "prepublishOnly": "vite --config vite.config.ts build && pnpm dts && pnpm mcp:build",
     "dev": "vite --config vite.config.ts",

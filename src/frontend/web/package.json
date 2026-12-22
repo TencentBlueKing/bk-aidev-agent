@@ -2,6 +2,11 @@
   "name": "ai-blueking-docs",
   "version": "3.2.1-beta.3",
   "description": "AI 小鲸智能对话组件文档 — v3.2",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TencentBlueKing/bk-aidev-agent.git",
+    "directory": "src/frontend/web"
+  },
   "main": "dist/index.cjs",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
@@ -63,7 +68,8 @@
     "x-mavon-editor": "^0.0.20"
   },
   "publishConfig": {
-    "registry": "https://registry.npmjs.org/"
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
   },
   "overrides": {
     "proxy-addr": ">=2.0.8"
