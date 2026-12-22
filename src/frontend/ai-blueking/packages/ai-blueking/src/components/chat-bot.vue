@@ -14,8 +14,8 @@
       v-model:selected-shortcut="selectedShortcut"
       :chat-loading="effectiveChatLoading"
       :common-tippy-options="effectiveTippyOptions"
-      :enable-message-collapse="props.enableMessageCollapse"
       :execution-tab-visible="props.executionTabVisible"
+      :features="chatFeatures"
       :get-side-render-component="props.getSideRenderComponent"
       :get-side-tab-render-component="props.getSideTabRenderComponent"
       :message-status="messageStatus"
@@ -41,12 +41,10 @@
       :pending-steers="visibleSteers"
       :placeholder="props.placeholder"
       :resize-props="effectiveResizeProps"
-      :send-while-streaming="isSteerEnabled"
       :shortcut-id="selectedShortcut?.id"
       :shortcuts="filteredShortcuts"
       :size="props.size"
       :timezone="props.timezone"
-      :support-upload="effectiveSupportUpload"
       :update-tools="effectiveUpdateTools"
       :user-message-tools="effectiveUserMessageTools"
       :welcome-title="welcomeTitle"
@@ -271,6 +269,7 @@
   const {
     messageStatus,
     messageToolsStatus,
+    chatFeatures,
     effectiveMessageTools,
     effectiveUpdateTools,
     effectiveUserMessageTools,
@@ -282,7 +281,6 @@
     openingRemark,
     pendingSteers,
     effectiveMenuSources,
-    effectiveSupportUpload,
     chatbotStyle,
     filteredShortcuts,
   } = useChatbotState({

@@ -10,7 +10,7 @@
 import { computed, shallowRef, watch } from 'vue';
 import type { ComputedRef, Ref, ShallowRef } from 'vue';
 
-import { hasPendingHitlInterrupt } from '@blueking/chat-helper';
+import { hasPendingHitlInterrupt, isSessionSteerEnabled } from '@blueking/chat-helper';
 
 import { applyRequestOptionsContext, buildDocSchemaPayload } from '../../utils';
 import type { ChatBusinessManager } from '../../manager/business/chat-business-manager';
@@ -42,12 +42,20 @@ interface FailedSteer {
   dismiss: () => void;
 }
 
+interface SendOptions {
+  property?: Record<string, unknown>;
+  /** 仅输入框提交携带原始文档；快捷指令由表单自行恢复。 */
+  composerDoc?: TagSchema;
+  /** 通过发送检查后再关闭快捷表单，避免拦截时丢失输入。 */
+  onAccepted?: () => void;
+}
+
 export interface UseMessageSenderReturn {
   isSteerEnabled: ComputedRef<boolean>;
   failedSteers: ComputedRef<FailedSteer[]>;
   cite: Ref<string>;
   userInput: ShallowRef<string | TagSchema>;
-  doSendMessage: (message: IUserMessage['content'], options?: { property?: Record<string, unknown> }) => Promise<void>;
+  doSendMessage: (message: UserMessage['content'], options?: SendOptions) => Promise<void>;
   handleSendMessage: (
     content: UserMessage['content'],
     docSchema: TagSchema,
@@ -78,14 +86,14 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
 
   const userInput = shallowRef<string | TagSchema>([[]]);
   const cite = shallowRef('');
-  // info 可能在生成中才返回，输入框、提交和重试都应读取最新的智能体类型。
-  const isFlowAgent = computed(() => chatHelper.value?.agent?.info?.value?.agentType === 'flow');
-  const isSteerEnabled = computed(() => !isFlowAgent.value && (enableSteer?.() ?? true));
+  // info 可能在生成中才返回，输入框、提交和重试都应读取最新能力。
+  const canSteerByCapability = computed(() => isSessionSteerEnabled(chatHelper.value?.agent?.info?.value));
+  const isSteerEnabled = computed(() => canSteerByCapability.value && (enableSteer?.() ?? true));
   const getSessionCode = () => chatHelper.value?.session.current?.value?.sessionCode;
   const failedSteerEntries = shallowRef<Array<FailedSteer & { helper: IChatHelper; sessionCode: string }>>([]);
   const failedSteers = computed(() => {
-    // 非 flow 手动关闭改道时仍可在生成结束后重试已有的失败消息。
-    if (isFlowAgent.value) return [];
+    // 能力关闭改道时不展示失败条目；宿主手动关闭 enableSteer 后仍可在生成结束后重试。
+    if (!canSteerByCapability.value) return [];
     return failedSteerEntries.value.filter(
       entry => entry.helper === chatHelper.value && entry.sessionCode === getSessionCode(),
     );
@@ -335,40 +343,6 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
   };
 
   /**
-   * 内部发送消息的核心方法
-   */
-  const doSendMessage = async (
-    message: IUserMessage['content'],
-    options: { property?: Record<string, unknown> } = {},
-  ) => {
-    if (!chatBusinessManager.value || !chatHelper.value) {
-      throw new Error('[ChatBot] Cannot send message: chatBusinessManager not initialized');
-    }
-
-    const sessionCode = chatHelper.value.session.current?.value?.sessionCode;
-    if (!sessionCode) {
-      throw new Error('[ChatBot] Cannot send message: no active session');
-    }
-
-    // 清空输入框和引用
-    userInput.value = [[]];
-    cite.value = '';
-
-    // 通知外部
-    const messageText = typeof message === 'string' ? message : '';
-    emit('send-message', messageText);
-
-    // 合并 requestOptions.context 到 property.extra.context
-    const mergedProperty = applyRequestOptionsContext(options.property, getRequestOptions);
-
-    // 发送消息
-    await chatBusinessManager.value.sendMessage(message, sessionCode, {
-      ...options,
-      ...(mergedProperty ? { property: mergedProperty } : {}),
-    });
-  };
-
-  /**
    * 处理文件上传。一次选择多个文件时走 session.uploadFiles，由底层决定批量或逐个请求。
    * 单条失败不抛错，交给 ChatInput 按项标记 Error。
    */
@@ -446,7 +420,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
     property?: IUserMessage['property'],
   ) => {
     if (
-      isFlowAgent.value ||
+      !canSteerByCapability.value ||
       chatHelper.value !== helper ||
       capturedHelperVersion !== helperLifecycleVersion ||
       capturedSessionRevision !== getSessionRevision(sessionCode)
@@ -471,7 +445,7 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
       if (retrying || !manager || sessionCode !== getSessionCode()) {
         return;
       }
-      if (isFlowAgent.value || (helper.agent.isChatting.value && !isSteerEnabled.value)) {
+      if (!canSteerByCapability.value || (helper.agent.isChatting.value && !isSteerEnabled.value)) {
         return;
       }
       retrying = true;
@@ -494,6 +468,84 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
     failedSteerEntries.value = [...failedSteerEntries.value, { helper, sessionCode, messageId, content, retry, dismiss }];
   };
 
+  /** 清空本次提交的输入框，返回只对这次改道有效的失败恢复函数。 */
+  const takeSteerDraft = (
+    helper: IChatHelper,
+    sessionCode: string,
+    content: UserMessage['content'],
+    docSchema: TagSchema,
+  ) => {
+    const prevInput = cloneInputContent(userInput.value);
+    const prevCite = cite.value;
+    const fallbackRestoreInput = isEmptyInput(prevInput)
+      ? !isEmptyInput(docSchema)
+        ? cloneInputContent(docSchema)
+        : typeof content === 'string'
+          ? content
+          : prevInput
+      : prevInput;
+
+    userInput.value = [[]];
+    cite.value = '';
+    const submittedDraftVersion = draftVersion;
+    const submittedHelperVersion = helperLifecycleVersion;
+    const submittedSessionRevision = getSessionRevision(sessionCode);
+
+    return (property?: IUserMessage['property']) => {
+      if (
+        chatHelper.value !== helper ||
+        submittedHelperVersion !== helperLifecycleVersion ||
+        submittedSessionRevision !== getSessionRevision(sessionCode)
+      ) return;
+
+      const hitlGateActive = hasPendingHitlInterrupt(helper.message?.list?.value);
+      if (submittedDraftVersion === draftVersion && typeof content === 'string' && !hitlGateActive) {
+        setInputContent(fallbackRestoreInput);
+        cite.value = prevCite;
+      } else {
+        // 附件、草稿变化或活跃 HITL 门控下保留完整请求，重试不触碰当前草稿。
+        keepFailedSteer(helper, sessionCode, submittedHelperVersion, submittedSessionRevision, content, property);
+      }
+    };
+  };
+
+  /** 输入框、快捷表单和主动发送共用此入口；生成中禁止回落到普通对话。 */
+  const doSendMessage = async (content: UserMessage['content'], options: SendOptions = {}): Promise<void> => {
+    const helper = chatHelper.value;
+    const manager = chatBusinessManager.value;
+    // agent.isChatting 覆盖保存消息到流式收尾的全程，不依赖 manager 的生成状态复位时机。
+    const steering = helper?.agent.isChatting.value;
+    if (steering && !isSteerEnabled.value) return;
+    if (!manager || !helper) {
+      throw new Error('[ChatBot] Cannot send message: chatBusinessManager not initialized');
+    }
+    const sessionCode = getSessionCode();
+    if (!sessionCode) {
+      throw new Error('[ChatBot] Cannot send message: no active session');
+    }
+
+    options.onAccepted?.();
+    if (!steering) {
+      userInput.value = [[]];
+      cite.value = '';
+      // 宿主可以在 send-message 回调中更新本轮 requestOptions.context。
+      emit('send-message', typeof content === 'string' ? content : '');
+    }
+
+    const property = applyRequestOptionsContext(options.property, getRequestOptions);
+    const request = property ? { property } : {};
+    const message = content as IUserMessage['content'];
+    if (!steering) return manager.sendMessage(message, sessionCode, request);
+
+    const restore = options.composerDoc && takeSteerDraft(helper, sessionCode, content, options.composerDoc);
+    try {
+      await manager.steerMessage(message, sessionCode, request);
+    } catch (error) {
+      restore?.(property);
+      throw error;
+    }
+  };
+
   /**
    * 处理发送消息
    */
@@ -510,10 +562,6 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
         return;
       }
 
-      const helper = chatHelper.value;
-      // flow 生成中仅允许停止，避免残留的发送事件另起一轮普通对话。
-      if (isFlowAgent.value && helper?.agent?.isChatting?.value) return;
-
       const extra: Record<string, unknown> = {};
       if (cite.value) extra.cite = cite.value;
       if (selectedShortcut.value) extra.command = selectedShortcut.value.id;
@@ -526,71 +574,10 @@ export function useMessageSender(params: UseMessageSenderParams): UseMessageSend
         ...(docSchemaPayload ? { docSchema: docSchemaPayload } : {}),
       };
 
-      // 生成中（含「请求中」尚未首包返回阶段）且开启 steer 时，改为提交改道指令（chat_steer/）；失败回填输入框
-      // agent.isChatting 已覆盖 chat() 保存消息 → streamRequest → 流式收尾/停止的全程，避免误读未复位的 manager 状态
-      if (isSteerEnabled.value && helper?.agent?.isChatting?.value) {
-        if (!chatBusinessManager.value) {
-          throw new Error('[ChatBot] Cannot steer message: chatBusinessManager not initialized');
-        }
-        const sessionCode = getSessionCode();
-        if (!sessionCode) {
-          throw new Error('[ChatBot] Cannot steer message: no active session');
-        }
-
-        const prevInput = cloneInputContent(userInput.value);
-        const prevCite = cite.value;
-        const fallbackRestoreInput = isEmptyInput(prevInput)
-          ? !isEmptyInput(docSchema)
-            ? cloneInputContent(docSchema)
-            : typeof content === 'string'
-              ? content
-              : prevInput
-          : prevInput;
-
-        userInput.value = [[]];
-        cite.value = '';
-        const submittedDraftVersion = draftVersion;
-        const submittedHelperVersion = helperLifecycleVersion;
-        const submittedSessionRevision = getSessionRevision(sessionCode);
-
-        const mergedProperty = applyRequestOptionsContext(
-          Object.keys(property).length ? property : undefined,
-          getRequestOptions,
-        );
-        try {
-          await chatBusinessManager.value.steerMessage(
-            content as IUserMessage['content'],
-            sessionCode,
-            mergedProperty ? { property: mergedProperty } : {},
-          );
-        } catch (error) {
-          const isStillLiveSession =
-            chatHelper.value === helper &&
-            submittedHelperVersion === helperLifecycleVersion &&
-            submittedSessionRevision === getSessionRevision(sessionCode);
-          if (isStillLiveSession) {
-            const hitlGateActive = hasPendingHitlInterrupt(helper.message?.list?.value);
-            if (submittedDraftVersion === draftVersion && typeof content === 'string' && !hitlGateActive) {
-              setInputContent(fallbackRestoreInput);
-              cite.value = prevCite;
-            } else {
-              // 附件不在编辑器文档中，或草稿已变/存在活跃 HITL 门控，保留完整请求，重试时不触碰当前草稿。
-              keepFailedSteer(
-                helper,
-                sessionCode,
-                submittedHelperVersion,
-                submittedSessionRevision,
-                content,
-                mergedProperty,
-              );
-            }
-          }
-          reportError(error, 'Failed to steer message');
-        }
-        return;
-      }
-
-      await doSendMessage(content as IUserMessage['content'], Object.keys(property).length ? { property } : {});
+      await doSendMessage(content, {
+        composerDoc: docSchema,
+        property: Object.keys(property).length ? property : undefined,
+      });
     } catch (error) {
       reportError(error, 'Failed to send message');
     }
