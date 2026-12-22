@@ -3,35 +3,128 @@ name: Publish ai-blueking
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "版本号（如 2.1.0-beta.5），留空则自动 patch 自增"
+      batch_id:
+        description: "发布批次 ID（生成正式候选 tag：rel-<batch_id>-stage；仅小写字母数字 . -，不含 preview）"
+        required: true
+        type: string
+      helper_run_id:
+        description: "同批次发布 chat-helper 的 Actions run ID（需提供 release-evidence artifact）"
+        required: true
+        type: string
+      chat_x_run_id:
+        description: "同批次发布 chat-x 的 Actions run ID（需提供 release-evidence artifact）"
+        required: true
+        type: string
+      verify_timeout_seconds:
+        description: "发布后等待 npm 可见并核对 integrity / tag 的最长秒数"
         required: false
         type: string
-        default: ""
-      target_branch:
-        description: "推送目标分支（仅手动触发有效）"
-        required: false
-        type: string
-        default: "2.0.0"
-      npm_tag:
-        description: "npm dist-tag 覆盖（留空则按版本号自动解析：beta/rc/latest）"
-        required: false
-        type: string
-        default: ""
+        default: "900"
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  publish:
-    if: "!startsWith(github.event.head_commit.message, 'chore(release)')"
+  plan:
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      stage_tag: ${{ steps.meta.outputs.stage_tag }}
+    steps:
+      - name: Validate inputs
+        env:
+          BATCH_ID: ${{ inputs.batch_id }}
+          HELPER_RUN_ID: ${{ inputs.helper_run_id }}
+          CHAT_X_RUN_ID: ${{ inputs.chat_x_run_id }}
+        run: |
+          set -eo pipefail
+          if ! printf '%s' "$BATCH_ID" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
+            echo "::error::batch_id 不合法（仅小写字母数字 . -，不能以符号开头/结尾）"
+            exit 1
+          fi
+          if printf '%s' "$BATCH_ID" | grep -Eiq 'preview|^pv-'; then
+            echo "::error::batch_id 不能包含 preview 或以 pv- 开头"
+            exit 1
+          fi
+          if ! printf '%s' "$HELPER_RUN_ID" | grep -Eq '^[0-9]+$'; then
+            echo "::error::helper_run_id 必须是数字 run ID"
+            exit 1
+          fi
+          if ! printf '%s' "$CHAT_X_RUN_ID" | grep -Eq '^[0-9]+$'; then
+            echo "::error::chat_x_run_id 必须是数字 run ID"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check release version config
+        run: node scripts/frontend-release-version.mjs check
+
+      - name: Compute release version and stage tag
+        id: meta
+        env:
+          BATCH_ID: ${{ inputs.batch_id }}
+        run: |
+          set -eo pipefail
+          VERSION="$(node -p "require('./src/frontend/ai-blueking/packages/ai-blueking/package.json').version")"
+          STAGE_TAG="rel-${BATCH_ID}-stage"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "stage_tag=$STAGE_TAG" >> "$GITHUB_OUTPUT"
+          echo "using version=$VERSION stage_tag=$STAGE_TAG at $GITHUB_SHA"
+
+  verify-dependencies:
+    needs: plan
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'push' && github.ref || inputs.target_branch }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify sibling release evidence
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_TAG: ${{ needs.plan.outputs.stage_tag }}
+          HELPER_RUN_ID: ${{ inputs.helper_run_id }}
+          CHAT_X_RUN_ID: ${{ inputs.chat_x_run_id }}
+        run: node scripts/release-evidence.mjs verify-deps
+
+  build:
+    needs: [plan, verify-dependencies]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_integrity: ${{ steps.pack.outputs.tarball_integrity }}
+      artifact_id: ${{ steps.upload.outputs['artifact-id'] }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -43,20 +136,14 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: "src/frontend/**/pnpm-lock.yaml"
-          registry-url: https://registry.npmjs.org/
+          cache-dependency-path: "src/frontend/ai-blueking/pnpm-lock.yaml"
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-
-      - name: Install frontend dependencies
+      - name: Install dependencies
         working-directory: src/frontend/ai-blueking
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --no-frozen-lockfile --ignore-scripts
 
-      - name: Bump version
-        id: bump-version
-        working-directory: src/frontend/ai-blueking
-        run: node scripts/bump-version.mjs packages/ai-blueking "${{ inputs.version }}" "${{ inputs.npm_tag }}" >> "$GITHUB_OUTPUT"
+      - name: Check release version config
+        run: node scripts/frontend-release-version.mjs check
 
       - name: Build chat-x (dependency)
         working-directory: src/frontend/ai-blueking
@@ -70,92 +157,319 @@ jobs:
         working-directory: src/frontend/ai-blueking
         run: pnpm --filter @blueking/ai-blueking build
 
-      # 校验 workspace 依赖已在 npm（chat-x/chat-helper 由各自的独立 workflow 先行发布；带 registry 传播重试）
-      - name: Verify workspace dependencies are published
+      - name: Pack and validate tarball
+        id: pack
         working-directory: src/frontend/ai-blueking/packages/ai-blueking
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -eo pipefail
-          # pnpm publish 会将 workspace:* 替换为本地 package.json 中的版本号，但不检查是否已发布。
-          # 刚发布的包在 npm registry 有数秒可见延迟，这里带重试。
-          node -e '
-            const pkg = require("./package.json");
-            const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
-            for (const [name, version] of Object.entries(deps)) {
-              if (version.startsWith("workspace:")) {
-                const depPkg = require("../" + name.split("/").pop() + "/package.json");
-                console.log(name + "@" + depPkg.version);
-              }
-            }
-          ' | while IFS='@' read -r name version; do
-            echo "Checking ${name}@${version} on npm..."
-            ok=""
-            for i in 1 2 3 4 5 6; do
-              if npm view "${name}@${version}" version >/dev/null 2>&1; then
-                ok="1"; echo "  ✓ ${name}@${version} exists on npm"; break
-              fi
-              echo "  … 未可见，等待 registry 传播（第 ${i} 次）"; sleep 10
-            done
-            if [ -z "$ok" ]; then
-              echo "::error::${name}@${version} 尚未发布到 npm，请先发布 ${name} 再发布 ai-blueking"
-              exit 1
-            fi
-          done
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          TARBALL_NAME="blueking-ai-blueking-${VERSION}.tgz"
+          TARBALL_PATH="$RUNNER_TEMP/$TARBALL_NAME"
+          test -f "$TARBALL_PATH"
+          node "$GITHUB_WORKSPACE/scripts/validate-release-tarball.mjs" \
+            --package @blueking/ai-blueking \
+            --version "$VERSION" \
+            --tarball "$TARBALL_PATH" \
+            --expected-dep "@blueking/chat-helper=$VERSION" \
+            --expected-dep "@blueking/chat-x=$VERSION" \
+            --expected-peer "@blueking/chat-x=$VERSION"
+          echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
+          INTEGRITY="$(node -e 'const fs=require("fs"),c=require("crypto");process.stdout.write("sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$TARBALL_PATH")"
+          echo "tarball_integrity=$INTEGRITY" >> "$GITHUB_OUTPUT"
 
-      - name: Publish ai-blueking to npm
-        working-directory: src/frontend/ai-blueking/packages/ai-blueking
-        # 前置步骤已完成 chat-x、chat-helper、ai-blueking 构建；发布时跳过 prepublishOnly，避免重复构建。
-        run: |
-          set -eo pipefail
-          VERSION="${{ steps.bump-version.outputs.version }}"
-          # 幂等：该版本已在 npm 则跳过发布（应对重跑 / 已手动发布过的情况）
-          if npm view "@blueking/ai-blueking@${VERSION}" version >/dev/null 2>&1; then
-            echo "@blueking/ai-blueking@${VERSION} 已存在于 npm，跳过发布"
-          else
-            pnpm publish --ignore-scripts --no-git-checks --access public --tag ${{ steps.bump-version.outputs.npm_tag }}
-          fi
+      - name: Upload build artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-blueking-release-build
+          path: ${{ runner.temp }}/${{ steps.pack.outputs.tarball_name }}
+          retention-days: 14
+          if-no-files-found: error
 
-      - name: Convert version to Python format
-        id: py-version
-        run: |
-          NPM_VERSION="${{ steps.bump-version.outputs.version }}"
-          # Convert: 2.1.0-beta.4 -> 2.1.0b4, 2.1.0-rc.1 -> 2.1.0rc1, 2.1.0-alpha.1 -> 2.1.0a1
-          PY_VERSION=$(echo "$NPM_VERSION" | sed -E 's/-alpha\./a/g; s/-beta\./b/g; s/-rc\./rc/g')
-          echo "py_version=$PY_VERSION" >> "$GITHUB_OUTPUT"
-          echo "npm version: $NPM_VERSION -> py version: $PY_VERSION"
+  smoke-candidate:
+    needs: [plan, build]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Update pyproject.toml version
-        working-directory: src/plugins/aidev_ai_blueking
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-blueking-release-build
+          path: ${{ runner.temp }}/ai-blueking-release-artifact
+
+      - name: Consumer smoke on candidate tarball (before any write)
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          AI_BLUEKING_TARBALL: ${{ runner.temp }}/ai-blueking-release-artifact/${{ needs.build.outputs.tarball_name }}
+          EXPECTED_AI_BLUEKING_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/ai-blueking-consumer-smoke.mjs
+
+  publish:
+    needs: [plan, build, smoke-candidate]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: npm-release-write
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      - name: Use npm with Trusted Publishing support
         run: |
-          sed -i 's/^version = "[^"]*"/version = "${{ steps.py-version.outputs.py_version }}"/' pyproject.toml
-          echo "Updated pyproject.toml:"
-          grep '^version' pyproject.toml
+          npm install -g npm@11.21.3
+          echo "npm version: $(npm --version)"
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-blueking-release-build
+          path: ${{ runner.temp }}/ai-blueking-release-artifact
+
+      - name: Publish tarball and verify
+        env:
+          PACKAGE_NAME: '@blueking/ai-blueking'
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARBALL: ${{ runner.temp }}/ai-blueking-release-artifact/${{ needs.build.outputs.tarball_name }}
+          TARGET_TAG: ${{ needs.plan.outputs.stage_tag }}
+          VERIFY_WAIT_SECONDS: ${{ inputs.verify_timeout_seconds }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/publish_npm_tarball.mjs
+
+      - name: Create write record
+        env:
+          PACKAGE_NAME: '@blueking/ai-blueking'
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG: ${{ needs.plan.outputs.stage_tag }}
+          WORKFLOW_PATH: .github/workflows/publish-ai-blueking.yml
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          TARBALL: ${{ runner.temp }}/ai-blueking-release-artifact/${{ needs.build.outputs.tarball_name }}
+          OUT_FILE: ${{ runner.temp }}/release-write-record.json
+        run: node scripts/release-evidence.mjs record-write
+
+      - name: Upload write record
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-write-record-blueking-ai-blueking
+          path: ${{ runner.temp }}/release-write-record.json
+          retention-days: 30
+          if-no-files-found: error
+
+  smoke-registry:
+    needs: [plan, build, publish]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Consumer smoke from registry exact versions
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_AI_BLUEKING_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/ai-blueking-consumer-smoke.mjs
+
+  build-pypi:
+    needs: [plan, build, publish, smoke-registry]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: "src/frontend/**/pnpm-lock.yaml"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
 
       - name: Build aidev-ai-blueking
         run: make build-aidev-ai-blueking
 
-      - name: Publish to PyPI
-        working-directory: src/plugins/aidev_ai_blueking
-        run: uv publish --token ${{ secrets.PYPI_TOKEN }}
-
-      - name: Update template aidev-ai-blueking version
+      - name: Stage PyPI dist with manifest
+        env:
+          NPM_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          PY_VERSION="${{ steps.py-version.outputs.py_version }}"
-          # 更新 requirements.txt 中的 aidev-ai-blueking 版本
-          sed -i "s/^aidev-ai-blueking==.*/aidev-ai-blueking==${PY_VERSION}/" "template/builtin/{{cookiecutter.project_name}}/requirements.txt"
-          # 更新 pyproject.toml 中的 aidev-ai-blueking 版本
-          sed -i "s/\"aidev-ai-blueking==[^\"]*\"/\"aidev-ai-blueking==${PY_VERSION}\"/" "template/builtin/{{cookiecutter.project_name}}/pyproject.toml"
-          echo "Updated template files:"
-          grep 'aidev-ai-blueking' "template/builtin/{{cookiecutter.project_name}}/requirements.txt"
-          grep 'aidev-ai-blueking' "template/builtin/{{cookiecutter.project_name}}/pyproject.toml"
+          set -eo pipefail
+          PY_VERSION="$(printf '%s' "$NPM_VERSION" | sed -E 's/-alpha\./a/g; s/-beta\./b/g; s/-rc\./rc/g')"
+          STAGE="$RUNNER_TEMP/pypi-artifact"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp src/plugins/aidev_ai_blueking/dist/*.whl "$STAGE/"
+          cp src/plugins/aidev_ai_blueking/dist/*.tar.gz "$STAGE/"
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+            const [version, dir] = process.argv.slice(1);
+            const files = fs.readdirSync(dir).filter(f => /\.(whl|tar\.gz)$/.test(f)).map(f => ({
+              filename: f,
+              sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(dir, f))).digest("hex"),
+            }));
+            if (files.length === 0) { console.error("::error::没有 wheel/sdist 产物"); process.exit(1); }
+            for (const file of files) {
+              if (!file.filename.includes(version)) { console.error("::error::文件名不包含版本: " + file.filename); process.exit(1); }
+            }
+            console.log(JSON.stringify({ version, files }, null, 2));
+          ' "$PY_VERSION" "$STAGE" > "$STAGE/manifest.json"
+          cat "$STAGE/manifest.json"
 
-      - name: Configure git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+      - name: Upload PyPI dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-blueking-pypi-dist
+          path: ${{ runner.temp }}/pypi-artifact
+          retention-days: 30
+          if-no-files-found: error
 
-      - name: Commit and push changes
+  publish-pypi:
+    needs: [plan, build, publish, smoke-registry, build-pypi]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: npm-release-write
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Download PyPI dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-blueking-pypi-dist
+          path: ${{ runner.temp }}/ai-blueking-pypi-artifact
+
+      - name: Publish to PyPI (idempotent, original artifact + digest verified)
+        env:
+          PACKAGE_NAME: aidev-ai-blueking
+          NPM_VERSION: ${{ needs.plan.outputs.version }}
+          DIST_DIR: ${{ runner.temp }}/ai-blueking-pypi-artifact
+          DIST_MANIFEST: ${{ runner.temp }}/ai-blueking-pypi-artifact/manifest.json
+          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+          VERIFY_WAIT_SECONDS: "300"
         run: |
-          git add -A
-          git diff --cached --quiet && echo "No changes to commit" && exit 0
-          git commit -m "chore(release): ai-blueking@${{ steps.bump-version.outputs.version }} [skip ci]"
-          git push origin HEAD:${{ github.event_name == 'push' && github.ref_name || inputs.target_branch }}
+          set -eo pipefail
+          export PYPI_VERSION="$(printf '%s' "$NPM_VERSION" | sed -E 's/-alpha\./a/g; s/-beta\./b/g; s/-rc\./rc/g')"
+          node scripts/publish_pypi_dist.mjs
+
+  evidence:
+    needs: [plan, build, publish, smoke-registry, build-pypi, publish-pypi]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-blueking-release-build
+          path: ${{ runner.temp }}/ai-blueking-release-artifact
+
+      - name: Download write record
+        uses: actions/download-artifact@v4
+        with:
+          name: release-write-record-blueking-ai-blueking
+          path: ${{ runner.temp }}/release-write-record
+
+      - name: Emit release evidence
+        env:
+          PACKAGE_NAME: '@blueking/ai-blueking'
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG: ${{ needs.plan.outputs.stage_tag }}
+          WORKFLOW_PATH: .github/workflows/publish-ai-blueking.yml
+          RUN_ID: ${{ github.run_id }}
+          EVIDENCE_ATTEMPT: ${{ github.run_attempt }}
+          WRITE_RECORD_FILE: ${{ runner.temp }}/release-write-record/release-write-record.json
+          TARBALL: ${{ runner.temp }}/ai-blueking-release-artifact/${{ needs.build.outputs.tarball_name }}
+          OUT_FILE: ${{ runner.temp }}/release-evidence.json
+        run: node scripts/release-evidence.mjs emit
+
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-blueking-ai-blueking-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-evidence.json
+          retention-days: 30
+          if-no-files-found: error
