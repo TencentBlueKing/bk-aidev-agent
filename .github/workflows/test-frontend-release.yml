@@ -1,0 +1,30 @@
+name: Check frontend release automation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/*release*.yml'
+      - '.github/workflows/publish-*.yml'
+      - '.github/workflows/promote-npm-dist-tag.yml'
+      - 'scripts/*.mjs'
+      - 'src/frontend/ai-blueking/scripts/bump-version.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate release workflows
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck="" \
+            .github/workflows/*frontend-release.yml .github/workflows/publish-*.yml \
+            .github/workflows/promote-npm-dist-tag.yml
+      - name: Rehearse with simulated services
+        run: node --test scripts/*.test.mjs

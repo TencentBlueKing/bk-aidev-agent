@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -64,4 +64,45 @@ test('真实 manifest 的 publishConfig 末尾斜杠可通过发布前校验（�
     encoding: 'utf8',
   });
   assert.doesNotMatch(res.stderr, /publishConfig\.registry/);
+});
+
+test('candidate CLI only writes an explicit stage and refuses to adopt an occupied version', () => {
+  const tgz = makeTarball();
+  const root = path.dirname(tgz);
+  const log = path.join(root, 'args');
+  const stub = path.join(root, 'fake.mjs');
+  writeFileSync(path.join(root, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\n', { mode: 0o755 });
+  writeFileSync(
+    stub,
+    [
+      "import {readFileSync} from 'node:fs';",
+      "import {createHash} from 'node:crypto';",
+      "const integrity = 'sha512-' + createHash('sha512').update(readFileSync(process.env.TARBALL)).digest('base64');",
+      "globalThis.fetch = async url => url.endsWith('dist-tags') ? Response.json({'rel-1234-stage':process.env.VERSION}) :",
+      'process.env.OCCUPIED ? Response.json({dist:{integrity}}) : new Response(null,{status:404});',
+    ].join('\n'),
+  );
+  const run = (overrides) =>
+    spawnSync(process.execPath, ['--import', stub, SCRIPT], {
+      encoding: 'utf8',
+      env: {
+        PATH: root + ':/usr/bin:/bin',
+        LOG: log,
+        TARBALL: tgz,
+        PACKAGE_NAME: '@blueking/chat-helper',
+        VERSION: '3.2.0-beta.9',
+        TARGET_TAG: 'rel-1234-stage',
+        WRITE_ONLY: 'true',
+        ...overrides,
+      },
+    });
+  const first = run({});
+  assert.equal(first.status, 0, first.stderr);
+  const args = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(args[args.indexOf('--tag') + 1], 'rel-1234-stage');
+  assert(args.includes('--provenance'));
+  for (const TARGET_TAG of ['beta', 'latest', 'rc', 'pv-bad']) assert.equal(run({ TARGET_TAG }).status, 1);
+  assert.equal(run({ OCCUPIED: '1' }).status, 1);
+  assert.equal(run({ OCCUPIED: '1', VERIFY_ONLY: 'true', WRITE_ONLY: '' }).status, 0);
+  assert.equal(readFileSync(log, 'utf8').trim(), args.join('\n'));
 });

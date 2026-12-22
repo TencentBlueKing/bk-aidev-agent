@@ -14,8 +14,7 @@
  * - src/frontend/pnpm-lock.yaml 的 web importer 中三包 specifier 等于三包版本。
  *
  * prepare 只修改上述 package.json 字段与 lockfile 的 specifier（不联网）；
- * 新版本发布到 npm 后，请在 src/frontend 下运行 `pnpm install --lockfile-only --ignore-scripts`
- * 刷新 lockfile 的 integrity/version 解析结果。
+ * 仅用于本地检查。线上表单通过 frontend-batch.mjs 管理准备态链接和最终锁回写。
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -278,7 +277,7 @@ function main() {
       process.exit(1);
     }
     console.log(`✓ 已准备发布版本 ${result.version}`);
-    console.log('下一步：新版本发布到 npm 后运行 pnpm install --lockfile-only --ignore-scripts 刷新 lockfile 解析与 integrity。');
+    console.log('仅供本地演练。正式候选使用 Release frontend candidates 表单，自动校验并回写锁文件。');
     return;
   }
   console.error('usage: node scripts/frontend-release-version.mjs <prepare --version <semver> | check> [--root <dir>]');

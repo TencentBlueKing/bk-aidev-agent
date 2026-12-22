@@ -1,20 +1,16 @@
-name: Publish chat-x
+name: Internal publish chat-x
 
 on:
   workflow_dispatch:
     inputs:
       batch_id:
-        description: "发布批次 ID（生成正式候选 tag：rel-<batch_id>-stage；仅小写字母数字 . -，不含 preview）"
+        description: "Internal only. Requires a grant from Release frontend candidates."
         required: true
         type: string
-      verify_timeout_seconds:
-        description: "发布后等待 npm 可见并核对 integrity / tag 的最长秒数"
-        required: false
-        type: string
-        default: "900"
-
-permissions:
-  contents: read
+permissions: {}
+env:
+  STAGE: chat-x
+  BATCH_ID: ${{ inputs.batch_id }}
 
 jobs:
   build:
@@ -22,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       stage_tag: ${{ steps.meta.outputs.stage_tag }}
@@ -29,25 +26,16 @@ jobs:
       tarball_integrity: ${{ steps.pack.outputs.tarball_integrity }}
       artifact_id: ${{ steps.upload.outputs['artifact-id'] }}
     steps:
-      - name: Validate batch id
-        env:
-          BATCH_ID: ${{ inputs.batch_id }}
-        run: |
-          set -eo pipefail
-          if ! printf '%s' "$BATCH_ID" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
-            echo "::error::batch_id 不合法（仅小写字母数字 . -，不能以符号开头/结尾）"
-            exit 1
-          fi
-          if printf '%s' "$BATCH_ID" | grep -Eiq 'preview|^pv-'; then
-            echo "::error::batch_id 不能包含 preview 或以 pv- 开头（正式候选不使用预览批次）"
-            exit 1
-          fi
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -63,7 +51,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: src/frontend/ai-blueking
-        run: pnpm install --no-frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Check release version config
         run: node scripts/frontend-release-version.mjs check
@@ -144,7 +132,7 @@ jobs:
         with:
           name: chat-x-release-build
           path: ${{ runner.temp }}/${{ steps.pack.outputs.tarball_name }}
-          retention-days: 14
+          retention-days: 30
           if-no-files-found: error
 
   publish:
@@ -154,6 +142,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
     concurrency:
       group: npm-release-write
@@ -173,7 +162,7 @@ jobs:
 
       - name: Use npm with Trusted Publishing support
         run: |
-          npm install -g npm@11.21.3
+          npm install -g npm@11.21.3 --ignore-scripts
           echo "npm version: $(npm --version)"
 
       - name: Download build artifact
@@ -182,13 +171,18 @@ jobs:
           name: chat-x-release-build
           path: ${{ runner.temp }}/chat-x-release-artifact
 
-      - name: Publish tarball and verify
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
+
+      - name: Publish once and persist receipt before registry polling
         env:
           PACKAGE_NAME: '@blueking/chat-x'
           VERSION: ${{ needs.build.outputs.version }}
           TARBALL: ${{ runner.temp }}/chat-x-release-artifact/${{ needs.build.outputs.tarball_name }}
           TARGET_TAG: ${{ needs.build.outputs.stage_tag }}
-          VERIFY_WAIT_SECONDS: ${{ inputs.verify_timeout_seconds }}
+          WRITE_ONLY: "true"
           RUN_ATTEMPT: ${{ github.run_attempt }}
           EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
         run: node scripts/publish_npm_tarball.mjs
@@ -244,6 +238,17 @@ jobs:
         with:
           name: release-write-record-blueking-chat-x
           path: ${{ runner.temp }}/release-write-record
+
+      - name: Wait for exact version, digest and candidate tag
+        env:
+          PACKAGE_NAME: '@blueking/chat-x'
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ runner.temp }}/chat-x-release-artifact/${{ needs.build.outputs.tarball_name }}
+          TARGET_TAG: ${{ needs.build.outputs.stage_tag }}
+          VERIFY_ONLY: "true"
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/publish_npm_tarball.mjs
 
       - name: Emit release evidence
         env:
