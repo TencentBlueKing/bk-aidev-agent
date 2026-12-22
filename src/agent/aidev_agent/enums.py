@@ -128,6 +128,7 @@ class AgentCapability(enum.StrEnum):
 
     SESSION_STEER = "session_steer"
     ASK_USER_QUESTION = "ask_user_question"
+    MSG_OBSERVABILITY = "msg_observability"
 
 
 def normalize_disabled_capabilities(value: Iterable[str] | None) -> tuple[str, ...]:

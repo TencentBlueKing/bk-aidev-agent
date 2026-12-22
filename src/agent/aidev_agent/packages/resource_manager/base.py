@@ -56,6 +56,46 @@ if TYPE_CHECKING:
 
 _logger = getLogger(__name__)
 
+OBSERVABILITY_REQUEST_TIMEOUT = 3
+DISABLED_OBSERVABILITY_PAYLOAD: dict[str, str | bool] = {
+    "enabled": False,
+    "bkmonitor_url": "",
+    "space_uid": "",
+    "app_name": "",
+    "trace_url_template": "",
+}
+
+
+def normalize_observability_environment(environment: str | None) -> str:
+    """将插件运行环境归一为平台观测查询环境（stag -> stag，其余均回落 prod）。"""
+    normalized = (environment or "").strip().lower()
+    return "stag" if normalized == "stag" else "prod"
+
+
+def normalize_observability_payload(raw: Any) -> dict[str, str | bool]:
+    """校验并归一消息栏观测配置；任意字段不合法均 fail-closed 返回关闭态。"""
+    if not isinstance(raw, dict) or raw.get("enabled") is not True:
+        return dict(DISABLED_OBSERVABILITY_PAYLOAD)
+
+    template = raw.get("trace_url_template")
+    if (
+        not isinstance(template, str)
+        or not template.strip().startswith(("http://", "https://"))
+        or "{trace_id}" not in template
+    ):
+        return dict(DISABLED_OBSERVABILITY_PAYLOAD)
+
+    bkmonitor_url = raw.get("bkmonitor_url") if isinstance(raw.get("bkmonitor_url"), str) else ""
+    space_uid = raw.get("space_uid") if isinstance(raw.get("space_uid"), str) else ""
+    app_name = raw.get("app_name") if isinstance(raw.get("app_name"), str) else ""
+    return {
+        "enabled": True,
+        "bkmonitor_url": bkmonitor_url.strip().rstrip("/"),
+        "space_uid": space_uid.strip(),
+        "app_name": app_name.strip(),
+        "trace_url_template": template.strip(),
+    }
+
 
 def construct_tools_safely(
     construct_fn: Callable[..., StructuredTool],
@@ -505,6 +545,33 @@ class BaseResourceManager(abc.ABC):
             kwargs["params"] = params
         client = self.get_client()
         return client.api.retrieve_agent_config(path_params={"agent_code": agent_code}, **kwargs).get("data", {})
+
+    def get_agent_observability(self, *, username: str, environment: str = "", **kwargs) -> dict:
+        """查询当前智能体的消息栏监控观测配置；缺用户或平台异常均 fail-closed。"""
+        normalized_user = (username or "").strip()
+        if not normalized_user:
+            return dict(DISABLED_OBSERVABILITY_PAYLOAD)
+
+        resolved_env = normalize_observability_environment(environment or settings.BKPAAS_ENVIRONMENT)
+        headers = dict(kwargs.pop("headers", None) or {})
+        headers["X-BKAIDEV-USER"] = normalized_user
+        params = dict(kwargs.pop("params", None) or {})
+        params["environment"] = resolved_env
+        timeout = kwargs.pop("timeout", OBSERVABILITY_REQUEST_TIMEOUT)
+
+        try:
+            client = self.get_client()
+            resp = client.api.get_agent_observability(params=params, headers=headers, timeout=timeout, **kwargs)
+        except Exception:
+            _logger.warning(
+                "[observability] 查询智能体消息栏观测配置失败，降级关闭入口: environment=%s",
+                resolved_env,
+                exc_info=True,
+            )
+            return dict(DISABLED_OBSERVABILITY_PAYLOAD)
+
+        data = resp.get("data") if isinstance(resp, dict) else None
+        return normalize_observability_payload(data)
 
     def get_agent_config(self, agent_code: str, version: Optional[str] = None, **kwargs) -> AgentConfig:
         """取回装配后的 ``AgentConfig``。
