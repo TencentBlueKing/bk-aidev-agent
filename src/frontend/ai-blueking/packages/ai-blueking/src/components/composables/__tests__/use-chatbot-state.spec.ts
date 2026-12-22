@@ -183,53 +183,96 @@ describe('useChatbotState', () => {
     });
   });
 
-  describe('claw agent toolbar hiding', () => {
-    const setAgentType = (agentType?: string) => {
+  describe('chat features', () => {
+    const setInfo = (info: Record<string, unknown>) => {
       const chatHelper = shallowRef(createMockChatHelper());
-      (chatHelper.value.agent.info as any).value = agentType === undefined ? {} : { agentType };
+      (chatHelper.value.agent.info as any).value = info;
       return chatHelper;
     };
 
-    it('should hide rebuild/edit/delete when agentType is claw', () => {
-      const params = createParams({ chatHelper: setAgentType('claw'), props: {} as ChatBotProps });
-      const { effectiveMessageTools, effectiveUpdateTools, effectiveUserMessageTools } = useChatbotState(params);
-      expect(effectiveMessageTools.value).toEqual([{ id: 'rebuild', hidden: true }]);
-      expect(effectiveUpdateTools.value).toEqual([{ id: 'delete', hidden: true }]);
-      expect(effectiveUserMessageTools.value).toEqual([
-        { id: 'edit', hidden: true },
-        { id: 'delete', hidden: true },
-      ]);
-    });
-
-    it('should prepend claw hidden flags so they take precedence over consumer tools', () => {
+    it('maps capabilities onto ChatContainer features', () => {
       const params = createParams({
-        chatHelper: setAgentType('claw'),
-        props: {
-          messageTools: [{ id: 'rebuild', name: '重新生成' }],
-          updateTools: [{ id: 'delete', name: '删除' }],
-        } as ChatBotProps,
+        chatHelper: setInfo({
+          agentType: 'single',
+          capabilities: {
+            sessionSteer: false,
+            messageEdit: true,
+            messageDelete: true,
+            messageRebuild: false,
+            sessionFork: false,
+          },
+        }),
+        props: { enableSteer: true, enableMessageCollapse: false } as ChatBotProps,
       });
-      const { effectiveMessageTools, effectiveUpdateTools } = useChatbotState(params);
-      expect(effectiveMessageTools.value?.[0]).toEqual({ id: 'rebuild', hidden: true });
-      expect(effectiveUpdateTools.value?.[0]).toEqual({ id: 'delete', hidden: true });
+      const { chatFeatures } = useChatbotState(params);
+      expect(chatFeatures.value).toMatchObject({
+        sessionSteer: false,
+        messageEdit: true,
+        messageDelete: true,
+        messageRebuild: false,
+        sessionFork: false,
+        fileUpload: true,
+        messageCollapse: false,
+      });
     });
 
-    it('should pass through consumer tools when agentType is single', () => {
+    it('defaults missing message capabilities to on and closes steer for flow', () => {
+      const params = createParams({
+        chatHelper: setInfo({ agentType: 'flow' }),
+        props: { enableSteer: true } as ChatBotProps,
+      });
+      const { chatFeatures } = useChatbotState(params);
+      expect(chatFeatures.value).toMatchObject({
+        sessionSteer: false,
+        messageEdit: true,
+        messageDelete: true,
+        messageRebuild: true,
+        sessionFork: true,
+      });
+    });
+
+    it('keeps claw from enabling edit, delete and rebuild', () => {
+      const params = createParams({
+        chatHelper: setInfo({
+          agentType: 'claw',
+          capabilities: {
+            sessionSteer: true,
+            messageEdit: true,
+            messageDelete: true,
+            messageRebuild: true,
+            sessionFork: true,
+          },
+        }),
+        props: { enableSteer: true } as ChatBotProps,
+      });
+      const { chatFeatures, effectiveMessageTools } = useChatbotState(params);
+      expect(chatFeatures.value).toMatchObject({
+        sessionSteer: true,
+        messageEdit: false,
+        messageDelete: false,
+        messageRebuild: false,
+        sessionFork: true,
+      });
+      expect(effectiveMessageTools.value).toBeUndefined();
+    });
+
+    it('AND enableSteer with sessionSteer', () => {
+      const params = createParams({
+        chatHelper: setInfo({ capabilities: { sessionSteer: true } }),
+        props: { enableSteer: false } as ChatBotProps,
+      });
+      const { chatFeatures } = useChatbotState(params);
+      expect(chatFeatures.value.sessionSteer).toBe(false);
+    });
+
+    it('passes through consumer tools without hidden flags', () => {
       const messageTools = [{ id: 'save', name: '保存' }];
       const params = createParams({
-        chatHelper: setAgentType('single'),
+        chatHelper: setInfo({ agentType: 'single' }),
         props: { messageTools } as ChatBotProps,
       });
       const { effectiveMessageTools, effectiveUpdateTools, effectiveUserMessageTools } = useChatbotState(params);
       expect(effectiveMessageTools.value).toEqual(messageTools);
-      expect(effectiveUpdateTools.value).toBeUndefined();
-      expect(effectiveUserMessageTools.value).toBeUndefined();
-    });
-
-    it('should not hide tools when agentType is absent', () => {
-      const params = createParams({ chatHelper: setAgentType(), props: {} as ChatBotProps });
-      const { effectiveMessageTools, effectiveUpdateTools, effectiveUserMessageTools } = useChatbotState(params);
-      expect(effectiveMessageTools.value).toBeUndefined();
       expect(effectiveUpdateTools.value).toBeUndefined();
       expect(effectiveUserMessageTools.value).toBeUndefined();
     });

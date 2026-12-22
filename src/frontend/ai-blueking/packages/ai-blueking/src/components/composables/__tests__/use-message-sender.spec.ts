@@ -1,4 +1,5 @@
 import { MessageRole, MessageStatus, useMessage } from '@blueking/chat-helper';
+import { MessageContentType, type UserMessage } from '@blueking/chat-x';
 import { describe, it, expect, vi } from 'vitest';
 import { nextTick, ref, shallowRef, computed } from 'vue';
 
@@ -643,22 +644,24 @@ describe('useMessageSender', () => {
       expect(sentOptions.property.extra.context[0]).toMatchObject({ __key: 'input', input: 'new value' });
     });
 
-    it('should support dynamic context via getter function', async () => {
-      const contextValue = ref('prod');
+    it('普通发送在 send-message 回调之后读取本轮最新的 requestOptions.context', async () => {
+      const contextValue = ref('initial');
+      const requestOptions = computed<IRequestOptions>(() => ({ context: { env: contextValue.value } }));
       const params = createParams({
-        getRequestOptions: () => ({ context: { env: contextValue.value } }),
+        emit: (event: string, text: string) => {
+          if (event === 'send-message') contextValue.value = text;
+        },
+        getRequestOptions: () => requestOptions.value,
       });
-      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
+      params.chatHelper.value!.session.current.value = { sessionCode: 'session-1', sessionName: '测试' };
       const { doSendMessage } = useMessageSender(params);
 
-      await doSendMessage('hello');
-      const sentOptions1 = (params.chatBusinessManager.value!.sendMessage as any).mock.calls[0][2];
-      expect(sentOptions1.property.extra.context[0]).toMatchObject({ env: 'prod' });
-
-      contextValue.value = 'staging';
-      await doSendMessage('hello again');
-      const sentOptions2 = (params.chatBusinessManager.value!.sendMessage as any).mock.calls[1][2];
-      expect(sentOptions2.property.extra.context[0]).toMatchObject({ env: 'staging' });
+      for (const env of ['prod', 'staging']) {
+        await doSendMessage(env);
+        expect(params.chatBusinessManager.value!.sendMessage).toHaveBeenLastCalledWith(env, 'session-1', {
+          property: { extra: { context: [expect.objectContaining({ env })] } },
+        });
+      }
     });
 
     it('should not modify property when getRequestOptions is not provided', async () => {
@@ -726,6 +729,31 @@ describe('useMessageSender', () => {
       const { agent, session } = params.chatHelper.value!;
       (session.current as any).value = { sessionCode: 's1' };
       agent.info.value = { agentType };
+      agent.isChatting.value = true;
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('补充', []);
+      expect(sender.isSteerEnabled.value).toBe(true);
+      expect(params.chatBusinessManager.value!.steerMessage).toHaveBeenCalledWith('补充', 's1', {});
+    });
+
+    it('session_steer 为 false 时生成中不改道', async () => {
+      const params = createParams({ enableSteer: () => true });
+      const { agent, session } = params.chatHelper.value!;
+      session.current.value = { sessionCode: 's1', sessionName: '测试' };
+      agent.info.value = { agentType: 'single', capabilities: { sessionSteer: false } };
+      agent.isChatting.value = true;
+      const sender = useMessageSender(params);
+      await sender.handleSendMessage('补充', []);
+      expect(sender.isSteerEnabled.value).toBe(false);
+      expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
+      expect(params.chatBusinessManager.value!.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('flow 且 session_steer 为 true 时生成中允许改道', async () => {
+      const params = createParams();
+      const { agent, session } = params.chatHelper.value!;
+      session.current.value = { sessionCode: 's1', sessionName: '测试' };
+      agent.info.value = { agentType: 'flow', capabilities: { sessionSteer: true } };
       agent.isChatting.value = true;
       const sender = useMessageSender(params);
       await sender.handleSendMessage('补充', []);
@@ -840,9 +868,9 @@ describe('useMessageSender', () => {
       const manager = params.chatBusinessManager.value!;
       vi.mocked(manager.steerMessage).mockRejectedValueOnce(new Error('steer failed'));
       const sender = useMessageSender(params);
-      const content = [
-        { type: 'binary' as const, id: 'file-id', outputId: 'files/a.txt', filename: 'a.txt', mimeType: 'text/plain' },
-        { type: 'text' as const, text: 'A' },
+      const content: UserMessage['content'] = [
+        { type: MessageContentType.Binary, id: 'file-id', outputId: 'files/a.txt', filename: 'a.txt', mimeType: 'text/plain' },
+        { type: MessageContentType.Text, text: 'A' },
       ];
       const doc = [[
         { type: 'text' as const, text: 'A' },
@@ -886,21 +914,32 @@ describe('useMessageSender', () => {
       expect(sender.failedSteers.value).toEqual([]);
     });
 
-    it('关闭 enableSteer 时生成中不走 steerMessage', async () => {
+    it('宿主关闭改道时即使能力开启，生成中也不另发普通消息或清空草稿和引用', async () => {
       const params = createParams({ enableSteer: () => false });
-      (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
-      (params.chatHelper.value!.agent.isChatting as any).value = true;
+      const { agent, session } = params.chatHelper.value!;
+      session.current.value = { sessionCode: 'session-1', sessionName: '测试' };
+      agent.info.value = { capabilities: { sessionSteer: true } };
+      agent.isChatting.value = true;
 
       const sender = useMessageSender(params);
-      await sender.handleSendMessage('普通发送', [[{ type: 'text', text: '普通发送' }]] as any);
+      sender.userInput.value = '普通发送';
+      sender.cite.value = '原引用';
+      await sender.handleSendMessage('普通发送', []);
 
       expect(params.chatBusinessManager.value!.steerMessage).not.toHaveBeenCalled();
-      expect(params.chatBusinessManager.value!.sendMessage).toHaveBeenCalled();
+      expect(params.chatBusinessManager.value!.sendMessage).not.toHaveBeenCalled();
+      expect(params.emit).not.toHaveBeenCalled();
+      expect(sender.userInput.value).toBe('普通发送');
+      expect(sender.cite.value).toBe('原引用');
+
+      agent.isChatting.value = false;
+      await sender.handleSendMessage('普通发送', []);
+      expect(params.chatBusinessManager.value!.sendMessage).toHaveBeenCalledTimes(1);
     });
 
-    it('存在 HITL 恢复负载时优先走中断作答而非 steerMessage', async () => {
+    it.each([true, false])('enableSteer 为 %s 时 HITL 恢复负载始终优先走中断作答', async enableSteer => {
       const resumeUserQuestionWithInput = vi.fn().mockResolvedValue(undefined);
-      const params = createParams({ resumeUserQuestionWithInput });
+      const params = createParams({ resumeUserQuestionWithInput, enableSteer: () => enableSteer });
       (params.chatHelper.value!.session.current as any).value = { sessionCode: 'session-1' };
       (params.chatHelper.value!.agent.isChatting as any).value = true;
 

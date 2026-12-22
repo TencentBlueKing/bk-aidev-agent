@@ -8,6 +8,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import type { IAgentInfoApi } from '../../agent/type';
+
 import { transferAgentInfoApi2AgentInfo } from './agent';
 
 describe('transferAgentInfoApi2AgentInfo', () => {
@@ -70,5 +72,45 @@ describe('transferAgentInfoApi2AgentInfo', () => {
       },
     });
     expect(result.conversationSettings?.enableWordSelectionPopup).toBeUndefined();
+  });
+
+  it('maps capabilities object keys and keeps unused fields', () => {
+    const result = transferAgentInfoApi2AgentInfo({
+      agent_name: 'AIDEV助手',
+      capabilities: {
+        session_steer: false,
+        msg_edit: true,
+        msg_delete: true,
+        msg_rebuild: false,
+        session_fork: false,
+        tool_approval: true,
+        ask_user_question: false,
+      },
+    });
+    expect(result.capabilities).toEqual({
+      sessionSteer: false,
+      messageEdit: true,
+      messageDelete: true,
+      messageRebuild: false,
+      sessionFork: false,
+      tool_approval: true,
+      ask_user_question: false,
+    });
+  });
+
+  it('omits capabilities when the payload is not an object', () => {
+    const result = transferAgentInfoApi2AgentInfo({
+      agent_name: 'AIDEV助手',
+      capabilities: ['session_fork'] as unknown as IAgentInfoApi['capabilities'],
+    });
+    expect(result.capabilities).toBeUndefined();
+  });
+
+  it('leaves mapped capability keys undefined when they are absent from the object', () => {
+    const result = transferAgentInfoApi2AgentInfo({
+      agent_name: 'AIDEV助手',
+      capabilities: { session_steer: true },
+    });
+    expect(result.capabilities).toEqual({ sessionSteer: true });
   });
 });

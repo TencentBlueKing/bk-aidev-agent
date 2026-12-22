@@ -9,6 +9,8 @@
 
 import type { Ref } from 'vue';
 
+import { isAgentCapabilityEnabled } from '@blueking/chat-helper';
+
 import type { SessionBusinessManager } from '../../manager/business/session-business-manager';
 import type { IChatHelper } from '../../types';
 import type { ChatBotEmitFn } from './use-chatbot-init';
@@ -34,21 +36,35 @@ export function useForkSession(params: UseForkSessionParams): UseForkSessionRetu
   const { emit, chatHelper, sessionBusinessManager, reportError, exitShareMode, clearCite } = params;
 
   const forkFromMessages = async (messages: Message[]) => {
-    if (!sessionBusinessManager.value || !chatHelper.value) {
+    const manager = sessionBusinessManager.value;
+    const helper = chatHelper.value;
+    if (!manager || !helper) {
       console.error('[ChatBot] Cannot fork session: not initialized');
       return;
     }
 
+    const sourceCode = manager.currentSession.value?.sessionCode;
+    const canFork = () =>
+      chatHelper.value === helper &&
+      sessionBusinessManager.value === manager &&
+      manager.currentSession.value?.sessionCode === sourceCode &&
+      isAgentCapabilityEnabled(helper.agent.info.value, 'sessionFork');
+    if (!sourceCode || !canFork()) return;
+
     try {
-      const contentId = await sessionBusinessManager.value.getForkContentId(messages as unknown as IMessage[]);
+      const contentId = await manager.getForkContentId(messages as unknown as IMessage[]);
+      // 补查持久化 ID 期间可能切换会话或收到新的 agent/info，失效时保留当前界面。
+      if (!canFork()) return;
       if (contentId === undefined) {
         console.error('[ChatBot] Cannot fork session: no persisted content id');
         return;
       }
       exitShareMode();
       clearCite();
-      await sessionBusinessManager.value.forkSession(contentId);
-      emit('session-switched', sessionBusinessManager.value.currentSession.value);
+      const forked = await manager.forkSession(contentId);
+      if (sessionBusinessManager.value === manager && chatHelper.value === helper) {
+        emit('session-switched', forked);
+      }
     } catch (error) {
       reportError(error, 'Failed to fork session');
     }

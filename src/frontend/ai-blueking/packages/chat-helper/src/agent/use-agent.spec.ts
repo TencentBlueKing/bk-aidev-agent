@@ -571,9 +571,36 @@ describe('agent.steer & pendingSteers', () => {
     await startRunningStream(harness);
     harness.agent.info.value = transferAgentInfoApi2AgentInfo({ agent_name: '流程', agent_type: 'flow' });
 
-    await expect(harness.agent.steer({ sessionCode: 's1', content: '补充' })).rejects.toThrow(/flow/i);
+    await expect(harness.agent.steer({ sessionCode: 's1', content: '补充' })).rejects.toThrow(/steer/i);
     expect(harness.agent.pendingSteers.value).toEqual([]);
     expect(harness.steerHttp).not.toHaveBeenCalled();
+  });
+
+  it('session_steer 为 false 时即使不是 flow 也不入队或发请求', async () => {
+    const harness = createHarness();
+    await startRunningStream(harness);
+    harness.agent.info.value = transferAgentInfoApi2AgentInfo({
+      agent_name: '普通',
+      agent_type: 'single',
+      capabilities: { session_steer: false },
+    });
+
+    await expect(harness.agent.steer({ sessionCode: 's1', content: '补充' })).rejects.toThrow(/steer/i);
+    expect(harness.agent.pendingSteers.value).toEqual([]);
+    expect(harness.steerHttp).not.toHaveBeenCalled();
+  });
+
+  it('flow 且 session_steer 为 true 时允许发送改道', async () => {
+    const harness = createHarness();
+    await startRunningStream(harness);
+    harness.agent.info.value = transferAgentInfoApi2AgentInfo({
+      agent_name: '流程',
+      agent_type: 'flow',
+      capabilities: { session_steer: true },
+    });
+
+    await harness.agent.steer({ sessionCode: 's1', content: '补充' });
+    expect(harness.steerHttp).toHaveBeenCalledTimes(1);
   });
 
   it.each([EventType.RunStarted, EventType.RunFinished])(
@@ -589,7 +616,7 @@ describe('agent.steer & pendingSteers', () => {
       callbacks.onMessage({ type, runId: 1, threadId: 's1' });
       if (type === EventType.RunFinished) callbacks.onDone();
 
-      await expect(queued).rejects.toThrow(/flow/i);
+      await expect(queued).rejects.toThrow(/steer/i);
       expect(harness.agent.pendingSteers.value).toEqual([]);
       expect(harness.steerHttp).not.toHaveBeenCalled();
       expect(harness.plusMessageHttp).not.toHaveBeenCalled();

@@ -10,6 +10,7 @@
 import { computed } from 'vue';
 import type { ComputedRef, Ref } from 'vue';
 
+import { isAgentCapabilityEnabled, isSessionSteerEnabled } from '@blueking/chat-helper';
 import { MessageStatus, MessageToolsStatus } from '@blueking/chat-x';
 
 import type { ChatBusinessManager } from '../../manager/business/chat-business-manager';
@@ -18,23 +19,7 @@ import type { ShortcutManager } from '../../manager/business/shortcut-manager';
 import { buildMenuSources } from '../../utils';
 import type { IChatHelper, IHostResourceItem, IHostSkillItem } from '../../types';
 import type { ChatBotProps } from '../types';
-import type { IInputMenuItem, IToolBtn, Message, Shortcut, SteerPendingItem } from '@blueking/chat-x';
-
-const CLAW_HIDDEN_MESSAGE_TOOLS: IToolBtn[] = [{ id: 'rebuild', hidden: true }];
-const CLAW_HIDDEN_UPDATE_TOOLS: IToolBtn[] = [{ id: 'delete', hidden: true }];
-const CLAW_HIDDEN_USER_MESSAGE_TOOLS: IToolBtn[] = [
-  { id: 'edit', hidden: true },
-  { id: 'delete', hidden: true },
-];
-
-function withClawHiddenTools(
-  isClaw: boolean,
-  extra: IToolBtn[] | undefined,
-  hidden: IToolBtn[],
-): IToolBtn[] | undefined {
-  if (!isClaw) return extra;
-  return [...hidden, ...(extra ?? [])];
-}
+import type { ChatFeatures, IInputMenuItem, IToolBtn, Message, Shortcut, SteerPendingItem } from '@blueking/chat-x';
 
 export interface UseChatbotStateParams {
   chatBusinessManager: Ref<ChatBusinessManager | null>;
@@ -48,6 +33,7 @@ export interface UseChatbotStateParams {
 
 export interface UseChatbotStateReturn {
   chatbotStyle: ComputedRef<Record<string, string | undefined>>;
+  chatFeatures: ComputedRef<ChatFeatures>;
   currentSession: ComputedRef<any>;
   effectiveMenuSources: ComputedRef<IInputMenuItem[]>;
   effectiveMessageTools: ComputedRef<IToolBtn[] | undefined>;
@@ -91,20 +77,31 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
     return messageStatus.value === MessageStatus.Streaming ? MessageToolsStatus.Disabled : undefined;
   });
 
-  const isClawAgent = computed(() => {
-    const agent = (props.chatHelper || chatHelper.value)?.agent;
-    return agent?.info.value?.agentType === 'claw';
-  });
+  const agentInfo = computed(() => (props.chatHelper || chatHelper.value)?.agent?.info.value);
+  const isClawAgent = computed(() => agentInfo.value?.agentType === 'claw');
 
-  const effectiveMessageTools = computed(() =>
-    withClawHiddenTools(isClawAgent.value, props.messageTools, CLAW_HIDDEN_MESSAGE_TOOLS),
-  );
-  const effectiveUpdateTools = computed(() =>
-    withClawHiddenTools(isClawAgent.value, props.updateTools, CLAW_HIDDEN_UPDATE_TOOLS),
-  );
-  const effectiveUserMessageTools = computed(() =>
-    withClawHiddenTools(isClawAgent.value, undefined, CLAW_HIDDEN_USER_MESSAGE_TOOLS),
-  );
+  const effectiveMessageTools = computed(() => props.messageTools);
+  const effectiveUpdateTools = computed(() => props.updateTools);
+  const effectiveUserMessageTools = computed(() => undefined as IToolBtn[] | undefined);
+
+  /**
+   * 文件上传常驻。后端已用工具适配非多模态模型，不再按 support_vision / 快捷指令拦截。
+   */
+  const effectiveSupportUpload = computed(() => true);
+
+  const chatFeatures = computed<ChatFeatures>(() => {
+    const info = agentInfo.value;
+    const isClaw = isClawAgent.value;
+    return {
+      sessionSteer: isSessionSteerEnabled(info) && props.enableSteer !== false,
+      sessionFork: isAgentCapabilityEnabled(info, 'sessionFork'),
+      messageEdit: isAgentCapabilityEnabled(info, 'messageEdit') && !isClaw,
+      messageDelete: isAgentCapabilityEnabled(info, 'messageDelete') && !isClaw,
+      messageRebuild: isAgentCapabilityEnabled(info, 'messageRebuild') && !isClaw,
+      fileUpload: effectiveSupportUpload.value,
+      messageCollapse: props.enableMessageCollapse !== false,
+    };
+  });
 
   // TODO: IMessage (chat-helper) 和 Message (chat-x) 类型需要统一
   const messages = computed(() => (chatBusinessManager.value?.messages.value ?? []) as Message[]);
@@ -160,11 +157,6 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
     }),
   );
 
-  /**
-   * 文件上传常驻。后端已用工具适配非多模态模型，不再按 support_vision / 快捷指令拦截。
-   */
-  const effectiveSupportUpload = computed(() => true);
-
   const chatbotStyle = computed(() => ({
     height: typeof props.height === 'number' ? `${props.height}px` : props.height,
     maxWidth: typeof props.maxWidth === 'number' ? `${props.maxWidth}px` : props.maxWidth,
@@ -175,6 +167,7 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
   return {
     messageStatus,
     messageToolsStatus,
+    chatFeatures,
     effectiveMessageTools,
     effectiveUpdateTools,
     effectiveUserMessageTools,

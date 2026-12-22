@@ -46,6 +46,7 @@ vi.mock('@blueking/chat-x', async importOriginal => {
         placement: { type: String, default: undefined },
         timezone: { type: String, default: undefined },
         enableMessageCollapse: { type: Boolean, default: undefined },
+        features: { type: Object, default: undefined },
         getSideRenderComponent: { type: Function, default: undefined },
         getSideTabRenderComponent: { type: Function, default: undefined },
         onCustomTabChange: { type: Function, default: undefined },
@@ -108,6 +109,7 @@ vi.mock('../composables/use-chatbot-state', () => ({
     pendingSteers: ref([]),
     messageStatus: ref({}),
     messageToolsStatus: ref({}),
+    chatFeatures: ref({ sessionSteer: true, fileUpload: true, messageCollapse: true }),
     effectiveMessageTools: ref(undefined),
     effectiveUpdateTools: ref(undefined),
     effectiveUserMessageTools: ref(undefined),
@@ -215,34 +217,24 @@ describe('ChatBot timezone', () => {
   });
 });
 
-describe('ChatBot enableMessageCollapse', () => {
+describe('ChatBot features', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     chatHelperRef.value = createMockChatHelper();
     chatContainerPropsRef.current = {};
   });
 
-  it('未传时应默认开启，与 ChatContainer 一致（折叠 + 过程状态栏）', () => {
+  it('应将 chatFeatures 透传给 ChatContainer', () => {
     mount(ChatBot, {
       props: {
         url: 'https://api.example.com/',
       },
     });
 
-    expect(chatContainerPropsRef.current.enableMessageCollapse).toBe(true);
-  });
-
-  it('应将 enableMessageCollapse 透传给 ChatContainer', async () => {
-    const wrapper = mount(ChatBot, {
-      props: {
-        url: 'https://api.example.com/',
-        enableMessageCollapse: false,
-      },
+    expect(chatContainerPropsRef.current.features).toMatchObject({
+      sessionSteer: true,
+      fileUpload: true,
+      messageCollapse: true,
     });
-
-    expect(chatContainerPropsRef.current.enableMessageCollapse).toBe(false);
-
-    await wrapper.setProps({ enableMessageCollapse: true });
-    expect(chatContainerPropsRef.current.enableMessageCollapse).toBe(true);
   });
 });

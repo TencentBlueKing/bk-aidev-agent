@@ -70,7 +70,9 @@
 
 欢迎区 / 消息工具栏扩展落点：指南 `ui-customization.md`（`#welcome`、`messageTools`/`updateTools`）、`sharing.md`（`confirm-share` + `source`、`agent-action`）；API 同步 `api/ai-blueking/chatbot.md`、`aiblueking.md`、`types.md`。
 
-分支会话 fork 落点：指南 `session-management.md`（创建分支、分隔线切回、来源已删除）；API `api/ai-blueking/chatbot.md`、`aiblueking.md`（`fork` 为内置工具、隐藏 `{ id: 'fork', hidden: true }`、`session-switched`），`api/chat-helper/sdk.md`（`session.forkSession` / `http.session.forkSession`、`IMessageForkInfo`），`api/chat-x/components.md`（`onForkSourceClick`、`MessageForkInfo`）。changelog 写入「新功能：分支会话」。
+生成中发送落点：指南 `chat-interaction.md`，API `api/ai-blueking/chatbot.md`、`aiblueking.md`。说明 `enableSteer` 和 `capabilities.session_steer` 同时允许时，输入框、`sendMessage()`、快捷表单、`sendShortcut()` 才可改道；禁止时不另起普通对话。仅在缺少明确布尔值时回退到 `flow` 默认关闭。
+
+分支会话 fork 落点：指南 `session-management.md`（创建分支、分隔线切回、来源已删除）；API `api/ai-blueking/chatbot.md`、`aiblueking.md`（`session_fork` 控制创建，补查消息 ID 后复核能力和来源会话，不影响分隔线切回），`api/chat-helper/sdk.md`（`session.forkSession` / `http.session.forkSession`、`IMessageForkInfo`），`api/chat-x/components.md`（`onForkSourceClick`、`MessageForkInfo`）。
 
 Header 插槽 `#headerLeft` / `#headerActions` 落点：指南 `ui-customization.md`；API `api/ai-blueking/aiblueking.md` Slots 表（仅 AIBlueking）。
 
