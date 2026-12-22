@@ -483,8 +483,8 @@ h(ContentRender, { content: message.content || '', status: message.status }, /* 
 | `info`        | `InfoMessage`      | `message` + `onForkSourceClick`                                                                         | 系统信息 / 会话分隔符 / 分支会话分叉点 |
 | `reasoning`   | `ReasoningMessage` | `message`                                                                                               | AI 思考过程（可折叠） |
 | `tool`        | `ToolMessage`      | `message`                                                                                               | 工具调用返回结果      |
-| `activity`    | `ActivityMessage`  | `message` + `onInterruptResume`                                                                         | 知识检索 / 引用文档 / FlowAgent 执行（节点重试 / 跳过） |
-| `loading`     | `LoadingMessage`   | `message`（字段被忽略，组件无 Props）                                                                   | 等待响应的加载占位    |
+| `activity`    | `ActivityMessage`  | `message` + `onInterruptResume` | [单轮初始化进度](./activity-message.md#单轮初始化进度) / 知识检索 / 引用文档 / FlowAgent 执行（节点重试 / 跳过） |
+| `loading`     | `LoadingMessage`   | `message` | 等待响应的加载占位 |
 | `interrupt`   | `InterruptMessageRender` | `message` + `onInterruptResume`                                                                         | human-in-the-loop 中断 |
 | 其他 / 未知   | —                  | —                                                                                                       | 返回 `null`，不渲染   |
 

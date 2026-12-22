@@ -29,6 +29,7 @@ import { defineComponent, h } from 'vue';
 import { type VueWrapper, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MessageStatus } from '../../../ag-ui/types/constants';
 import ActivityMessage from './activity-message.vue';
 
 vi.mock('../../../icons/content', () => ({
@@ -49,19 +50,6 @@ vi.mock('../../../icons/messages', () => ({
   }),
 }));
 
-vi.mock('../../ai-loading/ai-loading.vue', () => ({
-  default: defineComponent({
-    name: 'AiLoading',
-    props: {
-      size: { type: Number, default: 16 },
-      stopLoading: { type: Boolean, default: false },
-    },
-    setup() {
-      return () => h('span', { class: 'mock-ai-loading' });
-    },
-  }),
-}));
-
 vi.mock('../../chat-content/markdown-content/markdown-content.vue', () => ({
   default: defineComponent({
     name: 'MarkdownContent',
@@ -76,19 +64,6 @@ vi.mock('../../chat-content/markdown-content/markdown-content.vue', () => ({
 
 vi.mock('../../../lang/lang', () => ({
   t: (key: string) => key,
-}));
-
-vi.mock('../../../ag-ui/types/constants', () => ({
-  MessageContentType: {
-    FlowAgent: 'flow_agent',
-    KnowledgeRag: 'knowledge_rag',
-    ReferenceDocument: 'reference_document',
-  },
-  MessageStatus: {
-    Pending: 'pending',
-    Streaming: 'streaming',
-    Complete: 'complete',
-  },
 }));
 
 vi.mock('../../chat-content/flow-agent-content/flow-agent-content.vue', () => ({
@@ -162,6 +137,60 @@ describe('ActivityMessage', () => {
       });
 
       expect(wrapper.find('.ai-activity-message').exists()).toBe(false);
+    });
+  });
+
+  describe('run.initialization', () => {
+    const content = {
+      threadId: 's1',
+      runId: 'r1',
+      operation: 'cold_start',
+      status: 'started',
+      message: '  正在启动 <b>沙箱</b> **请稍候**  ',
+    } as const;
+
+    it('用同一条加载消息展示原始文本，成功和失败时停止动画', async () => {
+      wrapper = mount(ActivityMessage, {
+        props: { activityType: 'run.initialization', content, status: MessageStatus.Streaming },
+      });
+      const loading = wrapper.get('.ai-loading-message');
+      expect(loading.element.textContent).toBe(content.message);
+      expect(loading.find('b').exists()).toBe(false);
+      expect(loading.get('.ai-loading').classes()).not.toContain('ai-loading-stopped');
+
+      await wrapper.setProps({ status: 'complete', content: { ...content, status: 'succeeded', message: '沙箱已就绪' } });
+      expect(loading.text()).toBe('沙箱已就绪');
+      expect(loading.get('.ai-loading').classes()).toContain('ai-loading-stopped');
+
+      await wrapper.setProps({
+        status: 'streaming',
+        content: { ...content, operation: 'adapter_upgrade', message: '正在升级运行适配器…' },
+      });
+      expect(loading.text()).toBe('正在升级运行适配器…');
+      expect(loading.get('.ai-loading').classes()).not.toContain('ai-loading-stopped');
+
+      await wrapper.setProps({
+        status: 'error',
+        content: { ...content, operation: 'adapter_upgrade', status: 'failed', message: '升级失败' },
+      });
+      expect(loading.text()).toBe('升级失败');
+      expect(loading.get('.ai-loading').classes()).toContain('ai-loading-stopped');
+    });
+
+    it.each([
+      [MessageStatus.Complete, '已完成'],
+      [MessageStatus.Stop, '已停止'],
+    ] as const)('仅外层消息收尾为 %s 时不再展示过期的启动提示', (status, expected) => {
+      wrapper = mount(ActivityMessage, { props: { activityType: 'run.initialization', content, status } });
+      expect(wrapper.text()).toBe(expected);
+      expect(wrapper.get('.ai-loading').classes()).toContain('ai-loading-stopped');
+    });
+
+    it('没有可显示的进度文案时保留默认加载提示', () => {
+      wrapper = mount(ActivityMessage, {
+        props: { activityType: 'run.initialization', content: { ...content, message: ' ' }, status: MessageStatus.Streaming },
+      });
+      expect(wrapper.text()).toBe('请求中...');
     });
   });
 
@@ -306,7 +335,7 @@ describe('ActivityMessage', () => {
         },
       });
 
-      expect(wrapper.find('.mock-ai-loading').exists()).toBe(true);
+      expect(wrapper.find('.ai-loading').exists()).toBe(true);
       expect(wrapper.find('.mock-document-icon').exists()).toBe(false);
     });
 
@@ -321,7 +350,7 @@ describe('ActivityMessage', () => {
         },
       });
 
-      expect(wrapper.find('.mock-ai-loading').exists()).toBe(false);
+      expect(wrapper.find('.ai-loading').exists()).toBe(false);
       expect(wrapper.find('.mock-document-icon').exists()).toBe(true);
     });
 
@@ -406,7 +435,7 @@ describe('ActivityMessage', () => {
         },
       });
 
-      expect(wrapper.find('.mock-ai-loading').exists()).toBe(false);
+      expect(wrapper.find('.ai-loading').exists()).toBe(false);
       expect(wrapper.find('.mock-document-icon').exists()).toBe(true);
     });
   });

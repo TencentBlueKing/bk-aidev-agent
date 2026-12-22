@@ -1,6 +1,6 @@
 <template>
   <div class="ai-loading-message">
-    <AiLoading :size="18" />
+    <AiLoading :size="18" :stop-loading="stopLoading" />
     <slot>
       {{ t('请求中...') }}
     </slot>
@@ -13,13 +13,18 @@
   import { t } from '../../../lang/lang';
   import AiLoading from '../../ai-loading/ai-loading.vue';
 
+  const props = withDefaults(defineProps<{
+    autoScroll?: boolean;
+    stopLoading?: boolean;
+  }>(), {
+    autoScroll: true,
+    stopLoading: false,
+  });
   const containerScrollConsumer = useContainerScrollConsumer();
 
-  // 本组件仅在用户刚发出消息、等待回复时出现，其挂载即「新一轮对话开始」的信号。
-  // 此时无条件贴底并恢复自动跟随（jumpToBottom 内部会重置 autoScrollEnabled），
-  // 保证用户此前手动上滑翻历史后再发消息也能看到新内容。
+  // 仅新提问的占位恢复自动跟随。同一轮内切换为初始化进度时，保留用户手动上滑的位置。
   onMounted(() => {
-    containerScrollConsumer?.value?.jumpToBottom?.();
+    if (props.autoScroll) containerScrollConsumer?.value?.jumpToBottom?.();
   });
 </script>
 <style lang="scss">

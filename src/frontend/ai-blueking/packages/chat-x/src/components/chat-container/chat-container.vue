@@ -673,7 +673,7 @@
   };
 
   // 与消息列表共用同一过滤规则，不回读子组件派生状态
-  const minimapMessageGroups = computed(() => getVisibleMessageGroups(messageGroups.value, renderMode.value));
+  const minimapMessageGroups = computed(() => getVisibleMessageGroups(messageGroups.value, renderMode.value, props.messageStatus));
 
   // 输入框里上传成功但尚未发送的文件也可立即预览，移除附件后同步移出侧栏。
   const sessionArtifacts = computed(() => {
