@@ -3,11 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from aidev_agent.packages.resource_manager import (
-    DISABLED_OBSERVABILITY_PAYLOAD,
-    normalize_observability_environment,
-    normalize_observability_payload,
-)
+from aidev_agent.packages.resource_manager import DISABLED_OBSERVABILITY_PAYLOAD
 from aidev_agent.packages.resource_manager.agent import AgentResourceManager
 
 
@@ -35,35 +31,25 @@ class _StubResourceManager(AgentResourceManager):
         return SimpleNamespace(api=self._fake_api)
 
 
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        ("prod", "prod"),
-        ("stag", "stag"),
-        (" STAG ", "stag"),
-        ("dev", "prod"),
-        ("", "prod"),
-        (None, "prod"),
-        ("staging", "prod"),
-    ],
-)
-def test_normalize_observability_environment(raw, expected):
-    assert normalize_observability_environment(raw) == expected
-
-
-def test_normalize_observability_payload_accepts_valid_payload():
-    normalized = normalize_observability_payload(
-        {
-            "enabled": True,
-            "bkmonitor_url": "https://bkmonitor.example.com///",
-            "space_uid": " bksaas__demo ",
-            "app_name": " bkapp_demo_prod ",
-            "trace_url_template": (
-                " https://bkmonitor.example.com/?space_uid=bksaas__demo"
-                "#/trace/home?app_name=bkapp_demo_prod&search_type=accurate&sceneMode=trace&trace_id={trace_id} "
-            ),
+def test_get_agent_observability_normalizes_valid_payload():
+    api = _FakeObservabilityApi(
+        response={
+            "data": {
+                "enabled": True,
+                "bkmonitor_url": "https://bkmonitor.example.com///",
+                "space_uid": " bksaas__demo ",
+                "app_name": " bkapp_demo_prod ",
+                "trace_url_template": (
+                    " https://bkmonitor.example.com/?space_uid=bksaas__demo"
+                    "#/trace/home?app_name=bkapp_demo_prod&search_type=accurate&sceneMode=trace&trace_id={trace_id} "
+                ),
+            }
         }
     )
+    rm = _StubResourceManager(api)
+
+    normalized = rm.get_agent_observability(username="alice", environment="prod")
+
     assert normalized == {
         "enabled": True,
         "bkmonitor_url": "https://bkmonitor.example.com",
@@ -87,8 +73,11 @@ def test_normalize_observability_payload_accepts_valid_payload():
         {"enabled": True, "trace_url_template": "https://bkmonitor.example.com/#/trace/home"},
     ],
 )
-def test_normalize_observability_payload_fails_closed_on_invalid_input(raw):
-    assert normalize_observability_payload(raw) == DISABLED_OBSERVABILITY_PAYLOAD
+def test_get_agent_observability_fails_closed_on_invalid_payload(raw):
+    api = _FakeObservabilityApi(response={"data": raw})
+    rm = _StubResourceManager(api)
+
+    assert rm.get_agent_observability(username="alice", environment="prod") == DISABLED_OBSERVABILITY_PAYLOAD
 
 
 def test_get_agent_observability_short_circuits_on_empty_username():
@@ -100,18 +89,19 @@ def test_get_agent_observability_short_circuits_on_empty_username():
     assert api.calls == []
 
 
-def test_get_agent_observability_uses_bkpaas_environment_and_forwards_user(monkeypatch):
-    monkeypatch.setattr("aidev_agent.packages.resource_manager.base.settings.BKPAAS_ENVIRONMENT", "stag")
+@pytest.mark.parametrize("raw_env", ["stag", "dev", "prod", ""])
+def test_get_agent_observability_forwards_raw_bkpaas_environment_and_user(monkeypatch, raw_env):
+    monkeypatch.setattr("aidev_agent.packages.resource_manager.base.settings.BKPAAS_ENVIRONMENT", raw_env)
     api = _FakeObservabilityApi(
         response={
             "data": {
                 "enabled": True,
                 "bkmonitor_url": "https://bkmonitor.example.com",
                 "space_uid": "bksaas__demo",
-                "app_name": "bkapp_demo_stag",
+                "app_name": "bkapp_demo",
                 "trace_url_template": (
                     "https://bkmonitor.example.com/?space_uid=bksaas__demo"
-                    "#/trace/home?app_name=bkapp_demo_stag&search_type=accurate&sceneMode=trace&trace_id={trace_id}"
+                    "#/trace/home?app_name=bkapp_demo&search_type=accurate&sceneMode=trace&trace_id={trace_id}"
                 ),
             }
         }
@@ -121,22 +111,10 @@ def test_get_agent_observability_uses_bkpaas_environment_and_forwards_user(monke
     result = rm.get_agent_observability(username="alice")
 
     assert result["enabled"] is True
-    assert result["app_name"] == "bkapp_demo_stag"
     assert len(api.calls) == 1
-    assert api.calls[0]["params"] == {"environment": "stag"}
+    assert api.calls[0]["params"] == {"environment": raw_env}
     assert api.calls[0]["headers"] == {"X-BKAIDEV-USER": "alice"}
     assert api.calls[0]["timeout"] == 3
-
-
-def test_get_agent_observability_dev_environment_falls_back_to_prod(monkeypatch):
-    monkeypatch.setattr("aidev_agent.packages.resource_manager.base.settings.BKPAAS_ENVIRONMENT", "dev")
-    api = _FakeObservabilityApi(response={"data": {"enabled": False}})
-    rm = _StubResourceManager(api)
-
-    result = rm.get_agent_observability(username="alice")
-
-    assert result == DISABLED_OBSERVABILITY_PAYLOAD
-    assert api.calls[0]["params"] == {"environment": "prod"}
 
 
 def test_get_agent_observability_fails_closed_on_api_error():

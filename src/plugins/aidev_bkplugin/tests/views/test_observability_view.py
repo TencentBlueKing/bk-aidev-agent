@@ -50,33 +50,26 @@ def _make_agent_view(*, user_username: str = "", header_username: str = "", rm=N
         ("", "openapi-alice", "openapi-alice"),
     ],
 )
-def test_agent_observability_endpoint_forwards_username_and_normalizes_config(
+def test_agent_observability_endpoint_forwards_username_and_returns_rm_payload(
     user_username, header_username, expected_user
 ):
     template = (
         "https://bkmonitor.example.com/?space_uid=bksaas__demo"
         "#/trace/home?app_name=bkapp_demo_prod&search_type=accurate&sceneMode=trace&trace_id={trace_id}"
     )
-    rm = _InMemoryObservabilityRM(
-        payload={
-            "enabled": True,
-            "bkmonitor_url": "https://bkmonitor.example.com/",
-            "space_uid": "bksaas__demo",
-            "app_name": "bkapp_demo_prod",
-            "trace_url_template": template,
-        }
-    )
-    view = _make_agent_view(user_username=user_username, header_username=header_username, rm=rm)
-
-    response = view.observability(view.request)
-
-    assert response.data == {
+    expected_payload = {
         "enabled": True,
         "bkmonitor_url": "https://bkmonitor.example.com",
         "space_uid": "bksaas__demo",
         "app_name": "bkapp_demo_prod",
         "trace_url_template": template,
     }
+    rm = _InMemoryObservabilityRM(payload=expected_payload)
+    view = _make_agent_view(user_username=user_username, header_username=header_username, rm=rm)
+
+    response = view.observability(view.request)
+
+    assert response.data == expected_payload
     assert rm.calls == [{"username": expected_user, "environment": ""}]
 
 
@@ -86,7 +79,7 @@ def test_agent_observability_endpoint_forwards_username_and_normalizes_config(
         ("", _InMemoryObservabilityRM()),
         ("alice", None),
         ("alice", _InMemoryObservabilityRM(error=RuntimeError("boom"))),
-        ("alice", _InMemoryObservabilityRM(payload={"enabled": True, "trace_url_template": "javascript:alert(1)"})),
+        ("alice", _InMemoryObservabilityRM(payload="unexpected")),
     ],
 )
 def test_agent_observability_endpoint_fails_closed(user_username, rm):

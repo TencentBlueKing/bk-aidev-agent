@@ -767,6 +767,19 @@ class GeneratorStreamingHelper:
     # replay handler 不使用抢占式消费，但仍需低频刷新活跃消费者，避免长会话被清理线程误判为空闲。
     _REPLAY_CONSUMER_HEARTBEAT_INTERVAL = 10.0
 
+    def emit_consumer_error_events(
+        self,
+        message: str,
+        *,
+        trace_context: Mapping[str, str] | None = None,
+    ) -> Generator[str, None, None]:
+        """消费端（如 Web 读流 / attach）输出终态错误与结束事件，不采纳当前 Web HTTP Span。"""
+        yield from self._emit_terminal_error_events(
+            message,
+            trace_context=trace_context,
+            allow_current_span=False,
+        )
+
     def _emit_terminal_error_events(
         self,
         message: str,

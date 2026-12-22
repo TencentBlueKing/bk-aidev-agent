@@ -108,7 +108,8 @@ def test_aidev_agui_agent_dispatch_stamps_trace_id_before_encoding(event_factory
 
 
 def test_flow_agent_dispatch_stamps_trace_id_before_encoding():
-    writer = MagicMock()
+    seen_before_dispatch: list[str | None] = []
+    writer = MagicMock(side_effect=lambda event: seen_before_dispatch.append(getattr(event, "traceId", None)))
     writer.trace_id = "f" * 32
     flow_agent = FlowAgentCompletionAgent.model_construct(thread_id="t1", event_handler=writer)
 
@@ -121,6 +122,7 @@ def test_flow_agent_dispatch_stamps_trace_id_before_encoding():
     finished_chunks = list(flow_agent._emit_finish("r1"))
     assert len(finished_chunks) == 1
     assert _decode(finished_chunks[0])["traceId"] == "f" * 32
+    assert seen_before_dispatch == ["f" * 32, "f" * 32]
 
 
 def test_streaming_helper_cancel_events_stamp_trace_id_before_encoding():
@@ -134,16 +136,15 @@ def test_streaming_helper_cancel_events_stamp_trace_id_before_encoding():
     assert all(p["traceId"] == "1" * 32 for p in payloads)
 
 
-def test_streaming_helper_terminal_error_events_support_trace_context_and_isolate_attach(monkeypatch):
+def test_streaming_helper_consumer_error_events_support_trace_context_and_isolate_attach(monkeypatch):
     monkeypatch.setattr("aidev_agent.utils.event.get_current_trace_id", lambda: "8" * 32)
     helper = GeneratorStreamingHelper(MagicMock(), thread_id="t1")
 
     start_payloads = [
         _decode(chunk)
-        for chunk in helper._emit_terminal_error_events(
+        for chunk in helper.emit_consumer_error_events(
             "TimeoutError",
             trace_context={"traceparent": f"00-{'2' * 32}-{'1' * 16}-01"},
-            allow_current_span=False,
         )
     ]
     assert [p["type"] for p in start_payloads] == ["RUN_ERROR", "RUN_FINISHED"]
@@ -151,10 +152,9 @@ def test_streaming_helper_terminal_error_events_support_trace_context_and_isolat
 
     attach_payloads = [
         _decode(chunk)
-        for chunk in helper._emit_terminal_error_events(
+        for chunk in helper.emit_consumer_error_events(
             "TimeoutError",
             trace_context=None,
-            allow_current_span=False,
         )
     ]
     assert [p["type"] for p in attach_payloads] == ["RUN_ERROR", "RUN_FINISHED"]

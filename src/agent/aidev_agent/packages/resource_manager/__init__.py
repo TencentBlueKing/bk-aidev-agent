@@ -13,11 +13,7 @@
 """
 
 from .agent import AgentResourceManager
-from .base import (
-    DISABLED_OBSERVABILITY_PAYLOAD,
-    normalize_observability_environment,
-    normalize_observability_payload,
-)
+from .base import DISABLED_OBSERVABILITY_PAYLOAD
 from .registry import ResourceManagerProtocol, resource_manager
 
 resource_manager.replace_defaults(AgentResourceManager())
@@ -26,7 +22,5 @@ __all__ = [
     "DISABLED_OBSERVABILITY_PAYLOAD",
     "AgentResourceManager",
     "ResourceManagerProtocol",
-    "normalize_observability_environment",
-    "normalize_observability_payload",
     "resource_manager",
 ]

@@ -3,10 +3,7 @@
 from logging import getLogger
 
 from aidev_agent.enums import AgentCapability, PromptRole
-from aidev_agent.packages.resource_manager import (
-    DISABLED_OBSERVABILITY_PAYLOAD,
-    normalize_observability_payload,
-)
+from aidev_agent.packages.resource_manager import DISABLED_OBSERVABILITY_PAYLOAD
 from aidev_agent.services.messages_handler.factory import message_handler_factory
 from django.conf import settings
 from rest_framework.decorators import action
@@ -91,7 +88,9 @@ class AgentInfoViewSet(PluginViewSet):
             if rm is None:
                 return Response(data=dict(DISABLED_OBSERVABILITY_PAYLOAD))
             data = rm.get_agent_observability(username=username)
-            return Response(data=normalize_observability_payload(data))
+            if not isinstance(data, dict):
+                return Response(data=dict(DISABLED_OBSERVABILITY_PAYLOAD))
+            return Response(data=data)
         except Exception:
             logger.warning("[AgentInfoViewSet] 获取消息栏观测配置失败，降级关闭入口", exc_info=True)
             return Response(data=dict(DISABLED_OBSERVABILITY_PAYLOAD))

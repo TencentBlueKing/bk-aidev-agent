@@ -66,13 +66,7 @@ DISABLED_OBSERVABILITY_PAYLOAD: dict[str, str | bool] = {
 }
 
 
-def normalize_observability_environment(environment: str | None) -> str:
-    """将插件运行环境归一为平台观测查询环境（stag -> stag，其余均回落 prod）。"""
-    normalized = (environment or "").strip().lower()
-    return "stag" if normalized == "stag" else "prod"
-
-
-def normalize_observability_payload(raw: Any) -> dict[str, str | bool]:
+def _normalize_observability_payload(raw: Any) -> dict[str, str | bool]:
     """校验并归一消息栏观测配置；任意字段不合法均 fail-closed 返回关闭态。"""
     if not isinstance(raw, dict) or raw.get("enabled") is not True:
         return dict(DISABLED_OBSERVABILITY_PAYLOAD)
@@ -552,7 +546,7 @@ class BaseResourceManager(abc.ABC):
         if not normalized_user:
             return dict(DISABLED_OBSERVABILITY_PAYLOAD)
 
-        resolved_env = normalize_observability_environment(environment or settings.BKPAAS_ENVIRONMENT)
+        resolved_env = (environment or settings.BKPAAS_ENVIRONMENT or "").strip()
         headers = dict(kwargs.pop("headers", None) or {})
         headers["X-BKAIDEV-USER"] = normalized_user
         params = dict(kwargs.pop("params", None) or {})
@@ -571,7 +565,7 @@ class BaseResourceManager(abc.ABC):
             return dict(DISABLED_OBSERVABILITY_PAYLOAD)
 
         data = resp.get("data") if isinstance(resp, dict) else None
-        return normalize_observability_payload(data)
+        return _normalize_observability_payload(data)
 
     def get_agent_config(self, agent_code: str, version: Optional[str] = None, **kwargs) -> AgentConfig:
         """取回装配后的 ``AgentConfig``。
