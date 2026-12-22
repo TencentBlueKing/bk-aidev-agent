@@ -73,6 +73,10 @@ role=user  role=tool     其他 role
 
 注入的占位 Loading 消息使用固定 id：`LOADING_MESSAGE_ID`（`'__loading__'`，定义于 `common/constants`）。`ChatContainer` 据此判断是否在「请求中」阶段，并向 `ChatInput` / `MessageContainer` 下传 `MessageStatus.Fetching`，与流式中的停止、防重复发送行为对齐。
 
+### 单轮初始化进度
+
+`run.initialization` 活动消息仅在列表末尾且非分享预览时进入 Loading 组。组内保留原始 `activity` 对象，方便自定义插槽读取 `content.message`，并跟随 `chat-helper` 原地更新。它没有占位 ID，不会强制输入框进入 `Fetching`。后续消息到达后，旧进度不进入助手组。
+
 ### Tool 消息处理
 
 `role: 'tool'` 消息通过 `toolCallId` 匹配 AssistantMessage 的工具调用；匹配成功时注入 `toolCall.toolMessage`，不再独立渲染：

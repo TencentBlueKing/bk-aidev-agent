@@ -44,7 +44,7 @@ exportStatus: internal
 
 ## 基础用法
 
-组件无 Props。文档站内部示例：
+文档站内部示例
 
 ```vue
 <template>
@@ -104,31 +104,13 @@ exportStatus: internal
 
 ## 在 MessageContainer 中的自动注入
 
-`useMessageGroup` 构建分组时，若**最后一条为用户消息**且 **`renderMode !== RenderMode.Share`**，自动在末尾追加 Loading 组：
+`useMessageGroup` 根据最后一条消息决定加载行的内容。分享预览中隐藏加载行。
 
-```typescript
-// use-message-group.ts（简化）
-const shouldAppendLoading =
-  messages.at(-1)?.role === MessageRole.User && renderMode !== RenderMode.Share;
-
-if (shouldAppendLoading) {
-  list.push({
-    messages: [
-      {
-        role: MessageRole.Loading,
-        content: '',
-        status: MessageStatus.Pending,
-        id: 'loading',
-        messageId: '',
-      },
-    ],
-    type: MessageRole.Loading,
-  });
-}
-```
-
-- 下一条 AI 消息到来后，末尾不再是 user，Loading 组自动消失
-- **分享预览**（`renderMode === RenderMode.Share`）**不会**注入 Loading，避免分享页出现「请求中」占位
+| 最后一条消息 | 展示效果 |
+| --- | --- |
+| `user` | 添加普通占位，显示「请求中...」并贴底 |
+| `activity` 且 `activityType` 为 `run.initialization` | [单轮初始化进度](./activity-message.md#单轮初始化进度)原地更新文案，保留用户的滚动位置 |
+| 其他消息 | 移除加载行 |
 
 **触发示例**：
 
@@ -136,19 +118,20 @@ if (shouldAppendLoading) {
 <template>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :on-agent-action="handleAgentAction"
   />
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
-  import { MessageContainer, MessageRole, MessageStatus } from '@blueking/chat-x';
+  import { computed, ref } from 'vue';
+  import { type Message, MessageContainer, MessageRole, MessageStatus, useMessageGroup } from '@blueking/chat-x';
 
   const messageStatus = ref(MessageStatus.Pending);
 
   // 最后一条是 user 消息 → MessageContainer 自动追加 LoadingMessage
-  const messages = ref([
+  const messages = ref<Message[]>([
     {
       id: '1',
       messageId: '1',
@@ -158,13 +141,16 @@ if (shouldAppendLoading) {
     },
   ]);
 
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => messages.value),
+    selectedUserMessages: ref([]),
+  });
   const handleAgentAction = async () => {};
 </script>
 ```
 
 ## 注意事项
 
-- **无 Props**：`LoadingMessage` 组件内部没有 `defineProps`，`MessageRender` 向其传入 message 对象的字段均被忽略
 - **默认插槽**：可通过默认插槽自定义加载文案，未传入时显示内置的 "请求中..."
 - **i18n 支持**：默认文案 "请求中..." 通过内置 `t()` 函数处理，英文环境自动显示 "Requesting..."
 - **选择模式**：`MessageContainer` 开启 `enableSelection` 时，Loading 消息组不显示复选框
@@ -175,9 +161,10 @@ if (shouldAppendLoading) {
 
 ### Props
 
-组件无 Props。
-
-> `MessageRender` 渲染 `role: 'loading'` 消息时会传入 message 对象字段，但 `LoadingMessage` 内部无 `defineProps`，所有传入字段均被忽略。
+| 内部属性 | 默认值 | 说明 |
+| --- | --- | --- |
+| `autoScroll` | `true` | 挂载时贴底并恢复跟随。初始化进度设为 `false` |
+| `stopLoading` | `false` | 暂停图标动画，保留当前文案 |
 
 ### Slots
 
@@ -192,7 +179,7 @@ import { MessageRole, MessageStatus } from '@blueking/chat-x';
 
 // MessageContainer 自动注入的 Loading 消息结构
 type LoadingMessageData = {
-  id: 'loading';
+  id: '__loading__';
   messageId: '';
   role: MessageRole.Loading; // 'loading'
   content: '';

@@ -129,6 +129,11 @@ describe('LoadingMessage', () => {
       expect(mockJumpToBottom).toHaveBeenCalledTimes(1);
     });
 
+    it('同一轮的初始化进度复用加载组件时可以避免重新贴底', () => {
+      wrapper = mount(LoadingMessage, { props: { autoScroll: false } });
+      expect(mockJumpToBottom).not.toHaveBeenCalled();
+    });
+
     it('无滚动 Provider 时挂载不应报错', () => {
       mockScrollConsumer.value = undefined;
 

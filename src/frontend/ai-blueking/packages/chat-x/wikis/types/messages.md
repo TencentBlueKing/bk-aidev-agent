@@ -322,8 +322,16 @@ type KnowledgeRagContent = {
   referenceDocument: ReferenceDocumentContent[];
 };
 
-interface ActivityMessage extends BaseMessage<MessageRole.Activity, KnowledgeRagContent | ReferenceDocumentContent[]> {
-  activityType: MessageContentType.KnowledgeRag | MessageContentType.ReferenceDocument | string;
+type RunInitializationMessageContent = {
+  threadId: string;
+  runId: string;
+  operation: 'cold_start' | 'adapter_upgrade' | 'config_reload';
+  status: 'started' | 'succeeded' | 'failed';
+  message: string;
+};
+
+interface ActivityMessage extends BaseMessage<MessageRole.Activity, KnowledgeRagContent | ReferenceDocumentContent[] | BkFlowMessageContent | RunInitializationMessageContent> {
+  activityType: MessageContentType.KnowledgeRag | MessageContentType.ReferenceDocument | MessageContentType.FlowAgent | MessageContentType.RunInitialization | string;
 }
 
 // 示例 1：引用文档
@@ -362,6 +370,7 @@ const knowledgeRagMessage: ActivityMessage = {
 | ----------------- | ---------------------------- | ---------------------------------------- |
 | `'reference'`     | `ReferenceDocumentContent[]` | 引用文档列表                             |
 | `'knowledge_rag'` | `KnowledgeRagContent`        | 知识检索结果，包含检索过程内容和引用文档 |
+| `'run.initialization'` | `RunInitializationMessageContent` | [单轮初始化进度](../components/message/activity-message.md#单轮初始化进度)，加载行展示 `message` |
 
 **ReferenceDocumentContent 字段说明：**
 
@@ -505,6 +514,9 @@ enum MessageContentType {
 
   // 引用文档
   ReferenceDocument = 'reference_document',
+
+  // 单轮初始化进度
+  RunInitialization = 'run.initialization',
 
   // 文本
   Text = 'text',

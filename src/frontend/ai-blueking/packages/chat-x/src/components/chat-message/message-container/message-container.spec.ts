@@ -32,6 +32,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types';
 import { LOADING_MESSAGE_ID, RenderMode } from '../../../common';
 import { MessageToolsStatus } from '../../../types/tool';
+import { getVisibleMessageGroups } from './get-visible-message-groups';
 import MessageContainer from './message-container.vue';
 
 import type { AssistantMessage, Message, ToolMessage, UserMessage } from '../../../ag-ui/types';
@@ -1314,6 +1315,29 @@ describe('MessageContainer', () => {
   });
 
   describe('Loading 消息组测试', () => {
+    it('连接结束未收到 RUN_FINISHED 时移除悬空的初始化进度，保留已经返回的失败文案', () => {
+      const progress = {
+        id: '',
+        messageId: '',
+        role: MessageRole.Activity,
+        activityType: 'run.initialization',
+        status: MessageStatus.Streaming,
+        content: { threadId: 's1', runId: 'r1', operation: 'config_reload', status: 'started', message: '正在更新配置…' },
+      } satisfies Message;
+      const group = { type: MessageRole.Loading, messages: [progress], uid: 'init', checked: false, isHover: false };
+      expect(getVisibleMessageGroups([group], RenderMode.Chat)).toEqual([group]);
+      expect(getVisibleMessageGroups([group], RenderMode.Chat, MessageStatus.Streaming)).toEqual([group]);
+      expect(getVisibleMessageGroups([group], RenderMode.Chat, MessageStatus.Complete)).toEqual([]);
+
+      const failed: Message = {
+        ...progress,
+        status: MessageStatus.Error,
+        content: { ...progress.content, status: 'failed', message: '更新配置失败' },
+      };
+      const failedGroup = { ...group, messages: [failed] };
+      expect(getVisibleMessageGroups([failedGroup], RenderMode.Chat, MessageStatus.Complete)).toEqual([failedGroup]);
+    });
+
     it('最后一条消息是用户消息时应该追加 Loading 消息组', async () => {
       const messages: Message[] = [createUserMessage('1', 'Hello', 1)];
 
