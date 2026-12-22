@@ -66,35 +66,44 @@ const makeEvidence = (overrides = {}) => ({
 
 const baseArtifacts = attempt => [
   { id: Number(BUILD_ARTIFACT_ID), name: 'chat-helper-release-build', expired: false },
+  { id: 500, name: writeRecordArtifactName('@blueking/chat-helper'), expired: false },
   { id: 501, name: evidenceArtifactName('@blueking/chat-helper', attempt), expired: false },
 ];
 
-const makeFetch = ({
-  run = makeRun(),
-  artifacts,
-  evidenceIntegrity = INTEGRITY,
-  tarballBytes = TARBALL_BYTES,
-  distTags = { [TAG]: VERSION },
-} = {}) => async url => {
-  if (String(url).includes('/actions/runs/') && String(url).endsWith('/artifacts')) {
-    return makeRes(200, { artifacts: artifacts ?? baseArtifacts(run.run_attempt) }, true);
-  }
-  if (String(url).includes('/actions/runs/')) return makeRes(200, run, true);
-  if (String(url).includes('registry.npmjs.org') && String(url).includes('/dist-tags')) {
-    return makeRes(200, distTags, true);
-  }
-  if (String(url).includes('registry.npmjs.org') && String(url).endsWith('.tgz')) {
-    return makeRes(200, tarballBytes);
-  }
-  if (String(url).includes('registry.npmjs.org')) {
-    return makeRes(200, {
-      name: '@blueking/chat-helper',
-      version: VERSION,
-      dist: { integrity: evidenceIntegrity, tarball: 'https://registry.npmjs.org/pkg.tgz' },
-    }, true);
-  }
-  throw new Error(`unexpected fetch ${url}`);
-};
+const makeFetch =
+  ({
+    run = makeRun(),
+    artifacts,
+    evidenceIntegrity = INTEGRITY,
+    tarballBytes = TARBALL_BYTES,
+    distTags = { [TAG]: VERSION },
+  } = {}) =>
+  async url => {
+    if (String(url).includes('/actions/runs/') && String(url).includes('/artifacts?')) {
+      const list = artifacts ?? baseArtifacts(run.run_attempt);
+      const start = (Number(new URL(url).searchParams.get('page')) - 1) * 100;
+      return makeRes(200, { total_count: list.length, artifacts: list.slice(start, start + 100) }, true);
+    }
+    if (String(url).includes('/actions/runs/')) return makeRes(200, run, true);
+    if (String(url).includes('registry.npmjs.org') && String(url).includes('/dist-tags')) {
+      return makeRes(200, distTags, true);
+    }
+    if (String(url).includes('registry.npmjs.org') && String(url).endsWith('.tgz')) {
+      return makeRes(200, tarballBytes);
+    }
+    if (String(url).includes('registry.npmjs.org')) {
+      return makeRes(
+        200,
+        {
+          name: '@blueking/chat-helper',
+          version: VERSION,
+          dist: { integrity: evidenceIntegrity, tarball: 'https://registry.npmjs.org/pkg.tgz' },
+        },
+        true,
+      );
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
 
 const verify = (overrides = {}) =>
   verifyDependencyEvidence({
@@ -107,7 +116,11 @@ const verify = (overrides = {}) =>
     workflowPath: WORKFLOW,
     runId: RUN_ID,
     fetchImpl: overrides.fetchImpl || makeFetch(overrides.fetchOptions),
-    extractEvidence: overrides.extractEvidence || (async () => makeEvidence(overrides.evidence)),
+    readArtifact: async ({ filename }) => {
+      if (filename.endsWith('.tgz')) return overrides.tgz ?? TARBALL_BYTES;
+      if (filename === 'release-write-record.json') return JSON.stringify(makeEvidence(overrides.record));
+      return JSON.stringify(makeEvidence(overrides.evidence));
+    },
   });
 
 test('artifact 名称区分 write/evidence 与 attempt', () => {
@@ -214,11 +227,13 @@ test('verifyDependencyEvidence：artifact 缺失/过期、build artifactId 不�
         artifacts: [{ id: 501, name: evidenceArtifactName('@blueking/chat-helper', 1), expired: false }],
       },
     }),
-    /artifactId=99 不属于该 run/,
+    /缺少 chat-helper-release-build/,
   );
   await assert.rejects(
     verify({
       evidence: { integrity: computeIntegrity(Buffer.from('other-bytes')) },
+      record: { integrity: computeIntegrity(Buffer.from('other-bytes')) },
+      tgz: Buffer.from('other-bytes'),
       fetchOptions: { evidenceIntegrity: INTEGRITY },
     }),
     /与证据 .* 不一致/,
@@ -315,5 +330,42 @@ test('emitEvidence：registry tag 不符拒绝', async () => {
       fetchImpl: makeFetch({ distTags: { [TAG]: '3.2.0-beta.8' } }),
     }),
     /dist-tag .*预期/,
+  );
+});
+
+test('reject self-reference, wrong/dangling build ID, duplicate pages and stale or mismatched write records', async () => {
+  const [build, record, proof] = baseArtifacts(1);
+  for (const artifactId of ['501', '500', '123'])
+    await assert.rejects(verify({ evidence: { artifactId } }), /Wrong build/);
+  await assert.rejects(
+    verify({ fetchOptions: { artifacts: [proof] }, evidence: { artifactId: '501' } }),
+    /缺少 chat-helper/,
+  );
+  const page = [...baseArtifacts(1), ...Array.from({ length: 97 }, (_, i) => ({ id: 1000 + i, name: 'other-' + i }))];
+  for (const artifacts of [
+    [{ ...build, name: 'unrelated' }, record, proof],
+    [{ ...build, expired: true }, record, proof],
+    [{ ...build, workflow_run: { id: RUN_ID, head_sha: 'wrong' } }, record, proof],
+    [{ ...build, id: 501 }, record, proof],
+    [build, proof],
+    [...page, { ...build, id: 77 }],
+    [...page, { ...record, id: 77 }],
+    [...page, { ...proof, id: 77 }],
+  ])
+    await assert.rejects(verify({ fetchOptions: { artifacts } }));
+  for (const change of [
+    { artifactId: '11' },
+    { tag: 'wrong' },
+    { sourceSha: 'wrong' },
+    { writeAttempt: '2' },
+    { runId: '5' },
+    { integrity: 'bad' },
+  ]) {
+    await assert.rejects(verify({ record: change }), /Write record mismatch/);
+  }
+  await assert.rejects(verify({ tgz: Buffer.from('bad') }), /Build tarball/);
+  assert.equal(
+    (await verify({ fetchOptions: { artifacts: [...page.slice(1), { id: 4, name: 'other' }, build] } })).artifactId,
+    BUILD_ARTIFACT_ID,
   );
 });
