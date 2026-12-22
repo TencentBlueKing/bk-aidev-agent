@@ -321,7 +321,7 @@ sinceVersion: 1.0.0
 
 - **消息分组**：将连续的非用户消息合并为一组，每组共享一个工具栏
 - **Tool 消息关联**：自动将 `role: 'tool'` 消息注入到对应 Assistant 消息的 toolCall 中
-- **Loading 自动注入**：末尾为用户消息时，自动追加 Loading 动画组
+- **Loading 自动注入**：末尾为用户消息时展示默认占位，收到 `run.initialization` 时改为展示单轮初始化进度
 - **过程状态栏**：有内容的助手组在消息上方展示状态。生成中（`streaming` / `stop-loading` / `fetching` / `pending`，且非分享态）最后一组显示「处理中」；终态按组内最后一条显示「失败 / 已停止 / 已禁用」，其余为「已完成」。终态默认保留本轮最后一条 `assistant` 或更早的 `flow_agent` / 第三方审批及后续全部消息，仅折叠展示起点之前的消息；没有 `assistant` 时全部展示
 - **滚动管理**：`messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，离开底部时显示「返回底部」；`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏也按终态展示。挂载时通过 `jumpToBottom()` 瞬时贴底，避免切换会话时从顶部平滑滚到底部的动画
 - **多选模式**：支持按消息组勾选，用户消息与 AI 回复联动选中
@@ -491,6 +491,8 @@ AI 回复超出一屏时，本轮的用户提问组吸附在消息区顶部（`.
     />
   </div>
 </div>
+
+收到 [单轮初始化进度](../message/activity-message.md#单轮初始化进度) 时，加载行直接显示服务端的 `content.message`。建议同步传入会话级 `messageStatus`。断线后若会话已结束，组件会移除仍处于流式状态的旧进度，保留已返回的成功或失败文案。
 
 ## 流式输出与停止生成
 

@@ -302,7 +302,7 @@
     container.scrollTo({ top: anchor.offsetTop, behavior: 'smooth' });
   };
 
-  const visibleMessageGroups = computed(() => getVisibleMessageGroups(props.messageGroups, props.renderMode));
+  const visibleMessageGroups = computed(() => getVisibleMessageGroups(props.messageGroups, props.renderMode, props.messageStatus));
 
   /** 按问答轮次切分：每个用户消息组开启新一轮，保留全局下标供生成态 / 请求时间等按序号判断 */
   const messageTurns = computed(() =>

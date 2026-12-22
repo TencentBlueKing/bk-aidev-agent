@@ -31,6 +31,7 @@ import {
   type Message,
   APPROVAL_STATUS,
   InterruptReason,
+  MessageContentType,
   MessageRole,
   MessageStatus,
 } from '../ag-ui/types';
@@ -53,6 +54,9 @@ export type MessageGroup = {
 };
 
 const pendingApprovalStatusSet = new Set([APPROVAL_STATUS.PENDING, APPROVAL_STATUS.DRAFT]);
+
+const isRunInitialization = (message: Message) =>
+  message.role === MessageRole.Activity && message.activityType === MessageContentType.RunInitialization;
 
 /**
  * 从后往前查找最近一条仍在等待用户响应（outcome=interrupt）的 UserQuestion 中断。
@@ -105,6 +109,9 @@ export const useMessageGroup = (options: {
       if (!message?.uid) {
         message.uid = generateUUID();
       }
+      // 初始化进度可能在正文到达后仍留在原列表里，不参与回答的折叠、复制和分享。
+      if (isRunInitialization(message)) continue;
+
       // 分支会话的分叉点提示单独成组：排在上一轮回复的工具栏之后，也不并入该轮的复制 / 删除 / 反馈范围
       const isForkInfo = message.role === MessageRole.Info && !!(message as InfoMessage).property?.fork_info;
       if (message.role === MessageRole.User || isForkInfo) {
@@ -156,20 +163,21 @@ export const useMessageGroup = (options: {
         pause: assistantMessages?.some(m => m.property?.extra?.pause) ?? false,
       });
     }
-    const shouldAppendLoading =
-      options.messages.value.at(-1)?.role === MessageRole.User && toValue(options.renderMode) !== RenderMode.Share;
-    if (shouldAppendLoading) {
-      list.push({
-        messages: [
-          {
+    const last = options.messages.value.at(-1);
+    if (last && (last.role === MessageRole.User || isRunInitialization(last)) && toValue(options.renderMode) !== RenderMode.Share) {
+      // 只有等待首条响应的占位才使用 LOADING_MESSAGE_ID。初始化事件沿用原对象，接收 helper 的原地更新。
+      const loadingMessage: Message = last.role === MessageRole.User
+        ? {
             role: MessageRole.Loading,
             content: '',
             status: MessageStatus.Pending,
             messageId: '',
             id: LOADING_MESSAGE_ID,
             uid: generateUUID(),
-          },
-        ],
+          }
+        : last;
+      list.push({
+        messages: [loadingMessage],
         type: MessageRole.Loading,
         isHover: false,
         checked: false,

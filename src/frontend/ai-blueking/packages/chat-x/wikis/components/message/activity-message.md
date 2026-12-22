@@ -3,9 +3,9 @@ name: ActivityMessage 活动消息
 slug: activity-message
 kind: component
 domain: message
-description: 按 activityType 分发 FlowAgent、知识召回、引用文档等活动内容。
+description: 按 activityType 展示单轮初始化进度、FlowAgent、知识召回和引用文档。
 aiSummary: >
-  按 activityType 分发 FlowAgent、知识召回、引用文档等活动内容。
+  run.initialization 通过 LoadingMessage 展示 content.message，其他活动按 activityType 分发。
   源码位置：src/components/chat-message/activity-message/activity-message.vue。
 relatedComponents:
   - slug: message-render
@@ -16,6 +16,8 @@ relatedComponents:
     relation: activityType 为 knowledge_rag 时渲染
   - slug: reference-doc-content
     relation: activityType 为 reference_document 时渲染
+  - slug: loading-message
+    relation: 展示 run.initialization 的进度文案
   - slug: chat-container
     relation: uid / onInterruptResume / 侧栏 Tab 与 ChatContainer 联动
 sinceVersion: 0.0.20
@@ -65,13 +67,13 @@ exportStatus: internal
 
 > **导出说明**：`ActivityMessage` **未**从 `@blueking/chat-x` 包入口导出（入口同名导出是 TS interface）。消费方请通过 `MessageRender` / `MessageContainer` 渲染 `role: 'activity'`。下文带 `*Comp` 的 demo 为文档站内部相对路径示例。
 
-活动消息组件，用于展示知识检索（Knowledge RAG）、参考文档引用与 FlowAgent 执行情况。通过 `activityType` 映射到对应子组件；点击标题栏可折叠/展开。
+初始化进度显示在加载行中。知识检索、引用文档与 FlowAgent 使用可折叠的活动面板。
 
 组件会将父级传入消息上的 **`uid`** 以 **`message-uid`** 形式透传给各活动子组件（`FlowAgentContent` / `KnowledgeRagContent` / `ReferenceDocContent`），用于侧栏自定义 Tab、`addCustomTab` 的 `data.messageUid` 与主对话区「在对话中定位」联动（详见 [ChatContainer](/components/setup/chat-container)）。
 
 `onInterruptResume` 仅由 `FlowAgentContent` 消费（失败节点「重试 / 跳过」），由 `MessageRender` 从 `ChatContainer` 透传；知识检索、引用文档等活动子组件忽略该 prop。
 
-## 三种工作模式
+## 活动类型
 
 组件根据 `activityType` 的值决定渲染模式：
 
@@ -80,9 +82,28 @@ exportStatus: internal
 | `'knowledge_rag'`       | 知识检索模式   | 检索中 / 检索完成（随 status 切换）  | Loading / 文档   | Markdown 检索摘要 + 引用列表        |
 | `'flow_agent'`          | FlowAgent 模式 | 执行情况: 成功 N / 失败 N / 执行中 N | Loading / 箭头   | 任务节点树 + 节点详情（自定义 Tab） |
 | `'reference_document'`  | 引用文档模式   | 引用 N 篇资料作为参考                | 文档图标（固定） | 引用文档列表                        |
+| `'run.initialization'` | 单轮初始化 | 无折叠标题 | Loading | `content.message` 纯文本 |
 | 其他未映射值            | —              | —                                    | —                | **不渲染**（`activityComponent` 为 falsy） |
 
-> **注意：** 源码仅映射上述三种 `MessageContentType`；`activityType` 缺失或未知时组件输出为空。
+## 单轮初始化进度
+
+`chat-helper` 将 `CUSTOM run.initialization` 事件转换为 `role: 'activity'` 消息。将消息列表交给 `ChatContainer` 即可。自定义 `#message` 插槽时，保留原始消息并交给 `MessageRender` 渲染。
+
+<div class="demo">
+  <ActivityMessageComp
+    activity-type="run.initialization"
+    status="streaming"
+    :content="{ threadId: 's1', runId: 'r1', operation: 'cold_start', status: 'started', message: '正在启动沙箱…' }"
+  />
+</div>
+
+| `content.status` | 消息 `status` | 加载行 |
+| --- | --- | --- |
+| `started` | `streaming` | 显示动画和服务端文案，文案为空时显示「请求中...」 |
+| `succeeded` | `complete` | 暂停动画，显示成功文案 |
+| `failed` | `error` | 暂停动画，显示失败文案 |
+
+冷启动（`cold_start`）、适配器升级（`adapter_upgrade`）和配置重载（`config_reload`）共用同一行。连续事件原地更新，HTML 和 Markdown 按纯文本展示。下一条消息到达后，加载行消失。分享预览和回答复制都不包含这条进度。
 
 ## 引用文档模式
 
@@ -543,8 +564,8 @@ enum MessageContentType {
 
 | 属性名            | 类型                                                                        | 默认值 | 说明                                                                                         |
 | ----------------- | --------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------- |
-| content           | `ReferenceDocumentContent[] \| KnowledgeRagContent \| BkFlowMessageContent` | -      | 内容数据，格式随 `activityType` 不同                                                         |
-| activityType      | `'knowledge_rag' \| 'flow_agent' \| 'reference_document' \| string`         | -      | 活动类型；仅三种已知值会渲染，其余不渲染                                                     |
+| content           | `ReferenceDocumentContent[] \| KnowledgeRagContent \| BkFlowMessageContent \| RunInitializationMessageContent` | - | 内容数据，格式随 `activityType` 不同 |
+| activityType      | `'knowledge_rag' \| 'flow_agent' \| 'reference_document' \| 'run.initialization' \| string` | - | 未知活动类型不渲染 |
 | status            | `MessageStatus`                                                             | -      | `knowledge_rag` 影响标题/图标；`flow_agent` 影响标题 Loading                                 |
 | id                | `string \| number`                                                          | -      | 消息 ID                                                                                      |
 | messageId         | `string \| number`                                                          | -      | 消息唯一标识                                                                                 |
@@ -584,6 +605,7 @@ enum MessageContentType {
   FlowAgent = 'flow_agent',
   KnowledgeRag = 'knowledge_rag',
   ReferenceDocument = 'reference_document',
+  RunInitialization = 'run.initialization',
   // ...
 }
 ```

@@ -35,11 +35,13 @@ export interface ActivityMessage extends BaseMessage<
   | ContentMap[MessageContentType.FlowAgent]
   | ContentMap[MessageContentType.KnowledgeRag]
   | ContentMap[MessageContentType.ReferenceDocument]
+  | ContentMap[MessageContentType.RunInitialization]
 > {
   activityType:
     | MessageContentType.FlowAgent
     | MessageContentType.KnowledgeRag
     | MessageContentType.ReferenceDocument
+    | MessageContentType.RunInitialization
     | string;
 }
 
