@@ -31,7 +31,7 @@ from aidev_agent.enums import AgentType
 from aidev_agent.packages.resource_manager.registry import ResourceManagerProtocol, resource_manager
 from aidev_agent.services.agent.registry import AgentBuildContext, FlowBuildExtras
 from aidev_agent.services.messages_handler import GeneratorStreamingHelper, StreamCancelledError
-from aidev_agent.utils.event import RunId, emit_run_finished_event
+from aidev_agent.utils.event import RunId, emit_run_finished_event, resolve_run_trace_id, stamp_run_trace_id
 
 logger = getLogger(__name__)
 
@@ -295,11 +295,7 @@ class FlowAgentCompletionAgent(BaseModel):
                 if self._task_started:
                     yield from self._emit_cancel_result(client, encoder, task_id, last_task_info)
                     logger.info("[FLOW_AGENT] Task already started, sending RUN_FINISHED: task_id=%s", task_id)
-                    yield emit_run_finished_event(
-                        thread_id=self.thread_id,
-                        run_id=RunId.CANCELLED,
-                        event_handler=self._dispatch_event,
-                    )
+                    yield from self._emit_finish(RunId.CANCELLED)
                 else:
                     logger.info("[FLOW_AGENT] Task not started yet, sending RUN_ERROR: task_id=%s", task_id)
                     error_event = RunErrorEvent(type=EventType.RUN_ERROR, message=RunId.CANCELLED_MESSAGE)
@@ -460,6 +456,7 @@ class FlowAgentCompletionAgent(BaseModel):
             thread_id=self.thread_id,
             run_id=run_id,
             event_handler=self._dispatch_event,
+            trace_id=resolve_run_trace_id(event_handler=self.event_handler) or None,
         )
 
     @staticmethod
@@ -612,6 +609,7 @@ class FlowAgentCompletionAgent(BaseModel):
 
     def _dispatch_event(self, event: BaseEvent) -> None:
         """分发事件到外部处理器（如 BaseSessionWriter）"""
+        stamp_run_trace_id(event, event_handler=self.event_handler)
         if self.event_handler:
             try:
                 self.event_handler(event)

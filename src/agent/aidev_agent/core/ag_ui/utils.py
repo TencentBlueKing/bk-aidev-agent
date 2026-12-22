@@ -138,17 +138,32 @@ def _read_field(record: dict, key: str) -> Any:  # nosemgrep: aidev-no-bare-any
     return record.get(key)
 
 
+def _read_property_field(record: dict, key: str) -> Any:  # nosemgrep: aidev-no-bare-any
+    """优先从落库 property 字典读取字段，兼容 __pydantic_extra__ 与顶层平铺形态。"""
+    prop = record.get("property")
+    if isinstance(prop, dict) and prop.get(key) is not None:
+        return prop[key]
+    extra_prop = (record.get("__pydantic_extra__") or {}).get("property")
+    if isinstance(extra_prop, dict) and extra_prop.get(key) is not None:
+        return extra_prop[key]
+    return _read_field(record, key)
+
+
 def _build_assistant_property(record: dict) -> dict | None:
     """构造 assistant 快照的开放属性字典（与前端 IMessageProperty 契约对齐）。
 
-    artifacts（本轮文件产物）从 builtin_property 显式读取，归入 property["artifacts"]，
-    与实时流 artifacts 事件构造的开放属性形态一致；无产物时不写 property，
-    避免污染无产物的历史 assistant 消息。
+    - artifacts（本轮文件产物）从 builtin_property 显式读取，归入 property["artifacts"]；
+    - trace_id（本轮请求链路 ID）从落库 property 读取，归入 property["trace_id"]，供消息栏复制与跳转观测；
+    - 两者均缺失时返回 None，避免污染无属性的历史 assistant 消息。
     """
+    prop: dict[str, Any] = {}
     artifacts = _read_field(record, "artifacts")
-    if not artifacts:
-        return None
-    return {"artifacts": artifacts}
+    if artifacts:
+        prop["artifacts"] = artifacts
+    trace_id = _read_property_field(record, "trace_id")
+    if isinstance(trace_id, str) and trace_id.strip():
+        prop["trace_id"] = trace_id.strip()
+    return prop or None
 
 
 def get_schema_keys(graph, config, constant_schema_keys: list[str]) -> SchemaKeys:

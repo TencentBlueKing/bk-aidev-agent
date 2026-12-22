@@ -17,6 +17,9 @@ import json
 import pytest
 from ag_ui.core import EventType
 from ag_ui.encoder import EventEncoder
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_openai.chat_models.base import _convert_message_to_dict
+
 from aidev_agent.core.ag_ui.types import MessageSnapshotEventExtend, ReasoningLangChainMessage
 from aidev_agent.core.ag_ui.utils import parse_multimodal_content, parse_reasoning_content_value
 from aidev_agent.core.nodes.model.chat_history_assembly import (
@@ -27,8 +30,6 @@ from aidev_agent.enums import PromptRole
 from aidev_agent.pydantic_models import ChatPrompt
 from aidev_agent.services.agent.chat import ChatCompletionAgent
 from aidev_agent.utils.event import RunId
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_openai.chat_models.base import _convert_message_to_dict
 
 
 def _build_messages_snapshot(agent: ChatCompletionAgent):
@@ -315,3 +316,30 @@ def test_created_at_is_not_sent_to_openai_payload():
         payload = _convert_message_to_dict(message)
         assert "created_at" not in payload
         assert "createdAt" not in payload
+
+
+# ---------------------------------------------------------------------------
+# assistant property.trace_id 回传
+# ---------------------------------------------------------------------------
+
+
+def test_messages_snapshot_retains_assistant_trace_id():
+    trace_a = "a" * 32
+    agent = ChatCompletionAgent(
+        chat_history=[
+            ChatPrompt(id="u1", role="user", content="第一问"),
+            ChatPrompt(
+                id="a1",
+                role="assistant",
+                content="带 trace_id 的回答",
+                property={"trace_id": trace_a},
+            ),
+            ChatPrompt(id="a2", role="assistant", content="无任何开放属性"),
+        ]
+    )
+
+    payload = _encode_snapshot_payload(agent._build_snapshot_agui_messages())
+    by_id = {msg["id"]: msg for msg in payload["messages"]}
+
+    assert by_id["a1"]["property"] == {"trace_id": trace_a}
+    assert "property" not in by_id["a2"]

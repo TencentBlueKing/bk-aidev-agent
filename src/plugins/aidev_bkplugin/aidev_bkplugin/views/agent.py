@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 
+from logging import getLogger
+
 from aidev_agent.enums import AgentCapability, PromptRole
+from aidev_agent.packages.resource_manager import DISABLED_OBSERVABILITY_PAYLOAD
 from aidev_agent.services.messages_handler.factory import message_handler_factory
 from django.conf import settings
 from rest_framework.decorators import action
@@ -11,6 +14,8 @@ from aidev_bkplugin.services.agent_config import AgentConfigFetcher
 from aidev_bkplugin.services.agent_helpers import AgentHelper
 from aidev_bkplugin.utils import is_local_dev, set_user_access_token
 from aidev_bkplugin.views.base import PluginViewSet
+
+logger = getLogger(__name__)
 
 
 def _supports_session_steer() -> bool:
@@ -73,6 +78,22 @@ class AgentInfoViewSet(PluginViewSet):
         response["Access-Control-Max-Age"] = "1000"
         response["Access-Control-Allow-Headers"] = "X-Requested-With, Content-Type"
         return response
+
+    @action(detail=False, methods=["GET"], url_path="observability", url_name="observability")
+    def observability(self, request, *args, **kwargs):
+        """查询当前访问者在消息栏上的链路观测跳转配置（任意异常均 fail-closed）。"""
+        try:
+            username = self.get_username()
+            rm = self.get_resource_manager()
+            if rm is None:
+                return Response(data=dict(DISABLED_OBSERVABILITY_PAYLOAD))
+            data = rm.get_agent_observability(username=username)
+            if not isinstance(data, dict):
+                return Response(data=dict(DISABLED_OBSERVABILITY_PAYLOAD))
+            return Response(data=data)
+        except Exception:
+            logger.warning("[AgentInfoViewSet] 获取消息栏观测配置失败，降级关闭入口", exc_info=True)
+            return Response(data=dict(DISABLED_OBSERVABILITY_PAYLOAD))
 
     @action(detail=False, methods=["GET"], url_path="version", url_name="version")
     def version(self, request, *args, **kwargs):

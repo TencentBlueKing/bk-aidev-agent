@@ -2,6 +2,7 @@ import json
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from contextvars import copy_context
 from functools import partial
 from logging import getLogger
@@ -13,7 +14,13 @@ from rstream.client import BrokerResolutionMaxRetryError
 
 from aidev_agent.core.ag_ui.types import CustomMessageType, RunFinishedSuccessOutcome, serialize_run_finished_outcome
 from aidev_agent.utils import tracing
-from aidev_agent.utils.event import RunId, emit_run_finished_event, stamp_round_end_event
+from aidev_agent.utils.event import (
+    RunId,
+    emit_run_finished_event,
+    resolve_run_trace_id,
+    stamp_round_end_event,
+    stamp_run_trace_id,
+)
 
 try:
     from aidev_agent.packages.opentelemetry.metrics import get_enabled_agent_metrics
@@ -760,14 +767,38 @@ class GeneratorStreamingHelper:
     # replay handler 不使用抢占式消费，但仍需低频刷新活跃消费者，避免长会话被清理线程误判为空闲。
     _REPLAY_CONSUMER_HEARTBEAT_INTERVAL = 10.0
 
+    def emit_consumer_error_events(
+        self,
+        message: str,
+        *,
+        trace_context: Mapping[str, str] | None = None,
+    ) -> Generator[str, None, None]:
+        """消费端（如 Web 读流 / attach）输出终态错误与结束事件，不采纳当前 Web HTTP Span。"""
+        yield from self._emit_terminal_error_events(
+            message,
+            trace_context=trace_context,
+            allow_current_span=False,
+        )
+
     def _emit_terminal_error_events(
         self,
         message: str,
         event_handler: Callable[[Any], None] | None = None,
+        *,
+        trace_id: str | None = None,
+        trace_context: Mapping[str, str] | None = None,
+        allow_current_span: bool = True,
     ) -> Generator[str, None, None]:
         """输出 AG-UI 错误与结束事件，并同步通知会话事件处理器。"""
+        resolved_trace_id = resolve_run_trace_id(
+            trace_id=trace_id,
+            event_handler=event_handler,
+            trace_context=trace_context,
+            allow_current_span=allow_current_span,
+        )
         error_event = RunErrorEvent(type=EventType.RUN_ERROR, message=message)
         stamp_round_end_event(error_event)
+        stamp_run_trace_id(error_event, trace_id=resolved_trace_id, allow_current_span=False)
         if event_handler is not None:
             try:
                 event_handler(error_event)
@@ -778,11 +809,18 @@ class GeneratorStreamingHelper:
             thread_id=self.thread_id,
             run_id="error",
             event_handler=event_handler,
+            trace_id=resolved_trace_id or None,
         )
 
-    def _build_terminal_cancel_events(self) -> tuple[tuple[Any, str], tuple[Any, str]]:
-        """构造标准取消事件；写入队列成功后再派发给会话写入器。"""
+    def _build_terminal_cancel_events(
+        self,
+        event_handler: Callable[[Any], None] | None = None,
+        *,
+        trace_id: str | None = None,
+    ) -> tuple[tuple[Any, str], tuple[Any, str]]:
+        """构造标准取消事件；编码前完成 traceId 注入，写入队列成功后再派发给会话写入器。"""
         encoder = EventEncoder()
+        resolved_trace_id = resolve_run_trace_id(trace_id=trace_id, event_handler=event_handler)
         error_event = RunErrorEvent(type=EventType.RUN_ERROR, message=RunId.CANCELLED_MESSAGE)
         finished_event = RunFinishedEvent(
             type=EventType.RUN_FINISHED,
@@ -792,6 +830,8 @@ class GeneratorStreamingHelper:
         )
         stamp_round_end_event(error_event)
         stamp_round_end_event(finished_event)
+        stamp_run_trace_id(error_event, trace_id=resolved_trace_id, allow_current_span=False)
+        stamp_run_trace_id(finished_event, trace_id=resolved_trace_id, allow_current_span=False)
         return (error_event, encoder.encode(error_event)), (finished_event, encoder.encode(finished_event))
 
     def _emit_retryable_heartbeat_timeout(
@@ -1378,7 +1418,7 @@ class GeneratorStreamingHelper:
             draining = True
             heartbeat_stop_event.set()
             logger.info("Producer finalizing cancelled stream for thread_id=%s", self.thread_id)
-            for event, encoded_event in self._build_terminal_cancel_events():
+            for event, encoded_event in self._build_terminal_cancel_events(event_handler=event_handler):
                 is_run_finished = event.type == EventType.RUN_FINISHED
                 if (is_run_finished and cancel_finished_emitted) or (not is_run_finished and cancel_error_emitted):
                     continue
@@ -1553,6 +1593,7 @@ class GeneratorStreamingHelper:
                             thread_id=self.thread_id,
                             run_id=expected_run_id,
                             event_handler=event_handler,
+                            trace_id=resolve_run_trace_id(event_handler=event_handler) or None,
                         )
                         if publish_to_queue:
                             self.message_handler.put(self.thread_id, fallback)
