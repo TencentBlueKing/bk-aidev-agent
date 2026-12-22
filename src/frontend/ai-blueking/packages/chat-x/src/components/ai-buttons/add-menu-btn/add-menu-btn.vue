@@ -6,9 +6,15 @@
       theme: 'ai-chat-box',
       offset: [0, 16],
     }"
+    :aria-expanded="!!active"
+    :aria-label="t('添加')"
     class="ai-add-menu-btn"
     :class="{ 'is-active': active }"
+    role="button"
+    tabindex="0"
     @click="emit('toggle')"
+    @keydown.enter.stop.prevent="emit('toggle')"
+    @keydown.space.stop.prevent="emit('toggle')"
     @mousedown.prevent
   >
     <slot>

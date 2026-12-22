@@ -31,9 +31,9 @@ import type { lang } from '../lang/lang';
 /**
  * 输入框菜单可选项类型。
  *
- * `file` 是组件内置的动作项（触发本地文件上传），不由业务方通过 `menuSources` 提供。
+ * `file` 和 `goal` 是内置动作，分别用于上传和切换输入模式，不作为资源插入正文。
  */
-export const MENU_ITEM_TYPES = ['file', 'skill', 'mcp', 'tool', 'knowledgebase', 'doc', 'artifact', 'prompt'] as const;
+export const MENU_ITEM_TYPES = ['file', 'skill', 'mcp', 'tool', 'knowledgebase', 'doc', 'artifact', 'prompt', 'goal'] as const;
 
 /** 面板渲染用的分组（已应用关键字过滤与折叠阈值） */
 export interface IInputMenuGroup {

@@ -27,6 +27,35 @@
 import { isEn } from '../common/lang';
 
 export const lang = {
+  目标: 'Goal',
+  添加目标: 'Add goal',
+  关闭目标模式: 'Leave goal mode',
+  进行中的目标: 'Active goal',
+  正在规划下一步: 'Planning the next step',
+  '目标操作失败，请重试': 'Goal action failed. Please try again.',
+  修改目标: 'Edit goal',
+  删除目标: 'Delete goal',
+  保存: 'Save',
+  待确认: 'Awaiting confirmation',
+  已暂停: 'Paused',
+  暂停目标: 'Pause goal',
+  已跳过: 'Skipped',
+  任务步骤: 'Tasks',
+  '第 {current} / {total} 步': 'Step {current} of {total}',
+  '请描述你希望达成的目标，定义可以衡量的结果，以获得最佳效果':
+    'Describe your goal and define a measurable outcome for best results',
+  使用快捷指令时不可切换模型: 'The model cannot be changed while using a shortcut',
+  '确认删除目标？': 'Delete this goal?',
+  '确认切换目标？': 'Switch goals?',
+  '清除后将立即停止任务并删除目标，已完成内容和会话记录会保留。':
+    'This stops the task and deletes the goal. Completed work and chat history will be kept.',
+  '当前有目标正在执行，新建目标会中断当前正在进行中的目标，请谨慎操作！':
+    'Creating a new goal stops the active goal. Do you want to continue?',
+  确认删除: 'Delete',
+  确认切换: 'Switch',
+  下次发送将退出目标模式: 'Your next message will exit goal mode',
+  撤销: 'Undo',
+  当前不可操作: 'This action is unavailable',
   发送: 'Send',
   停止: 'Stop',
   添加: 'Add',

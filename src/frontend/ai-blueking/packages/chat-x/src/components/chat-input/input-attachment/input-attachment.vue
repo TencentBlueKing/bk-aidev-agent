@@ -8,16 +8,22 @@
     </div>
     <slot name="send-icon">
       <div
+        :aria-disabled="sendDisabled"
+        :aria-label="isStopState ? stopText : t('发送')"
         class="send-message-icon"
         :class="[
           messageState && `send-message-icon__${messageState}`,
           { 'send-message-icon__disabled': sendDisabledTip },
         ]"
+        role="button"
+        :tabindex="sendDisabled ? -1 : 0"
         @click="handleButtonClick"
+        @keydown.enter.stop.prevent="handleButtonClick"
+        @keydown.space.stop.prevent="handleButtonClick"
       >
         <LoadingMessageIcon
           v-if="isStopState"
-          v-tippy="{ ...tippyOptions, content: t('停止'), theme: 'ai-chat-box', offset: [0, 16] }"
+          v-tippy="{ ...tippyOptions, content: stopText, theme: 'ai-chat-box', offset: [0, 16] }"
         />
         <SendMessageIcon
           v-else
@@ -41,6 +47,7 @@
   import { MessageStatus } from '../../../ag-ui/types';
   import { LoadingMessageIcon, SendMessageIcon } from '../../../icons/messages';
   import { t } from '../../../lang/lang';
+  import { STOP_MESSAGE_STATUSES } from '../send-status';
 
   import type { AITippyProps } from '../../../types';
 
@@ -49,6 +56,7 @@
   const props = defineProps<{
     messageState?: MessageStatus;
     sendDisabledTip?: string;
+    stopLabel?: string;
     tippyOptions?: AITippyProps;
   }>();
   const emit = defineEmits<{
@@ -56,21 +64,19 @@
     (e: 'stopSending'): void;
   }>();
   // Fetching 出现在助手消息落地前：输入已清空，但按钮仍可点。漏掉它时连点会把空内容当成新的用户消息。
-  const STOP_MESSAGE_STATUSES = [
-    MessageStatus.Pending,
-    MessageStatus.Streaming,
-    MessageStatus.Fetching,
-    MessageStatus.StopLoading,
-  ];
   const isStopState = computed(
     () => props.messageState !== undefined && STOP_MESSAGE_STATUSES.includes(props.messageState),
+  );
+  const stopText = computed(() => props.stopLabel || t('停止'));
+  const sendDisabled = computed(
+    () => !isStopState.value && Boolean(props.sendDisabledTip || props.messageState === MessageStatus.Disabled),
   );
   const handleButtonClick = () => {
     if (isStopState.value) {
       emit('stopSending');
       return;
     }
-    if (props.sendDisabledTip || props.messageState === MessageStatus.Disabled) {
+    if (sendDisabled.value) {
       return;
     }
     emit('sendMessage');

@@ -177,6 +177,10 @@ exportStatus: internal
             onUpload / @delete-file 来自 injectGlobalConfig()（与主输入框同源）
 ```
 
+## 目标标记
+
+`property.goal_mode === true` 时，在非编辑态的用户消息上方显示「目标」。普通补充不继承标记。待采纳的修改也需在对应的 `pendingSteers` 条目上设置标记。正式回显到达后，使用方更新消息并移除对应的待采纳条目。编辑历史气泡走原有回调，详情见[目标模式](/components/setup/goal-mode)。
+
 ## 资源标签回显与正文折叠
 
 **标签回显**：`property.docSchema` 是发送时输入框的富文本文档。**只有文档里真的含标签节点时**才走 [MentionText](/components/rendering/mention-text) 结构化渲染，纯文本文档仍走 `TextContent`——历史消息与第三方消息的表现因此保持不变。`content` 始终是纯文本，后端契约不变。

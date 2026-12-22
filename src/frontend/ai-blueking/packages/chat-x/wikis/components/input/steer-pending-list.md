@@ -10,7 +10,7 @@ aiSummary: >
   源码位置：src/components/chat-input/steer-pending-list/steer-pending-list.vue。
 relatedComponents:
   - slug: chat-container
-    relation: pendingSteers 非空时挂在 ChatInput #interrupt 槽
+    relation: 普通对话在输入框上方展示待采纳输入。目标模式使用消息末尾的气泡。
   - slug: chat-input
     relation: 列表贴在输入框上方，与输入区同宽
   - slug: file-icon
@@ -94,6 +94,7 @@ sinceVersion: 3.2.0
 interface SteerPendingItem {
   content: UserMessage['content']; // string 或 Text / Binary 内容段数组
   messageId: string;
+  property?: Pick<NonNullable<UserMessage['property']>, 'goal_mode'>; // 目标模式下待采纳气泡的展示标记
   retry?: () => void | Promise<void>;
   dismiss?: () => void;
 }

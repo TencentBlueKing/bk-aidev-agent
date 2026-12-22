@@ -54,13 +54,14 @@
   import { h, reactive, shallowRef, useTemplateRef, watchEffect } from 'vue';
 
   import { Button, Checkbox, Form, Input, Radio, Select, Switcher } from 'bkui-vue';
+  import isEqual from 'lodash/isEqual';
 
   import { useCommonTippyInject } from '../../../composables/use-common';
   import { CloseIcon, ThinkingIcon } from '../../../icons';
   import { t } from '../../../lang/lang';
 
   import type { Shortcut, ShortcutComponent } from '../../../types';
-  const props = defineProps<Partial<Shortcut>>();
+  const props = defineProps<Partial<Omit<Shortcut, 'key'>>>();
   const commonTippyOptions = useCommonTippyInject();
   export type ShortcutRenderEmits = {
     (e: 'close'): void;
@@ -212,6 +213,9 @@
       ...localFormModel,
     });
   };
+  defineExpose({
+    matchesForm: (snapshot: Record<string, unknown>) => isEqual(snapshot, localFormModel),
+  });
   const handleCancel = () => {
     emits('close');
   };

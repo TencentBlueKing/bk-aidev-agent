@@ -42,6 +42,7 @@ const { stubIcon } = vi.hoisted(() => {
 });
 
 vi.mock('../../icons', () => ({
+  GoalIcon: stubIcon('GoalIcon', 'mock-goal-icon'),
   FileUploadIcon: stubIcon('FileUploadIcon', 'mock-file-upload-icon'),
   KnowledgeBaseIcon: stubIcon('KnowledgeBaseIcon', 'mock-knowledge-base-icon'),
   McpIcon: stubIcon('McpIcon', 'mock-mcp-icon'),
@@ -110,6 +111,7 @@ describe('ResourceIcon', () => {
       ['knowledgebase', 'mock-knowledge-base-icon'],
       ['doc', 'mock-knowledge-base-icon'],
       ['file', 'mock-file-upload-icon'],
+      ['goal', 'mock-goal-icon'],
       ['prompt', 'mock-prompt-icon'],
     ])('%s 回退到 %s', (type, className) => {
       wrapper = mount(ResourceIcon, { props: { name: 'a', type } });

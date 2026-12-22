@@ -27,6 +27,7 @@
 <script setup lang="ts">
   import { computed, shallowRef, watch } from 'vue';
 
+  import { isGoalActivity, isMessageListItem } from '../../../composables/goal/goal-message';
   import { t } from '../../../lang/lang';
   import MessageProcessHeader from './message-process-header.vue';
   import { resolveProcessCollapseIndex, resolveProcessLabelKey } from './message-process-status';
@@ -36,8 +37,8 @@
 
   const props = withDefaults(
     defineProps<{
-      enableMessageCollapse?: boolean;
       enabled?: boolean;
+      enableMessageCollapse?: boolean;
       /** 本轮是否仍在生成，由容器按「停止生成」按钮的同一判断传入 */
       generating?: boolean;
       messages: Message[];
@@ -56,9 +57,18 @@
   }>();
 
   const expanded = shallowRef(false);
-  const collapseIndex = computed(() => resolveProcessCollapseIndex(props.messages, props.generating));
+  // 目标快照可和助手回复交错到达。只过滤渲染列表，保留原始消息供输入区读取。
+  const listMessages = computed(() => props.messages.filter(isMessageListItem));
+  const collapseIndex = computed(() => resolveProcessCollapseIndex(listMessages.value, props.generating));
   const collapsible = computed(() => props.enableMessageCollapse && collapseIndex.value > 0);
-  const label = computed(() => t(resolveProcessLabelKey(props.messages, props.generating)));
+  const label = computed(() =>
+    t(
+      resolveProcessLabelKey(
+        listMessages.value.filter(m => !isGoalActivity(m)),
+        props.generating,
+      ),
+    ),
+  );
   // 生成中不算耗时；终态从用户提问算到组内最晚的 createdAt，缺任一端则不显示
   const bounds = computed(() => {
     if (props.generating) {
@@ -66,16 +76,16 @@
     }
     return {
       startAt: toTimestamp(props.requestCreatedAt),
-      endAt: resolveLatestCreatedAt(props.messages),
+      endAt: resolveLatestCreatedAt(listMessages.value),
     };
   });
 
   // 从最后一条 assistant 或更早的流程 / 第三方审批开始保留，只折叠此前的过程
   const visibleMessages = computed(() => {
     if (!props.enabled || !collapsible.value || expanded.value) {
-      return props.messages;
+      return listMessages.value;
     }
-    return props.messages.slice(collapseIndex.value);
+    return listMessages.value.slice(collapseIndex.value);
   });
 
   // 再次进入可折叠状态时收回过程，例如本轮中途展开后又继续生成

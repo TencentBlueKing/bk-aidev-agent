@@ -43,6 +43,10 @@
               width: hasSelectionCheckbox(group) ? 'calc(100% - 16px)' : '100%',
             }"
           >
+            <slot
+              v-if="group.type === MessageRole.Loading && groupIndex === visibleMessageGroups.length - 1"
+              name="pending"
+            />
             <MessageProcessList
               :enable-message-collapse="enableMessageCollapse"
               :enabled="shouldShowMessageProcess(group)"
@@ -88,6 +92,7 @@
                 renderMode !== RenderMode.Share &&
                 !(enableSelection && group.type !== MessageRole.Loading) &&
                 !group.pause &&
+                !onlyGoalCards(group.messages) &&
                 group.type === MessageRole.Assistant &&
                 messageToolsStatus !== MessageToolsStatus.Hidden
               "
@@ -112,6 +117,10 @@
         </slot>
       </div>
     </div>
+    <slot
+      v-if="visibleMessageGroups.at(-1)?.type !== MessageRole.Loading"
+      name="pending"
+    />
     <div
       ref="messageContainerBottomRef"
       class="message-container-bottom"
@@ -154,6 +163,7 @@
   } from '../../../ag-ui/types';
   import { CONST_MESSAGE_TOOLS, CONST_UPDATE_TOOLS, RenderMode } from '../../../common';
   import { type MessageGroup, useClipboard, useContainerScrollProvider } from '../../../composables';
+  import { isGoalActivity, isMessageListItem } from '../../../composables/goal/goal-message';
   import { findMessageGroupElement } from '../../../composables/use-message-minimap';
   import { ArrowDownIcon, CloseCircleIcon } from '../../../icons';
   import { t } from '../../../lang/lang';
@@ -161,10 +171,15 @@
   import { MessageToolsStatus } from '../../../types/tool';
   import { mergeToolsById } from '../../../utils';
   import ScrollBtn from '../../ai-buttons/scroll-btn/scroll-btn.vue';
+  import { goalSummary } from '../../goal/goal-display';
   import MessageTime from '../../message-tools/message-time/message-time.vue';
   import MessageTools, { type MessageToolsProps } from '../../message-tools/message-tools.vue';
   import MessageProcessList from '../message-process/message-process-list.vue';
-  import { isMessageGenerating, shouldShowMessageProcess } from '../message-process/message-process-status';
+  import {
+    isMessageGenerating,
+    onlyGoalCards,
+    shouldShowMessageProcess,
+  } from '../message-process/message-process-status';
   import MessageRender from '../message-render/message-render.vue';
   import { getVisibleMessageGroups } from './get-visible-message-groups';
 
@@ -245,6 +260,7 @@
     // 自定义单条消息渲染（默认回退到内部 MessageRender）
     default: (props: MessageSlotProps) => unknown;
     group: (props: { group: MessageGroup }) => unknown;
+    pending?: () => unknown;
   }>();
 
   /**
@@ -451,8 +467,14 @@
   const handleAgentAction = (tool: IToolBtn, messages: Message[]) => {
     if (tool.id === 'copy') {
       const markdownContent = messages
-        .filter(message => message.role !== MessageRole.Reasoning)
-        .map(message => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '')))
+        .filter(message => message.role !== MessageRole.Reasoning && isMessageListItem(message))
+        .map(message =>
+          isGoalActivity(message)
+            ? goalSummary(message.content)
+            : typeof message.content === 'string'
+              ? message.content
+              : JSON.stringify(message.content || ''),
+        )
         .join('\n');
       copy(markdownContent);
     }

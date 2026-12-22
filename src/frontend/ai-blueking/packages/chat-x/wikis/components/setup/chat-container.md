@@ -20,7 +20,9 @@ relatedComponents:
   - slug: chat-input
     relation: 对话输入与快捷指令入口
   - slug: steer-pending-list
-    relation: pendingSteers 非空时在输入框上方展示运行中改道待插入列表
+    relation: 普通对话在输入框上方展示待采纳输入
+  - slug: goal-mode
+    relation: 渲染 GOAL 活动并通过 onGoalAction 传递用户操作
   - slug: model-selector
     relation: 透传 models / selectedModel，在输入区展示模型选择器
   - slug: shortcut-render
@@ -269,7 +271,7 @@ sinceVersion: 1.0.0
 - **消息分组**：内置 `useMessageGroup`，自动分组、Tool 合并、Loading 注入
 - **输入区状态推导**：对内 `messageStatus` 取 `inputStatus`——分组中存在 `LOADING_MESSAGE_ID`（`'__loading__'`）时用 `MessageStatus.Fetching`，否则用外部 `messageStatus`，保证「已发未流式」阶段也能停止、并避免重复发送
 - **待审批发送阻塞**：存在 `AIDevToolApproval` 且为 `pending` / `draft` 时，输入区上方提示，并通过 `ChatInput.sendDisabledTip` 禁止发送
-- **Agent Steering**：`pendingSteers` 非空时在输入框 `#interrupt` 槽挂载 [SteerPendingList](/components/input/steer-pending-list)；`sendWhileStreaming` 透传给 `ChatInput`，生成中有输入内容时可继续发送（由业务侧提交改道）。失败条目的「重试」与输入框发送共用 `isComposerSendBlocked` 门控：待审批、活跃 UserQuestion、`Disabled` / `StopLoading`，以及生成中但未开 `sendWhileStreaming` 时禁用重试，解除后恢复
+- **Agent Steering**：`pendingSteers` 非空时，目标模式在消息末尾展示待采纳气泡，普通对话在输入框 `#interrupt` 槽挂载 [SteerPendingList](/components/input/steer-pending-list)；`sendWhileStreaming` 透传给 `ChatInput`，生成中有输入内容时可继续发送（由业务侧提交改道）。失败条目的「重试」与输入框发送共用 `isComposerSendBlocked` 门控：待审批、活跃 UserQuestion、`Disabled` / `StopLoading`，以及生成中但未开 `sendWhileStreaming` 时禁用重试，解除后恢复
 - **附件草稿同步**：内部 `ChatInput` 的 `@upload-files-change` 原样转发为 `uploadFilesChange`，业务可跟踪待发送附件列表（加入、删除都会发出快照）
 - **用户问题中断**：待回答 `UserQuestion` 时挂载 `UserQuestionCard`；结构化作答走 `onInterruptResume`，输入框直接发送走 `onSendMessage`（第三参数带 skip `payload` 与 `interrupt`），且不自动清空输入框
 - **文件产物 / 侧栏全屏 / 自定义 Tab**：默认侧栏聚合文件列表与预览；节点详情可通过动态 Tab 打开并定位到对话，Tab 栏支持全屏
@@ -846,7 +848,7 @@ ai-chat-container（:data-ai-size="size"）
 
 ## 流式输出
 
-`messageStatus` 为 `streaming` 时，底部固定区域显示「停止生成」按钮，点击后触发 `@stop-streaming` 事件：
+`messageStatus` 为 `streaming` 时，底部固定区域显示「停止生成」。普通对话点击后触发 `@stop-streaming`。接入目标模式且目标执行中时，点击后触发 `onGoalAction` 的 `pause` 操作。
 
 <div class="demo">
   <div style="margin-bottom: 8px; display: flex; align-items: center; gap: 12px;">
@@ -876,6 +878,10 @@ ai-chat-container（:data-ai-size="size"）
     />
   </div>
 </div>
+
+## 目标模式
+
+传入含有 `GOAL` 活动的 `messages` 即可展示目标和进度。提供 `onGoalAction` 后开放新建、编辑等操作。目标执行中，消息区的「停止生成」和输入框右下角的停止按钮都触发 `pause`。目标可以和快捷指令共存。消息合并、请求和回执处理由使用方完成，详见[目标模式接入指南](/components/setup/goal-mode)。
 
 ## 待审批阻塞发送
 
@@ -1224,10 +1230,11 @@ ai-chat-container（:data-ai-size="size"）
 
 ### Props
 
-ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`（排除 `enableSelection`、`messageGroups`、`messageToolsTippyOptions`），另外新增：
+ChatContainer 的 Props 继承自 `ChatInputProps`（排除内部传递的 `goalComposer`）和 `MessageContainerProps`（排除 `enableSelection`、`messageGroups`、`messageToolsTippyOptions`），另外新增：
 
 | 属性名                    | 类型                                                                                     | 默认值    | 说明                                                                                                                                 |
 | ------------------------- | ---------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| onGoalAction | `OnGoalAction` | — | 接收新建、切换、修改、暂停、删除、退出操作。返回 false 或抛错时保留草稿，目标状态由 messages 更新 |
 | chatLoading               | `boolean`                                                                                | —         | 整体加载状态，`true` 时显示 Loading 遮罩                                                                                             |
 | enableMessageCollapse     | `boolean`                                                                                | `true`    | 继承自 MessageContainer，是否启用所有轮次消息的顶层折叠及过程状态栏。关闭时展示全部消息并隐藏状态栏和耗时，工具栏和消息内部的折叠行为不变 |
 | enableMessageMinimap      | `boolean`                                                                                | `true`    | 是否在主栏左侧挂[消息定位器](#消息定位器)。提问超过 4 条且使用默认消息列表时展示；hover 预览问答，点击只滚动消息列表。替换 `#default` 后不出现 |
@@ -1236,7 +1243,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 | getSideTabRenderComponent | `(h, tab, { removeCustomTab }) => VNode \| undefined`                                    | —         | 自定义侧栏 Tab 标签渲染；未返回时使用默认图标 + 文案 + 关闭按钮                                                                      |
 | models                    | `IModelOption[]`                                                                         | —         | 可选模型列表（继承自 ChatInput）；传入后在发送按钮左侧展示 ModelSelector                                                             |
 | openingRemark             | `string`                                                                                 | —         | 开场白，无消息时显示，支持 Markdown                                                                                                  |
-| pendingSteers             | `SteerPendingItem[]`                                                                     | —         | 运行中已提交、尚未被后端吸收的 Agent Steering 指令；非空时在输入框上方渲染 [SteerPendingList](/components/input/steer-pending-list) |
+| pendingSteers | `SteerPendingItem[]` | — | 使用方维护的待采纳输入。目标模式在消息末尾展示气泡，普通对话在输入框上方渲染 [SteerPendingList](/components/input/steer-pending-list) |
 | resizeProps               | `{ disabled?: boolean; initialDivide?: number \| string; max?: number; mainMin?: number; min?: number }` | —         | `min` / `max` / `initialDivide` / `disabled` 透传给内部 `ResizeLayout`，并与默认 `collapsible: false`、`immediate: true`、`min: 400` 合并；`placement` 固定为 `right`，不可覆盖。`mainMin` 是主聊天区最小宽度，默认 `400`，不会传给 `ResizeLayout`。容器宽度已知时，侧栏 `max` 再被收成不超过「容器宽度 − mainMin」（且不小于侧栏 `min`）。**数字型** `initialDivide` 还会作为内部侧栏宽度初值（驱动 `--resize-main-width`，并在展开时作为 `collapseChange` 的 `width`）；百分比等字符串则回退为 `400` |
 | size                      | `'normal' \| 'small'`                                                                    | `'small'` | 字号主题：`small` 12px / `normal` 14px；根节点设置 `data-ai-size` 并注入 `useGlobalConfig`                                           |
 | timezone                  | `string`                                                                                 | —         | 消息时间展示所用的 IANA 时区名（如 `Asia/Shanghai`）；经 `useGlobalConfig` 注入，未配置时按浏览器时区展示，详见 [MessageTime](/components/feedback/message-time) |
@@ -1264,7 +1271,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 
 | 事件名         | 参数                                   | 说明                                 |
 | -------------- | -------------------------------------- | ------------------------------------ |
-| stopStreaming  | —                                      | 点击「停止生成」按钮                 |
+| stopStreaming  | —                                      | 普通对话中点击「停止生成」。执行中的目标由 `onGoalAction` 接收 `pause` 操作 |
 | shortcutClose  | —                                      | 关闭快捷指令表单                     |
 | shortcutSubmit | `(formModel: Record<string, unknown>)` | 提交快捷指令表单                     |
 | confirmShare   | `(messages: Message[], source?: IToolBtn)` | 确认分享/多选，携带选中的消息与触发按钮对象（`source`，用于区分 share/save 等场景） |
@@ -1283,7 +1290,8 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 | ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | menu-item | `{ item: IInputMenuItem; active: boolean }` | 自定义主输入框和消息编辑态的菜单行内容，示例见 [ChatInput](/components/input/chat-input#自定义菜单项内容) |
 | codeHeader        | `{ language: string; token: Token[] }`                                                       | 代码块头部自定义操作区域，经 MessageContainer 透传给默认 MessageRender                                   |
-| default           | `{ messages, messageStatus, messageGroups, selectedUserMessages, messageToolsStatus, isShareMode, commonTippyOptions, handleAgentAction, onAgentFeedback, onForkSourceClick, onInterruptResume, onUserAction, onUserInputConfirm, onUserShortcutConfirm }` | 自定义消息列表区域；未提供时渲染默认 `MessageContainer`。替换后没有内置滚动容器，[消息定位器](#消息定位器)不会出现 |
+| pending | 无 | 默认消息列表末尾的自定义内容，可用于展示使用方提供的规划提示。分享和多选时隐藏 |
+| default           | `{ messages, goalCard, pendingSteers, messageStatus, messageGroups, selectedUserMessages, messageToolsStatus, isShareMode, commonTippyOptions, handleAgentAction, onAgentFeedback, onForkSourceClick, onInterruptResume, onUserAction, onUserInputConfirm, onUserShortcutConfirm }` | 自定义消息列表区域；未提供时渲染默认 `MessageContainer`。替换后没有内置滚动容器，[消息定位器](#消息定位器)不会出现 |
 | group             | `{ group: MessageGroup }`                                                                    | 自定义单个消息组，透传至 MessageContainer `#group`；替换默认 Checkbox、消息列表与工具栏                  |
 | interruptQuestion | `{ question, qIndex, answer, setAnswer, confirm }`                                           | 自定义 UserQuestion 单题渲染，透传至 UserQuestionCard `#question`                                        |
 | message           | `MessageSlotProps`（同 MessageContainer `#default`）                                          | 自定义单条消息，会接管全部角色；不需要自定义的消息用 `<MessageRender v-bind="slotProps" />` 保持默认渲染与工具栏回调 |
@@ -1293,6 +1301,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 
 | 方法/属性名     | 类型                        | 说明           |
 | --------------- | --------------------------- | -------------- |
+| submitShortcut | `(shortcut: Shortcut) => Promise<boolean>` | 在已选目标模式下显式直接提交指令 |
 | selectedTab     | `Ref<CustomTab>`            | 当前选中的 Tab |
 | addCustomTab    | `(tab: CustomTab) => void`  | 添加自定义 Tab |
 | removeCustomTab | `(tabName: string) => void` | 移除自定义 Tab |

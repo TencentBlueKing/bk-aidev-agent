@@ -1,5 +1,6 @@
 <template>
   <div class="ai-user-message">
+    <GoalBadge v-if="!isEdit && property?.goal_mode === true" />
     <CiteContent
       v-if="citeContent && typeof citeContent === 'string'"
       class="ai-user-message-cite"
@@ -142,6 +143,7 @@
   import KeyValueContent from '../../chat-content/key-value-content/key-value-content.vue';
   import TextContent from '../../chat-content/text-content/text-content.vue';
   import ChatInput from '../../chat-input/chat-input.vue';
+  import GoalBadge from '../../goal/goal-badge.vue';
   import { MentionText } from '../../mention';
   import MessageTime from '../../message-tools/message-time/message-time.vue';
   import MessageTools, { type MessageToolsProps } from '../../message-tools/message-tools.vue';

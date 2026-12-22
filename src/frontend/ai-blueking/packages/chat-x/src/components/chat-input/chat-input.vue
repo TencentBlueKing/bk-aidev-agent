@@ -5,7 +5,11 @@
   >
     <slot name="top" />
     <slot name="interrupt" />
-    <div class="chat-input-wrapper">
+    <slot name="panel" />
+    <div
+      v-show="!$slots.panel"
+      class="chat-input-wrapper"
+    >
       <InputMenu
         :flat-items="flatItems"
         :groups="menuGroups"
@@ -16,11 +20,14 @@
         @toggle-group="handleToggleGroup"
       >
         <template #menu-item="slotProps">
-          <slot name="menu-item" v-bind="slotProps" />
+          <slot
+            name="menu-item"
+            v-bind="slotProps"
+          />
         </template>
         <div
           class="chat-input"
-          :class="{ 'is-dragover': isDragOver }"
+          :class="{ 'is-dragover': isDragOver, 'has-goal': goalComposer?.selected }"
           :style="{ maxHeight: maxHeight + 'px' }"
           @dragenter="handleDragEnter"
           @dragleave="handleDragLeave"
@@ -63,6 +70,7 @@
           <InputAttachment
             :message-state="messageState"
             :send-disabled-tip="effectiveSendDisabledTip"
+            :stop-label="goalComposer?.pause ? t('暂停目标') : undefined"
             :tippy-options="tippyOptions"
             @send-message="handleSendMessage"
             @stop-sending="handleStopSending"
@@ -85,6 +93,11 @@
               <span
                 v-if="hasAddMenu && (shortcuts?.length || selectedShortcut)"
                 class="ai-divider"
+              />
+              <GoalTag
+                v-if="!$slots.panel && goalComposer?.selected"
+                :disabled="goalComposer.disabled"
+                @close="goalComposer.close"
               />
               <slot name="attachment">
                 <ShortcutBtns
@@ -112,9 +125,13 @@
                   v-if="models?.length"
                   v-model="selectedModel"
                   v-model:reasoning-effort="reasoningEffort"
+                  :aria-disabled="modelLocked || undefined"
                   class="chat-input-model-selector"
+                  :disabled="modelLocked"
                   :models="models"
+                  :tabindex="modelLocked ? 0 : undefined"
                   :tippy-options="tippyOptions"
+                  :title="modelLocked ? t('使用快捷指令时不可切换模型') : undefined"
                   @change="handleModelChange"
                   @reasoning-effort-change="handleReasoningEffortChange"
                   @show="handleCloseMenu"
@@ -134,7 +151,19 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, ref as deepRef, reactive, shallowRef, useTemplateRef, watchPostEffect } from 'vue';
+  import {
+    computed,
+    ref as deepRef,
+    nextTick,
+    reactive,
+    shallowRef,
+    useSlots,
+    useTemplateRef,
+    watchPostEffect,
+  } from 'vue';
+
+  import cloneDeep from 'lodash/cloneDeep';
+  import isEqual from 'lodash/isEqual';
 
   import {
     type Interrupt,
@@ -150,6 +179,7 @@
   import { t } from '../../lang/lang';
   import {
     type AITippyProps,
+    type GoalComposer,
     type IInputMenuItem,
     type MenuTrigger,
     type Shortcut,
@@ -172,6 +202,7 @@
   import ShortcutBtns from '../ai-shortcut/shortcut-btns/shortcut-btns.vue';
   import CiteContent from '../chat-content/cite-content/cite-content.vue';
   import FileContent from '../chat-content/file-content/file-content.vue';
+  import GoalTag from '../goal/goal-tag.vue';
   import AiSlashInput from './ai-slash-input/ai-slash-input.vue';
   import { tagSchemaToMessageString } from './ai-slash-input/constants';
   import { buildDefaultPlaceholder } from './build-default-placeholder';
@@ -188,6 +219,7 @@
   const filesRef = useTemplateRef<HTMLDivElement>('filesRef');
   const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef');
   const showToast = useToast();
+  const slots = useSlots();
   const citeModel = defineModel<string>('cite', {
     required: false,
     default: '',
@@ -213,6 +245,8 @@
   export type ChatInputProps = {
     accept?: string; // 「文件」项 / 拖拽 / 粘贴的过滤类型，同时用于入队校验
     defaultUploadFiles?: UploadFile[];
+    /** 由 useGoalMode 提供。嵌在历史气泡中的编辑器不接收此属性。 */
+    goalComposer?: GoalComposer;
     inputMaxHeight?: number;
     /** 菜单每个分组默认展示的条数，超出折叠为「更多 +N」 */
     menuGroupItemLimit?: number;
@@ -256,6 +290,9 @@
   /** 数据源里存在的菜单类型，用于决定 placeholder 展示哪几行提示 */
   const sourceTypes = computed(() => new Set(resolvedMenuSources.value.map(item => item.type)));
   const resolvedPlaceholder = computed(() => {
+    if (props.goalComposer?.creating) {
+      return t('请描述你希望达成的目标，定义可以衡量的结果，以获得最佳效果');
+    }
     if (props.placeholder !== undefined) {
       return props.placeholder;
     }
@@ -274,7 +311,9 @@
   );
   // 已插入的资源会从候选列表隐藏。输入框按完整索引取图标，草稿回填也能找到同一个条目。
   const menuSourceMap = computed(() => {
-    const sources = new Map(props.menuSources.map(item => [`${item.type}:${item.id}`, item]));
+    const sources = new Map(
+      props.menuSources.filter(item => item.type !== 'goal').map(item => [`${item.type}:${item.id}`, item]),
+    );
     for (const file of uploadedArtifacts.value) {
       sources.set(`artifact:${file.outputId}`, toArtifactMenuItem(file));
     }
@@ -284,6 +323,8 @@
   const selectedShortcut = computed(() => {
     return props.shortcuts?.find(shortcut => shortcut.id === props.shortcutId);
   });
+
+  const modelLocked = computed(() => Boolean(props.goalComposer?.selected && selectedShortcut.value));
 
   // ---------------- 输入框菜单（@ / \ 与左下角 + 号共用同一个面板） ----------------
   const menuTrigger = shallowRef<MenuTrigger | null>(null);
@@ -302,8 +343,11 @@
   });
   const availableSources = computed<IInputMenuItem[]>(() => {
     const list = resolvedMenuSources.value.filter(item => !insertedTagKeys.value.has(`${item.type}:${item.id}`));
-    // 「文件」是组件内置的上传入口，只在 + 号聚合菜单的「添加」分组里出现
-    return props.supportUpload ? [{ id: '__built_in_file__', type: 'file', name: t('文件') }, ...list] : list;
+    if (props.goalComposer) {
+      list.unshift({ id: '__built_in_goal__', type: 'goal', name: t('目标'), disabled: props.goalComposer.disabled });
+    }
+    if (props.supportUpload) list.unshift({ id: '__built_in_file__', type: 'file', name: t('文件') });
+    return list;
   });
   const fileInputAccept = computed(() => props.accept || undefined);
   const {
@@ -319,7 +363,9 @@
   });
   const isMenuVisible = computed(() => Boolean(menuTrigger.value) && hasContent.value);
   /** 既不能上传也没有任何可选项时不展示 + 号 */
-  const hasAddMenu = computed(() => props.supportUpload || props.menuSources.length > 0);
+  const hasAddMenu = computed(
+    () => props.supportUpload || !!props.goalComposer || props.menuSources.some(item => item.type !== 'goal'),
+  );
 
   const handleMenuChange = (payload: { keyword: string; trigger: MenuTrigger | null }) => {
     menuTrigger.value = payload.trigger;
@@ -342,6 +388,14 @@
     fileInputRef.value?.click();
   };
   const handleSelectMenuItem = (item: IInputMenuItem) => {
+    if (item.type === 'goal') {
+      if (!props.goalComposer || props.goalComposer.disabled) return;
+      if (menuKeyword.value) aiSlashInputRef.value?.consumeTriggerText?.();
+      handleCloseMenu();
+      props.goalComposer.select();
+      nextTick(() => aiSlashInputRef.value?.focus?.());
+      return;
+    }
     if (item.type === 'file') {
       // 与插入标签保持一致：先吃掉用于过滤的输入文本，再唤起系统文件选择器
       aiSlashInputRef.value?.consumeTriggerText?.();
@@ -384,6 +438,7 @@
     if (props.sendDisabledTip) {
       return props.sendDisabledTip;
     }
+    if (props.goalComposer?.disabledTip) return props.goalComposer.disabledTip;
     if (isUploading.value) {
       return t('文件上传中，请稍候');
     }
@@ -415,7 +470,7 @@
   };
   const handleSendMessage = async (): Promise<boolean> => {
     try {
-      if (effectiveSendDisabledTip.value) {
+      if (slots.panel || effectiveSendDisabledTip.value || messageState.value === MessageStatus.Disabled) {
         return false;
       }
       // 停止态禁止发送（开启 sendWhileStreaming 且有输入内容时，messageState 已切为 Complete）
@@ -426,7 +481,6 @@
       if (!uploadFiles.value.length && !inputText.value.trim()) {
         return false;
       }
-      aiSlashInputRef.value?.cleanup?.();
       let content: undefined | UserMessage['content'] = undefined;
 
       // 如果没有上传文件，则使用输入框的值
@@ -452,7 +506,38 @@
           });
         }
       }
-      props.onSendMessage?.(content, buildSendDocSchema());
+      const docSchema = buildSendDocSchema();
+      if (props.goalComposer?.submit) {
+        // 提交可能跨过一次切换确认和异步回调。只清除提交的那一份草稿。
+        const snapshot = cloneDeep({
+          entry: 'input' as const,
+          content,
+          docSchema,
+          shortcut: selectedShortcut.value,
+          model: selectedModel.value,
+          reasoningEffort: reasoningEffort.value,
+          cite: citeModel.value,
+        });
+        const originalText = inputText.value;
+        const originalFiles = uploadFiles.value.slice();
+        if (!(await props.goalComposer.submit(snapshot))) return false;
+        // 上传中的新文件尚未生成 artifact 节点，不能只比较 docSchema。
+        if (
+          originalFiles.length !== uploadFiles.value.length ||
+          originalFiles.some((file, i) => file !== uploadFiles.value[i]) ||
+          originalText !== inputText.value ||
+          !isEqual(snapshot.docSchema, buildSendDocSchema()) ||
+          snapshot.shortcut?.id !== selectedShortcut.value?.id ||
+          snapshot.cite !== citeModel.value
+        )
+          return true;
+        aiSlashInputRef.value?.cleanup?.();
+        if (citeModel.value) citeModel.value = '';
+        if (selectedShortcut.value) emit('deleteShortcut');
+      } else {
+        aiSlashInputRef.value?.cleanup?.();
+        props.onSendMessage?.(content, docSchema);
+      }
       uploadFiles.value = [];
       return true;
     } catch (error) {
@@ -462,7 +547,7 @@
   };
   const handleKeyDown = (event: KeyboardEvent & KeyboardPayload) => {
     if (event.key === 'Enter' || event.key === 'NumpadEnter') {
-      if (event.shiftKey) {
+      if (event.shiftKey || event.isComposing) {
         return;
       }
       // 菜单展开时 Enter 用于选中条目，不触发发送
@@ -483,7 +568,12 @@
   };
   const handleStopSending = async () => {
     try {
-      props.onStopSending?.();
+      if (props.goalComposer?.pause) {
+        // 使用方拒绝暂停时保留当前执行，不能再调用可能终止目标的普通停止。
+        await props.goalComposer.pause();
+        return;
+      }
+      await props.onStopSending?.();
     } catch (error) {
       console.error(error);
     }
@@ -682,6 +772,7 @@
     getUploadFiles,
     insertMention,
     triggerSendMessage: handleSendMessage,
+    sendDisabledTip: effectiveSendDisabledTip,
     uploadedArtifacts,
   });
 </script>
@@ -742,6 +833,60 @@
       // 拖拽悬停额外叠加浅蓝底提示可释放（设计稿未给拖拽态，取背景蓝 #e1ecff 的更浅一档）
       &.is-dragover {
         background: #f0f5ff;
+      }
+
+      &.has-goal {
+        justify-content: space-between;
+        min-height: 144px;
+        container-type: inline-size;
+
+        // 窄容器两行显示，模型与发送按钮始终放在同一行，避免折行后被定高工具栏裁掉。
+        @container (max-width: 420px) {
+          .ai-input-attachment:has(.ai-input-attachment-before-send > *) {
+            display: grid;
+            flex: 0 0 auto;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 150px) 32px;
+            row-gap: 4px;
+            height: auto;
+
+            .ai-input-attachment-default {
+              grid-column: 1 / -1;
+              gap: 4px;
+              width: 100%;
+            }
+
+            .ai-input-attachment-before-send {
+              grid-column: 2;
+              justify-self: end;
+            }
+          }
+        }
+
+        .ai-input-attachment-default,
+        .ai-shortcut-btns,
+        .selected-shortcut-btn {
+          min-width: 0;
+        }
+
+        .ai-input-attachment-before-send {
+          flex: 0 1 auto;
+          max-width: 150px;
+        }
+
+        .ai-model-selector-trigger {
+          min-width: 0;
+          max-width: 100%;
+          padding: 0 4px;
+        }
+
+        .ai-shortcut-btn-label {
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+
+        .selected-shortcut-btn .ai-common-icon {
+          flex: none;
+        }
       }
 
       .chat-input-cite {

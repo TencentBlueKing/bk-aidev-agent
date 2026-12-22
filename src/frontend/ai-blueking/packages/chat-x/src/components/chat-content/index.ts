@@ -23,5 +23,6 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+export { default as GoalActivityContent } from './goal-content/goal-content.vue';
 export { default as MarkdownContent } from './markdown-content/markdown-content.vue';
 export { default as VNodeRenderer } from './vnode-renderer';

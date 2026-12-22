@@ -47,6 +47,18 @@ export type {
   ReasoningEffort,
 } from './chat-input/model-selector';
 export type { SteerPendingItem, SteerPendingListProps } from './chat-input/steer-pending-list';
+// import {
+//   InterruptMessageRender,
+//   UserQuestionAnsweredCard,
+//   UserQuestionCard,
+//   UserQuestionChoice,
+//   UserQuestionOption,
+// } from './chat-message/interrupt-message';
+export * from './chat-message/interrupt-message';
+export { default as GoalBar } from './goal/goal-bar.vue';
+export { default as GoalPlanning } from './goal/goal-planning.vue';
+export { default as GoalProgress } from './goal/goal-progress.vue';
+export { default as GoalTag } from './goal/goal-tag.vue';
 import MessageContainer from './chat-message/message-container/message-container.vue';
 import MessageRender from './chat-message/message-render/message-render.vue';
 import FileIcon from './file-icon/file-icon.vue';
@@ -60,14 +72,7 @@ import MessageTools from './message-tools/message-tools.vue';
 import MessageUserFeedback from './message-tools/user-feedback/user-feedback.vue';
 import SelectionFooter from './selection-footer/selection-footer.vue';
 import ToolCallRender from './tool-call/toolcall-render/toolcall-render.vue';
-// import {
-//   InterruptMessageRender,
-//   UserQuestionAnsweredCard,
-//   UserQuestionCard,
-//   UserQuestionChoice,
-//   UserQuestionOption,
-// } from './chat-message/interrupt-message';
-export * from './chat-message/interrupt-message';
+export { default as GoalTaskList } from './goal/goal-task-list.vue';
 export * from './markdown-token';
 export {
   AiImage,

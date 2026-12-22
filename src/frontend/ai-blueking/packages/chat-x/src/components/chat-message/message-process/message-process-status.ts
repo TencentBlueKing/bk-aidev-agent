@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
+import { isGoalActivity, isGoalTaskGroup } from '../../../composables/goal/goal-message';
 
 import type { Message } from '../../../ag-ui/types';
 
@@ -64,9 +65,20 @@ export const resolveProcessLabelKey = (
   }
 };
 
-/** 每一轮助手回复都显示状态栏 */
+/** 任务卡及其问询、审批由自己显示状态。外层 complete 不能用来推断目标完成。 */
+export const onlyGoalCards = (messages: readonly unknown[]) => {
+  let hasGoal = false;
+  for (const item of messages) {
+    const message = item as Message;
+    if (message?.role === MessageRole.Interrupt) continue;
+    if (!message || !isGoalActivity(message)) return false;
+    hasGoal = true;
+  }
+  return hasGoal;
+};
+
 export const shouldShowMessageProcess = (group: { messages: readonly unknown[]; type: string }) =>
-  group.type === MessageRole.Assistant && group.messages.length > 0;
+  group.type === MessageRole.Assistant && group.messages.length > 0 && !onlyGoalCards(group.messages);
 
 /** 终态从最后一条 assistant 或更早的流程 / 第三方审批开始保留；生成中或没有 assistant 时不折叠 */
 export const resolveProcessCollapseIndex = (messages: readonly Message[], generating: boolean) => {
@@ -83,7 +95,11 @@ export const resolveProcessCollapseIndex = (messages: readonly Message[], genera
   // 前序出现流程或审批时，从首次出现的位置起全部保留，包括审批处理后的回显。
   for (let index = 0; index < collapseIndex; index++) {
     const message = messages[index];
-    if (message.role === MessageRole.Activity && message.activityType === MessageContentType.FlowAgent) {
+    if (
+      message.role === MessageRole.Activity &&
+      (message.activityType === MessageContentType.FlowAgent ||
+        (message.activityType === MessageContentType.Goal && isGoalTaskGroup(message.content)))
+    ) {
       return index;
     }
     if (message.role === MessageRole.Interrupt) {

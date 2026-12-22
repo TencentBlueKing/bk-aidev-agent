@@ -25,9 +25,13 @@
  */
 import { MessageRole } from '../../../ag-ui/types';
 import { RenderMode } from '../../../common';
+import { isMessageListItem } from '../../../composables/goal/goal-message';
 
 import type { MessageGroup } from '../../../composables';
 
-/** 分享态只展示历史消息，去掉 Loading 占位。消息列表和定位器共用这一份，避免父组件回读子组件。 */
+/** 消息列表和定位器共用过滤规则，避免仅含目标快照的组留下空行或定位点。 */
 export const getVisibleMessageGroups = (groups: MessageGroup[], renderMode?: RenderMode) =>
-  renderMode === RenderMode.Share ? groups.filter(group => group.type !== MessageRole.Loading) : groups;
+  groups.filter(group => {
+    if (renderMode === RenderMode.Share && group.type === MessageRole.Loading) return false;
+    return !group.messages.length || group.messages.some(isMessageListItem);
+  });

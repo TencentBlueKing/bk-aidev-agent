@@ -10,6 +10,8 @@ aiSummary: >
 relatedComponents:
   - slug: message-render
     relation: 由 MessageRender 在 role 为 activity 时创建
+  - slug: goal-mode
+    relation: 区分输入区的目标进度和消息区的普通任务步骤
   - slug: flow-agent-content
     relation: activityType 为 flow_agent 时渲染
   - slug: knowledge-rag-content
@@ -71,7 +73,7 @@ exportStatus: internal
 
 `onInterruptResume` 仅由 `FlowAgentContent` 消费（失败节点「重试 / 跳过」），由 `MessageRender` 从 `ChatContainer` 透传；知识检索、引用文档等活动子组件忽略该 prop。
 
-## 三种工作模式
+## 活动类型
 
 组件根据 `activityType` 的值决定渲染模式：
 
@@ -80,6 +82,7 @@ exportStatus: internal
 | `'knowledge_rag'`       | 知识检索模式   | 检索中 / 检索完成（随 status 切换）  | Loading / 文档   | Markdown 检索摘要 + 引用列表        |
 | `'flow_agent'`          | FlowAgent 模式 | 执行情况: 成功 N / 失败 N / 执行中 N | Loading / 箭头   | 任务节点树 + 节点详情（自定义 Tab） |
 | `'reference_document'`  | 引用文档模式   | 引用 N 篇资料作为参考                | 文档图标（固定） | 引用文档列表                        |
+| `'GOAL'` | [目标和任务](/components/setup/goal-mode) | 普通任务步骤及当前状态 | 目标图标 | 有序任务列表 |
 | 其他未映射值            | —              | —                                    | —                | **不渲染**（`activityComponent` 为 falsy） |
 
 > **注意：** 源码仅映射上述三种 `MessageContentType`；`activityType` 缺失或未知时组件输出为空。
@@ -375,6 +378,10 @@ FlowAgentContent（activityType = 'flow_agent'）
   };
 </script>
 ```
+
+## GOAL 目标与任务
+
+使用 `MessageContentType.Goal` 和 `GoalContent`。显式目标只更新 `ChatContainer` 输入框上方的目标栏和步骤浮层。仅普通任务组（`goal_content === ''`）在消息列表中展示卡片，默认展开。正文状态取自 `goal_status`，任务按 `tasks` 顺序渲染。使用方先归并实时和历史消息，再更新 `messages`，详见[接入指南](/components/setup/goal-mode)。
 
 ## 未知 activityType（不渲染）
 

@@ -24,6 +24,8 @@
  * IN THE SOFTWARE.
  */
 
+export * from './goal/goal-message';
+export * from './goal/goal-progress';
 export * from './use-animation-text';
 export * from './use-artifact-preview';
 export * from './use-clipboard';
@@ -32,6 +34,7 @@ export * from './use-container-scroll';
 export * from './use-custom-tab';
 export * from './use-full-screen';
 export * from './use-global-config';
+export * from './use-goal-mode';
 export * from './use-input-mention';
 export * from './use-menu-keydown';
 export * from './use-message-group';

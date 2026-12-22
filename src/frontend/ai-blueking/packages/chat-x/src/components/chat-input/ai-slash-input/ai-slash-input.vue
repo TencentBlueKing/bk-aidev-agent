@@ -301,7 +301,7 @@
   });
   onUnmounted(() => {
     clearPendingTimers();
-    editor.command(ReplaceAll, '');
+    // 会话切换时只释放监听。发送成功才由 cleanup() 清空正文，卸载不能回写下一会话的草稿。
     cleanup?.();
     editorRef.value?.removeEventListener('paste', handlePaste);
   });

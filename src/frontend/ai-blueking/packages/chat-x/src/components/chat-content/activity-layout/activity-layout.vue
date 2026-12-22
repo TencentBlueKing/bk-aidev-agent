@@ -1,8 +1,13 @@
 <template>
   <div class="ai-activity-message">
     <div
+      :aria-expanded="!collapsed"
       class="ai-activity-message-title"
+      role="button"
+      tabindex="0"
       @click="collapsed = !collapsed"
+      @keydown.enter.self.prevent="collapsed = !collapsed"
+      @keydown.space.self.prevent="collapsed = !collapsed"
     >
       <slot
         name="title"

@@ -32,7 +32,8 @@ exportStatus: internal
 
 ### Props
 
-- `{ messageState?: MessageStatus; sendDisabledTip?: string; tippyOptions?: AITippyProps; }`
+- `{ messageState?: MessageStatus; sendDisabledTip?: string; stopLabel?: string; tippyOptions?: AITippyProps; }`
+- `stopLabel` 用于停止按钮的悬浮提示和无障碍名称，默认「停止」。目标执行时由输入框传入「暂停目标」。
 
 ### Emits
 

@@ -143,6 +143,8 @@
           name="default"
           v-bind="{
             messages,
+            goalCard: goalMode.card,
+            pendingSteers: directSteers,
             messageStatus,
             messageGroups,
             selectedUserMessages,
@@ -180,8 +182,19 @@
             :render-mode="renderMode"
             :update-tools="updateTools"
             :user-message-tools="userMessageTools"
-            @stop-streaming="emits('stopStreaming')"
+            @stop-streaming="handleStopStreaming"
           >
+            <template
+              v-if="!readOnly && (directSteers?.length || $slots.pending)"
+              #pending
+            >
+              <GoalPendingMessages
+                v-if="directSteers?.length"
+                :disabled="steerRetryDisabled"
+                :items="directSteers"
+              />
+              <slot name="pending" />
+            </template>
             <template #group="{ group }">
               <slot
                 name="group"
@@ -238,7 +251,7 @@
             />
           </template>
           <ShortcutRender
-            v-else-if="selectedShortcut?.components?.length"
+            v-else-if="selectedShortcut?.components?.length && !goalMode.composer"
             v-bind="selectedShortcut"
             :class="{ 'is-welcome-overlay': !messages?.length }"
             @close="handleShortcutRenderClose"
@@ -250,6 +263,9 @@
               v-model:cite="cite"
               v-model:reasoning-effort="reasoningEffort"
               v-model:selected-model="selectedModel"
+              :default-upload-files="defaultUploadFiles"
+              :goal-composer="goalMode.composer"
+              :input-max-height="inputMaxHeight"
               :menu-sources="resolvedMenuSources"
               :message-status="inputStatus"
               :model-value="modelValue"
@@ -258,7 +274,10 @@
               :on-stop-sending="onStopSending"
               :on-upload="onUpload"
               :placeholder="placeholder"
-              :send-disabled-tip="pendingApprovalTipText"
+              :send-disabled-tip="
+                pendingApprovalTipText ||
+                (activeUserQuestionInterrupt && goalMode.composer?.submit ? t('当前不可操作') : sendDisabledTip)
+              "
               :send-while-streaming="sendWhileStreaming"
               :shortcut-id="selectedShortcut?.id"
               :shortcuts="shortcuts"
@@ -281,6 +300,28 @@
                   v-bind="scope"
                 />
               </template>
+              <template
+                v-if="goalMode.editing || (goalMode.composer && selectedShortcut?.components?.length)"
+                #panel
+              >
+                <GoalEditor
+                  v-if="goalMode.editing"
+                  v-model="goalMode.editText"
+                  :busy="goalMode.busy"
+                  :disabled="!goalMode.canEdit"
+                  :max-height="inputMaxHeight"
+                  @cancel="goalMode.cancelEdit"
+                  @save="goalMode.saveEdit"
+                />
+                <ShortcutRender
+                  v-if="selectedShortcut?.components?.length && goalMode.composer"
+                  v-show="!goalMode.editing"
+                  ref="goalShortcutRef"
+                  v-bind="selectedShortcut"
+                  @close="handleShortcutRenderClose"
+                  @submit="handleShortcutRenderSubmit"
+                />
+              </template>
               <template #interrupt>
                 <UserQuestionCard
                   v-if="activeUserQuestionInterrupt"
@@ -299,9 +340,14 @@
                   :content="pendingApprovalTipText"
                 />
                 <SteerPendingList
-                  v-if="pendingSteers?.length"
+                  v-if="pendingSteers?.length && !directSteers"
                   :items="pendingSteers"
                   :retry-disabled="steerRetryDisabled"
+                />
+                <GoalBar
+                  v-if="goalMode.card || goalMode.error"
+                  :mode="goalMode"
+                  :tippy-options="commonTippyOptions"
                 />
               </template>
             </ChatInput>
@@ -327,6 +373,7 @@
   } from 'vue';
 
   import { Button, ResizeLayout, Tab } from 'bkui-vue';
+  import cloneDeep from 'lodash/cloneDeep';
 
   import { type Message, type UserMessage, MessageRole, MessageStatus } from '../../ag-ui/types';
   import { LOADING_MESSAGE_ID, RenderMode } from '../../common';
@@ -336,6 +383,7 @@
   import { useCustomTabProvider } from '../../composables/use-custom-tab';
   import { useFullScreen } from '../../composables/use-full-screen';
   import { type AiSizeMode, useGlobalConfig } from '../../composables/use-global-config';
+  import { useGoalMode } from '../../composables/use-goal-mode';
   import { useInputMentionProvider } from '../../composables/use-input-mention';
   import { useToastContainerInject, useToastContainerProvider } from '../../composables/use-toast';
   import { OverflowTips as vOverflowTips } from '../../directives';
@@ -359,12 +407,17 @@
     type MessageContainerProps,
   } from '../chat-message/message-container/message-container.vue';
   import MessageMinimap from '../chat-message/message-minimap/message-minimap.vue';
+  import { isMessageGenerating } from '../chat-message/message-process/message-process-status';
+  import GoalBar from '../goal/goal-bar.vue';
+  import GoalEditor from '../goal/goal-editor.vue';
+  import GoalPendingMessages from '../goal/goal-pending-messages.vue';
   import MessageLoading from '../message-loading/message-loading.vue';
   import SelectionFooter from '../selection-footer/selection-footer.vue';
   import { scrollLocateTarget } from './locate-message-scroll';
   import { type ChatContainerResizeProps, useAsideResizeProps } from './use-aside-resize-props';
 
   import type { OnArtifactClick } from '../../ag-ui/types/file';
+  import type { GoalActivityMessage } from '../../ag-ui/types/goal';
   import type {
     AITippyProps,
     CustomBkFlowTabData,
@@ -375,6 +428,7 @@
     Shortcut,
     TagSchema,
   } from '../../types';
+  import type { OnGoalAction } from '../../types/goal';
   import type { IModelOption, ReasoningEffort } from '../chat-input/model-selector';
   import type { UserQuestionCardSlots } from '../chat-message/interrupt-message/user-question/user-question-card.vue';
   import type { Token } from 'markdown-it/index.js';
@@ -400,6 +454,8 @@
     onArtifactClick?: OnArtifactClick;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onCustomTabChange?: (tab: CustomTab<CustomBkFlowTabData>) => Promise<any>;
+    /** 提供回调时开放目标入口，已有目标和进度直接从 messages 渲染。 */
+    onGoalAction?: OnGoalAction;
     openingRemark?: string;
     /** 运行中已提交、尚未被后端吸收的 Agent Steering 指令列表 */
     pendingSteers?: SteerPendingItem[];
@@ -415,6 +471,7 @@
     codeHeader: (props: { language: string; token: Token[] }) => null | undefined | VNode;
     default: (props: {
       commonTippyOptions?: AITippyProps;
+      goalCard?: GoalActivityMessage;
       handleAgentAction: typeof handleAgentAction;
       isShareMode: boolean;
       messageGroups: MessageContainerProps['messageGroups'];
@@ -427,12 +484,14 @@
       onUserAction?: MessageContainerProps['onUserAction'];
       onUserInputConfirm?: (message: Message, content: UserMessage['content'], docSchema: TagSchema) => Promise<void>;
       onUserShortcutConfirm?: (message: Message, formModel: Record<string, unknown>) => Promise<void>;
+      pendingSteers?: SteerPendingItem[];
       selectedUserMessages: Message[];
     }) => null | undefined | VNode;
     group: (props: { group: MessageGroup }) => unknown;
     interruptQuestion: UserQuestionCardSlots['question'];
     'menu-item'?: InstanceType<typeof ChatInput>['$slots']['menu-item'];
     message: (props: MessageSlotProps) => null | undefined | VNode;
+    pending?: () => unknown;
     welcome: (props: {
       openingRemark: ChatContainerProps['openingRemark'];
       welcomeTitle: ChatContainerProps['welcomeTitle'];
@@ -441,7 +500,7 @@
   const props = withDefaults(
     defineProps<
       ChatContainerProps &
-        ChatInputProps &
+        Omit<ChatInputProps, 'goalComposer'> &
         Omit<MessageContainerProps, 'enableSelection' | 'messageGroups' | 'messageToolsTippyOptions'>
     >(),
     {
@@ -630,7 +689,7 @@
   const resizeAsideWidthVar = computed(() => `${lastExpandedAsideWidth.value}px`);
 
   const {
-    messageGroups,
+    messageGroups: groupedMessages,
     sessionArtifacts: messageArtifacts,
     isShareMode,
     isAllSelected,
@@ -645,6 +704,40 @@
     selectedUserMessages,
   });
 
+  const readOnly = computed(() => isShareMode.value || renderMode.value === RenderMode.Share);
+  const goalMode = useGoalMode(props, {
+    readOnly: () => readOnly.value,
+    interrupted: () => Boolean(pendingApprovalTipText.value || activeUserQuestionInterrupt.value),
+  });
+  const messageGroups = computed(() => {
+    const groups = groupedMessages.value;
+    const tail = groups.at(-1);
+    // 补充可能是末条用户消息。暂停或结束只更新原活动，执行已停止时收起自动生成的占位。
+    if (
+      tail?.type === MessageRole.Loading &&
+      tail.messages[0]?.id === LOADING_MESSAGE_ID &&
+      goalMode.latestGoalStatus &&
+      goalMode.latestGoalStatus !== 'running' &&
+      !isMessageGenerating(props.messageStatus)
+    ) {
+      return groups.slice(0, -1);
+    }
+    return groups;
+  });
+  // 与输入区共用当前目标的暂停回调和提交锁。暂停被拒绝时不再触发普通停止。
+  function handleStopStreaming() {
+    const pause = goalMode.composer?.pause;
+    if (pause) return pause();
+    emits('stopStreaming');
+  }
+  const directSteers = computed(() => (goalMode.card && !readOnly.value ? props.pendingSteers : undefined));
+
+  watch(
+    () => goalMode.editing,
+    editing => {
+      if (!editing) nextTick(() => chatInputRef.value?.focus?.());
+    },
+  );
   const messageContainerRef = useTemplateRef<InstanceType<typeof MessageContainer>>('messageContainerRef');
   const messageScrollElement = shallowRef<HTMLElement | null>(null);
 
@@ -724,11 +817,45 @@
         sendWhileStreaming: props.sendWhileStreaming,
       }),
   );
+  const goalShortcutRef = useTemplateRef<InstanceType<typeof ShortcutRender>>('goalShortcutRef');
+  const shortcutOptions = () => ({
+    model: selectedModel.value,
+    reasoningEffort: reasoningEffort.value,
+    cite: cite.value,
+  });
+  const shortcutBlocked = () =>
+    steerRetryDisabled.value || goalMode.editing || Boolean(chatInputRef.value?.sendDisabledTip);
+  const submitShortcut = async (shortcut: Shortcut) => {
+    if (shortcutBlocked() || !goalMode.composer?.submit || selectedShortcut.value?.components?.length) return false;
+    return goalMode.composer.submit({ entry: 'shortcut', shortcut: cloneDeep(shortcut), ...shortcutOptions() });
+  };
   const handleShortcutRenderClose = () => {
     selectedShortcut.value = null;
     emits('shortcutClose');
   };
-  const handleShortcutRenderSubmit = (formModel: Record<string, unknown>) => {
+  const handleShortcutRenderSubmit = async (formModel: Record<string, unknown>) => {
+    const shortcut = selectedShortcut.value;
+    const submit = goalMode.composer?.submit;
+    if (shortcut && submit) {
+      if (shortcutBlocked()) return;
+      const snapshot = cloneDeep(formModel);
+      const form = goalShortcutRef.value;
+      const accepted = await submit({
+        entry: 'form',
+        shortcut: cloneDeep(shortcut),
+        formModel: snapshot,
+        ...shortcutOptions(),
+      });
+      if (
+        accepted &&
+        selectedShortcut.value === shortcut &&
+        goalShortcutRef.value === form &&
+        form?.matchesForm(snapshot)
+      ) {
+        selectedShortcut.value = null;
+      }
+      return;
+    }
     emits('shortcutSubmit', formModel);
   };
   const handleCloseShortcut = () => {
@@ -869,6 +996,7 @@
   });
 
   defineExpose({
+    submitShortcut,
     selectedTab,
     addCustomTab,
     removeCustomTab,

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 import type { ComputedRef, MaybeRef, Ref } from 'vue';
-import { computed, ref as deepRef, shallowRef, toValue, watch, watchEffect } from 'vue';
+import { computed, ref as deepRef, isReadonly, shallowRef, toValue, watch, watchEffect } from 'vue';
 
 import {
   type AssistantMessage,
@@ -102,7 +102,8 @@ export const useMessageGroup = (options: {
     let assistantMessages: Message[] = [];
     const list: MessageGroup[] = [];
     for (const message of options.messages.value) {
-      if (!message?.uid) {
+      // 使用方可直接传入只读快照。此时消息列表沿用已有的 id 作为渲染键。
+      if (!message?.uid && !isReadonly(message) && Object.isExtensible(message)) {
         message.uid = generateUUID();
       }
       // 分支会话的分叉点提示单独成组：排在上一轮回复的工具栏之后，也不并入该轮的复制 / 删除 / 反馈范围

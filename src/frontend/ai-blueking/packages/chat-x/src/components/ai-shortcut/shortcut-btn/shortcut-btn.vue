@@ -34,7 +34,7 @@
       <template v-else-if="shortcut && !shortcut.components?.length">
         <AgentIcon class="ai-shortcut-btn-icon" />
       </template>
-      {{ shortcut?.alias || shortcut?.name }}
+      <span class="ai-shortcut-btn-label">{{ shortcut?.alias || shortcut?.name }}</span>
     </slot>
     <slot name="append" />
   </button>

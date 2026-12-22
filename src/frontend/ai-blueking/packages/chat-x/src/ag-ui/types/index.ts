@@ -27,6 +27,7 @@
 export * from './constants';
 export * from './contents';
 export * from './file';
+export * from './goal';
 export * from './interrupt';
 export * from './messages';
 export * from './schema';

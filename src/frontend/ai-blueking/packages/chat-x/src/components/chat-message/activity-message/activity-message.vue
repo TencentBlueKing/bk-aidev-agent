@@ -13,7 +13,9 @@
   import { type Component, computed } from 'vue';
 
   import { MessageContentType } from '../../../ag-ui/types/constants';
+  import { isGoalTaskGroup } from '../../../composables/goal/goal-message';
   import FlowAgentContent from '../../chat-content/flow-agent-content/flow-agent-content.vue';
+  import GoalActivityContent from '../../chat-content/goal-content/goal-content.vue';
   import KnowledgeRagContent from '../../chat-content/knowledge-rag-content/knowledge-rag-content.vue';
   import ReferenceDocContent from '../../chat-content/reference-doc-content/reference-doc-content.vue';
 
@@ -22,6 +24,7 @@
 
   const activityComponentMap: Record<string, Component> = {
     [MessageContentType.FlowAgent]: FlowAgentContent,
+    [MessageContentType.Goal]: GoalActivityContent,
     [MessageContentType.KnowledgeRag]: KnowledgeRagContent,
     [MessageContentType.ReferenceDocument]: ReferenceDocContent,
   };
@@ -32,6 +35,7 @@
     default: false,
   });
   const activityComponent = computed(() => {
+    if (props.activityType === MessageContentType.Goal && !isGoalTaskGroup(props.content)) return;
     return activityComponentMap[props.activityType ?? ''];
   });
 </script>
