@@ -47,6 +47,7 @@ export enum CustomEventName {
   KnowledgeRagStart = 'knowledge_rag_start',
   KnowledgeRagTextContent = 'knowledge_rag_text_content',
   ReferenceDocument = 'reference_document',
+  RunInitialization = 'run.initialization',
   RunInputStatus = 'run_input_status',
   SteerAccepted = 'steer_accepted',
   TempMessage = 'temp_message',
@@ -104,6 +105,20 @@ export enum FlowTaskState {
   RollingBack = 'ROLLING_BACK',
   Running = 'RUNNING',
   Suspended = 'SUSPENDED',
+}
+
+/** 本轮执行前初始化操作标识 */
+export enum RunInitializationOperation {
+  AdapterUpgrade = 'adapter_upgrade',
+  ColdStart = 'cold_start',
+  ConfigReload = 'config_reload',
+}
+
+/** 本轮执行前初始化提示状态 */
+export enum RunInitializationStatus {
+  Failed = 'failed',
+  Started = 'started',
+  Succeeded = 'succeeded',
 }
 
 /** 运行完成结果 */
@@ -193,10 +208,22 @@ export interface ICustomEvent extends IBaseEvent {
     | IKnowledgeRagResultCustomValue
     | IKnowledgeRagTextContentCustomValue
     | IReferenceDocumentCustomValue
+    | IRunInitializationCustomValue
     | IRunInputStatusCustomValue
     | ISteerAcceptedCustomValue
     | ITempMessageCustomValue
     | IApprovalResultCustomValue;
+}
+
+/**
+ * 本轮执行前初始化提示事件数据（CUSTOM name = 'run.initialization'）
+ */
+export interface IRunInitializationCustomValue {
+  message: string;
+  operation: RunInitializationOperation;
+  runId: string;
+  status: RunInitializationStatus;
+  threadId: string;
 }
 
 /**
@@ -394,7 +421,7 @@ export type IRunFinishedOutcome =
  */
 export interface IRunFinishedEvent extends IBaseEvent {
   result?: IResume;
-  runId: number;
+  runId: number | string;
   threadId: string;
   type: EventType.RunFinished;
   outcome?: IRunFinishedOutcome;
@@ -410,7 +437,7 @@ export interface IRunFinishedEvent extends IBaseEvent {
 export interface IRunStartedEvent extends IBaseEvent {
   input?: unknown;
   parentRunId?: string;
-  runId: number;
+  runId: number | string;
   threadId: string;
   type: EventType.RunStarted;
 }
