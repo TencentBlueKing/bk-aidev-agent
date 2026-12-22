@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { MessageRole, MessageStatus, MessageType } from '../../message/type';
+import { RunInitializationOperation, RunInitializationStatus } from '../../event/type';
+import { ActivityType, MessageRole, MessageStatus, MessageType } from '../../message/type';
 import { transferMessage2MessageApi, transferMessageApi2Message } from './message';
 
 import type {
+  IActivityMessage,
+  IActivityMessageApi,
   IBinaryInputContent,
   IBinaryInputContentApi,
   IInfoMessage,
@@ -118,5 +121,32 @@ describe('info message fork_info transform', () => {
     const backToApi = transferMessage2MessageApi(local) as IInfoMessageApi;
 
     expect(backToApi.property?.fork_info).toEqual(forkInfo);
+  });
+});
+
+describe('run.initialization activity message transform', () => {
+  const initContent = {
+    threadId: 's1',
+    runId: 'r1',
+    operation: RunInitializationOperation.ColdStart,
+    status: RunInitializationStatus.Started,
+    message: '正在启动沙箱…',
+  };
+
+  const initApi: IActivityMessageApi = {
+    role: MessageRole.Activity,
+    activity_type: ActivityType.RunInitialization,
+    content: initContent,
+    status: MessageStatus.Streaming,
+  };
+
+  it('survives an API → local → API round trip', () => {
+    const local = transferMessageApi2Message(initApi) as IActivityMessage;
+    expect(local.activityType).toBe(ActivityType.RunInitialization);
+    expect(local.content).toEqual(initContent);
+
+    const backToApi = transferMessage2MessageApi(local) as IActivityMessageApi;
+    expect(backToApi.activity_type).toBe(ActivityType.RunInitialization);
+    expect(backToApi.content).toEqual(initContent);
   });
 });
