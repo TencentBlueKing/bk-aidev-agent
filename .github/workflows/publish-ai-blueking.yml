@@ -342,7 +342,7 @@ jobs:
         uses: astral-sh/setup-uv@v4
 
       - name: Build aidev-ai-blueking
-        run: make build-aidev-ai-blueking
+        run: make build-aidev-ai-blueking FRONTEND_LOCK_MODE=--frozen-lockfile
 
       - name: Stage PyPI dist with manifest
         env:
@@ -403,9 +403,6 @@ jobs:
         with:
           node-version: 24
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-
       - name: Download PyPI dist artifact
         uses: actions/download-artifact@v4
         with:
@@ -437,12 +434,12 @@ jobs:
           export PYPI_VERSION="$(printf '%s' "$NPM_VERSION" | sed -E 's/-alpha\./a/g; s/-beta\./b/g; s/-rc\./rc/g')"
           node scripts/publish_pypi_dist.mjs
 
-      - name: Save acknowledged uploads even on partial failure
+      - name: Save receipts and pending or unknown upload state
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pypi-receipts-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/receipts/current/*.json
+          path: ${{ runner.temp }}/receipts/current/*
           if-no-files-found: ignore
           retention-days: 30
 

@@ -217,9 +217,46 @@ async function commitOnBranch(branchName, base, title, additions) {
   return (await api('graphql', 'POST', { query, variables: { input } })).data.createCommitOnBranch.commit.oid;
 }
 
-// No bypass, no force, no permission changes. A protected branch can require
-// reviews and CI. Only merge the exact head after GitHub permits a squash.
-async function viaPullRequest(base, title, additions, tree, kind) {
+// PUT /merge only compares the PR head. A strict server-side status check
+// also requires develop to be an ancestor of that pinned, one-commit PR.
+// With rewinds/deletions forbidden, no later develop tip can satisfy it.
+async function requireStrictProtection(base) {
+  const query = `query {
+    repository(owner: "TencentBlueKing", name: "bk-aidev-agent") {
+      ref(qualifiedName: "refs/heads/develop") {
+        target { oid }
+        branchProtectionRule {
+          allowsForcePushes allowsDeletions isAdminEnforced
+          requiresStatusChecks requiresStrictStatusChecks requiredStatusCheckContexts
+          bypassPullRequestAllowances(first: 1) { totalCount }
+        }
+      }
+    }
+  }`;
+  const help =
+    'Cannot prove strict develop protection. Require up-to-date checks, no bypass, deletion or force pushes. See docs/frontend-release.md.';
+  let ref;
+  try {
+    ref = (await api('graphql', 'POST', { query })).data.repository.ref;
+  } catch (error) {
+    throw new Error(help, { cause: error });
+  }
+  assert.equal(ref?.target?.oid, base, 'develop moved before PR merge');
+  const rule = ref.branchProtectionRule;
+  assert(
+    rule?.allowsForcePushes === false &&
+      rule.allowsDeletions === false &&
+      rule.isAdminEnforced === true &&
+      rule.bypassPullRequestAllowances?.totalCount === 0 &&
+      rule.requiresStatusChecks === true &&
+      rule.requiresStrictStatusChecks === true &&
+      rule.requiredStatusCheckContexts?.some((name) => name?.trim()),
+    help,
+  );
+}
+
+export async function viaPullRequest(base, title, additions, tree, kind) {
+  await requireStrictProtection(base);
   const branch = 'frontend-release/' + env.GITHUB_RUN_ID + '-' + kind;
   const query = 'pulls?state=all&base=develop&head=TencentBlueKing:' + branch;
   let [pr] = await api(query);
@@ -243,10 +280,13 @@ async function viaPullRequest(base, title, additions, tree, kind) {
   checkCommit(await api('git/commits/' + pr.head.sha), base, tree, title);
   for (let i = 0; i < 300; i++) {
     const current = await api('pulls/' + pr.number);
+    assert(current.head.sha === pr.head.sha && current.head.ref === branch && current.head.repo.full_name === repo);
+    assert(current.base.ref === 'develop' && current.base.repo.full_name === repo);
     if (current.merged) return current.merge_commit_sha;
-    assert(current.state === 'open' && current.head.sha === pr.head.sha && current.base.ref === 'develop');
+    assert(current.state === 'open' && current.base.sha === base, 'PR closed or develop moved');
     await requireHead(base);
-    if (current.mergeable && ['clean', 'unstable', 'has_hooks'].includes(current.mergeable_state)) {
+    if (current.mergeable && current.mergeable_state === 'clean') {
+      await requireStrictProtection(base);
       try {
         const merged = await api('pulls/' + pr.number + '/merge', 'PUT', {
           sha: pr.head.sha,
@@ -256,6 +296,7 @@ async function viaPullRequest(base, title, additions, tree, kind) {
         if (merged.merged) return merged.sha;
       } catch (error) {
         if (error.status !== 405) throw error;
+        await requireHead(base);
       }
     }
     await sleep(30000);

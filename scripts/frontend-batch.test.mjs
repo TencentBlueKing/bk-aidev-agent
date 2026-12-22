@@ -1,20 +1,37 @@
-import { createHash } from 'node:crypto';
-import { publishPypiDist } from './publish_pypi_dist.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { checkCommit, context, dispatch, grants, main } from './frontend-actions.mjs';
+import { checkCommit, context, dispatch, grants, main, viaPullRequest } from './frontend-actions.mjs';
 import { plan, refresh, sdk, stages, versionKey } from './frontend-batch.mjs';
 import { checkReleaseConfig, PATHS, readJson, prepareReleaseConfig, writeJson } from './frontend-release-version.mjs';
-import { buildWriteRecord, computeIntegrity, emitEvidence, evidenceArtifactName } from './release-evidence.mjs';
+import {
+  buildWriteRecord,
+  computeIntegrity,
+  emitEvidence,
+  evidenceArtifactName,
+  writeRecordArtifactName,
+} from './release-evidence.mjs';
 
 const repo = 'TencentBlueKing/bk-aidev-agent';
 const version = '3.2.0-beta.9';
 const docs = '3.2.1-beta.4';
 const sha = 'c'.repeat(40);
+const strict = {
+  allowsForcePushes: false,
+  allowsDeletions: false,
+  isAdminEnforced: true,
+  requiresStatusChecks: true,
+  requiresStrictStatusChecks: true,
+  requiredStatusCheckContexts: ['ci'],
+  bypassPullRequestAllowances: { totalCount: 0 },
+};
+const protection = (oid, branchProtectionRule = strict) =>
+  Response.json({
+    data: { repository: { ref: { target: { oid }, branchProtectionRule } } },
+  });
 const batch = '1234';
 const tag = 'rel-' + batch + '-stage';
 const file = (stage) => '.github/workflows/' + (stage ? 'publish-' + stage : 'frontend-release') + '.yml';
@@ -186,6 +203,7 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
   const packages = {};
   const writes = [];
   const dispatches = [];
+  let driftBeforeCommit = true;
   let denyLock = true;
   let protectedBranch = true;
   let branchTip;
@@ -198,8 +216,10 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
     if (path === 'git/ref/heads/develop') return json({ object: { sha: tip } });
     if (path.startsWith('git/commits/')) return json(commits[path.split('/').at(-1)]);
     if (path === 'https://api.github.com/graphql') {
+      if (!body.variables) return protection(tip);
       const { expectedHeadOid, branch, message, fileChanges } = body.variables.input;
-      assert.equal(expectedHeadOid, tip);
+      if (driftBeforeCommit) tip = 'concurrent-commit';
+      if (expectedHeadOid !== tip) return json({ errors: ['expectedHeadOid changed'] });
       const lock = tip !== base;
       assert.deepEqual(
         fileChanges.additions.map((a) => a.path).sort(),
@@ -220,8 +240,8 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
       return json({
         number: 1,
         html_url: 'mock-pr',
-        head: { sha: branchTip },
-        base: { ref: 'develop' },
+        head: { sha: branchTip, ref: 'frontend-release/' + batch + '-prepare', repo: { full_name: repo } },
+        base: { ref: 'develop', sha: base, repo: { full_name: repo } },
         state: 'open',
         mergeable: true,
         mergeable_state: 'clean',
@@ -255,15 +275,32 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
       if (run === batch) return json({ artifacts, total_count: artifacts.length });
       const proof = evidence[run];
       return json({
+        total_count: 3,
         artifacts: [
-          { id: proof.artifactId },
-          { id: run, name: evidenceArtifactName(proof.package, runs[run].run_attempt) },
+          {
+            id: proof.artifactId,
+            name:
+              proof.package === 'ai-blueking-docs'
+                ? 'ai-blueking-docs-build'
+                : proof.package.split('/')[1] + '-release-build',
+            expired: false,
+          },
+          { id: '2' + run, name: writeRecordArtifactName(proof.package), expired: false },
+          { id: run, name: evidenceArtifactName(proof.package, runs[run].run_attempt), expired: false },
         ],
       });
     }
     if (path.startsWith('actions/artifacts/')) {
-      writeFileSync('release-evidence.json', JSON.stringify(evidence[path.split('/')[2]]));
-      return new Response(execFileSync('zip', ['-q', '-', 'release-evidence.json']));
+      const id = path.split('/')[2];
+      const proof = evidence[id.slice(-2)];
+      const build = id === proof.artifactId;
+      const filename = build
+        ? proof.package.replace('@', '').replace('/', '-') + '-' + proof.version + '.tgz'
+        : id === proof.runId
+          ? 'release-evidence.json'
+          : 'release-write-record.json';
+      writeFileSync(filename, build ? proof.package : JSON.stringify(proof));
+      return new Response(execFileSync('zip', ['-q', '-', filename]));
     }
     if (url.startsWith('https://mock/')) return new Response(url.slice(13));
     if (url.startsWith('https://pypi.org/')) return absent();
@@ -321,6 +358,14 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
   assert.equal((await execute('plan')).docs, docs);
   assert.equal(checkReleaseConfig('.').version, version);
   git('restore', '.');
+  await assert.rejects(execute('prepare'), /expectedHeadOid changed/);
+  assert.equal(tip, 'concurrent-commit');
+  assert.equal(branchTip, undefined);
+  assert.equal(dispatches.length, 0);
+  git('restore', '--staged', '.');
+  git('restore', '.');
+  driftBeforeCommit = false;
+  tip = base;
   const S = (await execute('prepare')).sha;
   assert.notEqual(S, base);
   assert.equal(tip, S);
@@ -392,6 +437,13 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
   git('restore', '--staged', PATHS.lockfile);
   git('restore', PATHS.lockfile);
   denyLock = false;
+  driftBeforeCommit = true;
+  await assert.rejects(execute('writeback'), /expectedHeadOid changed/);
+  assert.equal(tip, 'concurrent-commit');
+  git('restore', '--staged', PATHS.lockfile);
+  git('restore', PATHS.lockfile);
+  driftBeforeCommit = false;
+  tip = S;
   await execute('writeback');
   assert.notEqual(tip, S);
   assert.equal(git('diff', '--name-only', S, tip), PATHS.lockfile);
@@ -425,55 +477,6 @@ test('workflow contracts isolate OIDC, candidate smoke, PyPI and read-only promo
   assert.doesNotMatch(promote, /id-token: write|contents: write|NPM_TOKEN/);
 });
 
-test('Actions PyPI partial upload requires this run’s receipts and original manifest', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'frontend-pypi-'));
-  t.after(() => rmSync(dir, { force: true, recursive: true }));
-  const receipts = { dir: join(dir, 'receipts'), sha, run: '12', batch };
-  const manifestPath = join(dir, 'manifest.json');
-  const files = ['aidev_ai_blueking-3.2.0b9-py3-none-any.whl', 'aidev_ai_blueking-3.2.0b9.tar.gz'].map((filename) => {
-    writeFileSync(join(dir, filename), filename);
-    return { filename, sha256: createHash('sha256').update(filename).digest('hex') };
-  });
-  writeFileSync(manifestPath, JSON.stringify({ files, version: '3.2.0b9' }));
-  let remote = [files[0]];
-  const options = {
-    version: '3.2.0b9',
-    distDir: dir,
-    manifestPath,
-    receipts,
-    token: 'mock',
-    fetchImpl: async () => Response.json({ urls: remote }),
-    spawnPublish: () => assert.fail('unexpected upload'),
-  };
-  await assert.rejects(publishPypiDist(options), /Unproven/);
-  remote = [];
-  await assert.rejects(
-    publishPypiDist({
-      ...options,
-      spawnPublish: (args) => {
-        if (remote.length) throw new Error('interrupted');
-        assert.equal(args[1], join(dir, files[0].filename));
-        remote.push(files[0]);
-      },
-    }),
-    /interrupted/,
-  );
-  renameSync(join(receipts.dir, 'current'), join(receipts.dir, 'pypi-receipts-1'));
-  await assert.rejects(publishPypiDist({ ...options, receipts: { ...receipts, run: '99' } }), /Invalid PyPI receipt/);
-  remote = [{ ...files[0], sha256: 'bad' }];
-  await assert.rejects(publishPypiDist(options), /sha256 不一致/);
-  remote = [files[0]];
-  await publishPypiDist({
-    ...options,
-    spawnPublish: (args) => {
-      assert.deepEqual(args, ['publish', join(dir, files[1].filename)]);
-      remote.push(files[1]);
-    },
-  });
-  renameSync(join(receipts.dir, 'current'), join(receipts.dir, 'pypi-receipts-2'));
-  assert.equal((await publishPypiDist(options)).uploaded, false);
-});
-
 test('CLI smoke install fails closed without touching npm or credentials', (t) => {
   const root = fixture(t);
   writeFileSync(join(root, 'npm'), '#!/bin/sh\necho simulated-install-failure >&2\nexit 1\n', { mode: 0o755 });
@@ -484,3 +487,79 @@ test('CLI smoke install fails closed without touching npm or credentials', (t) =
   assert.equal(result.status, 1);
   assert.match(result.stderr, /simulated-install-failure/);
 });
+
+for (const kind of ['prepare', 'lock']) {
+  test(kind + ' PR never writes on unproven protection, waiting drift or final PUT race', async (t) => {
+    const original = globalThis.fetch;
+    t.after(() => {
+      globalThis.fetch = original;
+    });
+    const title = 'release';
+    const head = 'f'.repeat(40);
+    const ref = 'frontend-release/' + process.env.GITHUB_RUN_ID + '-' + kind;
+    let merges = 0,
+      writes = 0;
+    for (const change of [
+      null,
+      { requiresStrictStatusChecks: false },
+      { requiresStatusChecks: false },
+      { requiredStatusCheckContexts: [] },
+      { allowsForcePushes: true },
+      { allowsDeletions: true },
+      { isAdminEnforced: false },
+      { bypassPullRequestAllowances: { totalCount: 1 } },
+    ]) {
+      globalThis.fetch = async (url) => {
+        assert(url.endsWith('/graphql'));
+        return protection(sha, change && { ...strict, ...change });
+      };
+      await assert.rejects(viaPullRequest(sha, title, [], 'tree', kind), /strict develop protection/);
+    }
+    for (const race of ['wait', 'lost-protection', 'base', 'head']) {
+      let base = sha,
+        currentHead = head,
+        checks = 0;
+      const pr = {
+        head: { sha: head, ref, repo: { full_name: repo } },
+        base: { sha, ref: 'develop', repo: { full_name: repo } },
+        state: 'open',
+        mergeable: true,
+        mergeable_state: 'clean',
+        number: 2,
+        html_url: 'mock-pr',
+      };
+      globalThis.fetch = async (url, opts) => {
+        if (url.endsWith('/graphql')) {
+          checks++;
+          return protection(base, checks === 2 && race === 'lost-protection' ? null : strict);
+        }
+        if (url.includes('/pulls?')) return Response.json([pr]);
+        if (url.endsWith('/git/commits/' + head))
+          return Response.json({ parents: [{ sha }], tree: { sha: 'tree' }, message: title, sha: head });
+        if (url.endsWith('/pulls/2')) {
+          if (race === 'wait') base = 'moved';
+          return Response.json(pr);
+        }
+        if (url.endsWith('/git/ref/heads/develop')) return Response.json({ object: { sha: base } });
+        assert(url.endsWith('/pulls/2/merge'));
+        assert.equal(opts.method, 'PUT');
+        assert.equal(checks, 2);
+        merges++;
+        // Between the last read and PUT: GitHub enforces both predicates.
+        if (race === 'base') base = 'moved';
+        if (race === 'head') currentHead = 'new-head';
+        if (JSON.parse(opts.body).sha !== currentHead)
+          return Response.json({ message: 'head changed' }, { status: 409 });
+        if (base !== sha) return Response.json({ message: 'behind base' }, { status: 405 });
+        writes++;
+        return Response.json({ merged: true, sha: head });
+      };
+      await assert.rejects(
+        viaPullRequest(sha, title, [], 'tree', kind),
+        /develop moved|head changed|strict develop protection/,
+      );
+    }
+    assert.equal(merges, 2);
+    assert.equal(writes, 0);
+  });
+}

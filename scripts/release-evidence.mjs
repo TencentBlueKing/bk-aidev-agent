@@ -17,7 +17,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,6 +237,58 @@ async function ghJson(url, token, fetchImpl) {
   return res.json();
 }
 
+const buildNames = new Map([
+  ['@blueking/chat-helper', 'chat-helper-release-build'],
+  ['@blueking/chat-x', 'chat-x-release-build'],
+  ['@blueking/ai-blueking', 'ai-blueking-release-build'],
+  ['ai-blueking-docs', 'ai-blueking-docs-build'],
+]);
+
+async function listRunArtifacts(repo, runId, token, fetchImpl) {
+  const all = [];
+  let total;
+  for (let page = 1; ; page++) {
+    const url =
+      'https://api.github.com/repos/' + repo + '/actions/runs/' + runId + '/artifacts?per_page=100&page=' + page;
+    const { artifacts, total_count: count } = await ghJson(url, token, fetchImpl);
+    total ??= count;
+    if (
+      !Number.isSafeInteger(count) ||
+      total !== count ||
+      !Array.isArray(artifacts) ||
+      all.length + artifacts.length > total ||
+      (!artifacts.length && total !== all.length)
+    ) {
+      throw new Error('Incomplete or changing artifact listing');
+    }
+    all.push(...artifacts);
+    if (all.length === total) return all;
+  }
+}
+
+async function artifactFile({ repo, token, fetchImpl, artifact, filename }) {
+  const url = 'https://api.github.com/repos/' + repo + '/actions/artifacts/' + artifact.id + '/zip';
+  const res = await fetchWithTimeout(url, { headers: ghHeaders(token) }, fetchImpl);
+  if (!res.ok) throw new Error('Artifact download HTTP ' + res.status);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (artifact.digest && artifact.digest !== 'sha256:' + createHash('sha256').update(bytes).digest('hex')) {
+    throw new Error('Artifact archive digest mismatch');
+  }
+  const dir = mkdtempSync(path.join(tmpdir(), 'release-evidence-'));
+  try {
+    const zip = path.join(dir, 'artifact.zip');
+    writeFileSync(zip, bytes);
+    if (execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' }) !== filename + '\n') {
+      throw new Error('Expected exactly one artifact member: ' + filename);
+    }
+    return execFileSync('unzip', ['-p', zip, filename], {
+      maxBuffer: filename.endsWith('.tgz') ? 128 * 1024 * 1024 : 65536,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export async function verifyDependencyEvidence({
   repo,
   token,
@@ -248,48 +300,37 @@ export async function verifyDependencyEvidence({
   runId,
   registry = DEFAULT_REGISTRY,
   fetchImpl = fetch,
-  extractEvidence,
+  readArtifact = artifactFile,
 }) {
   const run = await ghJson(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, token, fetchImpl);
   const runErrors = validateRunSource(run, { repo, expectedSourceSha, expectedWorkflowPath: workflowPath });
   if (runErrors.length) throw new Error(runErrors.join('; '));
   if (String(run.id) !== String(runId)) throw new Error(`GitHub API 返回 run id=${run.id}，预期 ${runId}`);
 
-  const artifacts = await ghJson(`https://api.github.com/repos/${repo}/actions/runs/${runId}/artifacts`, token, fetchImpl);
-  const allArtifacts = artifacts.artifacts || [];
-  const expectedName = evidenceArtifactName(packageName, run.run_attempt);
-  const matched = allArtifacts.filter(item => item.name === expectedName);
-  if (matched.length !== 1 || matched[0].expired) {
-    throw new Error(
-      matched.length === 0
-        ? `run ${runId} 当前 attempt ${run.run_attempt} 缺少 ${expectedName} artifact（旧 attempt 证据不采信）`
-        : matched.length > 1
-          ? `run ${runId} 当前 attempt ${run.run_attempt} 存在多个同名 ${expectedName} artifact（不唯一，拒绝）`
-          : `run ${runId} 的 ${expectedName} artifact 已过期`,
-    );
-  }
-  const artifact = matched[0];
-
-  let evidence;
-  if (extractEvidence) {
-    evidence = await extractEvidence({ artifact, token, fetchImpl });
-  } else {
-    const zipRes = await fetchWithTimeout(
-      `https://api.github.com/repos/${repo}/actions/artifacts/${artifact.id}/zip`,
-      { headers: ghHeaders(token) },
-      fetchImpl,
-    );
-    if (zipRes.status !== 302 && !zipRes.ok) {
-      throw new Error(`下载证据 artifact 失败：HTTP ${zipRes.status}`);
+  const allArtifacts = await listRunArtifacts(repo, runId, token, fetchImpl);
+  function unique(name) {
+    const matches = allArtifacts.filter(item => item.name === name);
+    if (!matches.length) throw new Error('缺少 ' + name + ' artifact（旧 attempt 证据不采信）');
+    if (matches.length !== 1) throw new Error('多个同名 artifact: ' + name);
+    const item = matches[0];
+    if (item.expired !== false) throw new Error(name + ' artifact 已过期或状态未知');
+    if (
+      !/^[1-9]\d*$/.test(String(item.id)) ||
+      allArtifacts.filter(a => String(a.id) === String(item.id)).length !== 1
+    ) {
+      throw new Error('Missing or ambiguous artifact ID for ' + name);
     }
-    const zipBytes = Buffer.from(await zipRes.arrayBuffer());
-    const dir = mkdtempSync(path.join(tmpdir(), 'release-evidence-'));
-    const zipPath = path.join(dir, 'evidence.zip');
-    writeFileSync(zipPath, zipBytes);
-    const raw = execFileSync('unzip', ['-p', zipPath, 'release-evidence.json'], { encoding: 'utf8' });
-    evidence = JSON.parse(raw);
+    if (
+      item.workflow_run &&
+      (String(item.workflow_run.id) !== String(runId) || item.workflow_run.head_sha !== expectedSourceSha)
+    ) {
+      throw new Error('Wrong artifact run or SHA: ' + name);
+    }
+    return item;
   }
-
+  const read = (artifact, filename) => readArtifact({ repo, token, fetchImpl, artifact, filename });
+  const proof = unique(evidenceArtifactName(packageName, run.run_attempt));
+  const evidence = JSON.parse(await read(proof, 'release-evidence.json'));
   const evidenceErrors = validateEvidence(evidence, {
     packageName,
     version,
@@ -301,11 +342,27 @@ export async function verifyDependencyEvidence({
   });
   if (evidenceErrors.length) throw new Error(evidenceErrors.join('; '));
 
-  const buildArtifact = allArtifacts.find(item => String(item.id) === String(evidence.artifactId));
-  if (!buildArtifact || buildArtifact.expired) {
-    throw new Error(`evidence artifactId=${evidence.artifactId} 不属于该 run 或已过期`);
+  const buildName = buildNames.get(packageName);
+  if (!buildName) throw new Error('Unknown release package');
+  const build = unique(buildName);
+  if (String(build.id) !== evidence.artifactId) throw new Error('Wrong build artifactId for ' + buildName);
+  const record = JSON.parse(await read(unique(writeRecordArtifactName(packageName)), 'release-write-record.json'));
+  for (const key of [
+    'schema',
+    'package',
+    'version',
+    'sourceSha',
+    'tag',
+    'workflow',
+    'runId',
+    'writeAttempt',
+    'artifactId',
+    'integrity',
+  ]) {
+    if (record[key] !== evidence[key]) throw new Error('Write record mismatch: ' + key);
   }
-
+  const tgz = await read(build, slug(packageName) + '-' + version + '.tgz');
+  if (computeIntegrity(tgz) !== evidence.integrity) throw new Error('Build tarball integrity mismatch');
   const remote = await fetchRegistryRelease({ registry, packageName, version, tag, fetchImpl });
   if (remote.integrity !== evidence.integrity) {
     throw new Error(

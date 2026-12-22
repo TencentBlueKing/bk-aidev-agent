@@ -1,19 +1,13 @@
 #!/usr/bin/env node
-/**
- * 幂等地发布 aidev-ai-blueking 到 PyPI：
- * - 计算本地 dist 下 wheel / sdist 的 sha256；
- * - 查询 PyPI 上该版本已存在的文件：同名同摘要视为已上传，同名不同摘要直接失败（不覆盖、不复用同版本号）；
- * - 只上传缺失文件（`uv publish <missing...>`，token 走 UV_PUBLISH_TOKEN 环境变量）；
- * - 上传后轮询 PyPI JSON API，直到本地所有文件都存在且 sha256 一致。
- *
- * 环境变量：PACKAGE_NAME（默认 aidev-ai-blueking）PYPI_VERSION DIST_DIR PYPI_TOKEN
- *          [PYPI_API_URL=https://pypi.org] [VERIFY_WAIT_SECONDS=300] [RETRY_INTERVAL_SECONDS=5]
- */
+// Warehouse can respond HTTP 200 even for identical duplicate uploads.
+// A receipt additionally requires the per-request random comment to be
+// persisted on that exact file. Never infer authorship from matching bytes.
+import { randomBytes, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
 
 export function planPypiPublish({ localFiles, remoteFiles }) {
   const errors = [];
@@ -46,8 +40,8 @@ const sleep = (seconds) =>
     setTimeout(resolve, Math.max(0, seconds) * 1000);
   });
 
-const fetchPypiUrls = async ({ apiUrl, packageName, version, fetchImpl = fetch }) => {
-  const url = `${apiUrl.replace(/\/+$/, '')}/pypi/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}/json`;
+const fetchPypiUrls = async ({ packageName, version, fetchImpl }) => {
+  const url = 'https://pypi.org/pypi/' + packageName + '/' + version + '/json';
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     try {
       const res = await fetchImpl(url, { signal: AbortSignal.timeout(20_000) });
@@ -72,6 +66,72 @@ const fetchPypiUrls = async ({ apiUrl, packageName, version, fetchImpl = fetch }
   return [];
 };
 
+// PDM builds this project as one pure Python wheel and one sdist.
+// Only forward known core metadata, never upload control fields from an archive.
+function metadata(file, prefix, packageName, version) {
+  const options = { encoding: 'utf8', maxBuffer: 1024 * 1024, env: { PATH: '/usr/bin:/bin' } };
+  const raw = file.wheel
+    ? execFileSync('unzip', ['-p', file.path, prefix + '.dist-info/METADATA'], options)
+    : execFileSync('tar', ['-xzOf', file.path, prefix + '/PKG-INFO'], options);
+  const [headers, ...body] = raw.replaceAll('\r\n', '\n').split('\n\n');
+  const fields = new FormData();
+  for (const header of headers.replace(/\n[ \t]+/g, ' ').split('\n')) {
+    const [key, ...value] = header.split(': ');
+    const name = key.toLowerCase().replaceAll('-', '_');
+    assert(
+      [
+        'name',
+        'version',
+        'metadata_version',
+        'summary',
+        'requires_python',
+        'requires_dist',
+        'description_content_type',
+      ].includes(name),
+      'Unexpected distribution metadata field',
+    );
+    assert(value.length && (name === 'requires_dist' || !fields.has(name)), 'Invalid distribution metadata');
+    fields.append(name, value.join(': '));
+  }
+  assert.equal(fields.get('name'), packageName);
+  assert.equal(fields.get('version'), version);
+  assert(fields.has('metadata_version') && fields.has('requires_python') && fields.has('requires_dist'));
+  fields.set('description', body.join('\n\n'));
+  return fields;
+}
+
+async function postFile(file, token, comment, fetchImpl) {
+  const form = file.metadata;
+  form.set(':action', 'file_upload');
+  form.set('protocol_version', '1');
+  form.set('filetype', file.wheel ? 'bdist_wheel' : 'sdist');
+  form.set('pyversion', file.wheel ? 'py3' : 'source');
+  form.set('sha256_digest', file.sha256);
+  form.set('comment', comment);
+  form.set('content', new Blob([file.bytes], { type: 'application/octet-stream' }), file.filename);
+  let res;
+  try {
+    res = await fetchImpl('https://upload.pypi.org/legacy/', {
+      method: 'POST',
+      body: form,
+      redirect: 'error',
+      signal: AbortSignal.timeout(120_000),
+      headers: {
+        'user-agent': 'bk-aidev-agent-frontend-release/1.0',
+        authorization: 'Basic ' + Buffer.from('__token__:' + token).toString('base64'),
+      },
+    });
+    await res.arrayBuffer();
+  } catch {
+    throw new Error('PyPI upload response lost or incomplete. Stop and investigate');
+  }
+  if (res.redirected || res.status !== 200) {
+    const error = new Error('PyPI upload not confirmed, HTTP ' + res.status);
+    error.rejected = !res.redirected && [400, 401, 403, 413, 429].includes(res.status);
+    throw error;
+  }
+}
+
 export async function publishPypiDist({
   packageName = 'aidev-ai-blueking',
   version,
@@ -79,123 +139,108 @@ export async function publishPypiDist({
   manifestPath,
   receipts,
   token,
-  apiUrl = 'https://pypi.org',
   verifyWaitSeconds = 300,
   retryIntervalSeconds = 5,
   fetchImpl = fetch,
-  spawnPublish = (args) => {
-    execFileSync('uv', args, {
-      stdio: 'inherit',
-      env: { ...process.env, UV_PUBLISH_TOKEN: token },
-    });
-  },
 }) {
-  if (!version) throw new Error('缺少 PYPI_VERSION');
-  if (!distDir || !existsSync(distDir)) throw new Error(`DIST_DIR 不存在：${distDir}`);
-  const localFiles = readdirSync(distDir)
-    .filter((name) => /\.(whl|tar\.gz)$/.test(name))
-    .map((filename) => {
-      const full = path.join(distDir, filename);
-      return {
-        filename,
-        path: full,
-        sha256: createHash('sha256').update(readFileSync(full)).digest('hex'),
-      };
-    });
-  if (localFiles.length === 0) throw new Error(`DIST_DIR 中没有 wheel/sdist：${distDir}`);
-  for (const file of localFiles) {
-    if (!file.filename.includes(version)) {
-      throw new Error(`构建产物文件名 ${file.filename} 不包含预期版本 ${version}`);
-    }
-  }
-  if (manifestPath) {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    const expected = new Map((manifest.files || []).map((file) => [file.filename, file.sha256]));
-    if (expected.size !== localFiles.length) {
-      throw new Error(`dist 目录文件数量与构建清单不一致（manifest=${expected.size}, dist=${localFiles.length}）`);
-    }
-    for (const file of localFiles) {
-      if (expected.get(file.filename) !== file.sha256) {
-        throw new Error(`构建产物 ${file.filename} sha256 与构建清单不一致（未复用原构建产物或被替换）`);
-      }
-    }
-  }
-
-  // In Actions only a successful upload from this run can explain a pre-existing file.
-  const known = new Set();
-  if (receipts) {
-    const { dir, run, sha, batch } = receipts;
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    const prefix = 'aidev_ai_blueking-' + version;
-    if (
-      !run ||
-      !sha ||
-      !batch ||
-      manifest.version !== version ||
-      manifest.files.length !== 2 ||
-      localFiles.length !== 2 ||
-      !localFiles.some((f) => f.filename === prefix + '.tar.gz') ||
-      !localFiles.some((f) => f.filename.startsWith(prefix + '-') && f.filename.endsWith('.whl'))
-    ) {
-      throw new Error('Expected original wheel and sdist for this version');
-    }
-    mkdirSync(path.join(dir, 'current'), { recursive: true });
-    for (const item of readdirSync(dir).filter((name) => /^pypi-receipts-\d+$/.test(name))) {
-      for (const file of readdirSync(path.join(dir, item))) {
-        const record = JSON.parse(readFileSync(path.join(dir, item, file), 'utf8'));
-        if (
-          record.run !== run ||
-          record.sha !== sha ||
-          record.batch !== batch ||
-          !localFiles.some((f) => f.filename === record.filename && f.sha256 === record.sha256)
-        ) {
-          throw new Error('Invalid PyPI receipt');
-        }
-        known.add(record.filename);
-      }
-    }
-  }
-  const remote0 = await fetchPypiUrls({ apiUrl, packageName, version, fetchImpl });
-  const plan = planPypiPublish({ localFiles, remoteFiles: remote0 });
-  if (plan.errors.length) throw new Error(plan.errors.join('; '));
-  if (receipts && remote0.some((file) => !known.has(file.filename))) throw new Error('Unproven PyPI version');
-  const missing = plan.toUpload.filter((file) => !known.has(file.filename));
-  if (plan.toUpload.length === 0) {
-    console.log(`✓ PyPI ${packageName}==${version} wheel/sdist 已存在且 sha256 一致，跳过上传`);
-    return { uploaded: false, files: localFiles };
-  }
-  if (!token) throw new Error('缺少 PYPI_TOKEN');
-  console.log(`上传缺失的 PyPI 文件：${plan.toUpload.map((file) => file.filename).join(', ')}`);
-  if (receipts) {
-    for (const file of missing) {
-      spawnPublish(['publish', file.path]);
-      const { dir, run, sha, batch } = receipts;
-      writeFileSync(
-        path.join(dir, 'current', file.filename + '.json'),
-        JSON.stringify({ run, sha, batch, filename: file.filename, sha256: file.sha256 }),
-      );
-    }
-  } else {
-    spawnPublish(['publish', ...missing.map((file) => file.path)]);
-  }
-
-  const deadline = Date.now() + verifyWaitSeconds * 1000;
-  let lastPlan = null;
-  while (Date.now() <= deadline) {
-    const remote = await fetchPypiUrls({ apiUrl, packageName, version, fetchImpl });
-    lastPlan = planPypiPublish({ localFiles, remoteFiles: remote });
-    if (lastPlan.errors.length) throw new Error(lastPlan.errors.join('; '));
-    if (lastPlan.toUpload.length === 0) {
-      console.log(`✓ PyPI ${packageName}==${version} wheel/sdist 已上传且 sha256 校验通过`);
-      return { uploaded: true, files: localFiles };
-    }
-    const remain = deadline - Date.now();
-    if (remain <= 0) break;
-    await sleep(Math.min(retryIntervalSeconds, Math.max(1, Math.ceil(remain / 1000))));
-  }
-  throw new Error(
-    `PyPI ${packageName}==${version} 上传后校验超时，仍缺少/不一致：${(lastPlan?.toUpload || []).map((f) => f.filename).join(', ')}`,
+  assert.equal(packageName, 'aidev-ai-blueking');
+  assert.match(version, /^\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?$/);
+  const prefix = 'aidev_ai_blueking-' + version;
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.version, version);
+  const expected = new Map(manifest.files.map((f) => [f.filename, f.sha256]));
+  const names = [prefix + '-py3-none-any.whl', prefix + '.tar.gz'];
+  assert.equal(manifest.files.length, 2);
+  assert.deepEqual(
+    readdirSync(distDir)
+      .filter((name) => /\.(whl|tar\.gz)$/.test(name))
+      .sort(),
+    names,
   );
+  const files = names.map((filename) => {
+    const full = path.resolve(distDir, filename);
+    const bytes = readFileSync(full);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (expected.get(filename) !== sha256) throw new Error('构建产物 sha256 与构建清单不一致');
+    return { filename, sha256, path: full, bytes, wheel: filename.endsWith('.whl') };
+  });
+  for (const file of files) file.metadata = metadata(file, prefix, packageName, version);
+
+  const { dir, run, sha, batch } = receipts;
+  assert(dir && run && sha && batch, 'Missing Actions receipt context');
+  const known = new Map();
+  const journals = new Map();
+  const confirmed = new Set();
+  const current = path.join(dir, 'current');
+  mkdirSync(current, { recursive: true });
+  for (const item of readdirSync(dir).filter((name) => /^pypi-receipts-\d+$/.test(name))) {
+    for (const name of readdirSync(path.join(dir, item))) {
+      if (name.endsWith('.unknown')) throw new Error('Unconfirmed PyPI upload. Do not resend');
+      const record = JSON.parse(readFileSync(path.join(dir, item, name), 'utf8'));
+      if (
+        record.run !== run ||
+        record.sha !== sha ||
+        record.batch !== batch ||
+        !files.some((f) => f.filename === record.filename && f.sha256 === record.sha256) ||
+        (known.has(record.filename) && known.get(record.filename) !== record.comment) ||
+        ![record.filename + '.json', record.filename + '.pending'].includes(name) ||
+        !/^bk-release-[a-f0-9]{64}$/.test(record.comment)
+      )
+        throw new Error('Invalid PyPI receipt');
+      known.set(record.filename, record.comment);
+      if (name.endsWith('.pending')) journals.set(record.filename, record);
+      else confirmed.add(record.filename);
+    }
+  }
+
+  // An accepted request is not sufficient. Confirm the server stored our
+  // unique marker before signing a receipt or starting the next file.
+  async function verifyVisible() {
+    const deadline = Date.now() + verifyWaitSeconds * 1000;
+    for (;;) {
+      const remote = await fetchPypiUrls({ packageName, version, fetchImpl });
+      const plan = planPypiPublish({ localFiles: files, remoteFiles: remote });
+      if (plan.errors.length) throw new Error(plan.errors.join('; '));
+      for (const item of remote) {
+        if (!known.has(item.filename) || item.comment_text !== known.get(item.filename)) {
+          throw new Error('Unproven PyPI version or mismatched upload marker');
+        }
+      }
+      if (remote.length === known.size) return;
+      if (Date.now() >= deadline) throw new Error('PyPI receipt verification timed out');
+      await sleep(retryIntervalSeconds);
+    }
+  }
+  await verifyVisible();
+  for (const [filename, record] of journals) {
+    if (!confirmed.has(filename))
+      writeFileSync(path.join(current, filename + '.json'), JSON.stringify(record), { flag: 'wx' });
+  }
+  let uploaded = false;
+  for (const file of files) {
+    if (known.has(file.filename)) continue;
+    assert(token, '缺少 PYPI_TOKEN');
+    const comment = 'bk-release-' + randomBytes(32).toString('hex');
+    const output = path.join(current, file.filename);
+    // Save an explicit stop marker even if a POST loses its response.
+    // The workflow archives it on failure, never as a successful receipt.
+    const pending = output + '.unknown';
+    writeFileSync(pending, JSON.stringify({ run, sha, batch, filename: file.filename, sha256: file.sha256, comment }), {
+      flag: 'wx',
+    });
+    try {
+      await postFile(file, token, comment, fetchImpl);
+    } catch (error) {
+      if (error.rejected) unlinkSync(pending);
+      throw error;
+    }
+    renameSync(pending, output + '.pending');
+    known.set(file.filename, comment);
+    await verifyVisible();
+    renameSync(output + '.pending', output + '.json');
+    uploaded = true;
+  }
+  return { uploaded, files: files.map(({ filename, sha256 }) => ({ filename, sha256 })) };
 }
 
 async function main() {
@@ -213,7 +258,6 @@ async function main() {
           batch: process.env.BATCH_ID,
         }
       : undefined,
-    apiUrl: process.env.PYPI_API_URL || 'https://pypi.org',
     verifyWaitSeconds: Number(process.env.VERIFY_WAIT_SECONDS || 300),
     retryIntervalSeconds: Number(process.env.RETRY_INTERVAL_SECONDS || 5),
   });
