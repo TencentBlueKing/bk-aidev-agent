@@ -1,93 +1,52 @@
-# 小鲸前端 npm 包发布手册（GitHub Actions）
+# 小鲸前端候选发布
 
-适用于 `@blueking/chat-helper`、`@blueking/chat-x`、`@blueking/ai-blueking`、`ai-blueking-docs` 与 PyPI `aidev-ai-blueking`。
+## 维护者入口
 
-**原则**：`develop` 相当于 main，只有确定发布的内容才合入；正式来源只能是上游仓库 `TencentBlueKing/bk-aidev-agent` 的 `refs/heads/develop` + 固定 `github.sha`。三包使用同一个已合入 `develop` 的提交 S 构建，取消核心三包之间的 `chore(release)` 回写。全程使用 npm Trusted Publishing（OIDC），**不配置、不维护 `NPM_TOKEN`**。
+在上游 [Actions → Release frontend candidates](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/frontend-release.yml) 点 **Run workflow**，分支选 `develop`，唯一字段 `version` 首次填 `3.2.0-beta.9`。发布时预留 develop 的变更窗口，等待环境和必要的 PR 审批。不要单独运行四个 Internal publish 工作流。无需手工改版本、提交、填 SHA、传 run ID 或刷新锁文件。
 
-## 工作流
+**可见性**　四个 npm 包都公开发布到 `rel-<表单 run ID>-stage`。候选可以按精确版本安装。不会移动 `beta`、`rc`、`latest` 等标签，`promote-npm-dist-tag.yml` 仍只读。**PyPI 上传会立即公开**，没有对应的候选标签或事务回滚。下游步骤失败不会撤回已发文件。首次 docs Trusted Publisher 尚待真实验证，告知的期限为 **2026-12-24 11:33 UTC**，届时请核实绑定状态，不要为验证提前发包。
 
-| 工作流 | 用途 |
-| --- | --- |
-| `publish-chat-helper.yml` | 构建/发布 `@blueking/chat-helper` 到正式候选 tag，并产出同批发布证据 |
-| `publish-chat-x.yml` | 构建/发布 `@blueking/chat-x` 到正式候选 tag，并产出同批发布证据 |
-| `publish-ai-blueking.yml` | 校验 helper/chat-x 同批证据 → 构建/发布 `@blueking/ai-blueking` → 发布 PyPI `aidev-ai-blueking` → Vue 3 消费方冒烟 → 产出本包证据 |
-| `publish-ai-blueking-docs.yml` | 测试/构建/打包并发布 `ai-blueking-docs`（仅独立 commit job 可回写 `src/frontend/web/package.json`） |
-| `plan`（`promote-npm-dist-tag.yml`） | **过渡期只读**：运行 promote 脚本测试并输出 dist-tag 提升计划，不改 tag、无 OIDC/写权限/凭据 |
+## 版本与源提交
 
-所有 npm 写 job 共用 job 级并发组 `npm-release-write`；只读 build / dry-run / 测试 job 不在该组内。
+- 仅允许严格递增的稳定版或 `alpha.N`、`beta.N`、`rc.N`，拒绝前导零、构建元数据、preview、范围和前缀。Python 对应 `aN`、`bN`、`rcN`。精确查询 npm 和 PyPI，只把 404 视作空位，冲突或查询异常停止。即使版本已存在且内容相同，新批次也不能认领。
+- 首次从核心三包 `3.2.0-beta.8`、ai 的 chat-x peer 和 web 三项 devDependencies `3.2.0-beta.7`、插件及两个内置模板 pin `3.2.0b8` 收敛到 `3.2.0-beta.9` / `3.2.0b9`。ai 的两个 SDK dependencies 保留 `workspace:*`，打包时展开为精确版本。此后要求原版本对齐。
+- docs 按 `web/package.json` 自己的预发布序列计算。当前 `3.2.1-beta.3` → `3.2.1-beta.4`，若已占用则依次尝试 .5 等，最多 100 次。正式版基线没有安全的自动递增规则，停止。版本在准备时固定，重试不重新选版。
+- 表单 run 的 `github.sha` 是基线 B。仅准备和回写 job 有仓库写权限。用 [createCommitOnBranch 的 expectedHeadOid](https://docs.github.com/en/graphql/reference/commits#createcommitonbranchinput) 比较 HEAD，准备只写 `scripts/frontend-release-version.mjs` 列出的 8 个文件。若规则明确拒绝直接提交，自动创建同仓库分支和 PR，等待检查和审批，仅对原 PR head 请求 squash。提交必须只有一个父节点 B、批次标题正确且完整 tree 与本地白名单结果一致。此提交为 **S**。不强推，不绕过保护。
+- S 的 web importer 保留精确 specifier，三个 resolution 临时链接到同一工作区，并保留上一版 registry 快照。准备前检查旧摘要和依赖图，两套工作区分别冻结校验。docs 构建前根据三个已验收的 tarball 更新 web 解析、包条目、peer、快照和 SHA-512，执行冻结安装。只有 SDK 版本和摘要可变，若外部依赖图发生变化，先在普通开发 PR 中处理依赖升级。最终回写 job 从干净的 S 重算，只能提交 `src/frontend/pnpm-lock.yaml`。没有 push 发布入口。
 
-## 首次配置 / 权限
+## 权限与审批
 
-1. **受保护环境 `npm-release`**：GitHub 仓库 Settings → Environments 新建 `npm-release`，Deployment branches 仅允许 `develop`（可按需增加受信分支）；所有 publish workflow 的正式写 job 都声明 `environment: npm-release`。
-2. **npm Trusted Publisher（全部走 OIDC；无 token）**：在 npmjs 为 4 个包配置 Trusted Publisher，仓库 `TencentBlueKing/bk-aidev-agent`，环境均为 `npm-release`，并显式勾选 **Allow npm publish**：
-   - `@blueking/chat-helper` → workflow `publish-chat-helper.yml`
-   - `@blueking/chat-x` → workflow `publish-chat-x.yml`
-   - `@blueking/ai-blueking` → workflow `publish-ai-blueking.yml`
-   - `ai-blueking-docs` → workflow `publish-ai-blueking-docs.yml`
-   - 上线切换窗口内逐包完成绑定，并撤掉旧的“无环境/旧 workflow”直接发布绑定（旧绑定不能与新绑定并存）；过渡期不要发正式版本。切换完成后再启用新流程。
-   - 后续“正式提升” PR 恢复写 job 时，再为 `promote-npm-dist-tag.yml` 增加 Trusted Publisher 绑定（环境 `npm-release`，仅勾选 Allow npm dist-tag，不需 publish 权限）；当前过渡期 `promote` 为只读，不需要配置该绑定。
-3. **PyPI**：仓库 Secrets 保持现有 `PYPI_TOKEN`。
-4. **分支保护**：允许 `github-actions[bot]`（GITHUB_TOKEN）向 `develop` 回写 `ai-blueking-docs` 的版本提交（核心三包已取消回写）。
-5. **npm 版本**：正式写 job 固定安装 npm 11.21.3（provenance / dist-tag Trusted Publishing 兼容）。
+1. 手动发起者和重跑人需要上游 write 以上权限。仅允许上游 `refs/heads/develop`。设置受保护的 `npm-release` 环境仅允许 develop，按仓库要求审批准备、各写包 job 及回写。准备先检查现有 `PYPI_TOKEN` 非空。仅 PyPI 上传步骤使用该项目的上传凭据。此流程保留原 PyPI token，未切换为 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/)。
+2. 允许工作流按 job 申请 `contents: read` / `actions: read`，调度 job 另需 `actions: write`，两个提交 job 需要 `contents: write` 和 PR 回退所需 `pull-requests: write`。若必须走 PR，允许 GitHub Actions 创建 PR、仓库允许 squash，并由有权人员完成必要审批和检查。机器人发起的 PR 可能还需点 **Approve workflows to run**。仅支持普通 squash 规则，强制 merge queue、禁止机器人写入等策略需维护者处理。不要授予绕过保护的权限。
+3. 已知 develop 规则要求线性历史、禁止删除和非快进。经典保护和 Actions 权限设置曾返回 403，不能依此推断可写。提交权限由实际受限写验证，调度权限由首次 dispatch 验证，均在写包前。无权时看失败步骤的 API 路径与状态。无需增加 PAT。外部凭据有效性和 Trusted Publisher 配置无法靠一次只读请求保证。
+4. 四个包保持下表同名 workflow 绑定，仓库 `TencentBlueKing/bk-aidev-agent`，环境 `npm-release`，允许 npm publish。用 GitHub 托管 runner、Node 24、npm 11.21.3，仅 npm 写 job 有 `id-token: write`，显式启用 provenance，无 `NPM_TOKEN`。按 [npm Trusted Publishers](https://docs.npmjs.com/trusted-publishers/) 的调用方身份限制，发布 job 留在各自独立的顶层 workflow，避免 workflow_call 改变身份。
 
-## 标准发布流程
+## 跟踪五个 run
 
-### 1. 发布准备 PR（普通 PR 到 develop）
+表单 run 全程持有 `frontend-release-batch`，不取消正在运行的批次。GitHub 默认只保留一个待运行批次，请勿重复提交。内部写 job 用独立的 `npm-release-write`，不抢父锁。主 run Summary 给出 B、S、版本和各子 run 链接。依据 [GitHub 触发语义](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)，显式用 GITHUB_TOKEN [dispatch develop](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)，API 版本 2026-03-10，记录返回的 workflow_run_id，不猜最新 run。
 
-```bash
-# 一次生成三包版本、ai-blueking 的 chat-x 精确 peer、web devDeps、lockfile specifier、pyproject 与模板 pin
-node scripts/frontend-release-version.mjs prepare --version 3.2.0-beta.9
-node scripts/frontend-release-version.mjs check
-```
+每步只授权父 run 中唯一未过期的 `grant-<包短名>-<S>-<子 run ID>`。子 run 在构建前及写包前校验授权、父 run 在执行、发起者权限、提交父节点与批次、上游仓库、事件、工作流路径、机器人身份、develop HEAD 和真实 `github.sha` / `head_sha` / workflow SHA。仅在前一步 run 完整成功后继续。源码、构建、OIDC 与证据都对应 S。
 
-规则（`scripts/frontend-release-version.mjs`）：
+| 顺序 | 独立工作流 | 门禁和产物 |
+| --- | --- | --- |
+| 1 | publish-chat-helper.yml | @blueking/chat-helper 构建、声明、入口、实物摘要和标签 |
+| 2 | publish-chat-x.yml | @blueking/chat-x 另验 MCP 构建、bin、生成索引和空目录 CLI 启动 |
+| 3 | publish-ai-blueking.yml | 只接受父 run 指定的两份同 S 同批证据。验证依赖及 peer 精确版本，先用待发 tgz 跑独立 Vue 3 严格 peer、单实例、Vite、happy-dom ChatBot 冒烟，再发 @blueking/ai-blueking 并从 registry 按精确版本复跑。随后构建和发布 aidev-ai-blueking 的 wheel 与 sdist |
+| 4 | publish-ai-blueking-docs.yml | 验证三包证据、刷新锁、冻结安装、测试和构建，检查 ai-blueking-docs 的 exports、静态入口和无 SDK 运行时依赖，再发候选 |
+| 回到表单 | writeback | 复核四份证据，比较 S 并回写锁。Summary 给出最终提交 |
 
-- 三包 `chat-helper / chat-x / ai-blueking` 版本一致，且只允许稳定版或可映射到 Python 的 `alpha.N` / `beta.N` / `rc.N`（拒绝 preview、自定义后缀、构建元数据、`v` 前缀与 prerelease 前导 0）；
-- `ai-blueking` 的 `dependencies` 中 chat-helper/chat-x 继续 `workspace:*`，`peerDependencies['@blueking/chat-x']` 本轮保持**显式精确值**，等于三包版本（不允许 `workspace:*` 或范围）；
-- `docs` 的 `src/frontend/web/package.json` devDependencies 中三包精确等于三包版本；`src/frontend/pnpm-lock.yaml` web importer 三包 specifier 等于三包版本；`src/plugins/aidev_ai_blueking/pyproject.toml`、内置模板两份 pin 对齐 Python 版本（`-beta.N` → `bN`）。
-- `prepare` 目前只更新 web importer 的 specifier；新版本候选在 npm 可见后、发 docs 前，必须在 `src/frontend` 运行 `pnpm install --lockfile-only --ignore-scripts` 刷新 lockfile 的实际解析版本与 integrity 并核对。
-- 版本号必须**未在 npm 占用**；写入 job 遇到已存在版本**一律拒绝**（即使字节/tag 相同；首次 dispatch 与 rerun 都不允许占版跳过），禁止把其他 run/提交的旧产物认领成本 run 证据。新提交/新批次必须用新版本。本次修复走新版本，不覆盖 `beta.8` 等旧版。
-- docs 若 `version` 留空走自动选版，禁止在 `run_attempt>1` 重跑 build（会跳过已发布版本并多发一版）；重跑请显式填首次选定的 version，或只重跑原 run 中失败的后续 job。
-- 注意当前 develop 源码本身版本漂移（core `.8` / peer/web devDeps `.7`）；在下一个独立准备 PR 用 `prepare` 统一前，新 workflow 的 `check` 会拦住四包手动发布入口（含 docs `dry_run`）；常规 PR CI 与 pages 部署不受影响。若期间必须独发 docs，只能单独验证其锁定的已发布 SDK 并保留三包门禁。
+核对每个子 run 的 tgz、`release-write-record-*` 和 `release-evidence-*-attempt-N`。原写入 attempt 与验收 attempt 可不同，证据必须匹配当前成功 attempt、构建 artifact ID、包名、版本、S、批次 tag 和 registry 实物 SHA-512。PyPI 核对 `ai-blueking-pypi-dist/manifest.json`、`pypi-receipts-*` 与 [精确版本 JSON](https://pypi.org/pypi/aidev-ai-blueking/3.2.0b9/json) 中两个文件的 SHA-256。最后检查四包的 npm provenance 和候选 tag，确认正式标签未移动。
 
-### 2. 同批发布三包（手动，按顺序）
+## 失败恢复
 
-所有 workflow 的触发 ref 与输入都必须是上游 `develop`，`github.sha` 即批次提交 S。每个 workflow 必须等**全部 job（含 evidence）结束**后再触发下一个。
+在 **原表单 run → Re-run failed jobs** 恢复。保留全部 artifact（配置 30 天，受仓库策略限制），不要全量重跑或另开同版本表单。父流程按已授权 ID [仅重跑子 run 失败的 job](https://docs.github.com/en/rest/actions/workflow-runs#re-run-failed-jobs-from-a-workflow-run)，等待新 attempt，成功 run 不重发。
 
-1. `publish-chat-helper.yml`：`ref=develop`，填 `batch_id`（如 `3.2.0-beta.9` 或 `20261222-1`，仅小写字母数字 `. -`，不含 preview / 非 `pv-` 开头）。
-   - 构建并校验 tarball（版本/声明/无 `workspace:`/`publishConfig`/入口文件/wildcard exports/bin）→ 上传 build artifact（记录 artifact ID）并输出 tgz SHA-512 → 发布 job 写入前比对预期 integrity、遇到已存在版本一律拒绝，发布到候选 tag `rel-<batch_id>-stage` → 校验 npm 实物 integrity 与 tag → 上传写入记录 `release-write-record-blueking-chat-helper`（绑定写入 run/attempt、S、包名版本、tag、build artifact ID、摘要）。
-   - 独立验收 job 读取写入记录与 build artifact，回读 registry 实物核对后生成 `release-evidence-blueking-chat-helper-attempt-<evidenceAttempt>`（区分原写入 attempt 与出证 attempt）；仅允许重跑失败验收 job，写入 job 占版始终拒绝。
-2. `publish-chat-x.yml`：同一 `batch_id`；build 会额外执行 `mcp:build` 并校验 `bin`（`dist/mcp/index.js`、`dist/mcp/generated/index.json`），还会从空目录安装实包验证 `chat-x-mcp` CLI 可启动；产出 `release-evidence-blueking-chat-x`。
-3. `publish-ai-blueking.yml`：同一 `batch_id`，并填上两步的 `helper_run_id`、`chat_x_run_id`。
-   - `verify-dependencies` 只读 job 通过 GitHub API 核对 helper / chat-x 的 run：上游仓库、`workflow_dispatch`、`develop`、`head_sha === 当前 github.sha`、成功结论、对应 workflow path、未过期证据 artifact；并下载 registry 实物核对 integrity 与证据一致。
-   - 校验失败（缺证据、跨批、来源不同、摘要不一致、旧 attempt/多个同名 artifact、旧 sibling 等）直接停止，不会发布 ai-blueking。
-   - 通过后构建并校验 `ai-blueking` tarball（要求 dependency chat-x = peer chat-x = helper = 计划版本，无 `workspace:`/本地协议）→ 无写权限的前置 `smoke-candidate` job 用 `AI_BLUEKING_TARBALL` 对待发 tgz 在独立 Vue 3 fixture（严格 peer、精确版本、无 alias/link/override、比对本地 tgz 与 lockfile integrity、宿主与 ai-blueking 解析同一 chat-x realpath/版本、Vite 构建 + happy-dom 挂载公开入口 `ChatBot`）冒烟；失败则零写入。
-   - 通过后才发布到候选 tag，并上传写入记录；随后 `smoke-registry` job 从 registry 按精确版本复跑冒烟（校验 registry integrity 与本地 tgz 一致）；冒烟成功后 `build-pypi` 只读构建并保存原 wheel/sdist 与 sha256 清单 artifact，`publish-pypi` 只下载该原始 artifact（不重新构建）并幂等发布 PyPI（核对已上传 wheel/sdist 摘要，只补缺失文件，不一致直接失败，重试复用原 artifact）；最后证据 job 产出 `release-evidence-blueking-ai-blueking-attempt-<evidenceAttempt>`。
-4. 可选 `publish-ai-blueking-docs.yml`：同一 `batch_id`，`version` 填文档版本（留空自动递增 prerelease）；只允许从 develop 发布，候选 tag 同为 `rel-<batch_id>-stage`；`commit-release` 在 publish 成功后检查 develop 未前进，仅提交 `src/frontend/web/package.json`。
-5. 若 `develop` 在批次中途前进：后续 workflow 的 `head_sha` 不再是 S，ai-blueking 的证据校验会失败；必须停止混批，等新提交后重新走新一轮（新批次、新版本），不要复用旧证据。
+- **等待审批或超时**　检查 Summary 中 PR / 子 run，完成审批。PR 等待约 150 分钟，子 run 约 162 分钟。超时后从原表单恢复。不要改自动分支、标题或另行合并。
+- **npm 写入后验收失败**　成功写入后先保存记录。只读步骤可重复等候可见性、下载实物、核对 tag 和出证。若命令结果不明、记录丢失或存在无证据的版本，停止核查，不能据同名版本、相同字节或其他 run 继续。必要时用新版本开新批次。
+- **冒烟或 docs 失败**　候选冒烟失败时 ai 尚未写入，helper / chat-x 已公开。registry 冒烟失败则不进入 PyPI。后续 docs 失败不会回滚 SDK 或 PyPI。排除临时故障后重跑原表单失败项，源码修复须换新版本。
+- **PyPI 部分上传**　只下载本 run 原始构建物，按每个成功上传的回执和摘要复核，补传缺失且未确认写入的文件。摘要冲突、额外文件、缺少原回执或构建物时停止。不可覆盖、删除或用重建产物替换。
+- **锁回写失败**　四包已发，单独重跑原表单失败的 writeback 即可，无需重发。若 develop 前进，或提交树、批次、证据有漂移，流程拒写。维护者应核查差异，按正常 PR 审核解决冲突，禁止强推、混用批次或手动改正式标签。
 
-### 3. 正式 dist-tag 提升（过渡期说明）
+## 本地回归
 
-- 当前 PR 中 `promote-npm-dist-tag.yml` **仅只读计划**（`DRY_RUN=true`，无写 job、无 OIDC、无 npm 凭据），脚本会校验版本可见性、stage 归属、拒绝 preview tag/版本、校验 `latest` 仅稳定版 / `beta`/`rc` 仅预发布版，并输出计划。
-- 正式自动提升（统一 release 编排 + GitHub artifact attestation 来源证明 + npm-release 审批 + dist-tag Trusted Publisher 绑定）在后续 PR 实现并验收后启用。
-- 过渡期正式 `beta`/`latest` 切换由维护者按主人确认的人工方式处理；**不要**把未经验证或预览 `pv-*` 标签的版本提到正式渠道，也不要手工移动旧 `beta.8` 来掩盖 peers 声明错配。
-
-## 验证与失败恢复
-
-- **发布前失败**：修复后重跑；版本未写入 npm。
-- **npm 已存在同版本**：写入 job 遇到占版一律拒绝（无论首次还是 rerun、即使字节相同也不复用），请换新版本；写入结果不明时停止自动恢复。写入成功后上传写入记录，验收 job 独立出证；仅可重跑失败的验收/发布后续 job。证据校验匹配当前 `run.run_attempt` 的 `release-evidence-...-attempt-<attempt>` artifact（旧新并存选新、仅旧或当次重复均拒）、要求 `evidence.evidenceAttempt == run.run_attempt`、`writeAttempt <= evidenceAttempt`、build artifact ID 属于该 run 且未过期、registry 实物摘要一致。
-- **发布后回写失败（docs）**：publish 与 commit-release 分开排队；若 develop 前进或被其他写任务插入，commit-release 失败并提示。不要 force push；核对线上版本与 integrity 后，用新的普通提交补齐 `src/frontend/web/package.json` 版本。标准流程要求等回写结束再发下一包。若首次自动选版成功写入 npm 后失败，全量重跑 build 会被拦截（避免自动跳到下一版多发），请只重跑失败后续 job 或显式指定首次 version。
-- **证据缺失/不一致**：不要绕过 `verify-dependencies`；检查是否用了同一 S、同一批次 `rel-<batch>-stage`、同一版本，是否重跑并保留 artifact；旧批次证据不能复用。
-- **npm validating / 可见性延迟**：发布脚本与证据校验会轮询等待；超时先核对源站 `registry.npmjs.org`（不要看腾讯镜像缓存）。
-- **不要**：unpublish、force push、`target_branch` 换源、直接向 `beta`/`latest`/`rc` 发布、把预览包纳入正式提升、用 `NPM_TOKEN` 绕过 OIDC。
-
-## 其他分支 / 预览
-
-- 新 publish workflow 仅允许上游 `develop`（`workflow_dispatch` + `refs/heads/develop` + `environment: npm-release`），旧维护分支不再直接使用这些 workflow 发布；如未来需要旧线发布，另做受控流程。
-- 测试分支/未合入 develop 的内容需要发预览包时：暂用 Actions 构建产物 tgz 联调；同名 npm 预览入口另开 PR（`npm-preview/*` + `npm-staging` 环境 + `npm stage publish` 候审，维护者核对后放行到唯一 `pv-*` tag），预览版本永不直接提升为正式版本，合入 develop 后重建新版本走正式流程。
-
-
-## 消费方冒烟补充
-
-- 当前 develop 的公开 `ChatBot` / `chat-x` 还没有 `features` 接口，最小冒烟只断言公开入口挂载与 DOM 渲染、依赖解析 / 单实例 / lockfile integrity，不造假接口。
-- 首个引入 `features` 的 PR 必须在此同步增加公开入口的可见行为正反例（确认旧实现即使改平 peer 也失败）。
+在仓库根目录运行 `node --test scripts/*.test.mjs` 和 `actionlint .github/workflows/frontend-release.yml .github/workflows/publish-*.yml .github/workflows/promote-npm-dist-tag.yml`。隔离演练使用临时 Git 仓库和模拟的 Actions、npm、PyPI，不验证线上权限、真实 OIDC 或注册表写入。当前 ChatBot 冒烟覆盖公开挂载和渲染，首次引入 features 接口时应同步增加可见行为正反例。

@@ -3,21 +3,21 @@
  * 发布一个已经构建好的 npm tarball（当前用于 ai-blueking-docs），并在发布前后做一致性校验：
  * 1. 校验 tarball 内 package/package.json 的 name/version 与输入一致，计算 dist.integrity；
  * 2. 查询 registry 上该版本是否已存在：
- *    - 已存在：核对 dist.integrity 与本 tarball 是否一致；不一致立即失败（不覆盖、不复用同版本）；
- *    - 不存在：执行 npm publish；429/5xx 等临时错误做有限重试后失败；
+ *    - 已存在：写入模式始终拒绝，仅 VERIFY_ONLY 模式可验收原产物；
+ *    - 不存在：仅写入模式执行一次 npm publish；WRITE_ONLY 成功后立即交由工作流保存回执；
  *    - 其他查询错误立即失败；
  * 3. 发布/跳过之后轮询 registry 直到版本可见，核对 dist.integrity 与目标 dist-tag 指向该版本；
  *    超时或 tag 不符时失败并打印恢复提示（不会重复发布同一版本）。
  *
  * 环境变量：
  * - PACKAGE_NAME / VERSION / TARBALL: 必填
- * - TARGET_TAG: 发布使用的 dist-tag（必填，如 steer-next / beta）
+ * - TARGET_TAG: 发布使用的 dist-tag（必填，如 rel-1234-stage）
  * - REGISTRY: 默认 https://registry.npmjs.org/
  * - VERIFY_WAIT_SECONDS: 发布后等待可见与 tag 生效的最长秒数（默认 900）
  * - RETRY_INTERVAL_SECONDS: 轮询间隔秒数（默认 10）
  * - VERIFY_ONLY: true/1 时只校验已有版本与 tag，不执行发布（用于本地/排障）
  *
- * 认证：npm publish 由 npm CLI 处理（Actions 中使用 Trusted Publishing OIDC，或 NODE_AUTH_TOKEN）。
+ * 认证：npm publish 由 npm CLI 处理（Actions 中使用 Trusted Publishing OIDC，无长期 npm 凭据）。
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -100,6 +100,9 @@ const declarationErrors = validateManifestDeclaration({
   files: tarFiles,
   expectedRegistry: REGISTRY,
 });
+if (Object.keys(manifest.publishConfig || {}).some(key => !['access', 'registry'].includes(key))) {
+  fail('Unexpected publishConfig override');
+}
 if (declarationErrors.length) fail(declarationErrors.join('; '));
 const tarballBytes = readFileSync(TARBALL);
 const expectedIntegrity = `sha512-${createHash('sha512').update(tarballBytes).digest('base64')}`;
@@ -206,7 +209,7 @@ if (existing.state === 'exists') {
     console.log(`${decision.reason}`);
   }
 } else if (VERIFY_ONLY) {
-  fail(`VERIFY_ONLY=true，但 ${PACKAGE_NAME}@${VERSION} 尚未发布到 ${REGISTRY}`);
+  console.log('Waiting for registry visibility (read only)');
 } else {
   console.log(`发布 ${PACKAGE_NAME}@${VERSION}（tag: ${TARGET_TAG}）...`);
   try {
@@ -222,6 +225,7 @@ if (existing.state === 'exists') {
         '--registry',
         REGISTRY,
         '--ignore-scripts',
+        '--provenance',
       ],
       {
         stdio: 'inherit',
@@ -235,6 +239,9 @@ if (existing.state === 'exists') {
     );
   }
 }
+
+// Persist a write record before waiting on eventual registry visibility.
+if (!VERIFY_ONLY && process.env.WRITE_ONLY === "true") process.exit(0);
 
 // 3. 发布后/已有版本：轮询直到版本可见并核对 integrity 与目标 tag
 const deadline = Date.now() + verifyWaitSeconds * 1000;
@@ -264,7 +271,7 @@ while (Date.now() <= deadline) {
 if (!versionConfirmed) {
   fail(
     `${PACKAGE_NAME}@${VERSION} 发布后未在 ${verifyWaitSeconds}s 内可见：${lastDetail || '未知原因'}。` +
-      ' 版本可能仍在 npm validating；请稍后用核对命令确认，或在可见后用同版本重跑发布 workflow（会校验 integrity 并跳过已存在版本）。',
+      ' 版本可能仍在 npm validating；请稍后用核对命令确认，有写入记录时仅重跑原批次失败的验收 job。',
   );
 }
 

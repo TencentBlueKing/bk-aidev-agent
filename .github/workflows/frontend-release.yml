@@ -1,0 +1,150 @@
+name: Release frontend candidates
+run-name: Frontend candidates ${{ inputs.version }} by ${{ github.actor }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: SDK version (e.g. 3.2.0-beta.9)
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: frontend-release-batch
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      docs: ${{ steps.plan.outputs.docs }}
+    steps:
+      - name: Require upstream develop
+        env:
+          UPSTREAM: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' }}
+        run: test "$UPSTREAM" = true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: node scripts/frontend-actions.mjs plan
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+      - name: Check both prepared workspaces before commit
+        working-directory: src/frontend
+        run: |
+          pnpm install --lockfile-only --frozen-lockfile --ignore-scripts
+          cd ai-blueking
+          pnpm install --lockfile-only --frozen-lockfile --ignore-scripts
+
+  prepare:
+    needs: preflight
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Require configured PyPI credential
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: test -n "$PYPI_TOKEN" || { echo "::error::Missing PYPI_TOKEN"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: commit
+        env:
+          VERSION: ${{ inputs.version }}
+          DOCS: ${{ needs.preflight.outputs.docs }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs prepare
+
+  helper:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    permissions: &dispatch-permissions
+      actions: write
+      contents: read
+    env:
+      STAGE: chat-helper
+      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps: &dispatch-steps
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs dispatch
+      - uses: actions/upload-artifact@v4
+        if: steps.dispatch.outputs.fresh == 'true'
+        with:
+          name: ${{ steps.dispatch.outputs.grant }}
+          path: ${{ runner.temp }}/grant.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Wait for this exact child and attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHILD: ${{ steps.dispatch.outputs.run }}
+          ATTEMPT: ${{ steps.dispatch.outputs.attempt }}
+        run: node scripts/frontend-actions.mjs wait
+
+  chat:
+    needs: [prepare, helper]
+    runs-on: ubuntu-latest
+    permissions: *dispatch-permissions
+    env:
+      STAGE: chat-x
+      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps: *dispatch-steps
+
+  ai:
+    needs: [prepare, chat]
+    runs-on: ubuntu-latest
+    permissions: *dispatch-permissions
+    env:
+      STAGE: ai-blueking
+      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps: *dispatch-steps
+
+  docs:
+    needs: [prepare, ai]
+    runs-on: ubuntu-latest
+    permissions: *dispatch-permissions
+    env:
+      STAGE: ai-blueking-docs
+      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps: *dispatch-steps
+
+  writeback:
+    needs: [prepare, docs]
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Recompute only the verified SDK lock delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+          VERSION: ${{ inputs.version }}
+        run: node scripts/frontend-actions.mjs writeback

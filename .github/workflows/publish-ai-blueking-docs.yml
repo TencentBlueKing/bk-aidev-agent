@@ -1,84 +1,46 @@
-name: Publish ai-blueking-docs
+name: Internal publish ai-blueking-docs
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "版本号（如 3.2.1-beta.4），留空则自动递增 prerelease 号"
-        required: false
-        type: string
-        default: ""
       batch_id:
-        description: "发布批次 ID（生成正式候选 tag：rel-<batch_id>-stage；仅小写字母数字 . -，不含 preview）"
+        description: "Internal only. Requires a grant from Release frontend candidates."
         required: true
         type: string
         default: ""
-      verify_timeout_seconds:
-        description: "发布后等待 npm 可见并核对 integrity / tag 的最长秒数"
-        required: false
-        type: string
-        default: "900"
-      dry_run:
-        description: "仅测试、构建、打包校验，不发布、不回写（只运行只读 build job）"
-        required: false
-        type: boolean
-        default: false
-
-permissions:
-  contents: read
+permissions: {}
+env:
+  STAGE: ai-blueking-docs
+  BATCH_ID: ${{ inputs.batch_id }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
+      artifact_id: ${{ steps.upload.outputs['artifact-id'] }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
       version: ${{ steps.bump-version.outputs.version }}
       stage_tag: ${{ steps.meta.outputs.stage_tag }}
       tarball_integrity: ${{ steps.pack.outputs.tarball_integrity }}
     steps:
-      - name: Validate dispatch repo/ref, batch id and rerun guard
-        env:
-          BATCH_ID: ${{ inputs.batch_id }}
-          INPUT_VERSION: ${{ inputs.version }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          set -eo pipefail
-          if [ -z "$INPUT_VERSION" ] && [ "${RUN_ATTEMPT:-1}" != "1" ]; then
-            echo "::error::version 留空的自动选版禁止在重跑（run_attempt=${RUN_ATTEMPT}）时重新计算版本号（会跳过已发布版本并多发一版）；请显式填写首次选定的 version 后重跑，或只重跑原 run 中失败的后续任务"
-            exit 1
-          fi
-          if [ "$GITHUB_REPOSITORY" != "TencentBlueKing/bk-aidev-agent" ]; then
-            echo "::error::仅允许在上游仓库 TencentBlueKing/bk-aidev-agent 运行，当前：$GITHUB_REPOSITORY"
-            exit 1
-          fi
-          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
-            echo "::error::仅允许 workflow_dispatch 手动触发"
-            exit 1
-          fi
-          if [ "$GITHUB_REF" != "refs/heads/develop" ]; then
-            echo "::error::ai-blueking-docs 仅允许从上游 develop 分支发布，当前 ref：$GITHUB_REF"
-            exit 1
-          fi
-          if ! printf '%s' "$BATCH_ID" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
-            echo "::error::batch_id 不合法（仅小写字母数字 . -，不能以符号开头/结尾）"
-            exit 1
-          fi
-          if printf '%s' "$BATCH_ID" | grep -Eiq 'preview|^pv-'; then
-            echo "::error::batch_id 不能包含 preview 或以 pv- 开头"
-            exit 1
-          fi
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
+
       - name: Install pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 10.12.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -87,9 +49,14 @@ jobs:
           cache: pnpm
           cache-dependency-path: "src/frontend/pnpm-lock.yaml"
 
+      - name: Resolve SDKs from this batch and verify their registry evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs refresh
+
       - name: Install dependencies
         working-directory: src/frontend
-        run: pnpm install --no-frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Check release version config
         run: node scripts/frontend-release-version.mjs check
@@ -102,33 +69,9 @@ jobs:
           set -eo pipefail
           echo "stage_tag=rel-${BATCH_ID}-stage" >> "$GITHUB_OUTPUT"
 
-      - name: Bump version
+      - name: Read docs version fixed in release commit
         id: bump-version
-        working-directory: src/frontend
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          INPUT_NPM_TAG: ${{ steps.meta.outputs.stage_tag }}
-        run: |
-          set -eo pipefail
-          OUT="$(node ai-blueking/scripts/bump-version.mjs web "$INPUT_VERSION" "$INPUT_NPM_TAG")"
-          printf '%s\n' "$OUT"
-          printf '%s\n' "$OUT" >> "$GITHUB_OUTPUT"
-          BUMPED_VERSION="$(printf '%s\n' "$OUT" | sed -n 's/^version=//p')"
-          BUMPED_TAG="$(printf '%s\n' "$OUT" | sed -n 's/^npm_tag=//p')"
-          if [ "$BUMPED_TAG" != "$INPUT_NPM_TAG" ]; then
-            echo "::error::bump 输出的 npm_tag（${BUMPED_TAG:-空}）与输入（$INPUT_NPM_TAG）不一致"
-            exit 1
-          fi
-          # 严格 semver：拒绝 v 前缀与 prerelease 数字段前导 0（如 1.2.3-01）
-          if ! printf '%s' "$BUMPED_VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
-            echo "::error::bump 后的版本号不合法：$BUMPED_VERSION"
-            exit 1
-          fi
-          # web 目录残留历史 package-lock.json（仓库实际使用 pnpm-lock.yaml），npm version 会顺带改它，丢弃避免无关变更
-          if git ls-files --error-unmatch web/package-lock.json >/dev/null 2>&1; then
-            git checkout -- web/package-lock.json
-          fi
-          cp web/package.json "$RUNNER_TEMP/bumped-package.json"
+        run: echo "version=$(node -p "require('./src/frontend/web/package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Test ai-blueking-docs
         working-directory: src/frontend
@@ -201,23 +144,23 @@ jobs:
           echo "tarball_integrity=$INTEGRITY" >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifacts
-        if: ${{ inputs.dry_run != true }}
+        id: upload
         uses: actions/upload-artifact@v4
         with:
           name: ai-blueking-docs-build
           path: |
             ${{ runner.temp }}/${{ steps.pack.outputs.tarball_name }}
-            ${{ runner.temp }}/bumped-package.json
-          retention-days: 14
+          retention-days: 30
           if-no-files-found: error
 
   publish:
     needs: build
-    if: ${{ inputs.dry_run != true && github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' }}
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' }}
     environment: npm-release
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
     concurrency:
       group: npm-release-write
@@ -237,7 +180,7 @@ jobs:
 
       - name: Use npm with Trusted Publishing support
         run: |
-          npm install -g npm@11.21.3
+          npm install -g npm@11.21.3 --ignore-scripts
           echo "npm version: $(npm --version)"
 
       - name: Download build artifacts
@@ -246,59 +189,103 @@ jobs:
           name: ai-blueking-docs-build
           path: ${{ runner.temp }}/ai-blueking-docs-artifacts
 
-      - name: Publish tarball and verify
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
+
+      - name: Publish once and persist receipt before registry polling
         env:
           PACKAGE_NAME: ai-blueking-docs
           VERSION: ${{ needs.build.outputs.version }}
           TARBALL: ${{ runner.temp }}/ai-blueking-docs-artifacts/ai-blueking-docs-${{ needs.build.outputs.version }}.tgz
           TARGET_TAG: ${{ needs.build.outputs.stage_tag }}
-          VERIFY_WAIT_SECONDS: ${{ inputs.verify_timeout_seconds }}
+          WRITE_ONLY: "true"
           RUN_ATTEMPT: ${{ github.run_attempt }}
           EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
         run: node scripts/publish_npm_tarball.mjs
 
-  commit-release:
+      - name: Create write record
+        env:
+          PACKAGE_NAME: 'ai-blueking-docs'
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG: ${{ needs.build.outputs.stage_tag }}
+          WORKFLOW_PATH: .github/workflows/publish-ai-blueking-docs.yml
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          TARBALL: ${{ runner.temp }}/ai-blueking-docs-artifacts/${{ needs.build.outputs.tarball_name }}
+          OUT_FILE: ${{ runner.temp }}/release-write-record.json
+        run: node scripts/release-evidence.mjs record-write
+
+      - name: Upload write record
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-write-record-ai-blueking-docs
+          path: ${{ runner.temp }}/release-write-record.json
+          retention-days: 30
+          if-no-files-found: error
+
+  evidence:
     needs: [build, publish]
-    if: ${{ inputs.dry_run != true && github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' }}
-    environment: npm-release
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-    concurrency:
-      group: npm-release-write
-      cancel-in-progress: false
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Download build artifacts
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download build artifact
         uses: actions/download-artifact@v4
         with:
           name: ai-blueking-docs-build
           path: ${{ runner.temp }}/ai-blueking-docs-artifacts
 
-      - name: Commit and push version bump
+      - name: Download write record
+        uses: actions/download-artifact@v4
+        with:
+          name: release-write-record-ai-blueking-docs
+          path: ${{ runner.temp }}/release-write-record
+
+      - name: Wait for exact version, digest and candidate tag
         env:
+          PACKAGE_NAME: ai-blueking-docs
           VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          set -eo pipefail
-          TARGET_BRANCH="develop"
-          git fetch origin "refs/heads/$TARGET_BRANCH:refs/remotes/origin/$TARGET_BRANCH"
-          REMOTE_SHA="$(git rev-parse "origin/$TARGET_BRANCH")"
-          if [ "$REMOTE_SHA" != "$GITHUB_SHA" ]; then
-            echo "::error::目标分支 $TARGET_BRANCH 已前进到 $REMOTE_SHA（预期 $GITHUB_SHA），未回写版本提交。版本 $VERSION 已发布并核对完成；请人工核对后用新的普通提交补齐 src/frontend/web/package.json 版本，不要 force push。"
-            exit 1
-          fi
-          cp "${{ runner.temp }}/ai-blueking-docs-artifacts/bumped-package.json" src/frontend/web/package.json
-          git add src/frontend/web/package.json
-          if git diff --cached --quiet; then
-            echo "No version change to commit"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore(release): ai-blueking-docs@${VERSION} [skip ci]"
-          git push origin "HEAD:refs/heads/$TARGET_BRANCH"
+          TARBALL: ${{ runner.temp }}/ai-blueking-docs-artifacts/ai-blueking-docs-${{ needs.build.outputs.version }}.tgz
+          TARGET_TAG: ${{ needs.build.outputs.stage_tag }}
+          VERIFY_ONLY: "true"
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/publish_npm_tarball.mjs
+
+      - name: Emit release evidence
+        env:
+          PACKAGE_NAME: 'ai-blueking-docs'
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG: ${{ needs.build.outputs.stage_tag }}
+          WORKFLOW_PATH: .github/workflows/publish-ai-blueking-docs.yml
+          RUN_ID: ${{ github.run_id }}
+          EVIDENCE_ATTEMPT: ${{ github.run_attempt }}
+          WRITE_RECORD_FILE: ${{ runner.temp }}/release-write-record/release-write-record.json
+          TARBALL: ${{ runner.temp }}/ai-blueking-docs-artifacts/${{ needs.build.outputs.tarball_name }}
+          OUT_FILE: ${{ runner.temp }}/release-evidence.json
+        run: node scripts/release-evidence.mjs emit
+
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-ai-blueking-docs-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-evidence.json
+          retention-days: 30
+          if-no-files-found: error

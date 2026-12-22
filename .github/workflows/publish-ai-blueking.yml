@@ -1,10 +1,10 @@
-name: Publish ai-blueking
+name: Internal publish ai-blueking
 
 on:
   workflow_dispatch:
     inputs:
       batch_id:
-        description: "发布批次 ID（生成正式候选 tag：rel-<batch_id>-stage；仅小写字母数字 . -，不含 preview）"
+        description: "Internal only. Requires a grant from Release frontend candidates."
         required: true
         type: string
       helper_run_id:
@@ -15,14 +15,12 @@ on:
         description: "同批次发布 chat-x 的 Actions run ID（需提供 release-evidence artifact）"
         required: true
         type: string
-      verify_timeout_seconds:
-        description: "发布后等待 npm 可见并核对 integrity / tag 的最长秒数"
-        required: false
-        type: string
-        default: "900"
-
-permissions:
-  contents: read
+permissions: {}
+env:
+  STAGE: ai-blueking
+  BATCH_ID: ${{ inputs.batch_id }}
+  HELPER_RUN_ID: ${{ inputs.helper_run_id }}
+  CHAT_X_RUN_ID: ${{ inputs.chat_x_run_id }}
 
 jobs:
   plan:
@@ -30,39 +28,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       stage_tag: ${{ steps.meta.outputs.stage_tag }}
     steps:
-      - name: Validate inputs
-        env:
-          BATCH_ID: ${{ inputs.batch_id }}
-          HELPER_RUN_ID: ${{ inputs.helper_run_id }}
-          CHAT_X_RUN_ID: ${{ inputs.chat_x_run_id }}
-        run: |
-          set -eo pipefail
-          if ! printf '%s' "$BATCH_ID" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'; then
-            echo "::error::batch_id 不合法（仅小写字母数字 . -，不能以符号开头/结尾）"
-            exit 1
-          fi
-          if printf '%s' "$BATCH_ID" | grep -Eiq 'preview|^pv-'; then
-            echo "::error::batch_id 不能包含 preview 或以 pv- 开头"
-            exit 1
-          fi
-          if ! printf '%s' "$HELPER_RUN_ID" | grep -Eq '^[0-9]+$'; then
-            echo "::error::helper_run_id 必须是数字 run ID"
-            exit 1
-          fi
-          if ! printf '%s' "$CHAT_X_RUN_ID" | grep -Eq '^[0-9]+$'; then
-            echo "::error::chat_x_run_id 必须是数字 run ID"
-            exit 1
-          fi
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
 
       - name: Check release version config
         run: node scripts/frontend-release-version.mjs check
@@ -140,7 +120,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: src/frontend/ai-blueking
-        run: pnpm install --no-frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Check release version config
         run: node scripts/frontend-release-version.mjs check
@@ -185,7 +165,7 @@ jobs:
         with:
           name: ai-blueking-release-build
           path: ${{ runner.temp }}/${{ steps.pack.outputs.tarball_name }}
-          retention-days: 14
+          retention-days: 30
           if-no-files-found: error
 
   smoke-candidate:
@@ -226,6 +206,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
     concurrency:
       group: npm-release-write
@@ -245,7 +226,7 @@ jobs:
 
       - name: Use npm with Trusted Publishing support
         run: |
-          npm install -g npm@11.21.3
+          npm install -g npm@11.21.3 --ignore-scripts
           echo "npm version: $(npm --version)"
 
       - name: Download build artifact
@@ -254,13 +235,18 @@ jobs:
           name: ai-blueking-release-build
           path: ${{ runner.temp }}/ai-blueking-release-artifact
 
-      - name: Publish tarball and verify
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
+
+      - name: Publish once and persist receipt before registry polling
         env:
           PACKAGE_NAME: '@blueking/ai-blueking'
           VERSION: ${{ needs.plan.outputs.version }}
           TARBALL: ${{ runner.temp }}/ai-blueking-release-artifact/${{ needs.build.outputs.tarball_name }}
           TARGET_TAG: ${{ needs.plan.outputs.stage_tag }}
-          VERIFY_WAIT_SECONDS: ${{ inputs.verify_timeout_seconds }}
+          WRITE_ONLY: "true"
           RUN_ATTEMPT: ${{ github.run_attempt }}
           EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
         run: node scripts/publish_npm_tarball.mjs
@@ -304,6 +290,22 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ai-blueking-release-build
+          path: ${{ runner.temp }}/ai-blueking-release-artifact
+
+      - name: Wait for exact version, digest and candidate tag
+        env:
+          PACKAGE_NAME: '@blueking/ai-blueking'
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARBALL: ${{ runner.temp }}/ai-blueking-release-artifact/${{ needs.build.outputs.tarball_name }}
+          TARGET_TAG: ${{ needs.plan.outputs.stage_tag }}
+          VERIFY_ONLY: "true"
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/publish_npm_tarball.mjs
 
       - name: Consumer smoke from registry exact versions
         env:
@@ -384,6 +386,7 @@ jobs:
     environment: npm-release
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
     concurrency:
       group: npm-release-write
@@ -409,6 +412,17 @@ jobs:
           name: ai-blueking-pypi-dist
           path: ${{ runner.temp }}/ai-blueking-pypi-artifact
 
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
+
+      - name: Restore only this run's PyPI receipts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pypi-receipts-*
+          path: ${{ runner.temp }}/receipts
+
       - name: Publish to PyPI (idempotent, original artifact + digest verified)
         env:
           PACKAGE_NAME: aidev-ai-blueking
@@ -417,10 +431,20 @@ jobs:
           DIST_MANIFEST: ${{ runner.temp }}/ai-blueking-pypi-artifact/manifest.json
           PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
           VERIFY_WAIT_SECONDS: "300"
+          PYPI_RECEIPTS: ${{ runner.temp }}/receipts
         run: |
           set -eo pipefail
           export PYPI_VERSION="$(printf '%s' "$NPM_VERSION" | sed -E 's/-alpha\./a/g; s/-beta\./b/g; s/-rc\./rc/g')"
           node scripts/publish_pypi_dist.mjs
+
+      - name: Save acknowledged uploads even on partial failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-receipts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipts/current/*.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   evidence:
     needs: [plan, build, publish, smoke-registry, build-pypi, publish-pypi]
