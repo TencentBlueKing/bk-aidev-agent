@@ -4,8 +4,15 @@
       <GoalIcon aria-hidden="true" />
       <h1>发布周报助手</h1>
       <span>示例对话</span>
-      <button class="replay" type="button" @click="replay">
-        <component :is="ReloadIcon" aria-hidden="true" />
+      <button
+        class="replay"
+        type="button"
+        @click="replay"
+      >
+        <component
+          :is="ReloadIcon"
+          aria-hidden="true"
+        />
         重新演示
       </button>
     </header>
@@ -13,21 +20,27 @@
       <ChatContainer
         :key="generation"
         v-model="draft"
-        :messages="messages"
+        :enable-message-minimap="false"
         :message-status="messageStatus"
+        :message-tools-status="MessageToolsStatus.Hidden"
+        :messages="messages"
+        :on-artifact-click="onArtifactClick"
         :on-goal-action="onGoalAction"
         :on-interrupt-resume="onInterruptResume"
         :on-send-message="onSendMessage"
-        :on-artifact-click="onArtifactClick"
-        :enable-message-minimap="false"
-        :enable-message-collapse="false"
-        :message-tools-status="MessageToolsStatus.Hidden"
-        :support-upload="false"
         send-while-streaming
+        :support-upload="false"
       >
         <template #pending>
           <GoalPlanning v-if="planning" />
-          <button v-else-if="canContinue" type="button" class="resume" @click="resume">继续执行</button>
+          <button
+            v-else-if="canContinue"
+            class="resume"
+            type="button"
+            @click="resume"
+          >
+            继续执行
+          </button>
         </template>
       </ChatContainer>
     </div>
@@ -40,8 +53,16 @@
   import { useGoalMessageStream } from './message-stream';
 
   const {
-    messages, messageStatus, planning, canContinue, onGoalAction, onInterruptResume,
-    onSendMessage, onArtifactClick, resume, restart,
+    messages,
+    messageStatus,
+    planning,
+    canContinue,
+    onGoalAction,
+    onInterruptResume,
+    onSendMessage,
+    onArtifactClick,
+    resume,
+    restart,
   } = useGoalMessageStream();
   const draft = ref<string | TagSchema>('');
   const generation = ref(0);
@@ -59,7 +80,7 @@
     width: min(100%, 960px);
     height: 100dvh;
     margin: auto;
-    font-family: "Microsoft YaHei", system-ui, sans-serif;
+    font-family: 'Microsoft YaHei', system-ui, sans-serif;
     background: white;
   }
 

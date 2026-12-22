@@ -1,3 +1,28 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 import { computed, onScopeDispose, reactive, ref } from 'vue';
 
 import {
@@ -24,11 +49,13 @@ import type { ChatInputProps } from '../../src/components/chat-input/chat-input.
 export function useGoalMessageStream() {
   const messages = ref<Message[]>([]);
   const goal = computed(() => messages.value.findLast(isGoalActivity));
-  const question = computed(() => messages.value.findLast(
-    (m): m is InterruptMessage => m.role === MessageRole.Interrupt && m.content.outcome?.type === 'interrupt',
-  ));
+  const question = computed(() =>
+    messages.value.findLast(
+      (m): m is InterruptMessage => m.role === MessageRole.Interrupt && m.content.outcome?.type === 'interrupt',
+    ),
+  );
   const running = computed(() => goal.value?.content.goal_status === 'running');
-  const messageStatus = computed(() => running.value ? MessageStatus.Streaming : MessageStatus.Complete);
+  const messageStatus = computed(() => (running.value ? MessageStatus.Streaming : MessageStatus.Complete));
   const canContinue = computed(() => goal.value?.content.goal_status === 'paused' && !question.value);
   // 只有这个剧本的第一次规划会发空步骤，其他接入方由自己的消息流决定何时展示提示。
   const planning = computed(() => running.value && !goal.value?.content.tasks.length);
@@ -37,6 +64,9 @@ export function useGoalMessageStream() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let playback: Generator<number> | undefined;
   let output: AssistantMessage | undefined;
+  let audience: string | undefined;
+  // 本示例的两次查询参数固定。改写周报要求时沿用本目标已经收到的结果。
+  const completedQueries = new Set<string>();
   function base() {
     const id = `weekly-${++sequence}`;
     return { id, messageId: id, createdAt: Date.now(), status: MessageStatus.Complete };
@@ -55,11 +85,17 @@ export function useGoalMessageStream() {
         source_message_id: user.messageId,
         goal_content: content,
         goal_status: 'running',
-        tasks: [],
+        tasks: previous?.tasks.map(task => (task.status === 'paused' ? { ...task, status: 'running' } : task)) ?? [],
       },
     };
-    messages.value.push(user, activity);
-    playback = conversation();
+    if (!previous) {
+      audience = undefined;
+      completedQueries.clear();
+    }
+    // 用户原文保留，输入区只需要当前版本的临时活动。
+    messages.value = [...messages.value.filter(m => !isGoalActivity(m)), user, activity];
+    const current = activity.content.tasks.findIndex(task => task.status === 'running');
+    playback = conversation(Math.max(0, current));
     advance();
   }
 
@@ -70,34 +106,49 @@ export function useGoalMessageStream() {
   }
 
   function step(index: number) {
-    const tasks = weekly.steps.map(([subject, description], i): GoalTask => ({
-      task_id: `step-${i + 1}`, subject, description,
-      status: i < index ? 'completed' : i === index ? 'running' : 'pending',
-    }));
+    const tasks = weekly.steps.map(
+      ([subject, description], i): GoalTask => ({
+        task_id: `step-${i + 1}`,
+        subject,
+        description,
+        status: i < index ? 'completed' : i === index ? 'running' : 'pending',
+      }),
+    );
     update({ tasks });
   }
 
   function beginReply() {
     output = reactive<AssistantMessage>({
-      ...base(), role: MessageRole.Assistant, content: '', status: MessageStatus.Streaming,
+      ...base(),
+      role: MessageRole.Assistant,
+      content: '',
+      status: MessageStatus.Streaming,
     });
     messages.value.push(output);
     return output;
   }
 
-  function* query(tool: typeof weekly.releases | typeof weekly.metrics) {
+  function* query(tool: typeof weekly.metrics | typeof weekly.releases) {
+    if (completedQueries.has(tool.name)) return;
     const call = beginReply();
     const toolCallId = `call-${call.id}`;
-    call.toolCalls = [{
-      id: toolCallId, type: MessageContentType.Function,
-      function: { name: tool.name, description: tool.description, arguments: JSON.stringify(tool.args) },
-    }];
+    call.toolCalls = [
+      {
+        id: toolCallId,
+        type: MessageContentType.Function,
+        function: { name: tool.name, description: tool.description, arguments: JSON.stringify(tool.args) },
+      },
+    ];
     yield 1800;
     call.status = MessageStatus.Complete;
     messages.value.push({
-      ...base(), role: MessageRole.Tool, toolCallId,
-      content: JSON.stringify(tool.result, null, 2), duration: 1800,
+      ...base(),
+      role: MessageRole.Tool,
+      toolCallId,
+      content: JSON.stringify(tool.result, null, 2),
+      duration: 1800,
     });
+    completedQueries.add(tool.name);
   }
 
   function* write(text: string) {
@@ -111,44 +162,61 @@ export function useGoalMessageStream() {
   }
 
   /** yield 表示下一段消息的间隔。问询处停住，答案回填后才进入最后一步。 */
-  function* conversation(): Generator<number> {
-    yield 1500;
-    step(0);
-    yield* query(weekly.releases);
-    yield* write(weekly.summary);
-    yield 850;
-    step(1);
-    yield* query(weekly.metrics);
-    yield* write(weekly.risk + '我会把放量条件列进下周安排。');
-    yield 850;
-    step(2);
-    yield 650;
-    const request = base();
-    const interrupt = reactive<InterruptMessage>({
-      ...request, role: MessageRole.Interrupt,
-      content: {
-        outcome: {
-          type: 'interrupt',
-          interrupts: [{
-            id: request.id, toolCallId: `ask-${request.id}`, reason: InterruptReason.UserQuestion,
-            metadata: { questions: [weekly.question] },
-          }],
+  function* conversation(from: number): Generator<number> {
+    if (!goal.value?.content.tasks.length) yield 1500;
+    if (from === 0) {
+      step(0);
+      yield* query(weekly.releases);
+      yield* write(weekly.summary);
+      yield 850;
+    }
+    if (from <= 1) {
+      step(1);
+      yield* query(weekly.metrics);
+      yield* write(`${weekly.risk}我会把放量条件列进下周安排。`);
+      yield 850;
+    }
+    if (from <= 2) {
+      step(2);
+      yield 650;
+      const request = base();
+      const interrupt = reactive<InterruptMessage>({
+        ...request,
+        role: MessageRole.Interrupt,
+        content: {
+          outcome: {
+            type: 'interrupt',
+            interrupts: [
+              {
+                id: request.id,
+                toolCallId: `ask-${request.id}`,
+                reason: InterruptReason.UserQuestion,
+                metadata: { questions: [weekly.question] },
+              },
+            ],
+          },
         },
-      },
-    });
-    messages.value.push(interrupt);
-    pause();
-    yield 0;
-
-    const result = interrupt.content.result;
-    const choice = result?.reason === InterruptReason.UserQuestion ? result.payload.answers[0]?.answer[0] : undefined;
-    const audience = choice?.label === 'others' ? choice.description : choice?.label;
+      });
+      messages.value.push(interrupt);
+      pause();
+      yield 0;
+      const result = interrupt.content.result;
+      const choice = result?.reason === InterruptReason.UserQuestion ? result.payload.answers[0]?.answer[0] : undefined;
+      audience = choice?.label === 'others' ? choice.description : choice?.label;
+    }
     step(3);
     yield 750;
     const report = yield* write(weeklyReport(!audience?.includes('负责人')));
-    const file = { name: '发布周报-12月14日至18日.md', type: 'md', outputId: String(report.messageId), size: new Blob([report.content]).size };
+    // 模拟交付消息落库的时间，让标准过程栏的耗时覆盖整段流式输出。
+    report.createdAt = Date.now();
+    const file = {
+      name: '发布周报-12月14日至18日.md',
+      type: 'md',
+      outputId: String(report.messageId),
+      size: new Blob([report.content]).size,
+    };
     report.property = { artifacts: [file] };
-    update({ goal_status: 'completed', tasks: goal.value!.content.tasks.map(t => ({ ...t, status: 'completed' })) });
+    update({ goal_status: 'completed', tasks: goal.value?.content.tasks.map(t => ({ ...t, status: 'completed' })) });
   }
 
   function advance() {
@@ -168,7 +236,7 @@ export function useGoalMessageStream() {
     stopOutput();
     update({
       goal_status: 'paused',
-      tasks: goal.value!.content.tasks.map(t => t.status === 'running' ? { ...t, status: 'paused' } : t),
+      tasks: goal.value?.content.tasks.map(t => (t.status === 'running' ? { ...t, status: 'paused' } : t)),
     });
   }
 
@@ -177,7 +245,7 @@ export function useGoalMessageStream() {
     if (output?.status === MessageStatus.Stop) output.status = MessageStatus.Streaming;
     update({
       goal_status: 'running',
-      tasks: goal.value!.content.tasks.map(t => t.status === 'paused' ? { ...t, status: 'running' } : t),
+      tasks: goal.value?.content.tasks.map(t => (t.status === 'paused' ? { ...t, status: 'running' } : t)),
     });
     advance();
   }
@@ -193,17 +261,26 @@ export function useGoalMessageStream() {
     dispose();
     if (question.value) question.value.content = { outcome: { type: 'success' } };
     update({
-      goal_status: 'cancelled', reason,
-      tasks: goal.value!.content.tasks.map(t => t.status === 'completed' ? t : { ...t, status: 'cancelled' }),
+      goal_status: 'cancelled',
+      reason,
+      tasks: goal.value?.content.tasks.map(t => (t.status === 'completed' ? t : { ...t, status: 'cancelled' })),
     });
+    if (reason !== 'revised') messages.value = messages.value.filter(m => !isGoalActivity(m));
   }
 
   const onGoalAction: OnGoalAction = action => {
-    if (action.kind !== 'create' && action.message.messageId !== goal.value?.messageId) return false;
+    const current = goal.value;
+    if (
+      action.kind !== 'create' &&
+      (action.message.messageId !== current?.messageId || current.content.goal_status === 'completed')
+    )
+      return false;
     if (action.kind === 'pause') return pause();
     if (action.kind === 'delete') return cancel('removed');
     if (action.kind === 'edit') {
-      const previous = action.message.content;
+      if (!current || question.value || !action.content.trim()) return false;
+      const previous = current.content;
+      if (action.content === previous.goal_content) return canContinue.value ? resume() : true;
       cancel('revised');
       return start(action.content, previous);
     }
@@ -212,10 +289,14 @@ export function useGoalMessageStream() {
     if (action.kind === 'exit') {
       cancel('mode_cancelled');
       messages.value.push({ ...base(), role: MessageRole.User, content: draft.content });
-      messages.value.push({ ...base(), role: MessageRole.Assistant, content: '已退出目标模式。周报和发布记录会保留在这段对话里。' });
+      messages.value.push({
+        ...base(),
+        role: MessageRole.Assistant,
+        content: '已退出目标模式。周报和发布记录会保留在这段对话里。',
+      });
       return;
     }
-    if (action.kind === 'switch') cancel('switched');
+    if (action.kind === 'switch') cancel('removed');
     start(draft.content);
   };
 
@@ -226,12 +307,15 @@ export function useGoalMessageStream() {
       return onInterruptResume({
         ...payload,
         status: 'resolved',
-        payload: { answers: [{ question: weekly.question.question, answer: [{ label: 'others', description: content }] }] },
+        payload: {
+          answers: [{ question: weekly.question.question, answer: [{ label: 'others', description: content }] }],
+        },
       });
     }
     messages.value.push({ ...base(), role: MessageRole.User, content, property: { docSchema } });
     if (canContinue.value) return resume();
-    if (!running.value) messages.value.push({ ...base(), role: MessageRole.Assistant, content: weekly.summary + weekly.risk });
+    if (!running.value)
+      messages.value.push({ ...base(), role: MessageRole.Assistant, content: weekly.summary + weekly.risk });
   };
 
   // 示例文件只有一页。直接复用已交付的文本，不依赖外部文件服务或额外的文件缓存。
@@ -255,5 +339,16 @@ export function useGoalMessageStream() {
 
   onScopeDispose(dispose);
   restart();
-  return { messages, messageStatus, planning, canContinue, onGoalAction, onInterruptResume, onSendMessage, onArtifactClick, resume, restart };
+  return {
+    messages,
+    messageStatus,
+    planning,
+    canContinue,
+    onGoalAction,
+    onInterruptResume,
+    onSendMessage,
+    onArtifactClick,
+    resume,
+    restart,
+  };
 }

@@ -2,7 +2,7 @@
   <div class="ai-goal-region">
     <template v-if="mode.card">
       <GoalProgress
-        v-if="mode.progress?.current"
+        v-if="mode.progress?.current && 'tasks' in mode.card.content"
         :key="mode.card.messageId"
         :progress="mode.progress"
         :running="mode.card.content.goal_status === 'running'"
@@ -58,6 +58,12 @@
             >{{ badge }}</span
           >
         </div>
+        <GoalConfirm
+          v-if="mode.confirm"
+          :switching="mode.confirm === 'switch'"
+          @cancel="mode.cancelConfirm"
+          @confirm="mode.confirmAction"
+        />
       </section>
     </template>
     <div
@@ -79,12 +85,6 @@
     >
       {{ mode.error }}
     </div>
-    <GoalConfirm
-      v-if="mode.confirm"
-      :switching="mode.confirm === 'switch'"
-      @cancel="mode.cancelConfirm"
-      @confirm="mode.confirmAction"
-    />
   </div>
 </template>
 <script setup lang="ts">
@@ -132,6 +132,8 @@
     color: #4d4f56;
 
     .ai-goal-bar {
+      // 以按钮所在的目标栏定位确认气泡，步骤条和提示行的增减不影响间距。
+      position: relative;
       width: 100%;
       padding: 8px 12px;
       background: #fff;

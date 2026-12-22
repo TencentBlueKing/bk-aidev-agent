@@ -381,7 +381,7 @@ FlowAgentContent（activityType = 'flow_agent'）
 
 ## GOAL 目标与任务
 
-使用 `MessageContentType.Goal` 和 `GoalContent`。显式目标只更新 `ChatContainer` 输入框上方的目标栏和步骤浮层。仅普通任务组（`goal_content === ''`）在消息列表中展示卡片，默认展开。正文状态取自 `goal_status`，任务按 `tasks` 顺序渲染。使用方先归并实时和历史消息，再更新 `messages`，详见[接入指南](/components/setup/goal-mode)。
+`MessageContentType.Goal` 可携带会话摘要 `GoalInfo` 或实时快照 `GoalContent`。显式目标只更新 `ChatContainer` 输入框上方的目标栏和步骤浮层。仅普通任务组（`goal_content === ''`）在消息列表中展示卡片，默认展开。正文状态取自 `goal_status`，任务按 `tasks` 顺序渲染。v3.3 历史消息不含 `GOAL`。使用方先从会话详情恢复摘要，再用实时快照补齐步骤，详见[接入指南](/components/setup/goal-mode)。
 
 ## 未知 activityType（不渲染）
 

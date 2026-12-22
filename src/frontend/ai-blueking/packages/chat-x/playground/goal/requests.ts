@@ -31,19 +31,24 @@ type Property = NonNullable<UserMessage['property']>;
 
 /**
  * 只构造报文，不发请求。已有的指令/引用序列化可直接作为 property 传入。
- * start 必须先保存后执行；编辑和退出引导在原流内持久化，绝不能再保存一次。
+ * 新建和暂停后编辑先保存后执行。运行中的编辑、退出由原流持久化。
  */
 export function buildGoalRequests(action: GoalRequest, options: { property?: Property; sessionCode?: string } = {}) {
   const session_code = action.sessionCode ?? options.sessionCode;
   if (!session_code) throw new Error('Missing session_code');
   const stream = { stream: true, stream_mode: 'start' } as const;
   if (action.kind === 'start') {
-    const { draft, goal_mode } = action;
+    const { draft, goal_mode, edit } = action;
     const execute = {
       session_code,
       ...(draft.model && { model: draft.model }),
       ...(draft.reasoningEffort !== undefined && { reasoning_effort: draft.reasoningEffort }),
-      execute_kwargs: { ...stream, persist_input: false, goal_mode } as const,
+      execute_kwargs: {
+        ...stream,
+        persist_input: false,
+        ...(goal_mode && { goal_mode }),
+        ...(goal_mode === 'enable' && edit),
+      } as const,
     };
     if (action.savedMessageId) return { execute };
     const property = getProperty(draft, options.property);

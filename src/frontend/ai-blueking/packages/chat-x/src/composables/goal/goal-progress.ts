@@ -23,13 +23,14 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { GoalContent } from '../../ag-ui/types';
+import type { GoalContent, GoalInfo } from '../../ag-ui/types';
 
 export type GoalProgressState = ReturnType<typeof selectGoalProgress>;
 
 /** 串行执行下未开始的 pending 不能算当前步。版本重规划后按最新数组的位置重新计数。 */
-export function selectGoalProgress(content: GoalContent, hasOpenInterrupt = false) {
-  const { tasks, goal_status } = content;
+export function selectGoalProgress(content: GoalContent | GoalInfo, hasOpenInterrupt = false) {
+  const { goal_status } = content;
+  const tasks = 'tasks' in content ? content.tasks : [];
   const visible = goal_status === 'running' || goal_status === 'paused';
   let index = visible ? tasks.findIndex(task => task.status === 'running') : -1;
   if (visible && index < 0) {

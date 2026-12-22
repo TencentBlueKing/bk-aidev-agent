@@ -43,7 +43,24 @@ const start: GoalRequest = {
 };
 const control = { sessionCode: 's1', goal_id: 'g1', expected_goal_version: 2, command_id: 'c1' };
 
-describe('目标操作到 v3.1 报文', () => {
+describe('目标操作到 v3.3 报文', () => {
+  it('暂停编辑先保存目标全文，再按原目标、版本和执行启动，不重复提交输入', () => {
+    const binding = { goal_id: 'g1', expected_goal_version: 2, previous_run_id: 'r1' };
+    const next = { ...start, edit: binding };
+    const request = goal.buildGoalRequests(next);
+    expect(request.save).toMatchObject({ content: '整理周报', property: { goal_mode: true } });
+    expect(request.execute).toEqual({
+      session_code: 's1',
+      execute_kwargs: { ...binding, stream: true, stream_mode: 'start', persist_input: false, goal_mode: 'enable' },
+    });
+    expect(goal.buildGoalRequests({ ...next, savedMessageId: 'u2' })).toEqual({ execute: request.execute });
+  });
+  it('暂停或失败后的普通发送使用默认 keep，不带目标标记或恢复操作', () => {
+    const request = goal.buildGoalRequests({ ...start, goal_mode: undefined });
+    expect(request.save?.property).not.toHaveProperty('goal_mode');
+    expect(request.execute?.execute_kwargs).toEqual({ stream: true, stream_mode: 'start', persist_input: false });
+    expect(request.execute?.execute_kwargs).not.toHaveProperty('goal_mode');
+  });
   it('首次创建保留展示属性，启动时不重复发送输入', () => {
     const requests = goal.buildGoalRequests(start, { property: { artifacts: [] } });
     expect(requests).toEqual({

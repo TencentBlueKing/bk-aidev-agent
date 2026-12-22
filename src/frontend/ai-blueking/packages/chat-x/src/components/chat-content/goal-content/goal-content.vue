@@ -7,7 +7,9 @@
   >
     <template #title>
       <GoalIcon class="ai-activity-message-title-icon" />
-      <span class="ai-activity-message-title-text">{{ t('任务步骤') }} · {{ goalStatusLabel(content.goal_status) }}</span>
+      <span class="ai-activity-message-title-text"
+        >{{ t('任务步骤') }} · {{ goalStatusLabel(content.goal_status) }}</span
+      >
     </template>
     <div class="ai-goal-content-body">
       <GoalTaskList

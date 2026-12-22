@@ -7,7 +7,9 @@
       aria-hidden="true"
       :size="32"
     />
-    <span><slot>{{ t('正在规划下一步') }}</slot></span>
+    <span
+      ><slot>{{ t('正在规划下一步') }}</slot></span
+    >
   </div>
 </template>
 <script setup lang="ts">

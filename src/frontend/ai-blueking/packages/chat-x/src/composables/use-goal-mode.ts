@@ -28,7 +28,7 @@ import { computed, onScopeDispose, proxyRefs, shallowRef, watch } from 'vue';
 import { MessageContentType, MessageRole, MessageStatus } from '../ag-ui/types';
 import { isComposerSendBlocked } from '../components/chat-input/send-status';
 import { t } from '../lang/lang';
-import { isGoalActivity, isGoalTaskGroup } from './goal/goal-message';
+import { isGoalMessage, isGoalTaskGroup } from './goal/goal-message';
 import { selectGoalProgress } from './goal/goal-progress';
 
 import type { Message } from '../ag-ui/types';
@@ -46,7 +46,7 @@ export interface GoalModeProps {
 
 type Confirmation = 'delete' | 'switch';
 
-/** 只维护输入标签、编辑草稿和确认框。使用方传入的活动消息是目标栏和进度的唯一数据源。 */
+/** 只维护输入标签、编辑草稿和确认框。使用方可先传入摘要，再用同版本的实时活动补充进度。 */
 export function useGoalMode(
   props: GoalModeProps,
   options: { interrupted?: () => boolean; readOnly?: () => boolean } = {},
@@ -59,11 +59,13 @@ export function useGoalMode(
         message.activityType === MessageContentType.Goal &&
         !isGoalTaskGroup(message.content),
     );
-    if (last && isGoalActivity(last)) return last;
+    if (last && isGoalMessage(last)) return last;
   });
-  // 完成只结束执行。删除或退出后收起目标栏，仍需根据最后一次状态判断补充消息是否在等待回复。
+  // 完成时摘要仍可查询，但目标栏和输入标签要同时退出，不回退到之前的活动。
   const latestGoalStatus = computed(() => latestGoal.value?.content.goal_status);
-  const card = computed(() => (latestGoalStatus.value === 'cancelled' ? undefined : latestGoal.value));
+  const card = computed(() => {
+    if (latestGoalStatus.value !== 'cancelled' && latestGoalStatus.value !== 'completed') return latestGoal.value;
+  });
   const interrupted = computed(() => Boolean(options.interrupted?.()));
   const progress = computed(() => card.value && selectGoalProgress(card.value.content, interrupted.value));
   const enabled = computed(() => Boolean(props.onGoalAction) && !options.readOnly?.());
@@ -84,7 +86,9 @@ export function useGoalMode(
     () => !locked.value && !interrupted.value && !props.sendDisabledTip && !isComposerSendBlocked(props),
   );
   const canSubmit = computed(() => !busy.value && canSend.value);
-  const canEdit = computed(() => canSubmit.value && card.value?.content.goal_status === 'running');
+  const canEdit = computed(
+    () => canSubmit.value && (latestGoalStatus.value === 'running' || latestGoalStatus.value === 'paused'),
+  );
   const canDelete = computed(() => !!card.value && !locked.value && !busy.value && !editing.value);
   let resolveConfirmation: ((confirmed: boolean) => void) | undefined;
   let disposed = false;
@@ -108,7 +112,14 @@ export function useGoalMode(
         // 取消时同一轮渲染内解除按钮禁用，弹窗卸载时才能把焦点交回入口。
         confirm.value = undefined;
         const message = card.value;
-        if (!confirmed || disposed || locked.value || message?.messageId !== action.message.messageId) return false;
+        if (
+          !confirmed ||
+          disposed ||
+          locked.value ||
+          message?.content.goal_id !== action.message.content.goal_id ||
+          message.content.goal_version !== action.message.content.goal_version
+        )
+          return false;
         if (action.kind === 'switch' && !canSend.value) return false;
         // 同一条消息可能在确认期间被使用方替换为更新的进度。
         action = { ...action, message };
@@ -188,14 +199,15 @@ export function useGoalMode(
     };
   });
 
-  // 原卡被替换或关闭时，旧弹窗和编辑框不能继续操作新消息。进度更新不影响输入。
+  // 摘要没有服务端卡片 ID。接管流时 messageId 会变，正文版本没变就保留未提交的输入。
   watch(
-    () => card.value?.messageId,
+    [() => card.value?.content.goal_id, () => card.value?.content.goal_version],
     () => {
       closeConfirm();
       cancelEdit();
-      if (intent.value === 'exit') intent.value = 'normal';
+      if (intent.value === 'exit' || latestGoalStatus.value === 'completed') intent.value = 'normal';
     },
+    { flush: 'sync' },
   );
   // 同一目标在确认期间可能已经结束执行。切换所依据的运行状态变化后，让用户用原稿重新确认。
   watch(

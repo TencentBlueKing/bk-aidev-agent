@@ -1,5 +1,8 @@
 <template>
-  <div v-if="!standaloneConversation" class="app-nav">
+  <div
+    v-if="!standaloneConversation"
+    class="app-nav"
+  >
     <button
       :class="{ active: page === 'chat' }"
       @click="page = 'chat'"

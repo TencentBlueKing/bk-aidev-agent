@@ -417,7 +417,7 @@
   import { type ChatContainerResizeProps, useAsideResizeProps } from './use-aside-resize-props';
 
   import type { OnArtifactClick } from '../../ag-ui/types/file';
-  import type { GoalActivityMessage } from '../../ag-ui/types/goal';
+  import type { GoalMessage } from '../../ag-ui/types/goal';
   import type {
     AITippyProps,
     CustomBkFlowTabData,
@@ -471,7 +471,7 @@
     codeHeader: (props: { language: string; token: Token[] }) => null | undefined | VNode;
     default: (props: {
       commonTippyOptions?: AITippyProps;
-      goalCard?: GoalActivityMessage;
+      goalCard?: GoalMessage;
       handleAgentAction: typeof handleAgentAction;
       isShareMode: boolean;
       messageGroups: MessageContainerProps['messageGroups'];
@@ -712,15 +712,22 @@
   const messageGroups = computed(() => {
     const groups = groupedMessages.value;
     const tail = groups.at(-1);
-    // 补充可能是末条用户消息。暂停或结束只更新原活动，执行已停止时收起自动生成的占位。
+    // 暂停或删除时可能只剩目标原文和用户补充。只过滤自动占位，不用历史气泡恢复目标模式。
     if (
-      tail?.type === MessageRole.Loading &&
-      tail.messages[0]?.id === LOADING_MESSAGE_ID &&
-      goalMode.latestGoalStatus &&
-      goalMode.latestGoalStatus !== 'running' &&
-      !isMessageGenerating(props.messageStatus)
-    ) {
-      return groups.slice(0, -1);
+      tail?.type !== MessageRole.Loading ||
+      tail.messages[0]?.id !== LOADING_MESSAGE_ID ||
+      goalMode.latestGoalStatus === 'running' ||
+      isMessageGenerating(props.messageStatus)
+    )
+      return groups;
+    if (goalMode.latestGoalStatus) return groups.slice(0, -1);
+    if (props.messageStatus === MessageStatus.Complete) {
+      // 只检查末尾连续的用户输入。更早一轮的目标不应影响后续普通提问的等待提示。
+      for (let index = props.messages.length - 1; index >= 0; index--) {
+        const message = props.messages[index];
+        if (message.role !== MessageRole.User) break;
+        if (message.property?.goal_mode === true) return groups.slice(0, -1);
+      }
     }
     return groups;
   });

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
-import { isGoalActivity, isGoalTaskGroup } from '../../../composables/goal/goal-message';
+import { isGoalMessage, isGoalTaskGroup } from '../../../composables/goal/goal-message';
 
 import type { Message } from '../../../ag-ui/types';
 
@@ -71,7 +71,7 @@ export const onlyGoalCards = (messages: readonly unknown[]) => {
   for (const item of messages) {
     const message = item as Message;
     if (message?.role === MessageRole.Interrupt) continue;
-    if (!message || !isGoalActivity(message)) return false;
+    if (!message || !isGoalMessage(message)) return false;
     hasGoal = true;
   }
   return hasGoal;

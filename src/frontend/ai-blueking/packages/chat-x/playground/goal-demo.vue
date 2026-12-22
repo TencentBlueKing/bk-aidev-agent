@@ -5,11 +5,24 @@
   >
     <aside class="goal-controls">
       <h1>目标模式</h1>
-      <p>本地模拟 v3.1 协议。可在右侧输入补充，或通过加号新建目标。</p>
+      <p>本地模拟 v3.3 协议。刷新会话可查看目标摘要，接管当前执行后恢复步骤。</p>
       <div class="controls-row">
         <button @click="switchSession">{{ session === 's1' ? '切到会话 2' : '回到会话 1' }}</button>
         <button @click="reset(false)">空会话</button>
         <button @click="reset(true)">重置示例</button>
+        <button
+          :disabled="!!state.stop"
+          @click="demo.refresh()"
+        >
+          刷新会话
+        </button>
+        <button
+          :disabled="!state.goal.activeRunId"
+          @click="demo.replay(false)"
+        >
+          接管当前执行
+        </button>
+        <button @click="demo.syncHistory()">同步消息历史</button>
       </div>
       <h2>执行进度</h2>
       <div class="controls-row">
@@ -48,6 +61,7 @@
         <option value="normal">正常响应</option>
         <option value="accepted">202 停止已受理</option>
         <option value="conflict">409 冲突</option>
+        <option value="ended">编辑时原执行刚结束</option>
         <option value="unknown">503 编辑或停止结果未知</option>
         <option value="failStart">保存成功，启动失败</option>
       </select>
@@ -60,9 +74,9 @@
         </button>
         <button
           :disabled="state.pending.length < 2"
-          @click="demo.deliver(true)"
+          @click="demo.deliverAll()"
         >
-          先回显最新一条
+          按顺序全部采纳
         </button>
         <button
           :disabled="!state.stop"
@@ -70,7 +84,12 @@
         >
           确认停止生效
         </button>
-        <button @click="demo.replay()">接管并回放旧卡</button>
+        <button
+          :disabled="!state.goal.activeRunId"
+          @click="demo.replay()"
+        >
+          接管并回放旧卡
+        </button>
       </div>
       <p
         v-if="state.notice && !state.messages.length"
@@ -89,8 +108,10 @@
         <button @click="share = !share">{{ share ? '返回聊天' : '只读分享' }}</button>
       </div>
       <details>
-        <summary>最近的协议参数与会话指针</summary>
-        <pre>{{ JSON.stringify({ request: state.lastRequest, goal_info: state.goal.goalInfo }, null, 2) }}</pre>
+        <summary>最近的协议参数与会话摘要</summary>
+        <pre>{{
+          JSON.stringify({ request: state.lastRequest, session_property: { goal_info: state.goal.goalInfo } }, null, 2)
+        }}</pre>
       </details>
     </aside>
     <section
@@ -211,10 +232,11 @@
   const demo = shallowRef(sessions.s1);
   const state = computed(() => demo.value.state);
   const card = computed(() => demo.value.current());
-  // v3.1 没有独立的规划状态。示例按当前场景选择是否显示提示，组件不从空数组推断。
+  // 仅本地规划场景显示提示。刷新后只有会话摘要，等待接管时不推断正在规划。
   const planning = computed(
     () =>
       card.value?.content.goal_status === 'running' &&
+      'tasks' in card.value.content &&
       card.value.content.tasks.every(task => task.status === 'pending') &&
       state.value.messages.at(-1)?.messageId === card.value.messageId &&
       !state.value.stop,

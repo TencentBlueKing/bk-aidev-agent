@@ -87,6 +87,10 @@ const countPendingApprovalInterrupts = (messages: Message[]): number =>
     return count + pendingCount;
   }, 0);
 
+/** 过程栏与输入区使用同一套中断判断，已通过或驳回的审批不再等待用户操作。 */
+export const hasPendingMessageInterrupt = (messages: Message[]) =>
+  Boolean(findActiveUserQuestion(messages) || countPendingApprovalInterrupts(messages));
+
 export const useMessageGroup = (options: {
   messages: ComputedRef<Message[]>;
   renderMode?: MaybeRef<RenderMode>;

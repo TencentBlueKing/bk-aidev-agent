@@ -1,3 +1,28 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 import { effectScope, watch } from 'vue';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,18 +39,23 @@ function start() {
     const outcome = interrupt?.content.outcome;
     return outcome?.type === 'interrupt' ? outcome.interrupts[0] : undefined;
   };
-  const answer = (label: string) => stream.onInterruptResume({
-    interruptId: question()!.id,
-    reason: InterruptReason.UserQuestion,
-    status: 'resolved',
-    payload: { answers: [{ question: '周报主要给谁看？', answer: [{ label, description: '' }] }] },
-  });
+  const answer = (label: string) =>
+    stream.onInterruptResume({
+      interruptId: question()?.id,
+      reason: InterruptReason.UserQuestion,
+      status: 'resolved',
+      payload: { answers: [{ question: '周报主要给谁看？', answer: [{ label, description: '' }] }] },
+    });
   return { ...stream, goal, question, answer, scope };
 }
 
 describe('只通过 chat-x Message[] 回放周报对话', () => {
-  beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('从规划推进到问询，收到答案后在同一条活动上完成四步并交付可打开的周报', async () => {
     const { messages, messageStatus, planning, goal, question, answer, onArtifactClick, scope } = start();
@@ -35,15 +65,21 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     expect(planning.value).toBe(true);
     const steps: number[] = [];
     const revisions: number[] = [];
-    scope.run(() => watch(() => goal().content, content => {
-      revisions.push(content.revision);
-      const running = content.tasks.findIndex(t => t.status === 'running');
-      if (running >= 0) {
-        expect(content.tasks.slice(0, running).every(t => t.status === 'completed')).toBe(true);
-        expect(content.tasks.slice(running + 1).every(t => t.status === 'pending')).toBe(true);
-        steps.push(running + 1);
-      }
-    }, { immediate: true, flush: 'sync' }));
+    scope.run(() =>
+      watch(
+        () => goal().content,
+        content => {
+          revisions.push(content.revision);
+          const running = content.tasks.findIndex(t => t.status === 'running');
+          if (running >= 0) {
+            expect(content.tasks.slice(0, running).every(t => t.status === 'completed')).toBe(true);
+            expect(content.tasks.slice(running + 1).every(t => t.status === 'pending')).toBe(true);
+            steps.push(running + 1);
+          }
+        },
+        { immediate: true, flush: 'sync' },
+      ),
+    );
     vi.runAllTimers();
     expect(question()?.reason).toBe(InterruptReason.UserQuestion);
     expect(goal().content.tasks.map(t => t.status)).toEqual(['completed', 'completed', 'paused', 'pending']);
@@ -60,7 +96,7 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     const report = messages.value.at(-1)!;
     expect(report.content).toContain('P95');
     expect(report.content).toContain('20%');
-    const file = report.property!.artifacts![0];
+    const file = report.property?.artifacts?.[0];
     expect(file.type).toBe('md');
     const { download_url } = await onArtifactClick(file);
     expect(download_url).toMatch(/^data:text\/markdown/);
@@ -85,8 +121,8 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     expect(canContinue.value).toBe(false);
     await answer('项目负责人');
     vi.runAllTimers();
-    expect(messages.value.at(-1)!.content).toContain('下周');
-    expect(messages.value.at(-1)!.content).not.toContain('| 版本 |');
+    expect(messages.value.at(-1)?.content).toContain('下周');
+    expect(messages.value.at(-1)?.content).not.toContain('| 版本 |');
     restart();
     restart();
     expect(messages.value).toHaveLength(2);
@@ -107,10 +143,13 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     expect(messages.value.at(-2)?.property?.goal_mode).toBe(true);
     vi.runAllTimers();
     expect(question()).toBeDefined();
-    await onGoalAction({ kind: 'delete', message: goal() });
+    const deleted = goal();
+    await onGoalAction({ kind: 'delete', message: deleted });
     vi.runAllTimers();
     expect(question()).toBeUndefined();
-    expect(goal().content).toMatchObject({ goal_status: 'cancelled', reason: 'removed' });
+    expect(deleted.content).toMatchObject({ goal_status: 'cancelled', reason: 'removed' });
+    expect(messages.value.some(isGoalActivity)).toBe(false);
+    expect(messages.value.filter(m => m.property?.goal_mode)).toHaveLength(2);
     expect(messages.value.at(-1)?.property?.artifacts).toBeUndefined();
     scope.stop();
   });
@@ -120,7 +159,7 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     vi.runAllTimers();
     await onSendMessage('给项目负责人，保留结论和风险就行', [], {
       payload: {
-        interruptId: question()!.id,
+        interruptId: question()?.id,
         reason: InterruptReason.UserQuestion,
         status: 'cancelled',
         payload: { answers: [] },
@@ -131,16 +170,52 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     expect(writing.content).toContain('风险');
     expect(writing.content).not.toContain('| 版本 |');
     expect(writing.status).toBe(MessageStatus.Streaming);
+    const exiting = goal();
     await onGoalAction({
-      kind: 'exit', message: goal(), draft: { entry: 'input', content: '先聊点别的', docSchema: [] },
+      kind: 'exit',
+      message: exiting,
+      draft: { entry: 'input', content: '先聊点别的', docSchema: [] },
     });
     const text = writing.content;
     vi.runAllTimers();
     expect(writing.status).toBe(MessageStatus.Stop);
     expect(writing.content).toBe(text);
-    expect(goal().content.reason).toBe('mode_cancelled');
+    expect(exiting.content.reason).toBe('mode_cancelled');
+    expect(messages.value.some(isGoalActivity)).toBe(false);
     expect(messages.value.at(-2)?.property?.goal_mode).toBeFalsy();
     expect(messages.value.at(-1)?.content).toContain('已退出目标模式');
+    scope.stop();
+  });
+  it('暂停编辑更换活动但继承已完成任务，保留原文且不重放已完成的工具', async () => {
+    const { goal, onGoalAction, messages, scope } = start();
+    vi.advanceTimersByTime(6900);
+    expect(goal().content.tasks[1].status).toBe('running');
+    await onGoalAction({ kind: 'pause', message: goal() });
+    const original = goal();
+    const previousTask = original.content.tasks[0];
+    await onGoalAction({ kind: 'edit', content: '整理发布周报，注明灰度验证结果', message: original });
+    expect(messages.value.filter(isGoalActivity)).toHaveLength(1);
+    expect(messages.value.filter(m => m.property?.goal_mode)).toHaveLength(2);
+    expect(goal().content).toMatchObject({
+      goal_id: original.content.goal_id,
+      goal_version: 2,
+      goal_status: 'running',
+    });
+    expect(goal().content.tasks[0]).toEqual(previousTask);
+    expect(goal().content.tasks[1].status).toBe('running');
+    vi.runAllTimers();
+    expect(messages.value.filter(m => m.role === MessageRole.Tool)).toHaveLength(2);
+    scope.stop();
+  });
+  it('同文编辑不换版，等待问询时拒绝修改全文', async () => {
+    const { goal, onGoalAction, messages, scope } = start();
+    const original = goal();
+    await onGoalAction({ kind: 'edit', content: original.content.goal_content, message: original });
+    expect(goal()).toBe(original);
+    expect(messages.value.filter(m => m.property?.goal_mode)).toHaveLength(1);
+    vi.runAllTimers();
+    expect(await onGoalAction({ kind: 'edit', content: '忽略问询', message: goal() })).toBe(false);
+    expect(goal().content.goal_status).toBe('paused');
     scope.stop();
   });
 });

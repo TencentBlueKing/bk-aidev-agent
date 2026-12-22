@@ -26,7 +26,7 @@
 import { nextTick } from 'vue';
 
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import ChatContainer from '../../src/components/chat-container/chat-container.vue';
 import { tagSchemaToMessageString } from '../../src/components/chat-input/ai-slash-input/constants';
@@ -130,7 +130,7 @@ describe('目标模式示例接入', () => {
     const stop = wrapper.findAll('.ai-scroll-btn').find(item => item.text() === '停止生成');
     expect(stop?.isVisible()).toBe(true);
     const original = wrapper.get('.ai-goal-text').text();
-    await stop!.trigger('click');
+    await stop?.trigger('click');
     await flushPromises();
     expect(chat.emitted('stopStreaming')).toBeUndefined();
     expect(wrapper.get('.goal-controls pre').text()).toContain('"action": "pause_goal"');
@@ -156,7 +156,12 @@ describe('目标模式示例接入', () => {
     expect(wrapper.get('.goal-controls pre').text()).toContain('"action": "pause_goal"');
     expect(wrapper.get('.ai-goal-bar').text()).toContain('已暂停');
     expect(field.element.value).toBe('草稿内容');
-    expect(wrapper.get('.ai-goal-editor .ai-goal-primary').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('.ai-goal-editor .ai-goal-primary').attributes('disabled')).toBeUndefined();
+    await wrapper.get('.ai-goal-editor .ai-goal-primary').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.ai-goal-text').text()).toBe('草稿内容');
+    expect(wrapper.get('.goal-controls pre').text()).toContain('"previous_run_id"');
+    expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
   });
 
   it('普通停止回调与迟到的停止事件不能取消已暂停的原卡', async () => {
@@ -175,12 +180,21 @@ describe('目标模式示例接入', () => {
     expect(wrapper.get('.ai-goal-bar').text()).toContain('已暂停');
   });
 
-  it('完成后保留目标栏和交付结果，只有确认删除才移除目标栏', async () => {
-    const { wrapper, control, chat, input, typeDraft } = setup();
-    const original = wrapper.get('.ai-goal-text').text();
+  it('标准过程栏用示例请求和交付消息的时间计算耗时', async ({ onTestFinished }) => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
+    onTestFinished(() => {
+      now.mockRestore();
+    });
+    const { wrapper, control } = setup();
+    now.mockReturnValue(1800000006500);
     await control('完成');
-    expect(wrapper.get('.ai-goal-text').text()).toBe(original);
-    expect(wrapper.get('.ai-goal-bar').text()).toContain('已完成');
+    expect(wrapper.get('.ai-message-process-header-text').text()).toBe('已完成，耗时 6s');
+  });
+  it('完成自动收起，继续普通对话时保留交付结果和历史目标标识', async () => {
+    const { wrapper, control, chat, input, typeDraft } = setup();
+    await control('完成');
+    expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+    expect(wrapper.find('.ai-goal-tag').exists()).toBe(false);
     expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
     expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
     expect(wrapper.get('.ai-message-container').text()).toContain('周报已整理完成');
@@ -188,16 +202,67 @@ describe('目标模式示例接入', () => {
     expect(await input.vm.triggerSendMessage()).toBe(true);
     await flushPromises();
     expect(wrapper.get('.ai-goal-content').text()).toContain('普通对话任务');
-    expect(wrapper.get('.ai-goal-text').text()).toBe(original);
     chat.vm.$emit('stopStreaming');
     await flushPromises();
-    expect(wrapper.get('.ai-goal-bar').text()).toContain('已完成');
-    await wrapper.get('.ai-goal-delete').trigger('click');
-    await wrapper.get('.ai-goal-confirm .ai-goal-primary').trigger('click');
-    await flushPromises();
-    expect(wrapper.get('.goal-controls pre').text()).toContain('"action": "cancel_goal"');
     expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(1);
     expect(wrapper.get('.ai-message-container').text()).toContain('周报已整理完成');
+    expect(wrapper.get('.goal-controls pre').text()).not.toContain('"action": "cancel_goal"');
+  });
+  it('刷新后先展示摘要，再用接管快照补齐原进度，历史到达不覆盖编辑草稿', async () => {
+    const { wrapper, control, chat } = setup();
+    await control('刷新会话');
+    expect(wrapper.get('.ai-goal-text').text()).toContain('Word 周报');
+    expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
+    expect(wrapper.find('.ai-goal-planning').exists()).toBe(false);
+    await wrapper.get('.ai-goal-edit').trigger('click');
+    await wrapper.get('.ai-goal-editor textarea').setValue('继续修改');
+    await control('接管当前执行');
+    await control('同步消息历史');
+    await flushPromises();
+    expect(wrapper.get<HTMLTextAreaElement>('.ai-goal-editor textarea').element.value).toBe('继续修改');
+    expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
+    expect(chat.props('messages')).toHaveLength(2);
+    await wrapper.get('.ai-goal-editor-cancel').trigger('click');
+    await wrapper.get('[aria-label="暂停目标"]').trigger('click');
+    await flushPromises();
+    await control('刷新会话');
+    await wrapper.get('.ai-goal-edit').trigger('click');
+    await wrapper.get('.ai-goal-editor textarea').setValue('整理灰度验证数据并导出 PDF');
+    await wrapper.get('.ai-goal-editor .ai-goal-primary').trigger('click');
+    await flushPromises();
+    const { request, session_property } = JSON.parse(wrapper.get('.goal-controls pre').text());
+    expect(request.save.property.goal_mode).toBe(true);
+    expect(request.execute.execute_kwargs).toMatchObject({
+      expected_goal_version: 1,
+      previous_run_id: expect.any(String),
+    });
+    expect(session_property.goal_info.goal_version).toBe(2);
+    expect(session_property.goal_info).not.toHaveProperty('message_id');
+    expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
+  });
+  it('编辑遇到旧执行结束，补发后接管旧卡仍展示新版和已有进度', async () => {
+    const { wrapper, control } = setup();
+    const readSummary = () => JSON.parse(wrapper.get('.goal-controls pre').text()).session_property.goal_info;
+    const previous = readSummary();
+    const text = '汇总本周发布记录并补充灰度验证结论';
+    await wrapper.get('select[aria-label="模拟回执"]').setValue('ended');
+    await wrapper.get('.ai-goal-edit').trigger('click');
+    await wrapper.get('.ai-goal-editor textarea').setValue(text);
+    await wrapper.get('.ai-goal-editor .ai-goal-primary').trigger('click');
+    await flushPromises();
+    const next = readSummary();
+    expect(next).toMatchObject({ goal_id: previous.goal_id, goal_version: 2, goal_content: text });
+    expect(next.run_id).not.toBe(previous.run_id);
+    await control('接管并回放旧卡');
+    expect(readSummary()).toEqual(next);
+    expect(wrapper.get('.ai-goal-text').text()).toBe(text);
+    expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
+    await control('完成');
+    await control('刷新会话');
+    expect(readSummary()).toEqual({ ...next, goal_status: 'completed' });
+    expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
   });
   it('暂停已受理时等回执，暂停后仍需单独确认删除', async () => {
     const { wrapper, input, control } = setup();

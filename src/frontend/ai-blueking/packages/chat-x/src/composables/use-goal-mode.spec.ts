@@ -30,7 +30,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageContentType, MessageRole, MessageStatus } from '../ag-ui/types';
 import { type GoalModeProps, useGoalMode } from './use-goal-mode';
 
-import type { GoalActivityMessage } from '../ag-ui/types';
+import type { GoalActivityMessage, GoalInfoMessage } from '../ag-ui/types';
 import type { GoalDraft, OnGoalAction } from '../types';
 
 const card = (version = 1, revision = 1): GoalActivityMessage => ({
@@ -47,6 +47,21 @@ const card = (version = 1, revision = 1): GoalActivityMessage => ({
     goal_content: `周报${version}`,
     goal_status: 'running',
     tasks: [],
+  },
+});
+const summary = (goal_status: 'paused' | 'running' = 'running'): GoalInfoMessage => ({
+  id: 'summary:s1',
+  messageId: 'summary:s1',
+  role: MessageRole.Activity,
+  status: MessageStatus.Complete,
+  activityType: MessageContentType.Goal,
+  content: {
+    goal_id: 'g1',
+    goal_version: 1,
+    goal_status,
+    goal_content: '周报1',
+    source_message_id: 'u1',
+    run_id: 'r1',
   },
 });
 const draft: GoalDraft = { entry: 'input', content: '月报', docSchema: [] };
@@ -192,6 +207,65 @@ describe('目标展示与输入', () => {
     expect(mode.composer?.disabled).toBe(true);
     expect(paused.content.goal_status).toBe('paused');
   });
+  it('无活动快照时只读摘要，暂停编辑使用原消息，等待问询时不能保存', async () => {
+    const { props, mode, run, ui } = setup(false);
+    const paused = summary('paused');
+    props.messages = [paused];
+    expect(mode.card?.content).toEqual(paused.content);
+    expect(mode.progress?.current).toBeNull();
+    expect(mode.composer?.pause).toBeUndefined();
+    mode.beginEdit();
+    expect(mode.editText).toBe('周报1');
+    mode.editText = '完整的修改稿';
+    ui.interrupted = true;
+    expect(mode.progress?.waiting).toBe(true);
+    expect(await mode.saveEdit()).toBe(false);
+    ui.interrupted = false;
+    expect(await mode.saveEdit()).toBe(true);
+    expect(run).toHaveBeenCalledExactlyOnceWith({ kind: 'edit', message: paused, content: '完整的修改稿' });
+  });
+  it('同版本摘要补齐真实快照时保留草稿，换版时收起编辑器', async () => {
+    const { props, mode } = setup();
+    props.messages = [summary()];
+    await nextTick();
+    mode.beginEdit();
+    mode.editText = '暂未保存';
+    props.messages = [card()];
+    await nextTick();
+    expect(mode.editing).toBe(true);
+    expect(mode.editText).toBe('暂未保存');
+    props.messages = [card(2)];
+    await nextTick();
+    expect(mode.editing).toBe(false);
+  });
+  it('同版本从摘要换成活动不会取消删除确认，提交时使用最新活动', async () => {
+    const { mode, props, run } = setup();
+    props.messages = [summary()];
+    await nextTick();
+    const result = mode.requestDelete();
+    expect(mode.confirm).toBe('delete');
+    props.messages = [card()];
+    await nextTick();
+    expect(mode.confirm).toBe('delete');
+    mode.confirmAction();
+    expect(await result).toBe(true);
+    expect(run).toHaveBeenCalledExactlyOnceWith({ kind: 'delete', message: props.messages[0] });
+  });
+  it('无任务的畸形快照和空正文摘要都不能开启目标模式', () => {
+    const { props, mode } = setup(false);
+    const partial = { ...summary(), content: { ...summary().content, revision: 2 } };
+    props.messages = [partial];
+    expect(mode.card).toBeUndefined();
+    props.messages = [{ ...summary(), content: { ...summary().content, goal_content: '' } }];
+    expect(mode.card).toBeUndefined();
+  });
+  it('不接受用无效版本、空白正文或零修订伪装的快照', () => {
+    const { props, mode } = setup(false);
+    for (const change of [{ goal_version: Number.MAX_SAFE_INTEGER + 1 }, { goal_content: '  ' }, { revision: 0 }]) {
+      props.messages = [{ ...card(), content: { ...card().content, ...change } }];
+      expect(mode.card).toBeUndefined();
+    }
+  });
 });
 
 describe('目标操作确认', () => {
@@ -248,13 +322,14 @@ describe('目标操作确认', () => {
     await nextTick();
     expect(await sent).toBe(false);
     expect(run).not.toHaveBeenCalled();
-    expect(mode.intent).toBe('create');
-    expect(mode.card?.content.goal_status).toBe('completed');
+    expect(mode.intent).toBe('normal');
+    expect(mode.card).toBeUndefined();
+    expect(mode.composer?.selected).toBe(false);
     expect(mode.confirm).toBeUndefined();
+    mode.composer?.select();
     const retry = mode.composer?.submit?.(draft);
-    expect(mode.confirm).toBe('switch');
-    mode.confirmAction();
+    expect(mode.confirm).toBeUndefined();
     expect(await retry).toBe(true);
-    expect(run).toHaveBeenCalledExactlyOnceWith({ kind: 'switch', message: ended, draft });
+    expect(run).toHaveBeenCalledExactlyOnceWith({ kind: 'create', draft });
   });
 });

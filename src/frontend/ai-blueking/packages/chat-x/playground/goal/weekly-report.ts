@@ -1,3 +1,28 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 /** 演示用的两份原始记录。工具结果、对话摘要和最终交付共用这批数据。 */
 const releases = [
   { date: '12/14', version: '3.8.1', change: '告警列表支持按服务筛选', rollout: 100 },
@@ -29,12 +54,16 @@ export const weekly = {
     ['整理周报和下周安排', '复核数字，生成可下载的 Markdown 周报'],
   ],
   releases: {
-    name: 'list_releases', description: '查询发布记录',
-    args: { from: '2026-12-14', to: '2026-12-18' }, result: releases,
+    name: 'list_releases',
+    description: '查询发布记录',
+    args: { from: '2026-12-14', to: '2026-12-18' },
+    result: releases,
   },
   metrics: {
-    name: 'get_export_metrics', description: '核对异步导出灰度监控',
-    args: { version: gray.version, window: metrics.window }, result: metrics,
+    name: 'get_export_metrics',
+    description: '核对异步导出灰度监控',
+    args: { version: gray.version, window: metrics.window },
+    result: metrics,
   },
   summary,
   risk,

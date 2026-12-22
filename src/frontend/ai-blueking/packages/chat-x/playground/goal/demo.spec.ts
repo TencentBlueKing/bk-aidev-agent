@@ -27,8 +27,10 @@ import { describe, expect, it } from 'vitest';
 
 import { InterruptReason, MessageRole } from '../../src/ag-ui/types';
 import { createGoalDemo } from '../goal-fixtures';
+import { createGoalConsumer } from './consumer';
+import { restoreGoalSession } from './messages';
 
-import type { GoalStart } from './protocol';
+import type { GoalRequest, GoalStart } from './protocol';
 
 const draft: GoalStart = {
   kind: 'start',
@@ -36,6 +38,70 @@ const draft: GoalStart = {
   goal_mode: 'enable',
   draft: { entry: 'input', content: '汇总本周发布情况', docSchema: [] },
 };
+
+describe('控制回执与消息独立到达', () => {
+  const summary = (goal_status: 'running' | 'paused') => {
+    const { messages, goalInfo } = restoreGoalSession('s1', [], {
+      goal_id: 'g1', goal_version: 2, source_message_id: 'u2', run_id: 'r1', goal_status, goal_content: '交付 PDF',
+    });
+    return { messages, goal: { goalInfo, activeRunId: goal_status === 'running' ? 'r1' : null, sessionCode: 's1' } };
+  };
+  it('停止结果未知时同键同参回原接口，applied 没有 activity 也可恢复暂停摘要', async () => {
+    const state = summary('running');
+    const calls: GoalRequest[] = [];
+    const consumer = createGoalConsumer(state, async request => {
+      calls.push(request);
+      if (request.kind !== 'stop') throw new Error('错误的请求类型');
+      if (calls.length === 1) return { status: 'unknown', message: '未确认' };
+      return { session_code: 's1', command_id: request.command_id, status: 'applied', goal_status: 'paused', goal_version: 2, goal_id: 'g1' };
+    });
+    const pending = consumer.pause();
+    await Promise.resolve();
+    expect(state.goal.goalInfo?.goal_status).toBe('running');
+    await consumer.recheckStop();
+    expect(await pending).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(calls[1]);
+    expect(state.goal.goalInfo?.goal_status).toBe('paused');
+    expect(state.goal.activeRunId).toBeNull();
+    expect(state.messages[0].content).toMatchObject({ goal_status: 'paused' });
+  });
+  it('手动继续在 503 后复用原键，接受 JSON applied，状态等待快照更新', async () => {
+    const state = summary('paused');
+    const calls: GoalRequest[] = [];
+    const consumer = createGoalConsumer(state, async request => {
+      calls.push(request);
+      if (request.kind !== 'recover') throw new Error('错误的请求类型');
+      if (calls.length === 1) return { status: 'unknown', message: '未确认' };
+      return { command_id: request.command_id, status: 'applied', goal_version: 2, goal_id: 'g1' };
+    });
+    expect(await consumer.recover('continue')).toBe(false);
+    expect(await consumer.recover('continue')).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(calls[1]);
+    expect(state.goal.goalInfo?.goal_status).toBe('paused');
+    // JSON 回执已确认恢复，但下一次会话同步还未到达，重复点击也不能创建第二个命令。
+    expect(await consumer.recover('continue')).toBe(true);
+    expect(calls.at(-1)).toEqual(calls[0]);
+    state.goal.goalInfo = { ...state.goal.goalInfo!, run_id: 'r2' };
+    expect(await consumer.recover('continue')).toBe(true);
+    expect(calls.at(-1)).not.toEqual(calls[0]);
+    expect(calls.at(-1)).toMatchObject({ previous_run_id: 'r2' });
+  });
+  it('连续点击继续时复用同一命令，只有明确拒绝后才允许生成新的命令', async () => {
+    const state = summary('paused');
+    const commands: string[] = [];
+    const consumer = createGoalConsumer(state, async request => {
+      if (request.kind !== 'recover') throw new Error('错误的请求类型');
+      commands.push(request.command_id);
+      return { status: 'rejected', message: '检查点不可用' };
+    });
+    await Promise.all([consumer.recover('continue'), consumer.recover('continue')]);
+    expect(new Set(commands).size).toBe(1);
+    await consumer.recover('continue');
+    expect(new Set(commands).size).toBe(2);
+  });
+});
 
 describe('目标模式 Playground 的受控会话', () => {
   it('启动失败后仅重试执行，再通过接管重放原活动', async () => {
@@ -48,10 +114,10 @@ describe('目标模式 Playground 的受控会话', () => {
     demo.state.response = 'normal';
     await demo.act({ ...draft, savedMessageId: result.savedMessageId });
     expect(demo.state.messages.filter(m => m.role === MessageRole.User)).toHaveLength(1);
-    expect(demo.current()?.content.tasks).toHaveLength(0);
+    expect(demo.snapshot()?.content.tasks).toHaveLength(0);
     demo.show('running');
     demo.replay();
-    expect(demo.current()?.content.tasks[1].status).toBe('running');
+    expect(demo.snapshot()?.content.tasks[1].status).toBe('running');
     expect(demo.state.lastRequest).toEqual({
       session_code: 's1',
       execute_kwargs: {
@@ -70,8 +136,7 @@ describe('目标模式 Playground 的受控会话', () => {
     await demo.send('补充案例', []);
     expect(demo.state.pending).toHaveLength(2);
     expect(demo.state.pending.every(item => !item.property?.goal_mode)).toBe(true);
-    demo.deliver(true);
-    demo.deliver();
+    demo.deliverAll();
     expect(demo.state.goal.goalInfo).toEqual(info);
     demo.show('question');
     demo.resume({
@@ -83,6 +148,9 @@ describe('目标模式 Playground 的受控会话', () => {
     expect(demo.state.lastRequest).toHaveProperty('execute_kwargs.resume');
     expect(demo.state.lastRequest).not.toHaveProperty('execute_kwargs.goal_mode');
     expect(demo.current()?.content.goal_status).toBe('running');
+    const resumed = demo.state.goal.goalInfo!;
+    expect(resumed.run_id).not.toBe(info.run_id);
+    expect(resumed).toEqual({ ...info, run_id: demo.state.goal.activeRunId });
     await demo.act({
       kind: 'steer',
       sessionCode: 's1',
@@ -91,7 +159,7 @@ describe('目标模式 Playground 的受控会话', () => {
       input: '改为 PDF',
       message_id: 'in3',
     });
-    expect(demo.state.goal.goalInfo).toEqual(info);
+    expect(demo.state.goal.goalInfo).toEqual(resumed);
     expect(demo.state.pending[0]).toMatchObject({ messageId: 'in3', property: { goal_mode: true } });
     demo.deliver();
     expect(
@@ -105,18 +173,38 @@ describe('目标模式 Playground 的受控会话', () => {
     const demo = createGoalDemo('s1');
     await demo.act(draft);
     demo.show('long');
-    const tasks = demo.current()?.content.tasks ?? [];
+    const tasks = demo.snapshot()?.content.tasks ?? [];
     expect(tasks).toHaveLength(30);
     expect(tasks.filter(step => step.status === 'running')).toHaveLength(1);
     expect(tasks[23].status).toBe('running');
     expect(tasks.slice(24).every(step => step.status === 'pending')).toBe(true);
   });
-  it('删除 202 在查询生效前不清指针，确认后仅移除当前目标', async () => {
+  it('连续修改按入队顺序换版，同键重试不重放或覆盖后续编辑', async () => {
+    const demo = createGoalDemo('s1');
+    await demo.act(draft);
+    const request = {
+      kind: 'steer', sessionCode: 's1', goal_id: demo.state.goal.goalInfo!.goal_id,
+      goal_mode: 'enable', input: '先改为 PDF', message_id: 'edit-1',
+    } as const;
+    await demo.act(request);
+    await demo.act({ ...request, input: '再改为 HTML', message_id: 'edit-2' });
+    expect(demo.current()?.content.goal_version).toBe(1);
+    demo.deliverAll();
+    expect(demo.current()?.content).toMatchObject({ goal_version: 3, goal_content: '再改为 HTML' });
+    expect(await demo.act(request)).toEqual({ session_code: 's1', message_id: 'edit-1', status: 'applied' });
+    expect(await demo.act({ ...request, input: '换成其他正文' })).toMatchObject({ status: 'rejected' });
+    expect(demo.state.pending).toHaveLength(0);
+    expect(demo.state.messages.filter(m => m.role === MessageRole.User).map(m => m.content)).toEqual([
+      '汇总本周发布情况', '先改为 PDF', '再改为 HTML',
+    ]);
+    expect(demo.current()?.content.goal_version).toBe(3);
+  });
+  it('删除 202 在原请求确认前保留摘要，生效后清理临时卡，原键重试只返回结果', async () => {
     const demo = createGoalDemo('s1');
     await demo.act(draft);
     const info = demo.state.goal.goalInfo!;
     demo.state.response = 'accepted';
-    const receipt = await demo.act({
+    const request = {
       kind: 'stop',
       sessionCode: 's1',
       command_id: 'c1',
@@ -124,13 +212,17 @@ describe('目标模式 Playground 的受控会话', () => {
       expected_goal_version: 1,
       goal_id: info.goal_id,
       run_id: info.run_id,
-    });
-    expect(receipt).toEqual({ status: 'accepted', command_id: 'c1' });
+    } as const;
+    const receipt = await demo.act(request);
+    expect(receipt).toEqual({ status: 'accepted', session_code: 's1', goal_id: info.goal_id, command_id: 'c1' });
     expect(demo.state.goal.goalInfo).toEqual(info);
     demo.settleStop();
     expect(demo.state.goal.goalInfo).toBeNull();
-    expect(demo.state.messages.some(m => m.messageId === info.message_id)).toBe(true);
-    expect(demo.state.goal.commandResults?.[0]).toMatchObject({ status: 'applied', command_id: 'c1' });
+    expect(demo.state.messages.map(m => m.role)).toEqual([MessageRole.User]);
+    expect(await demo.act(request)).toEqual({
+      status: 'applied', command_id: 'c1', session_code: 's1', goal_id: info.goal_id, goal_version: 1, goal_status: 'cancelled',
+    });
+    expect(await demo.act({ ...request, action: 'pause_goal' })).toMatchObject({ status: 'rejected' });
   });
 });
 
@@ -175,12 +267,12 @@ describe('使用方处理组件操作', () => {
     expect(demo.state.pending).toHaveLength(1);
     expect(demo.state.pending[0].property?.goal_mode).toBe(true);
     await demo.send('导出 PDF', []);
-    demo.deliver(true);
-    expect(demo.state.pending[0].messageId).toBe(id);
-    expect(demo.state.messages.at(-1)?.property?.goal_mode).toBeUndefined();
+    demo.deliver();
+    expect(demo.state.pending[0].messageId).not.toBe(id);
+    expect(demo.state.messages.at(-2)?.property?.goal_mode).toBe(true);
     demo.deliver();
     expect(demo.state.pending).toHaveLength(0);
-    expect(demo.state.messages.at(-2)?.property?.goal_mode).toBe(true);
+    expect(demo.state.messages.at(-1)?.property?.goal_mode).toBeUndefined();
     expect(demo.current()?.content).toMatchObject({ goal_version: 2, goal_content: '导出 PDF' });
     expect(await demo.onGoalAction({ kind: 'delete', message })).toBe(false);
     expect(demo.current()?.content.goal_version).toBe(2);
@@ -203,7 +295,7 @@ describe('使用方处理组件操作', () => {
     expect(await switching).toBe(true);
     expect(demo.current()?.content.goal_content).toBe('新目标');
     expect(demo.current()?.content.goal_id).not.toBe(message.content.goal_id);
-    expect(demo.state.messages).toHaveLength(4);
+    expect(demo.state.messages).toHaveLength(3);
   });
   it('409 保留当前目标和输入，旧目标终止后启动失败可直接重试创建', async () => {
     const demo = await running();
@@ -217,7 +309,7 @@ describe('使用方处理组件操作', () => {
     demo.state.response = 'normal';
     expect(await demo.onGoalAction({ kind: 'create', draft: draft.draft })).toBe(true);
     expect(demo.state.lastRequest).not.toHaveProperty('save');
-    expect(demo.state.messages).toHaveLength(4);
+    expect(demo.state.messages).toHaveLength(3);
   });
   it('关闭目标后随输入退出，执行中和暂停时使用不同的请求', async () => {
     const demo = await running();
@@ -234,23 +326,107 @@ describe('使用方处理组件操作', () => {
     expect(paused.current()).toBeUndefined();
     expect(paused.state.messages.at(-1)?.role).toBe(MessageRole.Assistant);
   });
-  it('停止等待期间目标版本已变化，不取消新卡或启动下一目标', async () => {
+  it('先编辑后暂停沿用控制命令，以生效的新版本为准', async () => {
     const demo = await running();
     const message = demo.current()!;
     await demo.onGoalAction({ kind: 'edit', message, content: '新版本' });
     demo.state.response = 'accepted';
-    const result = demo.onGoalAction({ kind: 'switch', message, draft: draft.draft });
+    const result = demo.pause();
     await Promise.resolve();
-    demo.deliver();
+    const original = demo.state.lastRequest;
     demo.settleStop();
-    expect(await result).toBe(false);
-    expect(demo.current()?.content.goal_content).toBe('新版本');
-    expect(demo.state.notice).toContain('目标已变化');
+    expect(await result).toBe(true);
+    expect(demo.state.lastRequest).toEqual(original);
+    expect(demo.current()?.content).toMatchObject({ goal_content: '新版本', goal_version: 2, goal_status: 'paused' });
+    expect(demo.state.pending).toHaveLength(0);
+  });
+  it('暂停后重载，编辑保存新用户气泡，绑定旧执行启动新版并继承步骤', async () => {
+    const demo = await running();
+    const before = demo.snapshot()!;
+    await demo.pause();
+    const paused = demo.state.goal.goalInfo!;
+    demo.refresh();
+    const message = demo.current()!;
+    expect(message.content).toEqual(paused);
+    expect(message.content).not.toHaveProperty('tasks');
+    expect(await demo.onGoalAction({ kind: 'edit', message, content: '改为 PDF' })).toBe(true);
+    expect(demo.state.lastRequest).toMatchObject({
+      save: { content: '改为 PDF', property: { goal_mode: true } },
+      execute: { execute_kwargs: {
+        stream_mode: 'start', persist_input: false, goal_mode: 'enable', goal_id: paused.goal_id,
+        expected_goal_version: 1, previous_run_id: paused.run_id,
+      } },
+    });
+    expect(demo.state.goal.goalInfo?.run_id).not.toBe(paused.run_id);
+    expect(demo.snapshot()?.content).toMatchObject({ goal_id: paused.goal_id, goal_version: 2, goal_status: 'running', tasks: before.content.tasks });
+    expect(demo.state.messages.filter(m => m.property?.goal_mode)).toHaveLength(2);
+    expect(demo.state.messages.filter(m => m.role === MessageRole.Activity)).toHaveLength(1);
+  });
+  it('暂停后相同全文不换版，继续原任务，保留来源和卡片标识', async () => {
+    const demo = await running();
+    const message = demo.current()!;
+    await demo.pause();
+    expect(await demo.onGoalAction({ kind: 'edit', message: demo.current()!, content: message.content.goal_content })).toBe(true);
+    expect(demo.current()?.messageId).toBe(message.messageId);
+    expect(demo.current()?.content).toMatchObject({ goal_version: 1, source_message_id: message.content.source_message_id, goal_status: 'running' });
+  });
+  it.each(['paused', 'failed'] as const)('%s 刷新后普通发送仍激活同一目标，恢复到原步骤', async status => {
+    const demo = await running();
+    const previous = demo.snapshot()!;
+    if (status === 'paused') await demo.pause();
+    else demo.show('failed');
+    const info = demo.state.goal.goalInfo!;
+    demo.refresh();
+    expect(demo.snapshot()).toBeUndefined();
+    expect(demo.current()?.content.goal_status).toBe(status);
+    await demo.send('为什么失败了', []);
+    expect(demo.state.lastRequest).toMatchObject({ execute: { execute_kwargs: { stream_mode: 'start', persist_input: false } } });
+    expect(demo.state.lastRequest).not.toHaveProperty('execute.execute_kwargs.goal_mode');
+    expect(demo.state.lastRequest).not.toHaveProperty('save.property.goal_mode');
+    expect(demo.state.goal.goalInfo).toMatchObject({ ...info, goal_status: 'running', run_id: expect.any(String) });
+    expect(demo.state.goal.goalInfo?.run_id).not.toBe(info.run_id);
+    expect(demo.current()?.messageId).toBe(previous.messageId);
+    expect(demo.snapshot()?.content.tasks).toEqual(previous.content.tasks);
+  });
+  it('完成后保留摘要但允许新建，回放旧流不覆盖新目标', async () => {
+    const demo = await running();
+    const first = demo.state.goal.goalInfo!.goal_id;
+    demo.show('completed');
+    demo.refresh();
+    expect(demo.current()).toBeUndefined();
+    expect(demo.state.goal.goalInfo?.goal_status).toBe('completed');
+    expect(await demo.onGoalAction({ kind: 'create', draft: draft.draft })).toBe(true);
+    demo.replay();
+    expect(demo.current()?.content.goal_id).not.toBe(first);
+    expect(demo.current()?.content.goal_version).toBe(1);
+  });
+  it.each(['approval', 'question'] as const)('%s 刷新后不允许编辑或普通消息绕过中断', async scene => {
+    const demo = await running();
+    demo.show(scene);
+    demo.refresh();
+    const message = demo.current()!;
+    const count = demo.state.messages.length;
+    expect(await demo.onGoalAction({ kind: 'edit', message, content: '改为 PDF' })).toBe(false);
+    await demo.send('继续', []);
+    expect(demo.state.messages).toHaveLength(count);
+    expect(demo.state.goal.goalInfo?.goal_status).toBe('paused');
+    expect(demo.waiting()).toBeDefined();
+  });
+  it('只有 STEER_RUN_ENDED 且同一目标已安全暂停时，才补发绑定后的编辑', async () => {
+    const demo = await running();
+    const info = demo.state.goal.goalInfo!;
+    demo.state.response = 'conflict';
+    expect(await demo.onGoalAction({ kind: 'edit', message: demo.current()!, content: '先不改' })).toBe(false);
+    expect(demo.state.messages.filter(m => m.role === MessageRole.User)).toHaveLength(1);
+    demo.state.response = 'ended';
+    expect(await demo.onGoalAction({ kind: 'edit', message: demo.current()!, content: '修改稿' })).toBe(true);
+    expect(demo.state.lastRequest).toMatchObject({ execute: { execute_kwargs: { previous_run_id: info.run_id } } });
+    expect(demo.current()?.content).toMatchObject({ goal_version: 2, goal_content: '修改稿' });
   });
   it('暂停并继续长计划时保留原消息、目标版本和第 24 步，只更换执行 ID', async () => {
     const demo = await running();
     demo.show('long');
-    const message = demo.current()!;
+    const message = demo.snapshot()!;
     const info = { ...demo.state.goal.goalInfo! };
     expect(await demo.onGoalAction({ kind: 'pause', message })).toBe(true);
     expect(demo.state.lastRequest).toMatchObject({
@@ -262,12 +438,12 @@ describe('使用方处理组件操作', () => {
         command_id: expect.any(String),
       },
     });
-    expect(demo.state.goal.goalInfo).toEqual(info);
+    expect(demo.state.goal.goalInfo).toEqual({ ...info, goal_status: 'paused' });
     expect(demo.state.goal.activeRunId).toBeNull();
-    expect(demo.current()?.content.tasks[23].status).toBe('paused');
+    expect(demo.snapshot()?.content.tasks[23].status).toBe('paused');
     expect(await demo.recover('continue')).toBe(true);
     expect(demo.current()?.messageId).toBe(message.messageId);
-    expect(demo.current()?.content.tasks).toEqual(message.content.tasks);
+    expect(demo.snapshot()?.content.tasks).toEqual(message.content.tasks);
     expect(demo.state.goal.activeRunId).not.toBe(info.run_id);
     expect(demo.state.goal.goalInfo).toEqual({ ...info, run_id: demo.state.goal.activeRunId });
   });

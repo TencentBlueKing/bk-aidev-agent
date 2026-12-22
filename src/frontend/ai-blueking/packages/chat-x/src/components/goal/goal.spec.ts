@@ -29,7 +29,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Tippy } from 'vue-tippy';
 
-import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../ag-ui/types';
+import { APPROVAL_STATUS, InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../ag-ui/types';
 import { RenderMode } from '../../common';
 import { MessageToolsStatus } from '../../types';
 import ShortcutRender from '../ai-shortcut/shortcut-render/shortcut-render.vue';
@@ -195,7 +195,48 @@ describe('ChatContainer 目标模式', () => {
     expect(list.findAll('.ai-message-item')).toHaveLength(2);
     expect(list.find('.ai-goal-content').exists()).toBe(false);
   });
-  it('只展示最新目标，暂停、失败和完成后仍保留，收到删除消息不回退到旧目标', async () => {
+  it('过程栏按本轮目标区分待审批、已暂停和失败，保留普通消息的状态优先级', async () => {
+    const goal = makeCard(true);
+    const answer: Message = {
+      role: MessageRole.Assistant,
+      messageId: 'a',
+      id: 'a',
+      content: '已核对数据',
+      status: MessageStatus.Complete,
+    };
+    const ticket = (status: APPROVAL_STATUS): Message => ({
+      role: MessageRole.Interrupt,
+      id: 'i',
+      messageId: 'i',
+      status: MessageStatus.Complete,
+      content: {
+        outcome: {
+          type: 'interrupt',
+          interrupts: [
+            {
+              id: 'approval',
+              toolCallId: 'tool',
+              reason: InterruptReason.AIDevToolApproval,
+              metadata: { ticket: { status, approvers: [], sn: '1', title: '导出', submit_time: '', url: '' } },
+            },
+          ],
+        },
+      },
+    });
+    const { wrapper } = setup(false, { messages: [user, goal, answer, ticket(APPROVAL_STATUS.PENDING)] });
+    const status = () => wrapper.get('.ai-message-process-header-text').text();
+    expect(status()).toBe('待确认');
+    await wrapper.setProps({ messages: [user, goal, answer, ticket(APPROVAL_STATUS.APPROVED)] });
+    expect(status()).toBe('已暂停');
+    const failed = { ...goal, content: { ...goal.content, goal_status: 'failed' as const } };
+    await wrapper.setProps({ messages: [user, failed, answer] });
+    expect(status()).toBe('失败');
+    await wrapper.setProps({ messages: [user, goal, { ...answer, status: MessageStatus.Error }] });
+    expect(status()).toBe('失败');
+    await wrapper.setProps({ messages: [user, { ...goal, content: { ...goal.content, goal_content: '' } }, answer] });
+    expect(status()).toBe('已完成');
+  });
+  it('暂停、失败保留目标，完成或删除时自动收起且不回退到旧目标', async () => {
     const revised = makeCard();
     revised.id = revised.messageId = 'm2';
     revised.content = { ...revised.content, goal_version: 2, goal_content: '改为月报' };
@@ -203,18 +244,89 @@ describe('ChatContainer 目标模式', () => {
     const { wrapper } = setup(true, { messages });
     expect(wrapper.get('.ai-goal-text').text()).toBe('改为月报');
     expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
-    for (const goal_status of ['paused', 'failed', 'completed'] as const) {
+    for (const goal_status of ['paused', 'failed'] as const) {
       await wrapper.setProps({
         messages: [user, makeCard(), { ...revised, content: { ...revised.content, goal_status } }],
       });
       expect(wrapper.get('.ai-goal-text').text()).toBe('改为月报');
       expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
     }
-    await wrapper.setProps({
-      messages: [user, makeCard(), { ...revised, content: { ...revised.content, goal_status: 'cancelled', reason: 'removed' } }],
-    });
-    expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+    for (const goal_status of ['completed', 'cancelled'] as const) {
+      await wrapper.setProps({
+        messages: [user, makeCard(), { ...revised, content: { ...revised.content, goal_status } }],
+      });
+      expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+      expect(wrapper.find('.ai-goal-tag').exists()).toBe(false);
+      expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
+      expect(wrapper.find('.ai-user-message .ai-goal-badge').exists()).toBe(true);
+    }
+  });
+  it('历史缺少来源气泡时从会话摘要显示目标栏，接管流前没有进度和额外卡片', async () => {
+    const item = {
+      ...makeCard(),
+      messageId: 'summary:s1',
+      id: 'summary:s1',
+      content: {
+        goal_id: 'g1',
+        goal_version: 1,
+        goal_content: '整理周报',
+        goal_status: 'running',
+        run_id: 'r1',
+        source_message_id: 'u1',
+      },
+    };
+    const { wrapper, onGoalAction } = setup(true, { messages: [item], modelValue: '' });
+    expect(shouldShowMessageProcess({ type: MessageRole.Assistant, messages: [item] })).toBe(false);
+    expect(wrapper.find('.ai-goal-bar').exists()).toBe(true);
+    expect(wrapper.get('.ai-goal-text').text()).toBe('整理周报');
+    expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
     expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
+    await wrapper.get('[aria-label="暂停目标"]').trigger('click');
+    await flushPromises();
+    expect(onGoalAction).toHaveBeenCalledExactlyOnceWith({ kind: 'pause', message: item });
+    await wrapper.setProps({ messages: [makeCard()] });
+    expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
+  });
+  it('仅有历史目标气泡且没有执行时不反推目标，也不显示等待和停止生成', async () => {
+    const { wrapper } = setup(false, { messages: [user, { ...user, id: 'u2', messageId: 'u2', content: '改为 PDF' }] });
+    expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
+    expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+    expect(wrapper.find('.ai-loading-message').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-scroll-btn').some(b => b.isVisible() && b.text() === '停止生成')).toBe(false);
+    await wrapper.setProps({ messageStatus: MessageStatus.Pending });
+    expect(wrapper.find('.ai-loading-message').exists()).toBe(true);
+  });
+  it('手动暂停时可编辑，失败时仅允许继续对话或删除', async () => {
+    const paused = makeCard(true);
+    const { wrapper } = setup(false, { messages: [paused] });
+    expect(wrapper.get('.ai-goal-edit').attributes('disabled')).toBeUndefined();
+    await wrapper.setProps({ messages: [{ ...paused, content: { ...paused.content, goal_status: 'failed' } }] });
+    expect(wrapper.get('.ai-goal-edit').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('.ai-goal-delete').attributes('disabled')).toBeUndefined();
+  });
+  it('没有目标记录的普通对话保留原有等待占位，真实发送状态不受历史影响', async () => {
+    const ordinary = { ...user, property: {}, content: '普通提问' };
+    const { wrapper } = setup(false, { messages: [ordinary] });
+    expect(wrapper.find('.ai-loading-message').exists()).toBe(true);
+    await wrapper.setProps({ messages: [user, { ...ordinary, id: 'u2', messageId: 'u2' }] });
+    expect(wrapper.find('.ai-loading-message').exists()).toBe(false);
+    await wrapper.setProps({ messageStatus: MessageStatus.Pending });
+    expect(wrapper.find('.ai-loading-message').exists()).toBe(true);
+    await wrapper.setProps({
+      messageStatus: MessageStatus.Complete,
+      messages: [
+        user,
+        {
+          role: MessageRole.Assistant,
+          id: 'a',
+          messageId: 'a',
+          status: MessageStatus.Complete,
+          content: '原目标已交付',
+        },
+        { ...ordinary, id: 'u3', messageId: 'u3' },
+      ],
+    });
+    expect(wrapper.find('.ai-loading-message').exists()).toBe(true);
   });
   it('普通对话的任务仍显示在消息区，不生成输入区目标栏', () => {
     const tasks = makeCard();
@@ -445,6 +557,21 @@ describe('ChatContainer 目标模式', () => {
     await wrapper.get('.ai-scroll-btn').trigger('click');
     expect(wrapper.emitted('stopStreaming')).toHaveLength(1);
     expect(onGoalAction).not.toHaveBeenCalled();
+  });
+  it('删除气泡跟随目标栏，不随步骤条和退出提示改变锚点', async () => {
+    const { wrapper } = setup();
+    await wrapper.get('.ai-goal-tag button').trigger('click');
+    expect(wrapper.get('.ai-goal-note').text()).toContain('下次发送将退出目标模式');
+    await wrapper.get('.ai-goal-delete').trigger('click');
+    const dialog = wrapper.get('[role="alertdialog"]').element;
+    const bar = wrapper.get('.ai-goal-bar').element;
+    expect(bar.contains(dialog)).toBe(true);
+    expect(bar.contains(wrapper.get('.ai-goal-progress').element)).toBe(false);
+    const card = makeCard();
+    card.content.tasks = [];
+    await wrapper.setProps({ messages: [user, card] });
+    expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
+    expect(wrapper.get('.ai-goal-bar [role="alertdialog"]').element).toBe(dialog);
   });
   it('删除确认使用危险按钮，取消可用键盘操作并将焦点交还删除入口', async () => {
     const { wrapper, onGoalAction } = setup();

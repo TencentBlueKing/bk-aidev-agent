@@ -23,20 +23,12 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-/** 仅供 Playground 演示使用方如何处理 v3.1，组件只接收归并后的 Message。 */
+/** 仅供 Playground 演示使用方如何处理 v3.3，组件只接收归并后的 Message。 */
 import type { GoalContent } from '../../src/ag-ui/types';
 import type { GoalDraft } from '../../src/types';
 
-export interface GoalActivityRecord {
-  activity_type: 'GOAL';
-  content: GoalContent;
-  created_at?: number | string;
-  id?: number | string;
-  message_id: string;
-  role: 'activity';
-  session_code: string;
-  status: 'complete';
-}
+export type { GoalInfo } from '../../src/ag-ui/types';
+
 export interface GoalActivitySnapshot {
   activityType: 'GOAL';
   content: GoalContent;
@@ -44,12 +36,6 @@ export interface GoalActivitySnapshot {
   replace: true;
   type: 'ACTIVITY_SNAPSHOT';
 }
-
-export type GoalCommand = { command_id: string; goal_id: string } & (
-  | { code: string; message: string; status: 'rejected' }
-  | { goal_version: number; message_id: string; source_message_id?: string; status: 'applied' }
-  | { status: 'accepted' | 'unchanged' }
-);
 
 export type GoalControl = {
   command_id: string;
@@ -61,26 +47,32 @@ export type GoalControl = {
   | { goal_action: 'continue' | 'retry'; kind: 'recover'; previous_run_id: string }
 );
 
-export interface GoalInfo {
+export interface GoalEditBinding {
   goal_id: string;
-  goal_version: number;
-  message_id: string;
-  run_id: string;
+  expected_goal_version: number;
+  previous_run_id: string;
 }
 
+export type GoalStop = Extract<GoalControl, { kind: 'stop' }>;
+export type GoalRecover = Extract<GoalControl, { kind: 'recover' }>;
+
+/** HTTP 成功回执不携带任务快照。started / resumed 表示使用方已收到新执行的 SSE。 */
 export type GoalReceipt =
-  | { activity: GoalActivityRecord; command_id: string; status: 'applied' }
+  | { command_id: string; goal_id: string; goal_status: 'cancelled' | 'paused'; goal_version: number; session_code: string; status: 'applied' }
+  | { command_id: string; goal_id: string; goal_version: number; status: 'applied' }
+  | { command_id: string; goal_id: string; session_code: string; status: 'accepted' }
   | { code?: string; message: string; savedMessageId?: string; status: 'rejected' | 'unknown' }
   | { command_id: string; runId: string; status: 'resumed' }
-  | { command_id: string; status: 'accepted' }
-  | { message_id: string; session_code: string; status: 'published' | 'unchanged' }
+  | { message_id: string; session_code: string; status: 'applied' | 'published' | 'unchanged' }
   | { savedMessageId: string; sessionCode: string; status: 'started' };
 
 export type GoalRequest = GoalControl | GoalStart | GoalSteer;
 
 export interface GoalStart {
   draft: GoalDraft;
-  goal_mode: 'cancel' | 'enable';
+  /** 省略为普通发送。只有暂停后修改全文才携带 edit，运行中的编辑使用 steer。 */
+  goal_mode?: 'cancel' | 'enable';
+  edit?: GoalEditBinding;
   kind: 'start';
   /** 仅标识本次输入已保存，重试启动时不会作为参数重复提交。 */
   savedMessageId?: string;
