@@ -12,9 +12,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { useMessage } from '../message';
 import { lookupTranscriptController, runWithStreamTicket } from '../message/transcript-internal';
-import { MessageRole, MessageStatus, MessageType } from '../message/type';
+import { ActivityType, MessageRole, MessageStatus, MessageType } from '../message/type';
 import { AGUIProtocol } from './ag-ui';
-import { CustomEventName, EventType } from './type';
+import { CustomEventName, EventType, RunInitializationOperation, RunInitializationStatus } from './type';
 
 import type { IMediatorModule } from '../mediator';
 
@@ -472,5 +472,262 @@ describe('AGUIProtocol MESSAGES_SNAPSHOT ownership', () => {
     await Promise.resolve();
     expect(getMessages).toHaveBeenCalledTimes(2);
     expect(messageModule.list.value.map(item => item.id)).toEqual(['u2', 'u3']);
+  });
+});
+
+describe('AGUIProtocol run.initialization', () => {
+  const createProtocol = () => {
+    const mediator = {} as IMediatorModule;
+    const messageModule = useMessage(mediator);
+    const protocol = new AGUIProtocol();
+    protocol.injectMessageModule(messageModule);
+    return { protocol, messageModule };
+  };
+
+  const runInitEvent = (value: unknown, name: string = CustomEventName.RunInitialization) => ({
+    type: EventType.Custom,
+    name,
+    value,
+  });
+
+  it('最新消息不是 run.initialization 时新增 activity 消息，最新消息已是时原地覆盖更新', () => {
+    const { protocol, messageModule } = createProtocol();
+    messageModule.plusMessage({
+      id: 'u1',
+      role: MessageRole.User,
+      content: '帮我查一下日志',
+      status: MessageStatus.Complete,
+    });
+
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: '正在启动沙箱…',
+      }),
+    );
+
+    expect(messageModule.list.value).toHaveLength(2);
+    const activityRef = messageModule.list.value[1];
+    expect(activityRef).toEqual({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      content: {
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: '正在启动沙箱…',
+      },
+      status: MessageStatus.Streaming,
+    });
+
+    // 同操作进入 succeeded：原地覆盖，不新增、不拼接
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Succeeded,
+        message: '沙箱已就绪',
+      }),
+    );
+
+    expect(messageModule.list.value).toHaveLength(2);
+    expect(messageModule.list.value[1]).toBe(activityRef);
+    expect(messageModule.list.value[1]).toEqual({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      content: {
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Succeeded,
+        message: '沙箱已就绪',
+      },
+      status: MessageStatus.Complete,
+    });
+
+    // 紧接着下一个操作 adapter_upgrade（started -> failed）：仍原地覆盖最新 run.initialization 消息
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.AdapterUpgrade,
+        status: RunInitializationStatus.Started,
+        message: '正在升级运行适配器…',
+      }),
+    );
+    expect(messageModule.list.value).toHaveLength(2);
+    expect(messageModule.list.value[1].status).toBe(MessageStatus.Streaming);
+
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.AdapterUpgrade,
+        status: RunInitializationStatus.Failed,
+        message: '运行适配器升级未完成',
+      }),
+    );
+
+    expect(messageModule.list.value).toHaveLength(2);
+    expect(messageModule.list.value[1]).toBe(activityRef);
+    expect(messageModule.list.value[1]).toEqual({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      content: {
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.AdapterUpgrade,
+        status: RunInitializationStatus.Failed,
+        message: '运行适配器升级未完成',
+      },
+      status: MessageStatus.Error,
+    });
+  });
+
+  it('空列表或最新消息为其他 activity 类型时均新增，且其他 CUSTOM 事件仍走原处理器', () => {
+    const { protocol, messageModule } = createProtocol();
+
+    const rawText = '  <b>Starting</b> **sandbox**…  ';
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 'debug-thread',
+        runId: 'run-1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: rawText,
+      }),
+    );
+
+    expect(messageModule.list.value).toHaveLength(1);
+    expect(messageModule.list.value[0]).toEqual({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      content: {
+        threadId: 'debug-thread',
+        runId: 'run-1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: rawText,
+      },
+      status: MessageStatus.Streaming,
+    });
+
+    // 非精确匹配名称不会触发 run.initialization
+    protocol.onMessage(
+      runInitEvent(
+        {
+          threadId: 'debug-thread',
+          runId: 'run-1',
+          operation: RunInitializationOperation.ColdStart,
+          status: RunInitializationStatus.Succeeded,
+          message: 'ignored',
+        },
+        'run.initialization.extra',
+      ),
+    );
+    expect(messageModule.list.value).toHaveLength(1);
+    expect(messageModule.list.value[0].status).toBe(MessageStatus.Streaming);
+
+    // 其他 CUSTOM 事件仍交给原处理器；插入其他 activity 后，再收到 run.initialization 应新增
+    protocol.onMessage({
+      type: EventType.Custom,
+      name: CustomEventName.ReferenceDocument,
+      value: [{ name: 'doc.md', url: 'https://example.com/doc.md' }],
+    });
+    expect(messageModule.list.value).toHaveLength(2);
+    expect(messageModule.list.value[1]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.ReferenceDocument,
+    });
+
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 'debug-thread',
+        runId: 'run-1',
+        operation: RunInitializationOperation.ConfigReload,
+        status: RunInitializationStatus.Succeeded,
+        message: 'The agent configuration has been updated.',
+      }),
+    );
+    expect(messageModule.list.value).toHaveLength(3);
+    expect(messageModule.list.value[2]).toEqual({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      content: {
+        threadId: 'debug-thread',
+        runId: 'run-1',
+        operation: RunInitializationOperation.ConfigReload,
+        status: RunInitializationStatus.Succeeded,
+        message: 'The agent configuration has been updated.',
+      },
+      status: MessageStatus.Complete,
+    });
+  });
+
+  it('初始化流式状态下收到 TEXT_MESSAGE_CHUNK 不会破坏 activity.content，failed 后收到 RUN_ERROR 保留失败态', () => {
+    const { protocol, messageModule } = createProtocol();
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 's1',
+        runId: 'r1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: '正在启动沙箱…',
+      }),
+    );
+
+    protocol.onMessage({
+      type: EventType.TextMessageChunk,
+      messageId: 'ai-1',
+      role: MessageRole.Assistant,
+      delta: '你好',
+    });
+
+    expect(messageModule.list.value).toHaveLength(2);
+    expect(messageModule.list.value[0]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      content: {
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: '正在启动沙箱…',
+      },
+    });
+    expect(messageModule.list.value[1]).toMatchObject({
+      role: MessageRole.Assistant,
+      content: '你好',
+      status: MessageStatus.Complete,
+    });
+
+    protocol.onMessage(
+      runInitEvent({
+        threadId: 's1',
+        runId: 'r2',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Failed,
+        message: '沙箱启动失败',
+      }),
+    );
+    protocol.onMessage({
+      type: EventType.RunError,
+      message: '启动沙箱超时',
+    });
+
+    expect(messageModule.list.value).toHaveLength(4);
+    expect(messageModule.list.value[2]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      status: MessageStatus.Error,
+    });
+    expect(messageModule.list.value[3]).toMatchObject({
+      role: MessageRole.Assistant,
+      content: '启动沙箱超时',
+      status: MessageStatus.Error,
+    });
   });
 });

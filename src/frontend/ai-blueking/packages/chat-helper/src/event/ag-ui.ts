@@ -52,6 +52,7 @@ import {
   type IRawEvent,
   type IRunErrorEvent,
   type IRunFinishedEvent,
+  type IRunInitializationCustomValue,
   type IRunStartedEvent,
   type IStateDeltaEvent,
   type IStateSnapshotEvent,
@@ -79,6 +80,7 @@ import {
   IApprovalResultCustomValue,
   IFlowAgentRestartCustomValue,
   RunFinishedOutcomeType,
+  RunInitializationStatus,
 } from './type';
 import {
   transferMessageApi2Message
@@ -198,6 +200,9 @@ export class AGUIProtocol implements ISSEProtocol {
         break;
       case CustomEventName.SteerAccepted:
         this.handleSteerAcceptedCustomEvent(event);
+        break;
+      case CustomEventName.RunInitialization:
+        this.handleRunInitializationCustomEvent(event);
         break;
       default:
         break;
@@ -380,6 +385,38 @@ export class AGUIProtocol implements ISSEProtocol {
       activityType: ActivityType.ReferenceDocument,
       content: event.value as IReferenceDocument,
       status: MessageStatus.Complete,
+    });
+  }
+
+  /**
+   * 自定义事件 处理本轮执行前初始化提示（CUSTOM name = 'run.initialization'）
+   * 最新消息已是 run.initialization 活动消息时原地覆盖更新，否则新增一条活动消息。
+   */
+  handleRunInitializationCustomEvent(event: ICustomEvent) {
+    const RUN_INITIALIZATION_STATUS_MAP: Record<RunInitializationStatus, MessageStatus> = {
+      [RunInitializationStatus.Started]: MessageStatus.Streaming,
+      [RunInitializationStatus.Succeeded]: MessageStatus.Complete,
+      [RunInitializationStatus.Failed]: MessageStatus.Error,
+    };
+    const value = event.value as IRunInitializationCustomValue;
+    const status = RUN_INITIALIZATION_STATUS_MAP[value.status];
+    const list = this.messageModule.list.value;
+    const lastMessage = list[list.length - 1];
+    if (
+      lastMessage &&
+      lastMessage.role === MessageRole.Activity &&
+      lastMessage.activityType === ActivityType.RunInitialization
+    ) {
+      lastMessage.content = value;
+      lastMessage.status = status;
+      return;
+    }
+
+    this.messageModule.plusMessage({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      content: value,
+      status,
     });
   }
 
@@ -587,7 +624,7 @@ export class AGUIProtocol implements ISSEProtocol {
       return;
     }
     const message = this.messageModule.getCurrentLoadingMessage();
-    if (message) {
+    if (message && message.role === MessageRole.Assistant) {
       message.content += event.delta || '';
     } else {
       this.messageModule.plusMessage({
