@@ -16,13 +16,11 @@ import type { IChatHelper } from '../../types';
 import type { ChatBotProps } from '../types';
 import type { ChatBotEmitFn } from './use-chatbot-init';
 import type { ReportChatBotError } from './use-error-reporter';
-import type { ISupportUpload, IUserMessage } from '@blueking/chat-helper';
+import type { UseMessageSenderReturn } from './use-message-sender';
+import type { ISupportUpload } from '@blueking/chat-helper';
 import type { Shortcut, ShortcutComponent } from '@blueking/chat-x';
 
-export type DoSendMessageFn = (
-  message: IUserMessage['content'],
-  options?: { property?: Record<string, unknown> },
-) => Promise<void>;
+export type DoSendMessageFn = UseMessageSenderReturn['doSendMessage'];
 
 export interface UseShortcutsParams {
   chatHelper: Ref<IChatHelper | null>;
@@ -163,18 +161,22 @@ export function useShortcuts(params: UseShortcutsParams): UseShortcutsReturn {
       return;
     }
 
-    const property = buildShortcutProperty(selectedShortcut.value, formModel);
-    const message = selectedShortcut.value.name;
-
-    // 乐观更新：保存当前状态用于失败回滚，立即关闭面板
-    const previousShortcut = selectedShortcut.value;
-    handleCloseShortcut();
+    const shortcut = selectedShortcut.value;
+    const property = buildShortcutProperty(shortcut, formModel);
+    const helper = params.chatHelper.value;
+    const sessionCode = helper?.session.current.value?.sessionCode;
 
     try {
-      await doSendMessage(message, { property });
+      await doSendMessage(shortcut.name, { property, onAccepted: handleCloseShortcut });
     } catch (error) {
-      // 发送失败：恢复快捷指令面板状态
-      selectedShortcut.value = previousShortcut;
+      // 改道可能需要等待 RUN_STARTED，迟到失败不能覆盖新会话或新选中的指令。
+      if (
+        !selectedShortcut.value &&
+        params.chatHelper.value === helper &&
+        helper?.session.current.value?.sessionCode === sessionCode
+      ) {
+        selectedShortcut.value = { ...shortcut, formModel: { ...formModel } };
+      }
       reportError(error, 'Failed to submit shortcut');
     }
   };

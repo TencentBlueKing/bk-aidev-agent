@@ -22,6 +22,7 @@
 | enableSelection | `boolean`            | `false` | 是否启用多选模式（分享用；新代码推荐用 `renderMode="share"`） |
 | shareLoading    | `boolean`            | `false` | 分享加载状态                                   |
 | enableModelSelect | `boolean`          | `true`  | 是否启用模型选择（≥ v2.2.2）；拉取 `GET llms/`，列表非空才展示 |
+| enableSteer | `boolean` | `true` | 生成中允许改道，还需 `agent/info` 的 `capabilities.session_steer` 允许。缺少该布尔值时仅 `flow` 默认关闭 |
 | enableMessageCollapse | `boolean` | `true` | 是否启用所有轮次消息的顶层折叠及过程状态栏，透传至 ChatContainer。默认折叠；`false` 时完整展示并隐藏过程状态栏（箭头、状态文案、耗时），工具栏及消息内部折叠不变 |
 | models          | `ILlmItem[] \| IModelOption[]` | - | 外部模型列表（≥ v2.2.2）；有值时跳过内部拉取 |
 | modelSelectionManager | `ModelSelectionManager` | - | 集成模式注入共享实例（AIBlueking → ChatBot）；独立模式内部自建 |
@@ -31,7 +32,7 @@
 | extCls          | `string`             | -       | 额外 CSS 类名                                  |
 | requestOptions  | `MaybeRefOrGetter<IRequestOptions>` | - | 请求配置（仅独立模式；`headers` / `data` 支持对象、函数、ref、computed；**2.4.x 的 `context` 只解析值形态**，函数形态被忽略，动态上下文请把整个 requestOptions 写成 computed） |
 | messageToolsTippyOptions | `MessageToolsTippyOptions` | `appendTo` 默认挂 ChatBot 根节点 | MessageTools tippy 弹窗配置（控制弹窗挂载位置和层级）。未传 `appendTo` 时浮层挂到 `.ai-chatbot` 根节点，避免挂 `body` 时被外层弹窗/抽屉遮挡；传入 `appendTo` 则以外部为准 |
-| messageTools | `IToolBtn[]` | - | 自定义 AI 消息主工具组（copy/cite/rebuild/share）；按 id 与内置合并（覆盖/追加/`hidden: true` 隐藏） |
+| messageTools | `IToolBtn[]` | - | 自定义 AI 消息主工具组；按 id 与内置合并（覆盖/追加），不控制智能体能力 |
 | updateTools | `IToolBtn[]` | - | 自定义 AI 消息反馈工具组（like/unlike/delete）；合并规则同上 |
 | asideCollapsed | `boolean` | 内部默认折叠 | 侧栏折叠态。传入后**严格受控**（内部展开只发 `update:asideCollapsed`）；不传时由 ChatBot 内部自持。侧栏固定从右侧展开，已移除 `placement`。**嵌入模式须业务 Header 提供开关**，见下节 |
 | resizeProps     | `ResizeProps`        | -       | ResizeLayout 配置（侧栏拖拽）        |
@@ -120,14 +121,14 @@
 
 ### 消息工具栏扩展（`messageTools` / `updateTools`）
 
-透传 chat-x `ChatContainer` 合并扩展能力。合并规则：同 `id` 字段级覆盖、新 `id` 追加、`{ id, hidden: true }` 隐藏内置项。
+透传 chat-x `ChatContainer` 合并扩展能力。同 `id` 字段级覆盖、新 `id` 追加。内置编辑、删除、重新生成和分支由 `agent/info.capabilities` 中的 `msg_edit`、`msg_delete`、`msg_rebuild`、`session_fork` 控制，缺省开启。`msg_delete` 同时控制用户和助手两侧。
 
 - `triggerSelection: true`：点击进入多选，确认走 `confirm-share(messages, source)`（**不**进 `onAgentAction`）
 - 内置 `fork`：ChatBot / AIBlueking 创建分支会话并切换，**不**走 `agent-action`
 - 其它自定义按钮：走 `agent-action`
 - 仅 builtin share（`!source || source.id === 'share'`）执行内置分享；自定义 source 只向外 emit
 
-**Claw 智能体**：当 `agent/info` 返回 `agent_type: 'claw'`（映射为 `IAgentInfo.agentType`）时，ChatBot 自动在工具列表前叠加 `{ id, hidden: true }`，隐藏：
+**Claw 智能体**：当 `agent/info` 返回 `agent_type: 'claw'` 时，ChatBot 通过 `ChatContainer.features` 额外关闭下列操作，分支仍按 `session_fork` 判断：
 
 - 用户消息：`edit`、`delete`（保留 copy / cite）
 - AI 消息：`rebuild`（重新生成）、反馈组 `delete`（保留 copy / cite / share / like / unlike）
@@ -138,7 +139,6 @@
 <ChatBot
   :message-tools="[
     { id: 'save', name: '保存', icon: DownloadIcon, triggerSelection: true },
-    { id: 'share', hidden: true },
   ]"
   :update-tools="[{ id: 'collect', name: '收藏' }]"
   @confirm-share="(msgs, source) => { /* source?.id === 'save' */ }"
@@ -164,12 +164,14 @@
 1. 点击 AI 消息工具栏 `fork`：从当前助手组解析持久化 `content_id`，`POST session/{session_code}/fork/`，`body: { content_id }`。刚流式生成的回复只有 `messageId`、没有数字 `id`，此时 `SessionBusinessManager.getForkContentId` 会拉一次 `session_content` 列表：先按 `messageId` 回填，取不到再按本轮用户消息对齐，取本轮（含用户消息）最后一条持久化消息；服务端尚未写入回复时即为用户消息 id。新会话插入历史列表顶部并切换过去。新会话消息里带 `role: info` + `property.fork_info`，chat-x 渲染分隔线。
 2. 点击分隔线：按 `fork_info.source_session_code` 切回来源会话。来源已删除或请求失败时进入新会话欢迎页（请求层可能仍弹出一次错误提示）。
 3. 切换完成走已有 `session-switched`，不新增公开事件。
-4. 不需要该能力时：`:message-tools="[{ id: 'fork', hidden: true }]"`。
+4. `session_fork: false` 只关闭创建分支，不影响已有分支回到来源会话。补查消息 ID 后会复核能力和来源会话，失效时取消创建并保留当前引用和分享状态。
 5. 单独用 chat-x 的业务要自己处理 `onAgentAction(tool.id === 'fork')` 和 `onForkSourceClick`。
 
 独立 `ChatBot` 与 `AIBlueking` 行为相同；`AIBlueking` 的 Header 标题和历史列表随 `session-switched` / `session.list` 更新。
 
 ## Expose 方法
+
+生成中，`sendMessage()`、快捷表单和 `sendShortcut()` 共用改道开关。允许时提交 `chat_steer/`，保留快捷指令的结构化引用和上下文；禁止时不发送普通消息，也不清空草稿或关闭表单。生成结束后正常发送。中断作答优先于改道。
 
 | 方法/属性      | 类型                                     | 说明                     |
 | -------------- | ---------------------------------------- | ------------------------ |
