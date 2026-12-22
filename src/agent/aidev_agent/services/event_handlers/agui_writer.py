@@ -113,8 +113,6 @@ class AGUISessionWriter(BaseSessionWriter):
         self._has_run_error = False
         # 本轮最后一条 assistant 的入库毫秒，供 RUN_FINISHED 对齐；None 时保留墙钟时间
         self._last_assistant_created_at_ms: int | None = None
-        # 本轮最后一条 assistant 落库的链路 ID，供 RUN_FINISHED 透传给前端消息栏
-        self._last_assistant_trace_id: str = ""
 
     def handle_flow_agent_result(self, event) -> None:
         # retry/skip resume：一轮对话一个 task_id，先绑定已有 activity 再走基类 update
@@ -203,12 +201,9 @@ class AGUISessionWriter(BaseSessionWriter):
         前置派发的会话回写事件负责，与 approval 路径一致。
         """
         super().handle_run_finished(event)
-        # 对齐本轮最后一条 assistant 入库毫秒与落库 traceId；续流回放不打戳，保持静默
-        if not getattr(event, "resume_replay", False):
-            if self._last_assistant_created_at_ms is not None:
-                event.timestamp = self._last_assistant_created_at_ms
-            if self._last_assistant_trace_id:
-                event.traceId = self._last_assistant_trace_id
+        # 对齐本轮最后一条 assistant 入库毫秒；续流回放不打戳，保持无 timestamp
+        if self._last_assistant_created_at_ms is not None and not getattr(event, "resume_replay", False):
+            event.timestamp = self._last_assistant_created_at_ms
 
         outcome = getattr(event, "outcome", None)
         # 兼容 outcome 为 dict 或对象的情况
@@ -530,14 +525,10 @@ class AGUISessionWriter(BaseSessionWriter):
             self._last_assistant_created_at_ms = created_at_to_ms(data.get("created_at"))
             message_id = payload["property"]["builtin_property"]["message_id"]
             prop = data.get("property")
-            merged_prop = {
+            self._assistant_message_properties[message_id] = {
                 **payload["property"],
                 **(prop if isinstance(prop, dict) else {}),
             }
-            self._assistant_message_properties[message_id] = merged_prop
-            persisted_trace_id = merged_prop.get("trace_id")
-            if isinstance(persisted_trace_id, str) and persisted_trace_id.strip():
-                self._last_assistant_trace_id = persisted_trace_id.strip()
         if content_id is not None:
             logger.info("创建会话内容成功: content_id=%s", content_id)
         return content_id

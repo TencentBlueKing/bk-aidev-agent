@@ -12,10 +12,8 @@ sys.modules.setdefault("bk_plugin_framework.kit", _bk_plugin_framework.kit)
 sys.modules.setdefault("bk_plugin_framework.kit.decorators", _bk_plugin_framework.kit.decorators)
 
 from aidev_agent.packages.resource_manager import DISABLED_OBSERVABILITY_PAYLOAD  # noqa: E402
-from aidev_bkplugin.views import chat as chat_mod  # noqa: E402
 from aidev_bkplugin.views.agent import AgentInfoViewSet  # noqa: E402
 from aidev_bkplugin.views.base import PluginViewSet  # noqa: E402
-from aidev_bkplugin.views.chat import ChatCompletionViewSet  # noqa: E402
 
 
 class _InMemoryObservabilityRM:
@@ -56,13 +54,13 @@ def test_agent_observability_endpoint_forwards_username_and_normalizes_config(
     user_username, header_username, expected_user
 ):
     template = (
-        "https://bkmonitor.woa.com/?space_uid=bksaas__demo"
+        "https://bkmonitor.example.com/?space_uid=bksaas__demo"
         "#/trace/home?app_name=bkapp_demo_prod&search_type=accurate&sceneMode=trace&trace_id={trace_id}"
     )
     rm = _InMemoryObservabilityRM(
         payload={
             "enabled": True,
-            "bkmonitor_url": "https://bkmonitor.woa.com/",
+            "bkmonitor_url": "https://bkmonitor.example.com/",
             "space_uid": "bksaas__demo",
             "app_name": "bkapp_demo_prod",
             "trace_url_template": template,
@@ -74,7 +72,7 @@ def test_agent_observability_endpoint_forwards_username_and_normalizes_config(
 
     assert response.data == {
         "enabled": True,
-        "bkmonitor_url": "https://bkmonitor.woa.com",
+        "bkmonitor_url": "https://bkmonitor.example.com",
         "space_uid": "bksaas__demo",
         "app_name": "bkapp_demo_prod",
         "trace_url_template": template,
@@ -97,14 +95,3 @@ def test_agent_observability_endpoint_fails_closed(user_username, rm):
     response = view.observability(view.request)
 
     assert response.data == DISABLED_OBSERVABILITY_PAYLOAD
-
-
-def test_streaming_response_exposes_otel_trace_id_header(monkeypatch):
-    monkeypatch.setattr(chat_mod, "get_response_trace_id", lambda _req: "a" * 32)
-    view = ChatCompletionViewSet()
-    view.request = SimpleNamespace(_request=SimpleNamespace())
-
-    response = view.streaming_response(iter(["data: ok\n\n"]))
-
-    assert response.headers["Otel-Trace-Id"] == "a" * 32
-    assert "Otel-Trace-Id" in response.headers["Access-Control-Expose-Headers"]

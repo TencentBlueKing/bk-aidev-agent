@@ -218,7 +218,11 @@ class ChatDispatcher:
             cause = exc.cause if isinstance(exc, StreamReadError) else exc
             if task_id:
                 self._record_startup_receipt(spec, type(cause).__name__)
-            yield from helper._emit_terminal_error_events(type(cause).__name__)
+            yield from helper._emit_terminal_error_events(
+                type(cause).__name__,
+                trace_context=spec.trace_context if task_id else None,
+                allow_current_span=False,
+            )
             return
         yield from helper.stream(
             iter(()), expected_run_id=run_id, attach_only=True, before_first_chunk=waiting_heartbeat

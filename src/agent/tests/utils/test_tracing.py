@@ -134,3 +134,18 @@ def test_trace_headers_noop_without_otel(monkeypatch):
     assert tracing.trace_headers() == {}
     with tracing.propagated_trace_context({"traceparent": "invalid"}):
         pass
+
+
+@pytest.mark.parametrize(
+    ("carrier", "expected"),
+    [
+        ({"traceparent": f"00-{'a' * 32}-{'1' * 16}-01"}, "a" * 32),
+        ({"Traceparent": f" 00-{'A' * 32}-{'1' * 16}-00 "}, "a" * 32),
+        ({"traceparent": f"00-{'0' * 32}-{'1' * 16}-01"}, None),
+        ({"traceparent": "invalid"}, None),
+        ({}, None),
+        (None, None),
+    ],
+)
+def test_extract_trace_id_parses_w3c_traceparent(carrier, expected):
+    assert tracing.extract_trace_id(carrier) == expected

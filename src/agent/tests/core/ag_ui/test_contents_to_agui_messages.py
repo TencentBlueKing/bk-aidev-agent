@@ -8,6 +8,7 @@
 import json
 
 import pytest
+
 from aidev_agent.core.ag_ui.types import (
     ExtendActivityMessage,
     ExtendAssistantMessage,

@@ -473,11 +473,6 @@ class ChatCompletionViewSet(PluginViewSet):
         sr.headers["content-type"] = "text/event-stream"
         trace_id = get_response_trace_id(self.request._request) or ""
         sr.headers["Otel-Trace-Id"] = trace_id
-        existing_expose = sr.headers.get("Access-Control-Expose-Headers", "")
-        exposed_headers = [header.strip() for header in existing_expose.split(",") if header.strip()]
-        if "otel-trace-id" not in {header.lower() for header in exposed_headers}:
-            exposed_headers.append("Otel-Trace-Id")
-            sr.headers["Access-Control-Expose-Headers"] = ", ".join(exposed_headers)
         # 注入 session 相关响应标头，便于客户端获取会话信息和跳转链接
         if session_code:
             sr.headers["x-bkaidev-agent-session-code"] = session_code

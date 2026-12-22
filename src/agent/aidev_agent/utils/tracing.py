@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -21,6 +22,8 @@ except ImportError:  # OpenTelemetry is an optional Agent SDK extra.
 
 _agent_tracer: Tracer | None = None
 CLIENT_SPAN_KIND = SpanKind.CLIENT if SpanKind is not None else None
+_W3C_TRACEPARENT_RE = re.compile(r"^[0-9a-fA-F]{2}-([0-9a-fA-F]{32})-[0-9a-fA-F]{16}-[0-9a-fA-F]{2}$")
+_ZERO_TRACE_ID = "0" * 32
 
 
 class _NoOpSpan:
@@ -69,6 +72,24 @@ def get_current_trace_id() -> str | None:
         return None
     context = trace.get_current_span().get_span_context()
     return format(context.trace_id, "032x") if context.trace_id else None
+
+
+def extract_trace_id(carrier: Any) -> str | None:
+    """从 W3C traceparent 载体提取合法 32 位小写 trace_id，无需依赖 OTel 可选包。"""
+    if not isinstance(carrier, Mapping):
+        return None
+    traceparent = ""
+    for key, value in carrier.items():
+        if isinstance(key, str) and key.lower() == "traceparent" and isinstance(value, str):
+            traceparent = value.strip()
+            break
+    if not traceparent:
+        return None
+    match = _W3C_TRACEPARENT_RE.match(traceparent)
+    if not match:
+        return None
+    trace_id = match.group(1).lower()
+    return None if trace_id == _ZERO_TRACE_ID else trace_id
 
 
 def trace_headers() -> dict[str, str]:

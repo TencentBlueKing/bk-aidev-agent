@@ -17,6 +17,9 @@ import json
 import pytest
 from ag_ui.core import EventType
 from ag_ui.encoder import EventEncoder
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_openai.chat_models.base import _convert_message_to_dict
+
 from aidev_agent.core.ag_ui.types import MessageSnapshotEventExtend, ReasoningLangChainMessage
 from aidev_agent.core.ag_ui.utils import parse_multimodal_content, parse_reasoning_content_value
 from aidev_agent.core.nodes.model.chat_history_assembly import (
@@ -27,8 +30,6 @@ from aidev_agent.enums import PromptRole
 from aidev_agent.pydantic_models import ChatPrompt
 from aidev_agent.services.agent.chat import ChatCompletionAgent
 from aidev_agent.utils.event import RunId
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_openai.chat_models.base import _convert_message_to_dict
 
 
 def _build_messages_snapshot(agent: ChatCompletionAgent):

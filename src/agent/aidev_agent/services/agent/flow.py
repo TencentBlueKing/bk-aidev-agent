@@ -31,7 +31,7 @@ from aidev_agent.enums import AgentType
 from aidev_agent.packages.resource_manager.registry import ResourceManagerProtocol, resource_manager
 from aidev_agent.services.agent.registry import AgentBuildContext, FlowBuildExtras
 from aidev_agent.services.messages_handler import GeneratorStreamingHelper, StreamCancelledError
-from aidev_agent.utils.event import RunId, emit_run_finished_event
+from aidev_agent.utils.event import RunId, emit_run_finished_event, stamp_run_trace_id
 
 logger = getLogger(__name__)
 
@@ -612,6 +612,7 @@ class FlowAgentCompletionAgent(BaseModel):
 
     def _dispatch_event(self, event: BaseEvent) -> None:
         """分发事件到外部处理器（如 BaseSessionWriter）"""
+        stamp_run_trace_id(event, event_handler=self.event_handler)
         if self.event_handler:
             try:
                 self.event_handler(event)

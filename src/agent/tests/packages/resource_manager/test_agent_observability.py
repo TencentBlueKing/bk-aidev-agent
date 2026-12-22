@@ -55,22 +55,22 @@ def test_normalize_observability_payload_accepts_valid_payload():
     normalized = normalize_observability_payload(
         {
             "enabled": True,
-            "bkmonitor_url": "https://bkmonitor.woa.com///",
+            "bkmonitor_url": "https://bkmonitor.example.com///",
             "space_uid": " bksaas__demo ",
             "app_name": " bkapp_demo_prod ",
             "trace_url_template": (
-                " https://bkmonitor.woa.com/?space_uid=bksaas__demo"
+                " https://bkmonitor.example.com/?space_uid=bksaas__demo"
                 "#/trace/home?app_name=bkapp_demo_prod&search_type=accurate&sceneMode=trace&trace_id={trace_id} "
             ),
         }
     )
     assert normalized == {
         "enabled": True,
-        "bkmonitor_url": "https://bkmonitor.woa.com",
+        "bkmonitor_url": "https://bkmonitor.example.com",
         "space_uid": "bksaas__demo",
         "app_name": "bkapp_demo_prod",
         "trace_url_template": (
-            "https://bkmonitor.woa.com/?space_uid=bksaas__demo"
+            "https://bkmonitor.example.com/?space_uid=bksaas__demo"
             "#/trace/home?app_name=bkapp_demo_prod&search_type=accurate&sceneMode=trace&trace_id={trace_id}"
         ),
     }
@@ -84,7 +84,7 @@ def test_normalize_observability_payload_accepts_valid_payload():
         {"enabled": False},
         {"enabled": True, "trace_url_template": ""},
         {"enabled": True, "trace_url_template": "javascript:alert(1)?trace_id={trace_id}"},
-        {"enabled": True, "trace_url_template": "https://bkmonitor.woa.com/#/trace/home"},
+        {"enabled": True, "trace_url_template": "https://bkmonitor.example.com/#/trace/home"},
     ],
 )
 def test_normalize_observability_payload_fails_closed_on_invalid_input(raw):
@@ -106,11 +106,11 @@ def test_get_agent_observability_uses_bkpaas_environment_and_forwards_user(monke
         response={
             "data": {
                 "enabled": True,
-                "bkmonitor_url": "https://bkmonitor.woa.com",
+                "bkmonitor_url": "https://bkmonitor.example.com",
                 "space_uid": "bksaas__demo",
                 "app_name": "bkapp_demo_stag",
                 "trace_url_template": (
-                    "https://bkmonitor.woa.com/?space_uid=bksaas__demo"
+                    "https://bkmonitor.example.com/?space_uid=bksaas__demo"
                     "#/trace/home?app_name=bkapp_demo_stag&search_type=accurate&sceneMode=trace&trace_id={trace_id}"
                 ),
             }
