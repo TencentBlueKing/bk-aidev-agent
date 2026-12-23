@@ -133,6 +133,9 @@ class Snapshot:
     expected_prompt: str | None = field(default=None, repr=False, compare=False)
     fallback_model: str | None = None
     generation_options: GenerationOptions = field(default_factory=GenerationOptions)
+    agent_id: str | None = None
+    agent_name: str | None = None
+    mcp_tool_bindings: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def workspace(self) -> Path:
@@ -407,6 +410,14 @@ class ConfigSynchronizer:
                     knowledge_summary=bundle.knowledge_summary,
                     has_tools=bundle.runtime_tools,
                 )
+            mcp_tool_bindings = {
+                name: {
+                    "transport": server.get("transport") or "unknown",
+                    "selected_tools": list(server["selected_tools"]),
+                }
+                for name, server in bundle.mcp_servers.items()
+                if isinstance(server, dict) and isinstance(server.get("selected_tools"), list)
+            }
             expected_prompt = (bundle.prompt or "").strip() or None
             if self.direct_layout:
                 self._install_agent_files(stage)
@@ -420,6 +431,9 @@ class ConfigSynchronizer:
                     expected_prompt=expected_prompt,
                     fallback_model=bundle.fallback_model,
                     generation_options=bundle.generation_options,
+                    agent_id=bundle.agent_id,
+                    agent_name=bundle.agent_name,
+                    mcp_tool_bindings=mcp_tool_bindings,
                     skill_versions=tuple(
                         sorted(
                             (skill["skill_code"], skill["version"], digest) for skill, _, digest in volume_skills or []
@@ -444,6 +458,9 @@ class ConfigSynchronizer:
                 expected_prompt=expected_prompt,
                 fallback_model=bundle.fallback_model,
                 generation_options=bundle.generation_options,
+                agent_id=bundle.agent_id,
+                agent_name=bundle.agent_name,
+                mcp_tool_bindings=mcp_tool_bindings,
             )
         finally:
             if stage.exists():

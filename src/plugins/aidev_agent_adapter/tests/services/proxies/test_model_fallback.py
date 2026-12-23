@@ -87,19 +87,25 @@ async def test_same_turn_fallback_trace_and_no_sticky_override(settings, monkeyp
             return httpx.Response(status, json={"error": {"message": "private"}})
         return httpx.Response(200, content=b"data: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
 
-    with tracer.start_as_current_span("turn") as span:
+    with tracer.start_as_current_span("agent.run") as span:
         async with proxy_client(settings, handler, parent=trace.set_span_in_context(span)) as client:
             for _ in range(2):
                 result = await client.post("chat/completions", json=payload)
                 assert result.status_code == 200 and result.content == b"data: [DONE]\n\n"
     assert [code for code, _ in calls] == ["primary", "backup", "primary"]
-    records = relay.drain(10)
+    records = relay.drain(20)
+    chats = [s for s in records if s["name"] == "chat_model.generate"]
     attempts = [s for s in records if s["name"] == "adapter.model.request"]
     (switch,) = [s for s in records if s["name"] == "adapter.model.fallback"]
+    assert len(chats) == 2
+    assert all(c["parent_span_id"] == format(span.get_span_context().span_id, "016x") for c in chats)
+    assert all(c["attributes"]["gen_ai.operation.name"] == "chat" for c in chats)
+    assert all(c["attributes"]["gen_ai.request.model"] == "primary" for c in chats)
+    assert all(c["attributes"]["gen_ai.response.status"] == "completed" for c in chats)
     assert switch["attributes"] == {"aidev.reason": f"http_{status}", "gen_ai.request.model": "backup"}
     assert attempts[0]["status"] == "ERROR" and attempts[1]["status"] != "ERROR"
     assert [s["attributes"]["http.response.status_code"] for s in attempts] == [status, 200, 200]
-    assert all(s["parent_span_id"] == format(span.get_span_context().span_id, "016x") for s in attempts)
+    assert [s["parent_span_id"] for s in attempts] == [chats[0]["span_id"], chats[0]["span_id"], chats[1]["span_id"]]
     assert [tp.split("-")[2] for _, tp in calls] == [s["span_id"] for s in attempts]
     assert "private" not in str(records)
 
@@ -184,8 +190,13 @@ class TimeoutStream(httpx.AsyncByteStream):
 
 
 @pytest.mark.parametrize("first", [None, b'data: {"content":"text"}\n\n', b'data: {"tool_calls":[]}\n\n'])
-async def test_timeout_before_or_after_first_chunk(settings, first):
+async def test_timeout_before_or_after_first_chunk(settings, monkeypatch, first):
     seen = []
+    relay = RelaySpanProcessor()
+    provider = TracerProvider()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(model_proxy, "_TRACER", provider.get_tracer("aidev_agent_adapter.model_proxy"))
+    tracer = provider.get_tracer(__name__)
 
     def handler(request):
         if request.method == "GET":
@@ -195,14 +206,25 @@ async def test_timeout_before_or_after_first_chunk(settings, first):
             return httpx.Response(200, stream=TimeoutStream(first))
         return httpx.Response(200, text="backup")
 
-    async with proxy_client(settings, handler) as client:
-        if first:
-            with pytest.raises(httpx.RemoteProtocolError):
-                await client.post("chat/completions", json={"model": "primary", "stream": True})
-            assert seen == ["primary"]
-        else:
-            result = await client.post("chat/completions", json={"model": "primary", "stream": True})
-            assert seen == ["primary", "backup"] and result.text == "backup"
+    with tracer.start_as_current_span("agent.run") as span:
+        async with proxy_client(settings, handler, parent=trace.set_span_in_context(span)) as client:
+            if first:
+                with pytest.raises(httpx.RemoteProtocolError):
+                    await client.post("chat/completions", json={"model": "primary", "stream": True})
+                assert seen == ["primary"]
+            else:
+                result = await client.post("chat/completions", json={"model": "primary", "stream": True})
+                assert seen == ["primary", "backup"] and result.text == "backup"
+
+    chats = [s for s in relay.drain(20) if s["name"] == "chat_model.generate"]
+    assert len(chats) == 1
+    if first:
+        assert chats[0]["status"] == "ERROR"
+        assert chats[0]["attributes"]["gen_ai.response.status"] == "failed"
+        assert chats[0]["attributes"]["error.type"] == "ReadTimeout"
+    else:
+        assert chats[0]["status"] == "OK"
+        assert chats[0]["attributes"]["gen_ai.response.status"] == "completed"
 
 
 @pytest.mark.parametrize("generation,candidate,expected", [(7, "backup", 200), (7, None, 502), (8, "backup", 502)])

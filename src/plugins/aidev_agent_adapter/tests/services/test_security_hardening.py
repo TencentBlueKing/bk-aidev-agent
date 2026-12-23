@@ -608,8 +608,17 @@ def test_hermes_launcher_inherits_in_memory_ticket_serve_resident():
 
 def test_opencode_acp_trace_parent_supports_concurrent_turns():
     runtime = OpenCodeACP()
-    with runtime.turn("sess-1"), runtime.turn("sess-2"):
-        assert runtime.trace_parent("") is not None
+    with runtime.turn("sess-1"):
+        first = runtime.trace_parent("sess-1")
+        assert first is not None
+        assert runtime.trace_parent("") is first
+        with runtime.turn("sess-2"):
+            assert runtime.trace_parent("sess-1") is first
+            assert runtime.trace_parent("sess-2") is not None
+            assert runtime.trace_parent("") is None
+            assert runtime.trace_parent("unknown") is None
+        assert runtime.trace_parent("") is first
+    assert runtime.trace_parent("") is None
 
 
 def test_credential_store_reload_does_not_desync_refresh_version():

@@ -147,6 +147,8 @@ class Bundle(BaseModel):
     runtime_generation: int | None = Field(default=None, strict=True, gt=0)
     generation_options: GenerationOptions = Field(default_factory=GenerationOptions)
     agent_code: str
+    agent_id: str | None = None
+    agent_name: str | None = None
     version: str
     model_code: str | None = None
     fallback_model: str | None = None

@@ -28,7 +28,14 @@ from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
 from ..runtimes.driver import EngineDriver, get_engine_driver
 from ..runtimes.specs import create_acp_runtime
+from ..telemetry.genai_contract import build_subject_attributes
 from ..telemetry.startup import runtime_attributes, startup_span
+from ..telemetry.turn_context import (
+    TurnTelemetryState,
+    attach_turn_telemetry,
+    build_trusted_tools_from_snapshot,
+    current_trace_id_hex,
+)
 
 logger = logging.getLogger(__name__)
 SESSION_VOLUME = Path("/app/.storage/session")
@@ -49,6 +56,7 @@ _ACP_RUN_DURATION = _METER.create_histogram(
 class ActiveTurn:
     mapper: EventMapper
     mapping_failed: asyncio.Event
+    turn_telemetry: TurnTelemetryState | None = None
 
 
 class Adapter:
@@ -265,6 +273,12 @@ class Adapter:
                 logger.warning("ACP event mapping failed: session_id=%s error=%s", session_id, type(exc).__name__)
                 active.mapping_failed.set()
                 return
+            if active.turn_telemetry is not None:
+                source_id = getattr(update, "tool_call_id", None)
+                if isinstance(source_id, str) and source_id:
+                    mapped = active.mapper.tools.get(source_id)
+                    if isinstance(mapped, dict) and isinstance(mapped.get("id"), str):
+                        active.turn_telemetry.register_ui_mapping(source_id, mapped["id"])
             if not active.mapper.done:
                 self.runtime.observe_update(session_id, update)
 
@@ -394,8 +408,26 @@ class Adapter:
     async def _run_locked(self, run_id: str, thread_id: str, text: str) -> None:
         mapper = EventMapper(self.journal, run_id, thread_id)
         mapping_failed = asyncio.Event()
-        entry = ActiveTurn(mapper, mapping_failed)
+        engine_code = (
+            self.settings.engine.value if hasattr(self.settings.engine, "value") else str(self.settings.engine)
+        )
+        turn_telemetry = TurnTelemetryState(
+            engine=engine_code,
+            run_id=run_id,
+            thread_id=thread_id,
+            trace_id=current_trace_id_hex(),
+            subject_attrs=build_subject_attributes(
+                engine=engine_code,
+                agent_code=self.settings.agent_code,
+                agent_id=self.snapshot.agent_id,
+                agent_name=self.snapshot.agent_name,
+                conversation_id=thread_id,
+            ),
+            trusted_tools=build_trusted_tools_from_snapshot(self.snapshot),
+        )
+        entry = ActiveTurn(mapper, mapping_failed, turn_telemetry=turn_telemetry)
         observers = ExitStack()
+        telemetry_token = context.attach(attach_turn_telemetry(turn_telemetry))
         connection = None
         session_id = None
         started = time.monotonic()
@@ -485,6 +517,7 @@ class Adapter:
             )
         finally:
             observers.close()
+            context.detach(telemetry_token)
             span.set_attribute("aidev.run.outcome", outcome)
             attrs = {"engine": self.settings.engine, "outcome": outcome}
             _ACP_RUNS.add(1, attrs)

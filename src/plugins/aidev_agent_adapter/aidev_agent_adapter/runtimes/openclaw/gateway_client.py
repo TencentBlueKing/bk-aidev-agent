@@ -665,6 +665,7 @@ class OpenClawGatewayClient:
                 status="in_progress",
                 raw_input=args,
                 kind=_infer_tool_kind(name),
+                field_meta={"toolName": name} if name else None,
             )
             await self._on_update(turn.session_id, update)
         elif phase in {"update", "result"}:
@@ -679,6 +680,7 @@ class OpenClawGatewayClient:
                 status=status,
                 raw_output=raw_output,
                 content=_extract_tool_call_content(raw_output),
+                field_meta={"partial": True} if phase == "update" else None,
             )
             await self._on_update(turn.session_id, update)
 

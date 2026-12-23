@@ -442,7 +442,8 @@ class OpenClawLauncher(BaseRuntimeRunner):
 
     async def setup_runtime_services(self, stack: AsyncExitStack, settings: Settings, prompt: str | None) -> None:
         if not os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") and prompt is None:
-            await stack.enter_async_context(engine_trace_receiver(settings))
+            suppress_tool_spans = direct_gateway_enabled(settings, settings.engine_env)
+            await stack.enter_async_context(engine_trace_receiver(settings, suppress_tool_spans=suppress_tool_spans))
 
     def create_platform_client(self, settings: Settings):
         return PlatformClient(settings)
@@ -584,6 +585,8 @@ async def prepare_generation(
             extra_headers={"X-Model-Name": snapshot.model_code},
             fallback_model=snapshot.fallback_model,
             generation_options=snapshot.generation_options,
+            agent_id=snapshot.agent_id,
+            agent_name=snapshot.agent_name,
         )
         stack.callback(setattr, model_proxy, "route", None)
     mcp_routes = getattr(snapshot, "mcp_routes", None)

@@ -422,7 +422,8 @@ async def test_openclaw_run_routes_model_through_local_proxy_without_engine_cred
     monkeypatch.setattr(runner, "configure_relay_otel", lambda: ())
 
     @asynccontextmanager
-    async def noop_receiver(_settings):
+    async def noop_receiver(_settings, *, suppress_tool_spans):
+        assert isinstance(suppress_tool_spans, bool)
         yield
 
     monkeypatch.setattr(runner, "engine_trace_receiver", noop_receiver)

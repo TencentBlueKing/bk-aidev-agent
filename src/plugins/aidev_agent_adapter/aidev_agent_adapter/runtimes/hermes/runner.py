@@ -84,6 +84,8 @@ class HermesLauncher(BaseRuntimeRunner):
             extra_headers={"X-Model-Name": snapshot.model_code},
             fallback_model=snapshot.fallback_model,
             generation_options=snapshot.generation_options,
+            agent_id=snapshot.agent_id,
+            agent_name=snapshot.agent_name,
         )
 
     async def run_supervisor(
