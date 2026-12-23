@@ -13,7 +13,7 @@
  * - 文档 web/package.json 的 devDependencies 中三包精确版本等于三包版本；
  * - src/frontend/pnpm-lock.yaml 的 web importer 中三包 specifier 等于三包版本。
  *
- * prepare 只修改上述 package.json 字段与 lockfile 的 specifier（不联网）；
+ * prepare 只修改上述 package.json 字段、Python 包和模板依赖、lockfile 的 specifier（不联网）；
  * 仅用于本地检查。线上表单通过 frontend-batch.mjs 管理准备态链接和最终锁回写。
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -38,6 +38,8 @@ export const PATHS = {
   pyproject: 'src/plugins/aidev_ai_blueking/pyproject.toml',
   templateRequirements: 'template/builtin/{{cookiecutter.project_name}}/requirements.txt',
   templatePyproject: 'template/builtin/{{cookiecutter.project_name}}/pyproject.toml',
+  remoteRequirements: 'template/remote/{{cookiecutter.project_name}}/requirements.txt',
+  remotePyproject: 'template/remote/{{cookiecutter.project_name}}/pyproject.toml',
 };
 
 export const toPythonVersion = npmVersion =>
@@ -135,7 +137,7 @@ export function checkReleaseConfig(root) {
     }
   }
 
-  // Python 包与内置模板版本与三包版本对齐
+  // Python 包与两个模板的依赖版本与三包版本对齐
   if (STRICT_SEMVER_RE.test(String(version || ''))) {
     const pyVersion = toPythonVersion(version);
     const pyprojectText = readFileSync(files.pyproject, 'utf8');
@@ -143,13 +145,12 @@ export function checkReleaseConfig(root) {
     if (!pyMatch || pyMatch[1] !== pyVersion) {
       errors.push(`${PATHS.pyproject} version=${pyMatch?.[1]}，预期 ${pyVersion}`);
     }
-    const reqText = readFileSync(files.templateRequirements, 'utf8');
-    if (!new RegExp(`^aidev-ai-blueking==${pyVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm').test(reqText)) {
-      errors.push(`${PATHS.templateRequirements} 缺少 aidev-ai-blueking==${pyVersion}`);
+    const pin = `aidev-ai-blueking==${pyVersion}`;
+    for (const key of ['templateRequirements', 'remoteRequirements']) {
+      if (!readFileSync(files[key], 'utf8').split(/\r?\n/).includes(pin)) errors.push(`${PATHS[key]} 缺少 ${pin}`);
     }
-    const templatePyprojectText = readFileSync(files.templatePyproject, 'utf8');
-    if (!templatePyprojectText.includes(`"aidev-ai-blueking==${pyVersion}"`)) {
-      errors.push(`${PATHS.templatePyproject} 缺少 "aidev-ai-blueking==${pyVersion}"`);
+    for (const key of ['templatePyproject', 'remotePyproject']) {
+      if (!readFileSync(files[key], 'utf8').includes(`"${pin}"`)) errors.push(`${PATHS[key]} 缺少 "${pin}"`);
     }
   }
 
@@ -218,18 +219,17 @@ export function prepareReleaseConfig(root, version) {
     const text = readFileSync(pyprojectFile, 'utf8');
     writeFileSync(pyprojectFile, text.replace(/^version = "[^"]*"/m, `version = "${pyVersion}"`));
   }
-  const templateReqFile = path.join(root, PATHS.templateRequirements);
-  if (existsSync(templateReqFile)) {
-    const text = readFileSync(templateReqFile, 'utf8');
-    writeFileSync(templateReqFile, text.replace(/^aidev-ai-blueking==.*/m, `aidev-ai-blueking==${pyVersion}`));
+  for (const rel of [PATHS.templateRequirements, PATHS.remoteRequirements]) {
+    const file = path.join(root, rel);
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, 'utf8');
+    writeFileSync(file, text.replace(/^aidev-ai-blueking==.*/m, `aidev-ai-blueking==${pyVersion}`));
   }
-  const templatePyprojectFile = path.join(root, PATHS.templatePyproject);
-  if (existsSync(templatePyprojectFile)) {
-    const text = readFileSync(templatePyprojectFile, 'utf8');
-    writeFileSync(
-      templatePyprojectFile,
-      text.replace(/"aidev-ai-blueking==[^"]*"/g, `"aidev-ai-blueking==${pyVersion}"`),
-    );
+  for (const rel of [PATHS.templatePyproject, PATHS.remotePyproject]) {
+    const file = path.join(root, rel);
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, 'utf8');
+    writeFileSync(file, text.replace(/"aidev-ai-blueking==[^"]*"/g, `"aidev-ai-blueking==${pyVersion}"`));
   }
 
   if (existsSync(lockFile)) {

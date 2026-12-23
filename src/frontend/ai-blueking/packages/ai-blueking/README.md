@@ -9,7 +9,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/blueking/ai-blueking"><img src="https://img.shields.io/badge/版本-2.1.0-blue" alt="版本"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/许可证-MIT-green" alt="许可证"></a>
 </p>
 
@@ -24,6 +23,12 @@ AI-Blueking V2 是小鲸组件的重构版本，采用全新的三层架构设�
 - **业务管理器** - 统一的业务逻辑封装
 - **类型安全** - 完整的 TypeScript 类型定义
 - **事件驱动** - 灵活的事件系统
+
+## 安装
+
+```bash
+npm install @blueking/ai-blueking
+```
 
 ## 本地开发
 

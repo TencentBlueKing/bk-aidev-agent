@@ -13,7 +13,7 @@ npm install @blueking/chat-x @blueking/chat-helper
 ```
 
 ::: tip 提示
-`@blueking/ai-blueking` 已包含 `@blueking/chat-x` 和 `@blueking/chat-helper` 的依赖，完整安装后无需重复安装子包。
+`@blueking/ai-blueking` 已包含 `@blueking/chat-x` 和 `@blueking/chat-helper` 的依赖，完整安装后无需重复安装子包。需要复现本站示例时，可参考[文档站 package.json](https://github.com/TencentBlueKing/bk-aidev-agent/blob/develop/src/frontend/web/package.json) 中的 `devDependencies`。
 :::
 
 ## 最小示例

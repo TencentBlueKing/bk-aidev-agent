@@ -49,9 +49,9 @@ const makeFixture = () => {
       );
     } else if (key === 'pyproject') {
       writeFileSync(file, '[project]\nname = "aidev-ai-blueking"\nversion = "3.2.0b9"\n');
-    } else if (key === 'templateRequirements') {
+    } else if (key === 'templateRequirements' || key === 'remoteRequirements') {
       writeFileSync(file, 'aidev-agent==3.2.0rc293\naidev-ai-blueking==3.2.0b9\n');
-    } else if (key === 'templatePyproject') {
+    } else if (key === 'templatePyproject' || key === 'remotePyproject') {
       writeFileSync(file, '[project]\ndependencies = [\n  "aidev-ai-blueking==3.2.0b9",\n]\n');
     } else if (key === 'lockfile') {
       writeFileSync(

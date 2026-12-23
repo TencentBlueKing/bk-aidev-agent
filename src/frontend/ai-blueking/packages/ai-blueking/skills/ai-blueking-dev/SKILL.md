@@ -4,13 +4,11 @@ description: 蓝鲸 AI 小鲸组件开发指南。基于 @blueking/chat-x（UI �
 metadata:
   author: blueking
   version: '5.60'
-  packages:
-    ai-blueking: 3.2.0-beta.5
-    chat-x: 3.2.0-beta.2
-    chat-helper: 3.2.0-beta.2
 ---
 
 # AI 小鲸组件开发指南
+
+`@blueking/ai-blueking`、`@blueking/chat-x` 和 `@blueking/chat-helper` 使用同一版本，见 [package.json](../../package.json)。
 
 ## 何时激活此 Skill
 

@@ -8,7 +8,7 @@ requires-python = "~=3.11.9"
 dependencies = [
     "aidev-agent==3.2.0rc304",
     "aidev-bkplugin==3.2.0rc304",
-    "aidev-ai-blueking==3.2.0b5",
+    "aidev-ai-blueking==3.2.0b9",
     "blueapps[opentelemetry]==4.16rc8",
     "bk-plugin-framework==2.3.15",
     "bkapi-bk-apigateway==1.0.12",

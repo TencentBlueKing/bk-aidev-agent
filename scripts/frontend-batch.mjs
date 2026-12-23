@@ -96,7 +96,9 @@ export function prepare(root, { version, docs }) {
   for (const [file, pattern] of [
     [files.pyproject, /^version = "([^"]+)"$/gm],
     [files.templateRequirements, /^aidev-ai-blueking==(.+)$/gm],
+    [files.remoteRequirements, /^aidev-ai-blueking==(.+)$/gm],
     [files.templatePyproject, /"aidev-ai-blueking==([^"]+)"/g],
+    [files.remotePyproject, /"aidev-ai-blueking==([^"]+)"/g],
   ])
     assert.deepEqual(
       [...readFileSync(file, 'utf8').matchAll(pattern)].map((m) => m[1]),

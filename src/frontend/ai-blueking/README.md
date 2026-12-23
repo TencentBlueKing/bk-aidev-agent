@@ -4,11 +4,13 @@ AI 小鲸智能对话组件的完整生态，基于 pnpm workspace 的 monorepo 
 
 ## 项目概览
 
-| 包名                                               | 版本          | 说明                               |
-| -------------------------------------------------- | ------------- | ---------------------------------- |
-| [`@blueking/ai-blueking`](./packages/ai-blueking/) | 2.1.0-beta.4  | 小鲸业务组件（Vue2/Vue3 双构建）   |
-| [`@blueking/chat-x`](./packages/chat-x/)           | 0.0.19        | 原子对话 UI 组件库                 |
-| [`@blueking/chat-helper`](./packages/chat-helper/) | 0.0.1-beta.36 | AG-UI SDK 工具库（HTTP、消息管理） |
+| 包名                                               | 说明                               |
+| -------------------------------------------------- | ---------------------------------- |
+| [`@blueking/ai-blueking`](./packages/ai-blueking/) | 小鲸业务组件（Vue2/Vue3 双构建）   |
+| [`@blueking/chat-x`](./packages/chat-x/)           | 原子对话 UI 组件库                 |
+| [`@blueking/chat-helper`](./packages/chat-helper/) | AG-UI SDK 工具库（HTTP、消息管理） |
+
+三个包使用同一版本，见 [ai-blueking 的 package.json](./packages/ai-blueking/package.json)。
 
 ## 架构设计
 
@@ -39,7 +41,7 @@ AI 小鲸智能对话组件的完整生态，基于 pnpm workspace 的 monorepo 
 
 ```
 @blueking/ai-blueking
-  ├─ peerDep: vue ^3.5.24, @blueking/chat-x >=0.0.52-beta.1
+  ├─ peerDep: vue ^3.5.24, @blueking/chat-x（与 ai-blueking 同版本）
   └─ dep: @blueking/chat-helper, bkui-vue, tippy.js, vue-draggable-resizable, vue-tippy
 
 @blueking/chat-x
