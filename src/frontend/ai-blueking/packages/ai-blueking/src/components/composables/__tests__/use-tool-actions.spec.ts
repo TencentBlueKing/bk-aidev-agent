@@ -25,7 +25,7 @@ import { ref, shallowRef } from 'vue';
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createErrorReporterParams,
@@ -35,11 +35,16 @@ import {
   createMockEmit,
   createMockShortcut,
   createMockUserMessage,
+  createTraceMessage,
 } from '../../../__tests__/helpers';
 
+const copyMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+
 vi.mock('@blueking/chat-x', () => ({
-  MessageRole: { User: 'user', Reasoning: 'reasoning' },
+  MessageRole: { User: 'user', Reasoning: 'reasoning', Assistant: 'assistant' },
+  MessageStatus: { Complete: 'complete' },
   useToast: () => vi.fn(),
+  useClipboard: () => ({ copy: copyMock }),
 }));
 
 vi.mock('../../../utils', async importOriginal => {
@@ -605,6 +610,76 @@ describe('useToolActions', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('copyRequestId / agentObservation', () => {
+    beforeEach(() => {
+      copyMock.mockClear();
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    const template =
+      'https://bkmonitor.example.com/?space_uid=bksaas__demo#/trace/home?app_name=bkapp_demo_prod&trace_id={trace_id}';
+
+    it('copies the last non-empty assistant trace_id without looking at observability.enabled', async () => {
+      const params = createParams();
+      const { handleAgentAction } = useToolActions(params);
+      const messages = [createTraceMessage('T1'), createTraceMessage(), createTraceMessage('T2')];
+
+      await handleAgentAction({ id: 'copyRequestId' }, messages);
+
+      expect(copyMock).toHaveBeenCalledWith('T2');
+    });
+
+    it('does not copy when no assistant carries a non-empty trace_id', async () => {
+      const params = createParams();
+      const { handleAgentAction } = useToolActions(params);
+
+      await handleAgentAction({ id: 'copyRequestId' }, [createTraceMessage()]);
+
+      expect(copyMock).not.toHaveBeenCalled();
+    });
+
+    it('opens a new tab with only {trace_id} replaced', async () => {
+      const open = vi.fn();
+      vi.stubGlobal('open', open);
+      const params = createParams();
+      params.chatHelper.value!.agent.observability.value = {
+        enabled: true,
+        bkmonitorUrl: 'https://bkmonitor.example.com',
+        spaceUid: 'bksaas__demo',
+        appName: 'bkapp_demo_prod',
+        traceUrlTemplate: template,
+      };
+      const { handleAgentAction } = useToolActions(params);
+
+      await handleAgentAction({ id: 'agentObservation' }, [createTraceMessage('T1'), createTraceMessage('abc-123')]);
+
+      expect(open).toHaveBeenCalledWith(
+        'https://bkmonitor.example.com/?space_uid=bksaas__demo#/trace/home?app_name=bkapp_demo_prod&trace_id=abc-123',
+        '_blank',
+        'noopener,noreferrer',
+      );
+    });
+
+    it.each([
+      { enabled: false, traceUrlTemplate: template },
+      { enabled: true, traceUrlTemplate: 'javascript:alert(1)' },
+      { enabled: true, traceUrlTemplate: 'https://bkmonitor.example.com/' },
+    ])('rechecks observation eligibility on click: %o', async config => {
+      const open = vi.fn();
+      vi.stubGlobal('open', open);
+      const params = createParams();
+      const { observability } = params.chatHelper.value!.agent;
+      observability.value = { ...observability.value, ...config };
+      const { handleAgentAction } = useToolActions(params);
+
+      await handleAgentAction({ id: 'agentObservation' }, [createTraceMessage('abc')]);
+
+      expect(open).not.toHaveBeenCalled();
     });
   });
 

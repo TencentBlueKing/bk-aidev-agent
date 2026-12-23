@@ -23,9 +23,17 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { CLOSED_AGENT_OBSERVABILITY, transferAgentObservabilityApi } from '../../agent/observability';
 import { transferAgentInfoApi2AgentInfo, transferLlmListApi2LlmItems } from '../transform/agent';
 
-import type { IAgentInfoApi, ILlmItem, ILlmItemApi, ILlmListQuery } from '../../agent/type';
+import type {
+  IAgentInfoApi,
+  IAgentObservability,
+  IAgentObservabilityApi,
+  ILlmItem,
+  ILlmItemApi,
+  ILlmListQuery,
+} from '../../agent/type';
 import type { FetchClient, IRequestConfig } from '../fetch';
 
 /**
@@ -61,9 +69,22 @@ export const useAgent = (fetchClient: FetchClient) => {
   const steer = (data: Record<string, unknown>, url?: string, config?: IRequestConfig): Promise<unknown> =>
     fetchClient.post<unknown>(url || 'chat_steer/', data, config);
 
+  /**
+   * 获取消息栏观测配置。404 / 超时 / 异常一律关闭态，不走全局错误 toast。
+   */
+  const getObservability = (config?: IRequestConfig): Promise<IAgentObservability> =>
+    fetchClient
+      .get<IAgentObservabilityApi>('agent/observability/', undefined, {
+        ...config,
+        skipGlobalErrorHandler: true,
+      })
+      .then(transferAgentObservabilityApi)
+      .catch(() => ({ ...CLOSED_AGENT_OBSERVABILITY }));
+
   return {
     getAgentInfo,
     getLlms,
+    getObservability,
     steer,
   };
 };

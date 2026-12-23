@@ -85,6 +85,7 @@ import {
 import {
   transferMessageApi2Message
 } from '../http/transform'
+import { stampTraceIdIfEmpty } from '../message/trace-id';
 import { getActiveStreamTicket, lookupTranscriptController } from '../message/transcript-internal';
 
 import type { ISSEProtocol } from '../http/fetch';
@@ -101,6 +102,8 @@ export class AGUIProtocol implements ISSEProtocol {
   private onStartCallback?: () => void;
   /** 记录由 SSE 文本流（START / CHUNK）创建的临时用户消息占位，区分于快照/落库规范消息 */
   private sseUserProjections = new WeakSet<IMessage>();
+  /** 本轮 RUN_STARTED.traceId；空表示本轮没有可写入的 id，不擦已打戳消息 */
+  private currentRunTraceId = '';
 
   constructor(params?: {
     onDone?: () => void;
@@ -467,9 +470,13 @@ export class AGUIProtocol implements ISSEProtocol {
 
   /**
    * 处理运行开始事件
+   * 仅从 RUN_STARTED.traceId 更新本轮 id；回放事件忽略。空值清空本轮 id，不擦已打戳消息。
    */
-  handleRunStartedEvent(_event: IRunStartedEvent) {
-    // 运行开始，可以在这里初始化相关状态
+  handleRunStartedEvent(event: IRunStartedEvent) {
+    if (event.resume_replay === true) {
+      return;
+    }
+    this.currentRunTraceId = typeof event.traceId === 'string' ? event.traceId.trim() : '';
   }
 
   /**
@@ -924,6 +931,14 @@ export class AGUIProtocol implements ISSEProtocol {
       default:
         break;
     }
+    this.stampCurrentRunTraceId();
+  }
+
+  private stampCurrentRunTraceId() {
+    if (!this.messageModule?.list) {
+      return;
+    }
+    stampTraceIdIfEmpty(this.messageModule.list.value, this.currentRunTraceId);
   }
 
   onStart() {

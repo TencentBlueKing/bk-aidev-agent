@@ -71,7 +71,7 @@ function createHarness() {
       fetchClient: { streamRequest },
       message: { stopChat: stopChatHttp, getMessages, plusMessage: plusMessageHttp },
       session: { isResumeSession: vi.fn().mockResolvedValue(false) },
-      agent: { getLlms: getLlmsHttp, getAgentInfo: vi.fn(), steer: steerHttp },
+      agent: { getLlms: getLlmsHttp, getAgentInfo: vi.fn(), getObservability: vi.fn(), steer: steerHttp },
     },
     session: {
       current: ref({ sessionCode: 's1', status: SessionStatus.Running }),
@@ -1786,7 +1786,7 @@ describe('useAgent run.initialization with AGUIProtocol', () => {
           plusMessage: vi.fn().mockImplementation(async (msg: IMessage) => ({ ...msg, id: 'saved-user-id' })),
         },
         session: { isResumeSession: vi.fn().mockResolvedValue(false) },
-        agent: { getLlms: vi.fn(), getAgentInfo: vi.fn(), steer: vi.fn() },
+        agent: { getLlms: vi.fn(), getAgentInfo: vi.fn(), getObservability: vi.fn(), steer: vi.fn() },
       },
       session: {
         current: ref({ sessionCode: 's1', status: SessionStatus.Running }),
@@ -1873,5 +1873,35 @@ describe('useAgent run.initialization with AGUIProtocol', () => {
         message: '智能体配置已更新',
       },
     });
+  });
+});
+
+describe('useAgent getObservability', () => {
+  it('stores the payload and fails closed when the request rejects', async () => {
+    const { agent, mediator } = createHarness();
+    const getObservabilityHttp = (
+      mediator.http as { agent: { getObservability: ReturnType<typeof vi.fn> } }
+    ).agent.getObservability;
+    const payload = {
+      enabled: true,
+      bkmonitorUrl: 'https://bkmonitor.example.com',
+      spaceUid: 'bksaas__demo',
+      appName: 'bkapp_demo_prod',
+      traceUrlTemplate: 'https://bkmonitor.example.com/?trace_id={trace_id}',
+    };
+    getObservabilityHttp.mockResolvedValueOnce(payload);
+
+    await expect(agent.getObservability()).resolves.toEqual(payload);
+    expect(agent.observability.value).toEqual(payload);
+
+    getObservabilityHttp.mockRejectedValueOnce(new Error('404'));
+    await expect(agent.getObservability()).resolves.toEqual({
+      enabled: false,
+      bkmonitorUrl: '',
+      spaceUid: '',
+      appName: '',
+      traceUrlTemplate: '',
+    });
+    expect(agent.observability.value.enabled).toBe(false);
   });
 });

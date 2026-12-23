@@ -98,6 +98,20 @@ describe('transferAgentInfoApi2AgentInfo', () => {
     });
   });
 
+  it('maps msg_observability onto msgObservability and keeps it false when unset', () => {
+    const enabled = transferAgentInfoApi2AgentInfo({
+      agent_name: 'AIDEV助手',
+      capabilities: { msg_observability: true },
+    });
+    expect(enabled.capabilities).toEqual({ msgObservability: true });
+
+    const disabled = transferAgentInfoApi2AgentInfo({
+      agent_name: 'AIDEV助手',
+      capabilities: { msg_observability: false, session_steer: true },
+    });
+    expect(disabled.capabilities).toEqual({ msgObservability: false, sessionSteer: true });
+  });
+
   it('omits capabilities when the payload is not an object', () => {
     const result = transferAgentInfoApi2AgentInfo({
       agent_name: 'AIDEV助手',

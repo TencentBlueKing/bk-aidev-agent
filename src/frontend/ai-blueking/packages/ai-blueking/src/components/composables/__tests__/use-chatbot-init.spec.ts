@@ -13,6 +13,7 @@ vi.mock('@blueking/chat-helper', async () => {
     AGUIProtocol: vi.fn().mockImplementation(function (this: any) {
       this.injectMessageModule = vi.fn();
     }),
+    isMsgObservabilityEnabled: () => false,
     useChatHelper: vi.fn().mockReturnValue({
       agent: {
         getAgentInfo: vi.fn().mockResolvedValue({}),

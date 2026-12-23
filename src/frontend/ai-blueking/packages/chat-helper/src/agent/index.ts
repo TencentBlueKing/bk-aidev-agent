@@ -24,5 +24,6 @@
  * IN THE SOFTWARE.
  */
 export * from './capabilities';
+export * from './observability';
 export * from './type';
 export * from './use-agent';

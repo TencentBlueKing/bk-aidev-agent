@@ -38,6 +38,10 @@ export function isMessageToolEnabled(features: ResolvedChatFeatures, side: 'assi
       return features.messageFeedback.like;
     case 'unlike':
       return features.messageFeedback.unlike;
+    case 'more':
+    case 'copyRequestId':
+    case 'agentObservation':
+      return features.messageObservability;
     default:
       return true;
   }
@@ -66,5 +70,6 @@ export function resolveChatFeatures(features: ChatFeatures = {}, renderMode?: Re
     promptMenu: features.promptMenu ?? true,
     messageCollapse: features.messageCollapse ?? true,
     messageMinimap: features.messageMinimap ?? true,
+    messageObservability: features.messageObservability ?? false,
   } satisfies Required<ChatFeatures>;
 }

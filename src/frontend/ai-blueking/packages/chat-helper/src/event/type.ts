@@ -437,8 +437,12 @@ export interface IRunFinishedEvent extends IBaseEvent {
 export interface IRunStartedEvent extends IBaseEvent {
   input?: unknown;
   parentRunId?: string;
+  /** 回放事件忽略，不写入 currentRunTraceId */
+  resume_replay?: boolean;
   runId: number | string;
   threadId: string;
+  /** 仅 RUN_STARTED 携带；前端写入 assistant.property.trace_id */
+  traceId?: string;
   type: EventType.RunStarted;
 }
 

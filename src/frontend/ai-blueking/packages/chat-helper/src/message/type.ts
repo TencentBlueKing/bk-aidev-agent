@@ -451,6 +451,8 @@ export interface IMessageProperty {
   /** 其他扩展字段 */
   [key: string]: unknown;
   artifacts?: IMessageArtifact[];
+  /** 本轮 RUN_STARTED.traceId，历史消息由后端写入 */
+  trace_id?: string;
   /** 输入框富文本文档；承载资源引用协议，与 extra 同级。不导入 chat-x 类型 */
   docSchema?: unknown;
   extra?: {

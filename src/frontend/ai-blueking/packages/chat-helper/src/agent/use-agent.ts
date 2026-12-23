@@ -57,6 +57,7 @@ import type { IMediatorModule } from '../mediator';
 import type { IInterruptMessage, IMessage, IMessageProperty, IUserMessage, IUserOperationPayload } from '../message/type';
 import type {
   IAgentInfo,
+  IAgentObservability,
   ILlmItem,
   ILlmListQuery,
   ISteerParams,
@@ -65,6 +66,7 @@ import type {
   StreamMode,
 } from './type';
 import { isSessionSteerEnabled } from './capabilities';
+import { CLOSED_AGENT_OBSERVABILITY } from './observability';
 import { SessionStatus } from '../session/type';
 
 /** SSE 静默重连最大次数（退避总时长约 23s，落在后端 orphan grace ~30s 内） */
@@ -273,6 +275,7 @@ const buildChatCompletionData = ({
  */
 export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
   const info = ref<IAgentInfo | null>(null);
+  const observability = ref<IAgentObservability>({ ...CLOSED_AGENT_OBSERVABILITY });
   const canSteer = () => isSessionSteerEnabled(info.value);
   const isInfoLoading = ref(false);
   const isChatting = ref(false);
@@ -474,6 +477,23 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
       })
       ['finally'](() => {
         isInfoLoading.value = false;
+      });
+  };
+
+  const getObservability = () => {
+    const request = mediator.http?.agent.getObservability();
+    if (!request) {
+      observability.value = { ...CLOSED_AGENT_OBSERVABILITY };
+      return Promise.resolve(observability.value);
+    }
+    return request
+      .then((res: IAgentObservability) => {
+        observability.value = res;
+        return res;
+      })
+      ['catch'](() => {
+        observability.value = { ...CLOSED_AGENT_OBSERVABILITY };
+        return observability.value;
       });
   };
 
@@ -2085,6 +2105,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     // 重置状态（保留 manualAbort=true，避免 abort 异步 onDone 误触发重连；下次 streamRequest 会复位）
     usedProtocol = protocol || new AGUIProtocol();
     info.value = null;
+    observability.value = { ...CLOSED_AGENT_OBSERVABILITY };
     isInfoLoading.value = false;
     isChatting.value = false;
     models.value = [];
@@ -2098,6 +2119,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
 
   return {
     info,
+    observability,
     isInfoLoading,
     isChatting,
     models,
@@ -2111,6 +2133,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
     abortChat,
     stopChat,
     getAgentInfo,
+    getObservability,
     getLlms,
     reset,
     pollResumeSession,

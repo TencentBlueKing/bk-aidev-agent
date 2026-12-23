@@ -7,6 +7,8 @@
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
  */
 
+import { isMsgObservabilityEnabled } from '@blueking/chat-helper';
+
 import type { IChatHelper } from '../types';
 import { normalizeUrl } from '../utils';
 
@@ -53,5 +55,13 @@ export async function runAgentBootstrap(
   const saasUrl = chatHelper.agent.info.value?.saasUrl;
   if (saasUrl) {
     pingSaasUrl(saasUrl);
+  }
+
+  if (isMsgObservabilityEnabled(chatHelper.agent.info.value) && typeof chatHelper.agent.getObservability === 'function') {
+    try {
+      await chatHelper.agent.getObservability();
+    } catch (error: unknown) {
+      console.error('[runAgentBootstrap] Failed to load observability:', error);
+    }
   }
 }
