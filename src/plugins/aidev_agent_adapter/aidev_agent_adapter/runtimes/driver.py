@@ -60,6 +60,10 @@ class EngineDriver(ABC):
         """是否通过 Adapter 本地回环 MCP 代理接管鉴权/白名单 MCP 路由。"""
         return self.capabilities.supports_mcp_proxy
 
+    def requires_mcp_proxy(self, server: Mapping[str, Any]) -> bool:
+        """判定单个外部 MCP 是否必须经由 Adapter 本地回环 mcp_proxy 转发。"""
+        return bool(server.get("headers") or server.get("selected_tools") is not None)
+
     def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
         """返回需纳入配置快照 revision 指纹的引擎专属字段。"""
         del settings
@@ -165,6 +169,15 @@ class PiDriver(EngineDriver):
         supports_platform_model=True,
     )
     runtime_subdirs = frozenset({"pi-runtime", "pi-tmp", "pi-cache"})
+
+    def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
+        del settings
+        return {"pi_mcp_schema": 2}
+
+    def requires_mcp_proxy(self, server: Mapping[str, Any]) -> bool:
+        """Pi 所有启用的外部 MCP 均经本地回环 mcp_proxy 转发，由插件侧严格限制只连回环端点。"""
+        selected = server.get("selected_tools")
+        return selected is None or bool(selected)
 
 
 _DRIVERS: dict[str, EngineDriver] = {

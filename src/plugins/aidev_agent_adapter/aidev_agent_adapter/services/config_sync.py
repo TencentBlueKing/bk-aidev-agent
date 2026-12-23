@@ -399,7 +399,7 @@ class ConfigSynchronizer:
                 routes = {
                     name: server
                     for name, server in bundle.mcp_servers.items()
-                    if server.get("headers") or server.get("selected_tools") is not None
+                    if self.driver.requires_mcp_proxy(server)
                 }
             if bundle.runtime_generation is not None:
                 routes[BUILTIN_NAME] = BuiltinRoute(

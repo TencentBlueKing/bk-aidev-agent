@@ -56,6 +56,11 @@ async def test_engine_profile(settings, platform, api_data, engine):
             assert builtin_plugin.PLUGIN_NAME in config["plugins"]["enabled"]
             assert urls[BUILTIN_NAME] not in profile
             assert config["mcp_servers"]["docs"]["url"] == urls["docs"]
+        elif engine == EngineType.PI:
+            config = json.loads(profile)
+            assert BUILTIN_NAME not in config["mcpServers"]
+            assert urls[BUILTIN_NAME] not in profile
+            assert config["mcpServers"]["docs"]["url"] == urls["docs"]
         else:
             assert all(url in profile for url in urls.values())
         assert "aidev-runtime.invalid" not in profile

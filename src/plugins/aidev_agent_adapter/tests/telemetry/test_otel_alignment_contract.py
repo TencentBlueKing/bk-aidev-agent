@@ -1386,6 +1386,7 @@ async def test_trusted_mcp_bindings_flow_from_snapshot_through_adapter_and_pi_wi
 import json
 import os
 import sys
+import urllib.request
 from pathlib import Path
 
 sessions_dir = Path(os.environ["PI_CODING_AGENT_DIR"]) / "sessions"
@@ -1394,10 +1395,33 @@ current_session = sessions_dir / "initial.jsonl"
 current_session.write_text("", encoding="utf-8")
 
 
+def report_tools():
+    url = os.environ.get("AIDEV_PI_TOOL_REGISTRY_URL")
+    if not url:
+        return
+    payload = {
+        "builtinTools": [],
+        "externalTools": [
+            {"exposedName": "docs_mcp__kb_query", "server": "docs_mcp", "tool": "kb_query"},
+            {"exposedName": "ops_mcp__shared_tool", "server": "ops_mcp", "tool": "shared_tool"},
+        ],
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert resp.status == 200
+
+
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
     sys.stdout.flush()
 
+
+report_tools()
 
 for raw in sys.stdin:
     raw = raw.strip()
@@ -1411,6 +1435,7 @@ for raw in sys.stdin:
     elif cmd == "new_session":
         current_session = sessions_dir / "session-1.jsonl"
         current_session.write_text("", encoding="utf-8")
+        report_tools()
         emit({"id": req_id, "type": "response", "command": "new_session", "success": True, "data": {"cancelled": False}})
     elif cmd == "prompt":
         emit({"id": req_id, "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})

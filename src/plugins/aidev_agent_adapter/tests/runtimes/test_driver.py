@@ -83,7 +83,22 @@ def test_engine_driver_capabilities_and_hooks(tmp_path):
     }
     assert openclaw.revision_identity_extras(mounted) == {}
     assert opencode.revision_identity_extras(mounted) == {}
-    assert pi.revision_identity_extras(mounted) == {}
+    assert pi.revision_identity_extras(mounted) == {"pi_mcp_schema": 2}
+
+    # 外部 MCP 回环代理判定钩子：仅 Pi 对无鉴权头的启用外部 MCP 也强制走本地回环代理
+    plain_mcp = {"url": "https://mcp.example/v1", "headers": {}}
+    auth_mcp = {"url": "https://mcp.example/v1", "headers": {"Authorization": "Bearer tok"}}
+    selected_mcp = {"url": "https://mcp.example/v1", "headers": {}, "selected_tools": ["ping"]}
+    disabled_mcp = {"url": "https://mcp.example/v1", "headers": {}, "selected_tools": []}
+    for driver in (openclaw, opencode, hermes):
+        assert driver.requires_mcp_proxy(plain_mcp) is False
+        assert driver.requires_mcp_proxy(auth_mcp) is True
+        assert driver.requires_mcp_proxy(selected_mcp) is True
+        assert driver.requires_mcp_proxy(disabled_mcp) is True
+    assert pi.requires_mcp_proxy(plain_mcp) is True
+    assert pi.requires_mcp_proxy(auth_mcp) is True
+    assert pi.requires_mcp_proxy(selected_mcp) is True
+    assert pi.requires_mcp_proxy(disabled_mcp) is False
 
     # Handoff 接管钩子
     assert openclaw.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is True
