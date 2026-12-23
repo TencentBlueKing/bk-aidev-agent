@@ -12,6 +12,7 @@ from ..acp import ACPRuntime
 from ..assets import runtime_files
 from ...packages.storage import engine_writable_directory
 from ...services.proxies import runtime_mcp_config
+from ...services.tool_runtime import DiscoveryTracker
 from ...telemetry.hermes_tools import ToolExecutionSpans
 
 logger = logging.getLogger(__name__)
@@ -43,17 +44,28 @@ def _materialize_runtime_config(runtime_dir: Path, snapshot_path: Path, mcp_urls
 class OpenCodeACP(ACPRuntime):
     def __init__(self) -> None:
         self._turns: dict[str, ToolExecutionSpans] = {}
+        self._discovery_tracker: DiscoveryTracker | None = None
+
+    def unrecovered_discovery_failure(self):
+        return self._discovery_tracker.unrecovered_failure() if self._discovery_tracker is not None else None
+
+    def mark_discovery_ready(self) -> None:
+        if self._discovery_tracker is not None:
+            self._discovery_tracker.mark_ready()
 
     @asynccontextmanager
     async def connect(self, settings, snapshot, cwd, env, start_acp):
         del cwd
         async with AsyncExitStack() as stack:
             mcp_routes = getattr(snapshot, "mcp_routes", None)
+            tracker = DiscoveryTracker(is_active=self.has_active_turn)
+            self._discovery_tracker = tracker
             urls = await stack.enter_async_context(
                 runtime_mcp_config(
                     mcp_routes,
                     lambda: settings.access_token.get_secret_value(),
                     is_active=self.has_active_turn,
+                    discovery_tracker=tracker,
                 )
             )
             runtime_root = engine_writable_directory(
@@ -76,7 +88,13 @@ class OpenCodeACP(ACPRuntime):
             env["XDG_DATA_HOME"] = str(data_dir)
             env["XDG_CACHE_HOME"] = str(cache_dir)
             env["TMPDIR"] = str(tmp_dir)
-            connection, process = await stack.enter_async_context(start_acp(env))
+            try:
+                connection, process = await stack.enter_async_context(start_acp(env))
+            except Exception:
+                discovery_error = tracker.unrecovered_failure()
+                if discovery_error is not None:
+                    raise discovery_error from None
+                raise
             yield connection, process
 
     @contextmanager

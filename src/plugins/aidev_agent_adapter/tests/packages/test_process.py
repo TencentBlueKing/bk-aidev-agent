@@ -126,3 +126,42 @@ async def test_terminate_process_group_bounds_blocked_stdin_close():
     assert elapsed < 0.5
     with pytest.raises(ProcessLookupError):
         os.kill(proc.pid, 0)
+
+
+async def test_terminate_process_group_bounds_sigkill_wait_when_stderr_pipe_paused():
+    """子进程忽略 SIGTERM 且在关闭 stdin 后向无人排空的 stderr 写入大量数据时，SIGKILL 收尾仍受有界超时保护。"""
+    script = (
+        "import os, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "sys.stdin.read()\n"
+        "for _ in range(100):\n"
+        "    try:\n"
+        "        os.write(2, b'E' * 4096)\n"
+        "    except OSError:\n"
+        "        break\n"
+        "time.sleep(60)\n"
+    )
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        script,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    started = time.monotonic()
+    await terminate_process_group(
+        proc,
+        stdin_timeout=0.1,
+        term_timeout=0.1,
+        kill_timeout=0.2,
+        close_stdin=True,
+        isolated=True,
+    )
+    elapsed = time.monotonic() - started
+
+    assert proc.returncode is not None
+    assert elapsed < 1.5
+    with pytest.raises(ProcessLookupError):
+        os.kill(proc.pid, 0)

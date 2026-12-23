@@ -34,13 +34,14 @@ from opentelemetry.trace import Status, StatusCode
 from .spec import PiSpec
 from ..assets import runtime_files
 from ...packages.isolation import wrap_engine_command
-from ...packages.process import signal_process_group, terminate_process_group
+from ...packages.process import BoundedStderrCollector, signal_process_group, terminate_process_group
 from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, engine_writable_directory
 from ...protocols.models import Settings
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute, knowledge_prompt
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
 from ...services.proxies import runtime_mcp_config
+from ...services.tool_runtime import DiscoveryTracker
 from ...telemetry import otel
 from ...telemetry.genai_contract import (
     DEFAULT_MAX_INPUT_LENGTH,
@@ -479,14 +480,21 @@ class _SessionUnrecoverableError(RuntimeError):
 class PiAdapter:
     """与 serve_runner 协议完全兼容的 Pi RPC 适配器。"""
 
+    _SHUTDOWN_STDIN_TIMEOUT: float = 3.0
+    _SHUTDOWN_TERM_TIMEOUT: float = 2.0
+
     def __init__(self, settings: Settings, snapshot: Snapshot):
         self.settings = settings
         self.snapshot = snapshot
         self._run_signals: dict[str, set[asyncio.Event]] = {}
         self.journal = Journal(settings.journal_path, settings.identity, on_event=self._notify_run)
         self._stack = AsyncExitStack()
+        self._stack_active = False
         self._process: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task | None = None
+        self._stderr_collector: BoundedStderrCollector | None = None
+        self._discovery_tracker: DiscoveryTracker | None = None
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._pending_responses: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._active_translator: _PiEventTranslator | None = None
         self._active_done: asyncio.Event | None = None
@@ -536,11 +544,15 @@ class PiAdapter:
                 return self._process
             await self._reset_process()
             mcp_routes = getattr(self.snapshot, "mcp_routes", None)
+            tracker = DiscoveryTracker(is_active=self.has_active_turn)
+            self._discovery_tracker = tracker
+            self._stack_active = True
             mcp_urls = await self._stack.enter_async_context(
                 runtime_mcp_config(
                     mcp_routes,
                     lambda: self.settings.access_token.get_secret_value(),
                     is_active=self.has_active_turn,
+                    discovery_tracker=tracker,
                 )
             )
             pi_home = materialize_pi_home(self.settings.state_root, self.snapshot.path, mcp_urls)
@@ -571,17 +583,45 @@ class PiAdapter:
                 *command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
                 cwd=str(cwd),
                 env=environment,
                 start_new_session=True,
             )
             self._process = process
+            stderr_collector = BoundedStderrCollector(process.stderr)
+            self._stderr_collector = stderr_collector
             self._reader_task = asyncio.create_task(self._read_stdout(process))
             # 通过 get_state 握手确认 Pi RPC 进程已就绪
-            state = await self._send_command("get_state")
-            if not state.get("success", False):
-                raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+            try:
+                state = await self._send_command("get_state")
+                if not state.get("success", False):
+                    raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+            except asyncio.CancelledError:
+                await self._reset_process(clear_tracker=False)
+                raise
+            except Exception:
+                if process.returncode is None:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=0.2)
+                returncode = process.returncode
+                await self._reset_process(clear_tracker=False)
+                discovery_error = tracker.unrecovered_failure()
+                hint = stderr_collector.sanitized_hint()
+                if discovery_error is not None:
+                    logger.warning(
+                        "Pi startup failed due to builtin MCP discovery: reason=%s status=%s code=%s request_id=%s",
+                        discovery_error.diagnostic.reason,
+                        discovery_error.diagnostic.http_status,
+                        discovery_error.diagnostic.error_code,
+                        discovery_error.diagnostic.request_id,
+                    )
+                    raise discovery_error from None
+                if returncode is not None:
+                    logger.warning("Pi process exited during startup: status=%s hint=%s", returncode, hint)
+                    raise RuntimeError(f"Pi process exited with status {returncode}") from None
+                raise
+            tracker.mark_ready()
             return process
 
     def _build_command(self, pi_home: Path) -> list[str]:
@@ -613,25 +653,63 @@ class PiAdapter:
         cmd.extend(["--session-dir", str(sessions_dir)])
         return cmd
 
-    async def _reset_process(self) -> None:
-        reader = self._reader_task
-        self._reader_task = None
-        if reader and not reader.done():
-            reader.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await reader
-        proc = self._process
-        self._process = None
+    async def _teardown_resources(
+        self,
+        reader: asyncio.Task[None] | None,
+        proc: asyncio.subprocess.Process | None,
+        stderr_collector: BoundedStderrCollector | None,
+        stack: AsyncExitStack | None,
+    ) -> None:
+        """统一按“停 stdout -> 持续排空 stderr 至进程组终止 -> 收尾 stderr 与本地代理”顺序清理。"""
+        try:
+            if reader is not None and not reader.done():
+                reader.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await reader
+            if proc is not None:
+                with suppress(Exception):
+                    await terminate_process_group(
+                        proc,
+                        stdin_timeout=self._SHUTDOWN_STDIN_TIMEOUT,
+                        term_timeout=self._SHUTDOWN_TERM_TIMEOUT,
+                        close_stdin=True,
+                        isolated=True,
+                    )
+        finally:
+            if stderr_collector is not None:
+                with suppress(Exception):
+                    await stderr_collector.close(drain_timeout=0.2)
+            if stack is not None:
+                with suppress(Exception):
+                    await stack.aclose()
+
+    def _start_cleanup(self, *, clear_tracker: bool) -> asyncio.Task[None] | None:
+        reader, self._reader_task = self._reader_task, None
+        stderr_collector, self._stderr_collector = self._stderr_collector, None
+        proc, self._process = self._process, None
         self._current_thread_id = None
-        if proc is not None:
-            await terminate_process_group(proc, stdin_timeout=3.0, term_timeout=2.0, close_stdin=True, isolated=True)
+        if clear_tracker:
+            self._discovery_tracker = None
         for fut in self._pending_responses.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("Pi RPC process closed"))
         self._pending_responses.clear()
-        with suppress(Exception):
-            await self._stack.aclose()
-        self._stack = AsyncExitStack()
+        stack: AsyncExitStack | None = None
+        if self._stack_active:
+            stack = self._stack
+            self._stack = AsyncExitStack()
+            self._stack_active = False
+        if reader is None and proc is None and stderr_collector is None and stack is None:
+            return None
+        task = asyncio.create_task(self._teardown_resources(reader, proc, stderr_collector, stack))
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._cleanup_tasks.discard)
+        return task
+
+    async def _reset_process(self, *, clear_tracker: bool = True) -> None:
+        self._start_cleanup(clear_tracker=clear_tracker)
+        while pending := [task for task in self._cleanup_tasks if not task.done()]:
+            await asyncio.gather(*(asyncio.shield(task) for task in pending))
 
     async def _read_stdout(self, process: asyncio.subprocess.Process) -> None:
         """按严格 LF(\\n) 拆帧读取 Pi RPC stdout，不把 Unicode 行分隔符当作边界。"""
@@ -717,6 +795,9 @@ class PiAdapter:
 
     def has_active_turn(self) -> bool:
         return self._active_translator is not None and not self._active_translator.done
+
+    def unrecovered_discovery_failure(self):
+        return self._discovery_tracker.unrecovered_failure() if self._discovery_tracker is not None else None
 
     async def ready(self, *, prewarm_sessions: bool = False) -> None:
         del prewarm_sessions

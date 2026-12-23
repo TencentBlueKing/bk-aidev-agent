@@ -54,6 +54,7 @@ RELAY_SPAN_NAMES = frozenset(
         "adapter.model.request",
         "adapter.model.fallback",
         "adapter.config.sync",
+        "adapter.mcp.discover",
         "adapter.session.load",
         "hermes.home.prepare",
         "hermes.prompt.refresh",
@@ -96,8 +97,10 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "aidev.skill.visible",
         "aidev.session.code",
         "aidev.username",
+        "bk.apigw.request_id",
         "http.request.method",
         "http.response.status_code",
+        "url.path",
     }
 )
 FRAMEWORK_SPANS = LEGACY_FRAMEWORK_SPANS | STANDARD_ENGINE_SPANS

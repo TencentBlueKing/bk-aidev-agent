@@ -429,7 +429,11 @@ async def test_progress_reporter_allows_platform_endpoint_origin_when_ws_host_di
         ("ws://channel.example/ws", "https://channel.example/progress"),
         ("ws://channel.example:443/ws", "https://channel.example/progress"),
         ("ws://channel.example:8080/ws", "https://channel.example:8080/progress"),
-        ("ws://channel.example/ws", "http://channel.example/progress"),
+        ("wss://channel.example/ws", "http://channel.example/progress"),
+        ("ws://channel.example/ws", "http://other.example/progress"),
+        ("ws://channel.example/ws", "http://channel.example:8080/progress"),
+        ("ws://channel.example/ws", "http://channel.example/progress?token=1"),
+        ("", "http://channel.example/progress"),
         ("ws://channel.example:badport/ws", "https://channel.example/progress"),
         ("wss://channel.example/ws#", "https://channel.example/progress"),
         ("wss://channel.example/ws\\path", "https://channel.example/progress"),
@@ -438,11 +442,44 @@ async def test_progress_reporter_allows_platform_endpoint_origin_when_ws_host_di
 )
 async def test_progress_reporter_blocks_ws_scheme_or_port_mismatch(monkeypatch, runner_url, progress_url):
     monkeypatch.delenv("AIDEV_ADAPTER_CONFIG", raising=False)
-    monkeypatch.setenv("CHANNEL_RUNNER_URL", runner_url)
+    if runner_url:
+        monkeypatch.setenv("CHANNEL_RUNNER_URL", runner_url)
+    else:
+        monkeypatch.delenv("CHANNEL_RUNNER_URL", raising=False)
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", progress_url)
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "secret-ticket")
     async with progress.reporting():
         assert progress._active.get() is None
+
+
+async def test_progress_reporter_allows_explicit_trusted_http_without_app_secret(monkeypatch):
+    captured = []
+
+    async def post(client, url, *, json, headers):
+        captured.append(
+            {"url": url, "headers": dict(client.headers), "ticket": headers["X-Startup-Ticket"], "event": json}
+        )
+        return httpx.Response(204)
+
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "ws://channel.example/ws")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "http://channel.example/progress")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "secret-ticket")
+    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "tok-http")
+    monkeypatch.setenv("AIDEV_APP_SECRET", "must-not-leak-over-http")
+    monkeypatch.setenv(
+        "AIDEV_ADAPTER_CONFIG",
+        json.dumps({"endpoint": "https://res.example/stag", "agent_app_code": "demo", "tenant_id": "t"}),
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    async with progress.reporting():
+        assert progress._active.get() is not None
+    assert captured
+    assert all(item["url"] == "http://channel.example/progress" for item in captured)
+    assert all("must-not-leak-over-http" not in str(item["headers"]) for item in captured)
+    assert all(
+        json.loads(item["headers"]["x-bkapi-authorization"]) == {"bk_app_code": "demo", "access_token": "tok-http"}
+        for item in captured
+    )
 
 
 async def test_progress_reporter_allows_platform_endpoint_origin_when_runner_is_ws(monkeypatch):
