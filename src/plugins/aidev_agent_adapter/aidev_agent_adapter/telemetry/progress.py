@@ -229,15 +229,56 @@ def _profile_identity() -> tuple[str, str, str]:
     )
 
 
+_DEFAULT_PORTS = {
+    "http": 80,
+    "https": 443,
+    "ws": 80,
+    "wss": 443,
+}
+_PAIRED_HTTP_SCHEME = {
+    "http": "http",
+    "https": "https",
+    "ws": "http",
+    "wss": "https",
+}
+
+
+def _parsed_origin(url: str, *, allowed_schemes: set[str]) -> tuple[str, str, int] | None:
+    if not isinstance(url, str) or not url or any(ch.isspace() or ord(ch) < 32 or ch in "\\\x7f" for ch in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme not in allowed_schemes
+        or not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.netloc.endswith(":")
+        or parsed.fragment
+        or "#" in url
+        or (port is not None and not 1 <= port <= 65535)
+    ):
+        return None
+    return parsed.scheme, parsed.hostname.lower(), _DEFAULT_PORTS[parsed.scheme] if port is None else port
+
+
 def _same_origin(left: str, right: str, *, expected_schemes: set[str]) -> bool:
-    if not left or not right:
+    left_origin = _parsed_origin(left, allowed_schemes=expected_schemes)
+    if left_origin is None:
         return False
-    a, b = urlsplit(left), urlsplit(right)
-    if a.scheme not in expected_schemes or not a.hostname or not b.hostname:
+    left_scheme, left_host, left_port = left_origin
+    paired_scheme = _PAIRED_HTTP_SCHEME.get(left_scheme)
+    if paired_scheme is None:
         return False
-    a_port = 443 if a.port is None else a.port
-    b_port = 443 if b.port is None else b.port
-    return a.hostname.lower() == b.hostname.lower() and a_port == b_port
+    right_origin = _parsed_origin(right, allowed_schemes={paired_scheme})
+    if right_origin is None:
+        return False
+    _, right_host, right_port = right_origin
+    return left_host == right_host and left_port == right_port
 
 
 @asynccontextmanager
@@ -258,7 +299,7 @@ async def reporting():
     app_code = os.environ.pop("AIDEV_STARTUP_PROGRESS_APP_CODE", "") or profile_app_code
     tenant = os.environ.pop("AIDEV_STARTUP_PROGRESS_TENANT_ID", "") or profile_tenant
     runner_url = os.environ.get("CHANNEL_RUNNER_URL", "")
-    same_channel = _same_origin(runner_url, url, expected_schemes={"wss"})
+    same_channel = _same_origin(runner_url, url, expected_schemes={"ws", "wss"})
     same_platform = _same_origin(profile_endpoint, url, expected_schemes={"https"})
     if runner_url and not (same_channel or same_platform):
         yield
