@@ -1,4 +1,4 @@
-"""由用户沙箱发起管控连接；支持单 Socket 多路复用并向下兼容旧版独立会话 WSS。"""
+"""由用户沙箱发起管控连接；支持单 Socket 多路复用并向下兼容旧版独立会话 WS/WSS。"""
 
 import asyncio
 import json
@@ -34,6 +34,7 @@ MULTIPLEX_EVENT_QUEUE_SIZE = 64
 EVENT_ACK_WINDOW = 64
 EVENT_ACK_TIMEOUT = 30.0
 _PROPAGATOR = TraceContextTextMapPropagator()
+_WS_DEFAULT_PORTS = {"ws": 80, "wss": 443}
 
 
 def _reconnect_sleep_seconds(delay: float) -> float:
@@ -128,24 +129,26 @@ async def _send_relay_spans_multiplex(writer: _MultiplexWriter, epoch: int) -> N
 
 
 def origin(url: str) -> tuple[str, int]:
-    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 for ch in url):
-        raise ValueError("expected a secure Channel URL")
-    target = urlsplit(url)
+    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 or ch in "\\\x7f" for ch in url):
+        raise ValueError("expected a WebSocket Channel URL")
     try:
+        target = urlsplit(url)
         port = target.port
     except ValueError as exc:
-        raise ValueError("expected a secure Channel URL") from exc
+        raise ValueError("expected a WebSocket Channel URL") from exc
     if (
-        target.scheme != "wss"
+        target.scheme not in _WS_DEFAULT_PORTS
         or not target.hostname
         or "@" in target.netloc
-        or target.username
-        or target.password
+        or target.username is not None
+        or target.password is not None
+        or target.netloc.endswith(":")
         or target.fragment
+        or "#" in url
         or (port is not None and not 1 <= port <= 65535)
     ):
-        raise ValueError("expected a secure Channel URL")
-    return target.hostname, 443 if port is None else port
+        raise ValueError("expected a WebSocket Channel URL")
+    return target.hostname, _WS_DEFAULT_PORTS[target.scheme] if port is None else port
 
 
 async def _serve_multiplexed_runner(
@@ -410,6 +413,8 @@ async def serve_runner(
     receipt = receipt if receipt is not None else {}
     send_receipt = True
     origin(url)
+    if urlsplit(url).scheme == "ws":
+        logger.warning("Runner configured with plaintext ws://; use only on trusted networks")
     ticket_value: str | None = (
         ticket_file.get_secret_value().strip()
         if isinstance(ticket_file, SecretStr)

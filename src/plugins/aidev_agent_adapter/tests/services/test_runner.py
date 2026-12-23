@@ -12,8 +12,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from websockets.asyncio.server import serve
+from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.frames import Close
+from websockets.http11 import Response
 
 
 async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_path, monkeypatch):
@@ -580,3 +582,147 @@ async def test_runner_reconnect_reports_reconnect_ms_after_disconnect(adapter, t
     assert len(register_frames) == 2
     assert "reconnect_ms" not in register_frames[0]
     assert register_frames[1]["reconnect_ms"] == 1350
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("ws://channel.example/runner", ("channel.example", 80)),
+        ("ws://channel.example:80/runner", ("channel.example", 80)),
+        ("ws://channel.example:8080/runner", ("channel.example", 8080)),
+        ("WS://Channel.Example/runner", ("channel.example", 80)),
+        ("ws://[2001:db8::1]/runner", ("2001:db8::1", 80)),
+        ("wss://channel.example/runner", ("channel.example", 443)),
+        ("wss://channel.example:443/runner", ("channel.example", 443)),
+        ("wss://channel.example:8443/runner", ("channel.example", 8443)),
+        ("WSS://Channel.Example/runner", ("channel.example", 443)),
+        ("wss://[2001:db8::1]/runner", ("2001:db8::1", 443)),
+    ],
+)
+def test_runner_origin_accepts_ws_and_wss_with_default_ports(url, expected):
+    assert runner_module.origin(url) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://channel.example/runner",
+        "https://channel.example/runner",
+        "ftp://channel.example/runner",
+        "file:///tmp/runner",
+        "",
+        "ws:///runner",
+        "wss:///runner",
+        "ws://user@channel.example/runner",
+        "ws://user:pass@channel.example/runner",
+        "wss://user:pass@channel.example/runner",
+        "ws://@channel.example/runner",
+        "ws://channel.example/runner#frag",
+        "ws://channel.example/runner#",
+        "ws://channel.example:0/runner",
+        "ws://channel.example:65536/runner",
+        "ws://channel.example:abc/runner",
+        "ws://channel.example:/runner",
+        "ws://[::1]:/runner",
+        "ws://[invalid/runner",
+        "ws://channel.example/runner\n",
+        "ws://channel.example/runner\x7f",
+        "ws://evil.example\\@channel.example/runner",
+    ],
+)
+def test_runner_origin_rejects_invalid_scheme_credentials_or_format(url):
+    with pytest.raises(ValueError, match="WebSocket Channel URL"):
+        runner_module.origin(url)
+
+
+async def test_runner_connects_over_explicit_ws_and_multiplexes_session(adapter, tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+    ticket = tmp_path / "ticket"
+    ticket.write_text("ws-runner-ticket")
+    connections = asyncio.Queue()
+
+    async def accept(ws):
+        assert ws.request.headers["X-Bk-Tenant-Id"] == adapter.settings.tenant_id
+        assert (
+            ws.request.headers["X-Bkapi-Authorization"] == adapter.settings.gateway_headers()["X-Bkapi-Authorization"]
+        )
+        await connections.put(ws)
+        await ws.wait_closed()
+
+    with caplog.at_level("WARNING", logger=runner_module.logger.name):
+        async with serve(accept, "127.0.0.1", 0) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/runner"
+            task = asyncio.create_task(serve_runner(adapter, url, ticket, "ws-1"))
+            try:
+                async with asyncio.timeout(10):
+                    ws = await connections.get()
+                    register = json.loads(await ws.recv())
+                    assert register["type"] == "runner.register" and register["ticket"] == "ws-runner-ticket"
+                    await send_frame(ws, "runner.ready", epoch=1, session_multiplex=True)
+                    await send_frame(ws, "chat.submit", epoch=1, session_code="s-ws", run_id="r-ws", text="ping")
+                    while True:
+                        msg = json.loads(await ws.recv())
+                        if msg.get("type") == "session.event" and msg["event"]["type"] == "RUN_FINISHED":
+                            break
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    assert any("plaintext ws://" in record.message for record in caplog.records)
+    assert all(
+        "ws-runner-ticket" not in record.message and "127.0.0.1" not in record.message for record in caplog.records
+    )
+
+
+async def test_runner_does_not_follow_redirect_on_ws(adapter, tmp_path, monkeypatch):
+    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+    ticket = tmp_path / "ticket"
+    ticket.write_text("ws-redirect-ticket")
+    redirected_hits = 0
+
+    async def target_accept(ws):
+        nonlocal redirected_hits
+        redirected_hits += 1
+        await ws.wait_closed()
+
+    async with serve(target_accept, "127.0.0.1", 0) as target_server:
+        target_url = f"ws://127.0.0.1:{target_server.sockets[0].getsockname()[1]}/stolen"
+
+        def redirect_request(_connection, _request):
+            return Response(302, "Found", Headers([("Location", target_url)]))
+
+        async with serve(target_accept, "127.0.0.1", 0, process_request=redirect_request) as origin_server:
+            origin_url = f"ws://127.0.0.1:{origin_server.sockets[0].getsockname()[1]}/runner"
+            with pytest.raises(InvalidStatus) as exc_info:
+                await asyncio.wait_for(serve_runner(adapter, origin_url, ticket, "ws-redir"), 5)
+            assert exc_info.value.response.status_code == 302
+    assert redirected_hits == 0
+
+
+async def test_runner_does_not_downgrade_wss_to_ws_on_failure(adapter, tmp_path, monkeypatch):
+    attempted_urls: list[str] = []
+
+    class FailingTLS:
+        def __init__(self, url, **_kwargs):
+            attempted_urls.append(url)
+
+        async def __aenter__(self):
+            if len(attempted_urls) < 3:
+                raise ssl.SSLError("tls handshake failed")
+            raise InvalidStatus(SimpleNamespace(status_code=401))
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def fast_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(runner_module, "DirectConnection", FailingTLS)
+    monkeypatch.setattr(runner_module.asyncio, "sleep", fast_sleep)
+    ticket = tmp_path / "ticket"
+    ticket.write_text("signed-ticket")
+
+    with pytest.raises(InvalidStatus):
+        await asyncio.wait_for(serve_runner(adapter, "wss://channel.example/runner", ticket, "wss-no-downgrade"), 1)
+
+    assert attempted_urls == ["wss://channel.example/runner"] * 3

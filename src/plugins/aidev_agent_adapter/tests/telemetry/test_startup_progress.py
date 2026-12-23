@@ -157,3 +157,50 @@ async def test_reporting_reuses_runner_ticket_and_adapter_config_without_popping
     assert all(item["ticket"] == "runner-ticket" for item in captured)
     assert all(item["auth"] == {"bk_app_code": "agent-app", "access_token": "tok-1"} for item in captured)
     assert all(item["tenant"] == "tenant-a" for item in captured)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "schemes", "expected"),
+    [
+        ("wss://channel.example/runner", "https://channel.example/progress", {"ws", "wss"}, True),
+        ("wss://channel.example:443/runner", "https://channel.example/progress", {"ws", "wss"}, True),
+        ("wss://channel.example:8443/runner", "https://channel.example:8443/progress", {"ws", "wss"}, True),
+        ("wss://[2001:db8::1]/runner", "https://[2001:db8::1]:443/progress", {"ws", "wss"}, True),
+        ("ws://channel.example/runner", "http://channel.example/progress", {"ws", "wss"}, True),
+        ("ws://channel.example:80/runner", "http://channel.example/progress", {"ws", "wss"}, True),
+        ("ws://channel.example:8080/runner", "http://channel.example:8080/progress", {"ws", "wss"}, True),
+        ("ws://[2001:db8::1]/runner", "http://[2001:db8::1]:80/progress", {"ws", "wss"}, True),
+        ("https://platform.example/stag", "https://platform.example/progress", {"https"}, True),
+        ("ws://channel.example/runner", "https://channel.example/progress", {"ws", "wss"}, False),
+        ("ws://channel.example:443/runner", "https://channel.example/progress", {"ws", "wss"}, False),
+        ("ws://channel.example:8080/runner", "https://channel.example:8080/progress", {"ws", "wss"}, False),
+        ("wss://channel.example/runner", "http://channel.example/progress", {"ws", "wss"}, False),
+        ("ws://channel.example:8080/runner", "http://channel.example/progress", {"ws", "wss"}, False),
+        ("http://platform.example/stag", "https://platform.example/progress", {"https"}, False),
+        ("wss://user:pass@channel.example/runner", "https://channel.example/progress", {"ws", "wss"}, False),
+        ("ws://channel.example:99999/runner", "http://channel.example/progress", {"ws", "wss"}, False),
+        ("wss://channel.example:0/runner", "https://channel.example:0/progress", {"ws", "wss"}, False),
+        ("ws://channel.example:/runner", "http://channel.example/progress", {"ws", "wss"}, False),
+        ("ws://channel.example/runner#frag", "http://channel.example/progress", {"ws", "wss"}, False),
+        ("wss://channel.example/runner#", "https://channel.example/progress", {"ws", "wss"}, False),
+        ("ws://channel.example/runner#", "http://channel.example/progress", {"ws", "wss"}, False),
+        ("wss://channel.example/runner\\path", "https://channel.example/progress", {"ws", "wss"}, False),
+        ("ws://channel.example/runner\\path", "http://channel.example/progress", {"ws", "wss"}, False),
+    ],
+)
+def test_same_origin_enforces_scheme_pairing_and_default_ports(left, right, schemes, expected):
+    assert progress._same_origin(left, right, expected_schemes=schemes) is expected
+
+
+@pytest.mark.parametrize(
+    ("url", "schemes"),
+    [
+        ("wss://channel.example:0/runner", {"ws", "wss"}),
+        ("ws://channel.example:0/runner", {"ws", "wss"}),
+        ("https://channel.example:0/progress", {"https"}),
+        ("wss://channel.example/runner#", {"ws", "wss"}),
+        ("wss://channel.example/runner\\path", {"ws", "wss"}),
+    ],
+)
+def test_parsed_origin_rejects_zero_port_empty_fragment_and_backslash(url, schemes):
+    assert progress._parsed_origin(url, allowed_schemes=schemes) is None
