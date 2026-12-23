@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 from aiohttp import web
 
-from .tool_runtime import BuiltinRoute, ToolRuntime
+from .tool_runtime import BuiltinRoute, DiscoveryTracker, ToolRuntime
 from ..exceptions import PlatformError
 
 BUILTIN_NAME = "aidev_runtime"
@@ -62,16 +62,24 @@ def _content(value, failed=False):
 
 
 class BuiltinMCP:
-    def __init__(self, route: BuiltinRoute, token_provider, *, is_active: Callable[[], bool] | None = None):
+    def __init__(
+        self,
+        route: BuiltinRoute,
+        token_provider,
+        *,
+        is_active: Callable[[], bool] | None = None,
+        discovery_tracker: DiscoveryTracker | None = None,
+    ):
         self.route = route
         self.token_provider = token_provider
         self.is_active = is_active
+        self.discovery_tracker = discovery_tracker
         self._sessions: OrderedDict[str, ToolRuntime] = OrderedDict()
 
     def _initialize(self, rid, version):
         # 一个回环地址可能服务多个 MCP 客户端，按协议会话隔离发现记录，不依赖 TCP 连接。
         session_id = secrets.token_urlsafe(24)
-        self._sessions[session_id] = ToolRuntime(self.route, self.token_provider)
+        self._sessions[session_id] = ToolRuntime(self.route, self.token_provider, tracker=self.discovery_tracker)
         if len(self._sessions) > _MAX_SESSIONS:
             self._sessions.popitem(last=False)
         response = _reply(

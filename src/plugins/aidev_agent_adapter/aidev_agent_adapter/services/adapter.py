@@ -19,7 +19,7 @@ from .builtin_mcp import knowledge_prompt
 from .config_sync import Snapshot
 from .journal import Journal
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
-from ..packages.process import spawn_isolated_stdio_transport
+from ..packages.process import BoundedStderrCollector, spawn_isolated_stdio_transport
 from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
 from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
@@ -90,6 +90,9 @@ class Adapter:
     def has_active_turn(self) -> bool:
         return bool(self._active)
 
+    def unrecovered_discovery_failure(self):
+        return self.runtime.unrecovered_discovery_failure()
+
     async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
         callback = self._on_session_bound
         if callback is None:
@@ -159,14 +162,44 @@ class Adapter:
             *command,
             env=environment,
             cwd=self.working_directory,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
         ) as (reader, writer, process):
+            stderr_collector = BoundedStderrCollector(process.stderr)
             connection = connect_to_agent(self, writer, reader)
             try:
-                await connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities())
+                try:
+                    await connection.initialize(
+                        protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities()
+                    )
+                except Exception:
+                    if process.returncode is None:
+                        with suppress(TimeoutError):
+                            await asyncio.wait_for(process.wait(), timeout=0.2)
+                    await stderr_collector.close(drain_timeout=0.2)
+                    discovery_error = self.runtime.unrecovered_discovery_failure()
+                    if discovery_error is not None:
+                        logger.warning(
+                            "ACP startup failed due to builtin MCP discovery: engine=%s reason=%s status=%s code=%s request_id=%s",
+                            self.settings.engine,
+                            discovery_error.diagnostic.reason,
+                            discovery_error.diagnostic.http_status,
+                            discovery_error.diagnostic.error_code,
+                            discovery_error.diagnostic.request_id,
+                        )
+                        raise discovery_error from None
+                    if process.returncode is not None:
+                        logger.warning(
+                            "ACP process exited during startup: engine=%s status=%s hint=%s",
+                            self.settings.engine,
+                            process.returncode,
+                            stderr_collector.sanitized_hint(),
+                        )
+                        raise RuntimeError(f"Engine process exited with status {process.returncode}") from None
+                    raise
                 yield connection, process
             finally:
                 await connection.close()
+                await stderr_collector.close(drain_timeout=0.2)
 
     async def _connect(self) -> None:
         await self._reset_dead_connection()
@@ -191,6 +224,7 @@ class Adapter:
 
     async def ready(self, *, prewarm_sessions: bool = False) -> None:
         connection = await self._ensure_connected()
+        self.runtime.mark_discovery_ready()
         self._prewarm_sessions = prewarm_sessions
         self._start_standby(connection)
 

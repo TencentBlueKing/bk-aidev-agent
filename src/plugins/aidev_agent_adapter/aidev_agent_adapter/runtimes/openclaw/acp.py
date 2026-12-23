@@ -18,6 +18,17 @@ _DEFAULT_GATEWAY_PORT = 18789
 class OpenClawACP(ACPRuntime):
     def __init__(self):
         self._turns: dict[str, ToolExecutionSpans] = {}
+        self._discovery_tracker = None
+
+    def set_discovery_tracker(self, tracker) -> None:
+        self._discovery_tracker = tracker
+
+    def unrecovered_discovery_failure(self):
+        return self._discovery_tracker.unrecovered_failure() if self._discovery_tracker is not None else None
+
+    def mark_discovery_ready(self) -> None:
+        if self._discovery_tracker is not None:
+            self._discovery_tracker.mark_ready()
 
     def connect(self, settings, snapshot, cwd, env, start_acp):
         adapter = getattr(start_acp, "__self__", None)

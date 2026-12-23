@@ -12,6 +12,70 @@ from typing import Any
 
 from acp.transports import default_environment
 
+_STDERR_READ_CHUNK = 4096
+_STDERR_MAX_BYTES = 8192
+_STDERR_SAFE_SIGNATURES: tuple[tuple[str, str], ...] = (
+    ("adapter mcp", "mcp_error"),
+    ("cannot find module", "module_missing"),
+    ("eacces", "permission_denied"),
+    ("permission denied", "permission_denied"),
+    ("enoent", "file_not_found"),
+    ("syntaxerror", "syntax_error"),
+    ("heap out of memory", "oom"),
+    ("memoryerror", "oom"),
+)
+
+
+class BoundedStderrCollector:
+    """后台持续排干子进程 stderr，防止管道阻塞并仅保留受限尾部用于安全错误分类。"""
+
+    def __init__(self, stream: asyncio.StreamReader | None, *, max_bytes: int = _STDERR_MAX_BYTES):
+        self._stream = stream
+        self._max_bytes = max(256, max_bytes)
+        self._buffer = bytearray()
+        self.total_bytes = 0
+        self.truncated = False
+        self._task: asyncio.Task[None] | None = asyncio.create_task(self._drain()) if stream is not None else None
+
+    async def _drain(self) -> None:
+        assert self._stream is not None
+        try:
+            while chunk := await self._stream.read(_STDERR_READ_CHUNK):
+                self.total_bytes += len(chunk)
+                if len(chunk) >= self._max_bytes:
+                    self._buffer = bytearray(chunk[-self._max_bytes :])
+                    self.truncated = True
+                    continue
+                self._buffer.extend(chunk)
+                overflow = len(self._buffer) - self._max_bytes
+                if overflow > 0:
+                    del self._buffer[:overflow]
+                    self.truncated = True
+        except (asyncio.CancelledError, OSError, ValueError):
+            return
+
+    def sanitized_hint(self) -> str | None:
+        """仅返回白名单错误分类标签，绝不暴露原始 stderr、路径、凭据或用户输入。"""
+        if not self._buffer:
+            return None
+        lowered = self._buffer.decode("utf-8", errors="ignore").casefold()
+        for needle, label in _STDERR_SAFE_SIGNATURES:
+            if needle in lowered:
+                return label
+        return None
+
+    async def close(self, *, drain_timeout: float = 0.2) -> None:
+        task, self._task = self._task, None
+        if task is None:
+            return
+        if not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=drain_timeout)
+            except (TimeoutError, Exception):
+                task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+
 
 async def run_until_terminated(operation):
     loop = asyncio.get_running_loop()

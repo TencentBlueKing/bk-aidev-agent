@@ -34,13 +34,14 @@ from opentelemetry.trace import Status, StatusCode
 from .spec import PiSpec
 from ..assets import runtime_files
 from ...packages.isolation import wrap_engine_command
-from ...packages.process import signal_process_group, terminate_process_group
+from ...packages.process import BoundedStderrCollector, signal_process_group, terminate_process_group
 from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, engine_writable_directory
 from ...protocols.models import Settings
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute, knowledge_prompt
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
 from ...services.proxies import runtime_mcp_config
+from ...services.tool_runtime import DiscoveryTracker
 from ...telemetry import otel
 from ...telemetry.genai_contract import (
     DEFAULT_MAX_INPUT_LENGTH,
@@ -487,6 +488,8 @@ class PiAdapter:
         self._stack = AsyncExitStack()
         self._process: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task | None = None
+        self._stderr_collector: BoundedStderrCollector | None = None
+        self._discovery_tracker: DiscoveryTracker | None = None
         self._pending_responses: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._active_translator: _PiEventTranslator | None = None
         self._active_done: asyncio.Event | None = None
@@ -536,11 +539,14 @@ class PiAdapter:
                 return self._process
             await self._reset_process()
             mcp_routes = getattr(self.snapshot, "mcp_routes", None)
+            tracker = DiscoveryTracker(is_active=self.has_active_turn)
+            self._discovery_tracker = tracker
             mcp_urls = await self._stack.enter_async_context(
                 runtime_mcp_config(
                     mcp_routes,
                     lambda: self.settings.access_token.get_secret_value(),
                     is_active=self.has_active_turn,
+                    discovery_tracker=tracker,
                 )
             )
             pi_home = materialize_pi_home(self.settings.state_root, self.snapshot.path, mcp_urls)
@@ -571,17 +577,43 @@ class PiAdapter:
                 *command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
                 cwd=str(cwd),
                 env=environment,
                 start_new_session=True,
             )
             self._process = process
+            stderr_collector = BoundedStderrCollector(process.stderr)
+            self._stderr_collector = stderr_collector
             self._reader_task = asyncio.create_task(self._read_stdout(process))
             # 通过 get_state 握手确认 Pi RPC 进程已就绪
-            state = await self._send_command("get_state")
-            if not state.get("success", False):
-                raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+            try:
+                state = await self._send_command("get_state")
+                if not state.get("success", False):
+                    raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+            except Exception:
+                if process.returncode is None:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=0.2)
+                await stderr_collector.close(drain_timeout=0.2)
+                discovery_error = tracker.unrecovered_failure()
+                hint = stderr_collector.sanitized_hint()
+                returncode = process.returncode
+                await self._reset_process()
+                if discovery_error is not None:
+                    logger.warning(
+                        "Pi startup failed due to builtin MCP discovery: reason=%s status=%s code=%s request_id=%s",
+                        discovery_error.diagnostic.reason,
+                        discovery_error.diagnostic.http_status,
+                        discovery_error.diagnostic.error_code,
+                        discovery_error.diagnostic.request_id,
+                    )
+                    raise discovery_error from None
+                if returncode is not None:
+                    logger.warning("Pi process exited during startup: status=%s hint=%s", returncode, hint)
+                    raise RuntimeError(f"Pi process exited with status {returncode}") from None
+                raise
+            tracker.mark_ready()
             return process
 
     def _build_command(self, pi_home: Path) -> list[str]:
@@ -620,11 +652,16 @@ class PiAdapter:
             reader.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await reader
+        stderr_collector = self._stderr_collector
+        self._stderr_collector = None
+        self._discovery_tracker = None
         proc = self._process
         self._process = None
         self._current_thread_id = None
         if proc is not None:
             await terminate_process_group(proc, stdin_timeout=3.0, term_timeout=2.0, close_stdin=True, isolated=True)
+        if stderr_collector is not None:
+            await stderr_collector.close(drain_timeout=0.2)
         for fut in self._pending_responses.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("Pi RPC process closed"))
@@ -717,6 +754,9 @@ class PiAdapter:
 
     def has_active_turn(self) -> bool:
         return self._active_translator is not None and not self._active_translator.done
+
+    def unrecovered_discovery_failure(self):
+        return self._discovery_tracker.unrecovered_failure() if self._discovery_tracker is not None else None
 
     async def ready(self, *, prewarm_sessions: bool = False) -> None:
         del prewarm_sessions

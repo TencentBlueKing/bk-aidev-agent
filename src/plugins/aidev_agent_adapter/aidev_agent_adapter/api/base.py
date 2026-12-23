@@ -12,7 +12,13 @@ import httpx
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-from ..exceptions import PlatformAPIError, PlatformError, PlatformTransportError
+from ..exceptions import (
+    PlatformAPIError,
+    PlatformError,
+    PlatformResponseFormatError,
+    PlatformTransportError,
+    sanitize_request_id,
+)
 from ..protocols.models import Settings
 
 _PROPAGATOR = TraceContextTextMapPropagator()
@@ -201,28 +207,63 @@ class AsyncBaseClient:
         try:
             payload_args = {"json": params} if operation.method == "POST" else {"params": params}
             response = await self.client.request(operation.method, url, headers=headers, **payload_args)
+            request_id = sanitize_request_id(
+                response.headers.get("X-Bkapi-Request-Id") or response.headers.get("X-Request-Id")
+            )
             if span is not None:
-                span.set_attributes(
-                    {"http.request.method": operation.method, "http.response.status_code": response.status_code}
-                )
+                attrs: dict[str, str | int] = {
+                    "http.request.method": operation.method,
+                    "http.response.status_code": response.status_code,
+                }
+                if request_id:
+                    attrs["bk.apigw.request_id"] = request_id
+                span.set_attributes(attrs)
             response.raise_for_status()
-            payload = response.json()
+            try:
+                payload = response.json()
+            except ValueError:
+                raise PlatformResponseFormatError(
+                    "AIDev API returned invalid envelope",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                ) from None
             if not isinstance(payload, dict):
-                raise PlatformError("AIDev API returned invalid envelope")
+                raise PlatformResponseFormatError(
+                    "AIDev API returned invalid envelope",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                )
             if payload.get("result") is False or payload.get("code", 0) not in (0, "0", "success"):
-                raise PlatformAPIError("AIDev API rejected the request", payload)
+                raise PlatformAPIError(
+                    "AIDev API rejected the request",
+                    payload,
+                    status_code=response.status_code,
+                    request_id=request_id,
+                )
             data = payload.get("data")
             if not isinstance(data, dict):
-                raise PlatformError("AIDev API returned invalid data")
+                raise PlatformResponseFormatError(
+                    "AIDev API returned invalid data",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                )
             return data
         except httpx.HTTPStatusError as exc:
             try:
                 payload = exc.response.json()
             except ValueError:
                 payload = None
+            request_id = sanitize_request_id(
+                exc.response.headers.get("X-Bkapi-Request-Id") or exc.response.headers.get("X-Request-Id")
+            )
             raise PlatformAPIError(
-                f"AIDev request failed: HTTP {exc.response.status_code}", payload, status_code=exc.response.status_code
+                f"AIDev request failed: HTTP {exc.response.status_code}",
+                payload,
+                status_code=exc.response.status_code,
+                request_id=request_id,
             ) from None
+        except httpx.TimeoutException:
+            raise PlatformTransportError("AIDev request failed", is_timeout=True) from None
         except httpx.TransportError:
             raise PlatformTransportError("AIDev request failed") from None
         except (httpx.HTTPError, ValueError):

@@ -197,11 +197,18 @@ class BaseRuntimeRunner(RuntimeLauncher):
         if daemon_ready_ms is not None:
             return daemon_ready_ms
         started = asyncio.get_running_loop().time()
-        async with asyncio.timeout(self.ready_timeout):
-            if self.prewarm_sessions:
-                await adapter.ready(prewarm_sessions=True)
-            else:
-                await adapter.ready()
+        try:
+            async with asyncio.timeout(self.ready_timeout):
+                if self.prewarm_sessions:
+                    await adapter.ready(prewarm_sessions=True)
+                else:
+                    await adapter.ready()
+        except Exception:
+            finder = getattr(adapter, "unrecovered_discovery_failure", None)
+            discovery_error = finder() if callable(finder) else None
+            if discovery_error is not None:
+                raise discovery_error from None
+            raise
         return round((asyncio.get_running_loop().time() - started) * 1000)
 
     async def serve_resident(
