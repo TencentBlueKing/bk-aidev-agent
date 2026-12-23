@@ -178,14 +178,18 @@ async def test_dispatch_and_token_rotation(settings, monkeypatch, credential):
         if request.url.host == "gateway.example":
             return httpx.Response(200, text="done", request=request)
         body = json.loads(request.content)
-        path = "/bkaidev/scene/tool_proxy/tool_proxy/runtime/tools/"
+        path = {
+            "list": "/openapi/aidev/agents/v1/runtime/tools/",
+            "invoke": "/bkaidev/scene/tool_proxy/tool_proxy/runtime/tools/",
+        }[body["action"]]
+        assert request.method == "POST"
         assert request.url.path == path and not request.url.query
         assert body["version"] == settings.version and body["generation"] == 12 and body["call_id"]
         data = {
             "list": {"tools": [definition(credential=credential)]},
             "invoke": {"result": "done"},
         }[body["action"]]
-        return httpx.Response(200, json={"result": True, "data": data}, request=request)
+        return httpx.Response(200, json={"result": True, "code": "success", "data": data}, request=request)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     token = "initial"
@@ -339,8 +343,9 @@ async def test_gateway_outage_keeps_only_knowledge(settings, monkeypatch, status
     available = True
 
     async def send(self, request, **kwargs):
-        if request.url.path.endswith("/knowledgebase/query/"):
+        if request.url.path == "/openapi/aidev/resource/v1/knowledgebase/query/":
             return httpx.Response(200, request=request, json={"data": {"knowledge_content": ["found"]}})
+        assert request.url.path == "/openapi/aidev/agents/v1/runtime/tools/"
         assert json.loads(request.content)["action"] == "list"
         if available:
             return httpx.Response(200, request=request, json={"data": {"tools": [definition()]}})
