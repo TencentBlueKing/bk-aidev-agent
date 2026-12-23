@@ -144,14 +144,21 @@ def build_model_node(
         "template",
         StructuredChatFormatMiddleware(use_structured_response=use_structured_response),
     )
-    context_assembly.add_middleware("template", RoleDefinitionMiddleware())
+    # 内置提示词开关：关闭后跳过四个内置段（角色定义/北京时间/图片渲染/防复述），场景 NOTES 仅保留注意行
+    enable_builtin_prompt = node_options.enable_builtin_prompt
+    context_assembly.add_middleware("template", RoleDefinitionMiddleware(enable_builtin_prompt=enable_builtin_prompt))
     context_assembly.add_middleware(
         "template",
-        DecisionSystemMiddleware(enable_query_clarification=node_options.enable_query_clarification),
+        DecisionSystemMiddleware(
+            enable_query_clarification=node_options.enable_query_clarification,
+            enable_builtin_prompt=enable_builtin_prompt,
+        ),
     )
-    context_assembly.add_middleware("template", BeijingTimeMiddleware())
-    context_assembly.add_middleware("template", ImageRenderingMiddleware())
-    context_assembly.add_middleware("template", NoSystemInThinkingMiddleware())
+    context_assembly.add_middleware("template", BeijingTimeMiddleware(enable_builtin_prompt=enable_builtin_prompt))
+    context_assembly.add_middleware("template", ImageRenderingMiddleware(enable_builtin_prompt=enable_builtin_prompt))
+    context_assembly.add_middleware(
+        "template", NoSystemInThinkingMiddleware(enable_builtin_prompt=enable_builtin_prompt)
+    )
     context_assembly.add_middleware("template", HistorySystemPromptMiddleware())
     # 注入数据安全行为契约（模型引导层，软引导；硬约束见 utils 级防护）
     if node_options.enable_security_guidance:

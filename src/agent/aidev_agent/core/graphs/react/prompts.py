@@ -188,14 +188,24 @@ ATOM_CLARIFYING_INSTRUCTION = (
     "并且提供给你的知识库知识和用户最新提问是有一定联系的前提下才能选择本情况！"
 )
 
-ATOM_PRIVATE_NOTES = (
+ATOM_PRIVATE_NOTES_CORE = (
     "\n\n注意：务必严格遵循以上要求和返回格式！请尽量保持答案简洁！请务必使用中文回答！"
-    "\n\n" + ATOM_NO_SYSTEM_IN_THINKING + "\n\n" + ATOM_BEIJING_NOW + ATOM_IMAGE_RENDERING
 )
 
-ATOM_CLARIFYING_NOTES = (
+# 完整 NOTES = 注意行 + 内置段（防复述/北京时间/图片渲染）；保留原常量供存量引用与逐字节回归
+ATOM_PRIVATE_NOTES = (
+    ATOM_PRIVATE_NOTES_CORE
+    + "\n\n" + ATOM_NO_SYSTEM_IN_THINKING + "\n\n" + ATOM_BEIJING_NOW + ATOM_IMAGE_RENDERING
+)
+
+ATOM_CLARIFYING_NOTES_CORE = (
     "\n\n注意：务必严格遵循以上要求和返回格式！请尽量保持答案简洁！请务必使用中文回答！"
-    "\n\n" + ATOM_NO_SYSTEM_IN_THINKING + "\n\n" + ATOM_BEIJING_NOW + ATOM_IMAGE_RENDERING
+)
+
+# 完整 NOTES = 注意行 + 内置段（防复述/北京时间/图片渲染）；保留原常量供存量引用与逐字节回归
+ATOM_CLARIFYING_NOTES = (
+    ATOM_CLARIFYING_NOTES_CORE
+    + "\n\n" + ATOM_NO_SYSTEM_IN_THINKING + "\n\n" + ATOM_BEIJING_NOW + ATOM_IMAGE_RENDERING
 )
 
 ATOM_PRIVATE_TOOL_CALLING_HUMAN = _atom(

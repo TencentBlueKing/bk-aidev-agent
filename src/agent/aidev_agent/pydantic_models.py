@@ -283,6 +283,10 @@ class ModelContextSettings(BaseModel):
     )
     enable_judge_response: bool = Field(default=False, description="是否启用任务完成度评估")
     context_window: int = Field(default=16, description="上下文窗口轮数上限（user 消息条数），超限在装配期截断")
+    enable_builtin_prompt: bool = Field(
+        default=True,
+        description="是否启用 SDK 内置提示词（角色定义/北京时间/图片渲染/防复述等内置段）；关闭后仅保留场景必需与安全契约",
+    )
 
     handoff: HandoffSettings = Field(default_factory=HandoffSettings, description="Handoff 上下文压缩配置")
 

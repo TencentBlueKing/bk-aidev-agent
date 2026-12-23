@@ -61,9 +61,12 @@ class StructuredChatFormatMiddleware:
 class RoleDefinitionMiddleware:
     """Set base role definition for tool_calling system prompt."""
 
+    def __init__(self, *, enable_builtin_prompt: bool = True):
+        self.enable_builtin_prompt = enable_builtin_prompt
+
     def __call__(self, ctx: ProcessorContext, next: NextFunction) -> None:
         mode = ctx.metadata.get("prompt_mode", "tool_calling")
-        if mode == "tool_calling":
+        if mode == "tool_calling" and self.enable_builtin_prompt:
             p = _get_prompt_atoms()
             ctx.prompt_slots.system = p.ATOM_ROLE_DEFINITION
 
@@ -82,8 +85,9 @@ class DecisionSystemMiddleware:
         "{% if not use_general_knowledge_on_miss %}如果无法使用提供的工具回答，请使用拒答文案'{{rejection_response}}'拒绝回答。{% endif -%}"
     )
 
-    def __init__(self, *, enable_query_clarification: bool):
+    def __init__(self, *, enable_query_clarification: bool, enable_builtin_prompt: bool = True):
         self.enable_query_clarification = enable_query_clarification
+        self.enable_builtin_prompt = enable_builtin_prompt
 
     def __call__(self, ctx: ProcessorContext, next: NextFunction) -> None:
         p = _get_prompt_atoms()
@@ -120,19 +124,23 @@ class DecisionSystemMiddleware:
             ctx.prompt_slots.system += self._ATOM_GENERAL_TOOL_CALLING_SYSTEM_CORE
             ctx.prompt_slots.human = p.ATOM_GENERAL_TOOL_CALLING_HUMAN
         elif decision_type == "private":
-            ctx.prompt_slots.system += p.ATOM_PRIVATE_QA_SYSTEM_CORE + p.ATOM_PRIVATE_NOTES
+            ctx.prompt_slots.system += p.ATOM_PRIVATE_QA_SYSTEM_CORE + (
+                p.ATOM_PRIVATE_NOTES if self.enable_builtin_prompt else p.ATOM_PRIVATE_NOTES_CORE
+            )
             ctx.prompt_slots.human = p.ATOM_PRIVATE_TOOL_CALLING_HUMAN
-            ctx.metadata["slots_has_beijing"] = True
-            ctx.metadata["slots_has_no_system_in_thinking"] = True
-            ctx.metadata["slots_has_image_rendering"] = True
+            ctx.metadata["slots_has_beijing"] = self.enable_builtin_prompt
+            ctx.metadata["slots_has_no_system_in_thinking"] = self.enable_builtin_prompt
+            ctx.metadata["slots_has_image_rendering"] = self.enable_builtin_prompt
         else:  # clarifying
             ctx.prompt_slots.system += (
                 p.ATOM_CLARIFYING_QA_SYSTEM_CORE + p.ATOM_CLARIFYING_INSTRUCTION + p.ATOM_CLARIFYING_NOTES
+                if self.enable_builtin_prompt
+                else p.ATOM_CLARIFYING_QA_SYSTEM_CORE + p.ATOM_CLARIFYING_INSTRUCTION + p.ATOM_CLARIFYING_NOTES_CORE
             )
             ctx.prompt_slots.human = p.ATOM_PRIVATE_TOOL_CALLING_HUMAN
-            ctx.metadata["slots_has_beijing"] = True
-            ctx.metadata["slots_has_no_system_in_thinking"] = True
-            ctx.metadata["slots_has_image_rendering"] = True
+            ctx.metadata["slots_has_beijing"] = self.enable_builtin_prompt
+            ctx.metadata["slots_has_no_system_in_thinking"] = self.enable_builtin_prompt
+            ctx.metadata["slots_has_image_rendering"] = self.enable_builtin_prompt
 
         next()
 
@@ -165,9 +173,12 @@ class HistorySystemPromptMiddleware:
 class BeijingTimeMiddleware:
     """Append Beijing time atom to system prompt when needed."""
 
+    def __init__(self, *, enable_builtin_prompt: bool = True):
+        self.enable_builtin_prompt = enable_builtin_prompt
+
     def __call__(self, ctx: ProcessorContext, next: NextFunction) -> None:
         mode: PromptMode = ctx.metadata.get("prompt_mode", "tool_calling")
-        if mode == "tool_calling" and not ctx.metadata.get("slots_has_beijing"):
+        if self.enable_builtin_prompt and mode == "tool_calling" and not ctx.metadata.get("slots_has_beijing"):
             p = _get_prompt_atoms()
             ctx.prompt_slots.system += "\n\n" + p.ATOM_BEIJING_NOW
             ctx.metadata["slots_has_beijing"] = True
@@ -178,9 +189,16 @@ class BeijingTimeMiddleware:
 class NoSystemInThinkingMiddleware:
     """Append no-system-in-thinking atom to system prompt when needed."""
 
+    def __init__(self, *, enable_builtin_prompt: bool = True):
+        self.enable_builtin_prompt = enable_builtin_prompt
+
     def __call__(self, ctx: ProcessorContext, next: NextFunction) -> None:
         mode: PromptMode = ctx.metadata.get("prompt_mode", "tool_calling")
-        if mode == "tool_calling" and not ctx.metadata.get("slots_has_no_system_in_thinking"):
+        if (
+            self.enable_builtin_prompt
+            and mode == "tool_calling"
+            and not ctx.metadata.get("slots_has_no_system_in_thinking")
+        ):
             p = _get_prompt_atoms()
             ctx.prompt_slots.system += "\n\n" + p.ATOM_NO_SYSTEM_IN_THINKING
             ctx.metadata["slots_has_no_system_in_thinking"] = True
@@ -191,9 +209,12 @@ class NoSystemInThinkingMiddleware:
 class ImageRenderingMiddleware:
     """Append image rendering atom to system prompt when needed."""
 
+    def __init__(self, *, enable_builtin_prompt: bool = True):
+        self.enable_builtin_prompt = enable_builtin_prompt
+
     def __call__(self, ctx: ProcessorContext, next: NextFunction) -> None:
         mode: PromptMode = ctx.metadata.get("prompt_mode", "tool_calling")
-        if mode == "tool_calling" and not ctx.metadata.get("slots_has_image_rendering"):
+        if self.enable_builtin_prompt and mode == "tool_calling" and not ctx.metadata.get("slots_has_image_rendering"):
             p = _get_prompt_atoms()
             ctx.prompt_slots.system += "\n\n" + p.ATOM_IMAGE_RENDERING
             ctx.metadata["slots_has_image_rendering"] = True
