@@ -21,11 +21,11 @@ compatibility: 需能读写仓库内 src/frontend/web/docs；本地预览需 Nod
 | 路径 | 说明 |
 | --- | --- |
 | `src/frontend/web/docs/` | **唯一源码目录**（Markdown 页面） |
-| `src/frontend/web/docs/.vitepress/config.js` | 导航、侧边栏、版本号（读 `changelog.md` 首条 `## vX.Y.Z`） |
+| `src/frontend/web/docs/.vitepress/config.js` | 导航、侧边栏、SDK 版本号 |
 | `src/frontend/web/dist/` | 构建产物，**不要手改** |
 | `packages/chat-x/wikis/` | chat-x 组件级 Wiki（与主站互补，重大 API 变更时考虑同步） |
 
-版本号来源：`src/frontend/web/docs/changelog.md` 首条 `## vX.Y.Z`（导航栏与 changelog 标题应对齐；发布 3.2.0 时该标题即为 `## v3.2.0`）。
+导航栏和版本徽标读取 `web/package.json` 中三包一致的 devDependencies。通用安装示例只写包名，不固定版本。
 
 本地预览（在 `src/frontend/web` 下）：
 
@@ -101,7 +101,7 @@ pnpm build  # 生产构建
 
 ## 检查清单（完成前自检）
 
-- [ ] `changelog.md` 已添加对应版本条目（标题与文档站当前发布版本一致；npm 发布后对齐 `web/package.json` 演示依赖）
+- [ ] `changelog.md` 已添加对应版本条目（标题记录该条变更对应的版本，保留历史版本号）
 - [ ] 新页面已加入 `.vitepress/config.js` sidebar
 - [ ] 至少一处相关旧文档已链到新内容
 - [ ] 未编辑 `src/frontend/web/dist/`

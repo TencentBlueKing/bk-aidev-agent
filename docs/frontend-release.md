@@ -2,7 +2,7 @@
 
 ## 维护者入口
 
-在上游 [Actions → Release frontend candidates](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/frontend-release.yml) 点 **Run workflow**，分支选 `develop`，唯一字段 `version` 首次填 `3.2.0-beta.9`。发布时预留 develop 的变更窗口，等待环境和必要的 PR 审批。不要单独运行四个 Internal publish 工作流。无需手工改版本、提交、填 SHA、传 run ID 或刷新锁文件。
+在上游 [Actions → Release frontend candidates](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/frontend-release.yml) 点 **Run workflow**，分支选 `develop`，唯一字段 `version` 填本次 SDK 目标版本。发布时预留 develop 的变更窗口，等待环境和必要的 PR 审批。不要单独运行四个 Internal publish 工作流。无需手工改版本、提交、填 SHA、传 run ID 或刷新锁文件。
 
 **可见性**　四个 npm 包都公开发布到 `rel-<表单 run ID>-stage`。候选可以按精确版本安装。不会移动 `beta`、`rc`、`latest` 等标签，`promote-npm-dist-tag.yml` 仍只读。**PyPI 上传会立即公开**，没有对应的候选标签或事务回滚。下游步骤失败不会撤回已发文件。首次 docs Trusted Publisher 尚待真实验证，告知的期限为 **2026-12-24 11:33 UTC**，届时请核实绑定状态，不要为验证提前发包。
 
@@ -10,9 +10,11 @@
 
 - 仅允许严格递增的稳定版或 `alpha.N`、`beta.N`、`rc.N`，拒绝前导零、构建元数据、preview、范围和前缀。Python 对应 `aN`、`bN`、`rcN`。精确查询 npm 和 PyPI，只把 404 视作空位，冲突或查询异常停止。即使版本已存在且内容相同，新批次也不能认领。
 - 首次从核心三包 `3.2.0-beta.8`、ai 的 chat-x peer 和 web 三项 devDependencies `3.2.0-beta.7`、插件及两个内置模板 pin `3.2.0b8` 收敛到 `3.2.0-beta.9` / `3.2.0b9`。ai 的两个 SDK dependencies 保留 `workspace:*`，打包时展开为精确版本。此后要求原版本对齐。
-- docs 按 `web/package.json` 自己的预发布序列计算。当前 `3.2.1-beta.3` → `3.2.1-beta.4`，若已占用则依次尝试 .5 等，最多 100 次。正式版基线没有安全的自动递增规则，停止。版本在准备时固定，重试不重新选版。
-- 表单 run 的 `github.sha` 是基线 B。仅准备和回写 job 有仓库写权限。用 [createCommitOnBranch 的 expectedHeadOid](https://docs.github.com/en/graphql/reference/commits#createcommitonbranchinput) 比较 HEAD，准备只写 `scripts/frontend-release-version.mjs` 列出的 8 个文件。若规则明确拒绝直接提交，先验证下述严格保护，通过后才创建同仓库分支和 PR，等待检查和审批，仅对原 PR head 请求 squash。提交必须只有一个父节点 B、批次标题正确且完整 tree 与本地白名单结果一致。此提交为 **S**。不强推，不绕过保护。
+- docs 按 `web/package.json` 自己的预发布序列计算。以首批为例，`3.2.1-beta.3` → `3.2.1-beta.4`，若已占用则依次尝试 .5 等，最多 100 次。正式版基线没有安全的自动递增规则，停止。版本在准备时固定，重试不重新选版。
+- 表单 run 的 `github.sha` 是基线 B。仅准备和回写 job 有仓库写权限。用 [createCommitOnBranch 的 expectedHeadOid](https://docs.github.com/en/graphql/reference/commits#createcommitonbranchinput) 比较 HEAD，准备只写 `scripts/frontend-release-version.mjs` 的 `PATHS` 中列出的清单和锁文件。若规则明确拒绝直接提交，先验证下述严格保护，通过后才创建同仓库分支和 PR，等待检查和审批，仅对原 PR head 请求 squash。提交必须只有一个父节点 B、批次标题正确且完整 tree 与本地白名单结果一致。此提交为 **S**。不强推，不绕过保护。
 - S 的 web importer 保留精确 specifier，三个 resolution 临时链接到同一工作区，并保留上一版 registry 快照。准备前检查旧摘要和依赖图，两套工作区分别冻结校验。docs 构建前根据三个已验收的 tarball 更新 web 解析、包条目、peer、快照和 SHA-512，执行冻结安装。只有 SDK 版本和摘要可变，若外部依赖图发生变化，先在普通开发 PR 中处理依赖升级。最终回写 job 从干净的 S 重算，只能提交 `src/frontend/pnpm-lock.yaml`。没有 push 发布入口。
+
+文档站的导航和版本徽标读取 `web/package.json` 中三个 SDK 的精确依赖。通用安装命令只写包名，发布时不改 README、Wiki、示例或更新日志。builtin 和 remote 模板的 `aidev-ai-blueking` 依赖按同一 Python 版本更新。
 
 ## 权限与审批
 

@@ -2,14 +2,14 @@ import { defineConfig } from "vitepress"
 import { createMockAguiNodeMiddleware } from "../../src/mock-node-adapter.ts"
 import { buildDemosSidebar } from "./demos-catalog.ts"
 import { resolveDevRuntimeGlobalsScript } from "./utils/dev-runtime-globals.js"
-import { aiBluekingVersion as version } from "./utils/resolve-changelog-version.js"
+import { aiBluekingVersion as version } from "./utils/resolve-sdk-version.js"
 
 const base = process.env.VITEPRESS_BASE || '/__DOCS_BASE__/'
 const faviconHref = `${base.endsWith("/") ? base : `${base}/`}ai-logo.svg`
 
 export default defineConfig({
   title: "AI 小鲸",
-  description: "智能对话组件文档 — v3.2",
+  description: `智能对话组件文档 — SDK v${version}`,
   lang: "zh-CN",
   base,
   head: [["link", { rel: "icon", type: "image/svg+xml", href: faviconHref }]],

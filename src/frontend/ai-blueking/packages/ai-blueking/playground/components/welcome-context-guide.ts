@@ -1,3 +1,5 @@
+import { version as sdkVersion } from '../../package.json';
+
 import type { SourceGuideSection } from './source-guide';
 
 export interface TraceSample {
@@ -54,19 +56,19 @@ export const VERSION_REQUIREMENTS: VersionRequirement[] = [
   {
     pkg: '@blueking/ai-blueking',
     minVersion: '>= 2.1.4（2.1.4-beta.15 引入）',
-    recommended: '3.1.1',
+    recommended: sdkVersion,
     note: '提供 requestOptions.context 与 #welcome 插槽；正式版 2.1.4 已包含后续修复，不建议停留在 beta.15~beta.24',
   },
   {
     pkg: '@blueking/chat-helper',
     minVersion: 'v2 任意版本',
-    recommended: '3.1.0',
+    recommended: sdkVersion,
     note: '负责将用户消息的 property 原样 POST 至 session_content/',
   },
   {
     pkg: '@blueking/chat-x',
     minVersion: '与小鲸配套',
-    recommended: '3.1.2-beta.2',
+    recommended: sdkVersion,
     note: '提供 ChatContainer #welcome 插槽承载动态欢迎区',
   },
 ];
@@ -338,7 +340,7 @@ export const welcomeContextGuideSections: SourceGuideSection[] = [
     id: 'flow',
     label: '数据流与版本',
     notes: [
-      '小鲸最低要求 @blueking/ai-blueking >= 2.1.4（2.1.4-beta.15 引入 requestOptions.context），推荐直接锁 3.1.1 + chat-helper 3.1.0 + chat-x 3.1.2-beta.2。',
+      `小鲸最低要求 @blueking/ai-blueking >= 2.1.4（2.1.4-beta.15 引入 requestOptions.context），本示例中 ai-blueking、chat-helper 和 chat-x 均为 ${sdkVersion}。`,
       '欢迎区 #welcome 插槽仅在空会话（无消息）时渲染；如需打开小鲸必见欢迎按钮，可结合 alwaysCreateNewSession 或新建空会话。',
       '有历史消息后按钮消失，用户直接在输入框说「日志分析」依然会自动带上最新 requestOptions.context。',
     ],

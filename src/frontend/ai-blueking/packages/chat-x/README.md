@@ -207,7 +207,7 @@ node node_modules/@blueking/chat-x/scripts/check-features-migration.mjs src
 
 ## AG-UI 协议
 
-`@blueking/chat-x` 的消息类型系统基于 [AG-UI（Agent@blueking/chat-x@0.0.10-User Interaction Protocol）](https://docs.ag-ui.com/) 协议规范构建。AG-UI 是一个开放的、轻量级的、基于事件的协议，标准化了 AI Agent 后端与用户前端之间的实时双向通信。
+`@blueking/chat-x` 的消息类型系统基于 [AG-UI（Agent-User Interaction Protocol）](https://docs.ag-ui.com/) 协议规范构建。AG-UI 是一个开放的、轻量级的、基于事件的协议，标准化了 AI Agent 后端与用户前端之间的实时双向通信。
 
 ### 协议栈定位
 
