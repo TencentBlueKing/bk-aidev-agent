@@ -48,7 +48,7 @@ function useMessageGroup(options: {
 
 `watchEffect` 遍历 `messages` 数组，按以下规则分组：
 
-**消息 `uid`：** 若某条消息缺少 `uid`，分组前会自动为其生成并写入 `uid`（与 `MessageGroup.uid` 及 DOM 定位约定配合）。
+缺少 `uid` 时，分组逻辑只给可扩展且非只读的消息补写 `uid`。只读快照沿用已有的 `id` 作为渲染键。
 
 ```
 messages 原始数组（按顺序处理）
@@ -71,7 +71,16 @@ role=user  role=tool     其他 role
 
 **分支会话分叉点：** 带 `property.fork_info` 的 `info` 消息按 ① 处理——先把累积的 assistant 消息推入 list，再单独成组，组 `type` 为 `MessageRole.Info`。这样「从其他会话中继续」分隔线排在上一轮回复的工具栏之后，也不进入该轮的复制 / 删除 / 反馈范围。普通 `info` 消息仍按 ③ 并入 assistant 组。
 
-注入的占位 Loading 消息使用固定 id：`LOADING_MESSAGE_ID`（`'__loading__'`，定义于 `common/constants`）。`ChatContainer` 据此判断是否在「请求中」阶段，并向 `ChatInput` / `MessageContainer` 下传 `MessageStatus.Fetching`，与流式中的停止、防重复发送行为对齐。
+### Goal 消息与等待占位
+
+`GOAL` 活动按原顺序归入助手组。默认消息列表只展示 `goal_content === ''` 的有效任务快照，显式目标由 `ChatContainer` 用于输入区的[目标栏](/components/setup/goal-mode)。接入方通过 `pendingSteers` 单独传入待采纳的补充，这些条目不参与分组。
+
+`useMessageGroup` 自动追加的 Loading 消息使用固定 id `'__loading__'`。当容器仍在生成或当前显式目标为 `running` 时，`ChatContainer` 保留这个占位。其余情况下，符合以下任一条件时会移除末尾的自动占位。
+
+- 当前显式目标已暂停、完成、失败或取消。
+- 没有当前显式目标，`messageStatus === MessageStatus.Complete`，且末尾连续的用户消息中有一条带 `property.goal_mode === true`。
+
+保留占位时，`ChatContainer` 向 `ChatInput` 和 `MessageContainer` 下传 `MessageStatus.Fetching`，停止请求期间优先使用 `MessageStatus.StopLoading`。单独使用 `useMessageGroup` 时，接入方自行处理上述目标状态。
 
 ### Tool 消息处理
 

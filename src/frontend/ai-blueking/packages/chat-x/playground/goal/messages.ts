@@ -32,18 +32,16 @@ import {
   MessageRole,
   MessageStatus,
 } from '../../src/ag-ui/types';
-import { isGoalActivity, isGoalContent, isGoalInfo, isGoalMessage } from '../../src/composables/goal/goal-message';
+import { isGoalActivity, isGoalContent, latestGoalActivity } from '../../src/composables/goal/goal-message';
 
 import type {
   GoalActivityMessage,
   GoalContent,
-  GoalInfoMessage,
-  GoalMessage,
   Interrupt,
   Message,
   UserMessage,
 } from '../../src/ag-ui/types';
-import type { GoalActivitySnapshot, GoalInfo } from './protocol';
+import type { GoalActivitySnapshot } from './protocol';
 
 type EchoMessage = UserMessage & { inputId?: string };
 const validText = (text: unknown) => typeof text === 'string' && text.trim().length > 0;
@@ -52,11 +50,11 @@ const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 const reasons = new Set(['revised', 'removed', 'mode_cancelled']);
 
 export interface GoalSnapshotState {
-  goalInfo: GoalInfo | null;
   messages: Message[];
   /** 已经退出、删除的目标不允许由缓存重放恢复。随会话释放。 */
   retired?: ReadonlySet<string>;
-  revising?: boolean;
+  /** 执行归属独立于活动内容，暂停、失败后仍用于校验恢复命令。 */
+  runId?: string;
   sessionCode: string;
 }
 
@@ -69,22 +67,15 @@ export interface GoalStreamContext {
   sourceMessageId?: string;
 }
 
-/** 成功回执只能确认目标状态。若暂停快照尚未到达，先展示摘要，不能把旧进度冒充暂停快照。 */
-export function applyGoalStop(state: GoalSnapshotState, status: 'cancelled' | 'paused'): GoalSnapshotState {
-  const info = state.goalInfo;
-  if (!info || (status === 'paused' && info.goal_status === status)) return state;
-  const history = state.messages.filter(m => !isGoalMessage(m) || !m.content.goal_content);
-  if (status === 'cancelled') {
-    return {
-      ...state,
-      goalInfo: null,
-      messages: history,
-      revising: false,
-      retired: new Set(state.retired).add(info.goal_id),
-    };
-  }
-  const goalInfo = { ...info, goal_status: status };
-  return { ...state, goalInfo, messages: [...history, summaryMessage(state.sessionCode, goalInfo)] };
+export function removeGoal(state: GoalSnapshotState): GoalSnapshotState {
+  const card = latestGoalActivity(state.messages);
+  if (!card) return state;
+  return {
+    ...state,
+    runId: undefined,
+    messages: state.messages.filter(m => !isGoalActivity(m) || !m.content.goal_content),
+    retired: new Set(state.retired).add(card.content.goal_id),
+  };
 }
 
 export function compareGoalCards(previous: GoalActivityMessage, next: GoalActivityMessage) {
@@ -102,13 +93,13 @@ export function compareGoalCards(previous: GoalActivityMessage, next: GoalActivi
 }
 
 /** 同一 Run 可沿用多个目标版本，当前卡之前的问询以及已回复的中断都不能继续阻塞。 */
-export function getGoalInterrupts(messages: readonly Message[], info: GoalInfo) {
+export function getGoalInterrupts(messages: readonly Message[], sourceMessageId: string, runId: string) {
   const pending = new Map<string, Interrupt>();
   const resolved = new Set<string>();
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.role === MessageRole.User && String(message.messageId) === info.source_message_id) break;
-    if (message.role !== MessageRole.Interrupt || message.content.runId !== info.run_id) continue;
+    if (message.role === MessageRole.User && String(message.messageId) === sourceMessageId) break;
+    if (message.role !== MessageRole.Interrupt || message.content.runId !== runId) continue;
     const { result, outcome } = message.content;
     if (result) {
       // attach 可能再次回放原问题。已结算的同一个 interruptId 始终优先。
@@ -137,8 +128,8 @@ export function getGoalInterrupts(messages: readonly Message[], info: GoalInfo) 
 
 /** 首尾 MESSAGES_SNAPSHOT 只替换聊天记录。临时任务跟随来源消息，历史中没有来源时放在末尾。 */
 export function mergeGoalHistory(messages: Message[], history: Message[]) {
-  const bySource = new Map<string, GoalMessage[]>();
-  for (const activity of messages.filter(isGoalMessage)) {
+  const bySource = new Map<string, GoalActivityMessage[]>();
+  for (const activity of messages.filter(isGoalActivity)) {
     const source = activity.content.source_message_id;
     const group = bySource.get(source) ?? [];
     group.push(activity);
@@ -146,7 +137,7 @@ export function mergeGoalHistory(messages: Message[], history: Message[]) {
   }
   const next: Message[] = [];
   for (const message of history) {
-    if (isGoalMessage(message)) continue;
+    if (isGoalActivity(message)) continue;
     next.push(message);
     if (message.role !== MessageRole.User) continue;
     const source = String(message.messageId);
@@ -192,7 +183,8 @@ export function reduceGoalSnapshot(
   live: GoalStreamContext,
 ): GoalSnapshotState & { conflict?: true } {
   if (state.sessionCode !== live.sessionCode || !validText(live.runId)) return state;
-  const { goalInfo: info, messages } = state;
+  const { messages, runId } = state;
+  const current = latestGoalActivity(messages)?.content;
   const { content, messageId } = frame;
   const conflict = { ...state, conflict: true } as const;
   if (
@@ -207,26 +199,28 @@ export function reduceGoalSnapshot(
   const explicit = content.goal_content !== '';
   if (explicit) {
     if (state.retired?.has(content.goal_id)) return state;
-    if (info?.goal_id !== content.goal_id) {
+    if (current?.goal_id !== content.goal_id) {
+      const canStart = !current || current.goal_status === 'completed' ||
+        (current.goal_status === 'cancelled' && current.reason !== 'revised');
       if (
-        active(info) ||
+        !canStart ||
         content.goal_version !== 1 ||
         content.goal_status !== 'running' ||
         live.sourceMessageId !== content.source_message_id
       )
         return state;
     } else {
-      if (!active(info) || content.goal_version < info.goal_version) return state;
-      const stopped = info.goal_status === 'paused' || info.goal_status === 'failed';
-      // 只有摘要时没有 revision 可比较。旧流结束前的 running 不能撤销已确认的暂停或失败。
-      if (live.runId === info.run_id) {
+      if (!runId || current.goal_status === 'completed' || content.goal_version < current.goal_version) return state;
+      // 换版时保留旧版的真实终态，只有新版快照可以重新打开目标。
+      if (current.goal_status === 'cancelled' &&
+          (current.reason !== 'revised' || content.goal_version === current.goal_version)) return state;
+      const stopped = current.goal_status === 'paused' || current.goal_status === 'failed';
+      if (live.runId === runId) {
         if (stopped && content.goal_status === 'running') return state;
-      } else if (!stopped || live.previousRunId !== info.run_id) return state;
-      if (content.goal_version === info.goal_version) {
-        if (state.revising) return state;
-        if (content.goal_content !== info.goal_content || content.source_message_id !== info.source_message_id)
-          return conflict;
-      }
+      } else if (!stopped || live.previousRunId !== runId) return state;
+      if (content.goal_version === current.goal_version &&
+          (content.goal_content !== current.goal_content || content.source_message_id !== current.source_message_id))
+        return conflict;
     }
   }
 
@@ -259,66 +253,29 @@ export function reduceGoalSnapshot(
   else updated[index] = card;
   if (!explicit) return { ...state, messages: updated };
 
-  // 普通任务组可以独立保留。显式目标只向组件提供当前版本，旧版用户原文始终留在对话中。
-  const withoutGoal = messages.filter(m => !isGoalMessage(m) || !m.content.goal_content);
-  if (content.goal_status === 'cancelled') {
-    if (content.reason === 'revised' && info) {
-      return { ...state, messages: [...withoutGoal, summaryMessage(state.sessionCode, info)], revising: true };
-    }
-    return applyGoalStop(state, 'cancelled');
-  }
-  return {
-    ...state,
-    goalInfo: toInfo(content, live.runId),
-    messages: index < 0 ? [...withoutGoal, card] : updated,
-    revising: false,
-  };
+  if (content.goal_status === 'cancelled' && content.reason !== 'revised') return removeGoal(state);
+  // 普通任务组独立保留，显式目标只向组件提供当前版本。旧版用户原文始终留在对话中。
+  const next = index < 0 ? updated.filter(m => m === card || !isGoalActivity(m) || !m.content.goal_content) : updated;
+  return { ...state, runId: live.runId, messages: next };
 }
 
-export function resolveGoalCard(messages: readonly Message[], info?: GoalInfo | null): GoalMessage | undefined {
-  if (!active(info)) return;
-  return messages.findLast(
-    (message): message is GoalMessage =>
-      isGoalMessage(message) &&
-      message.content.goal_id === info.goal_id &&
-      message.content.goal_version === info.goal_version &&
-      message.content.source_message_id === info.source_message_id &&
-      message.content.goal_content === info.goal_content &&
-      message.content.goal_status === info.goal_status,
-  );
+export function resolveGoalCard(messages: readonly Message[]): GoalActivityMessage | undefined {
+  const card = latestGoalActivity(messages);
+  if (card && card.content.goal_status !== 'completed' && card.content.goal_status !== 'cancelled') return card;
 }
 
-/** 冷启动只使用详情和历史。来源气泡可能已经被截断，不能据此推断有无目标。 */
+/** 刷新只恢复已有的完整活动。历史用户标记和执行 ID 都不能产生一张目标卡。 */
 export function restoreGoalSession(
   sessionCode: string,
-  history: Message[],
-  detail?: GoalInfo | null,
+  history: readonly Message[],
+  runId?: string,
 ): GoalSnapshotState {
-  const messages = history.filter(message => !isGoalMessage(message));
-  const goalInfo = isGoalInfo(detail) ? detail : null;
-  if (active(goalInfo)) messages.push(summaryMessage(sessionCode, goalInfo));
-  return { sessionCode, messages, goalInfo };
-}
-
-function active(info?: GoalInfo | null): info is GoalInfo {
-  return !!info && info.goal_status !== 'completed' && info.goal_status !== 'cancelled';
-}
-
-function summaryMessage(sessionCode: string, info: GoalInfo): GoalInfoMessage {
-  const id = `summary:${sessionCode}:${info.goal_id}:${info.goal_version}`;
-  return {
-    id,
-    messageId: id,
-    role: MessageRole.Activity,
-    activityType: MessageContentType.Goal,
-    status: MessageStatus.Complete,
-    content: info,
-  };
-}
-
-function toInfo(content: GoalContent, run_id: string): GoalInfo {
-  const { goal_id, goal_version, goal_content, goal_status, source_message_id } = content;
-  return { goal_id, goal_version, goal_content, goal_status, source_message_id, run_id };
+  const latest = latestGoalActivity(history);
+  const messages = history.filter(message => {
+    if (message.role !== MessageRole.Activity || message.activityType !== MessageContentType.Goal) return true;
+    return isGoalActivity(message) && validSnapshot(message.content) && (!message.content.goal_content || message === latest);
+  });
+  return { sessionCode, messages, runId: latest && messages.includes(latest) ? runId : undefined };
 }
 
 function validSnapshot(data: GoalContent) {

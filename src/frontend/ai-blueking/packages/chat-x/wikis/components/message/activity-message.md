@@ -3,9 +3,9 @@ name: ActivityMessage 活动消息
 slug: activity-message
 kind: component
 domain: message
-description: 按 activityType 分发 FlowAgent、知识召回、引用文档等活动内容。
+description: 按 activityType 展示流程、知识召回、引用文档和普通任务步骤。
 aiSummary: >
-  按 activityType 分发 FlowAgent、知识召回、引用文档等活动内容。
+  按 activityType 分发活动。GOAL 中只有 goal_content 为空字符串的完整任务快照在消息列表中渲染。
   源码位置：src/components/chat-message/activity-message/activity-message.vue。
 relatedComponents:
   - slug: message-render
@@ -67,7 +67,7 @@ exportStatus: internal
 
 > **导出说明**：`ActivityMessage` **未**从 `@blueking/chat-x` 包入口导出（入口同名导出是 TS interface）。消费方请通过 `MessageRender` / `MessageContainer` 渲染 `role: 'activity'`。下文带 `*Comp` 的 demo 为文档站内部相对路径示例。
 
-活动消息组件，用于展示知识检索（Knowledge RAG）、参考文档引用与 FlowAgent 执行情况。通过 `activityType` 映射到对应子组件；点击标题栏可折叠/展开。
+`ActivityMessage` 按 `activityType` 选择子组件。知识检索、引用文档、FlowAgent 流程和普通任务组可以在消息区显示。显式目标由 `ChatContainer` 在输入框上方展示。
 
 组件会将父级传入消息上的 **`uid`** 以 **`message-uid`** 形式透传给各活动子组件（`FlowAgentContent` / `KnowledgeRagContent` / `ReferenceDocContent`），用于侧栏自定义 Tab、`addCustomTab` 的 `data.messageUid` 与主对话区「在对话中定位」联动（详见 [ChatContainer](/components/setup/chat-container)）。
 
@@ -85,7 +85,7 @@ exportStatus: internal
 | `'GOAL'` | [目标和任务](/components/setup/goal-mode) | 普通任务步骤及当前状态 | 目标图标 | 有序任务列表 |
 | 其他未映射值            | —              | —                                    | —                | **不渲染**（`activityComponent` 为 falsy） |
 
-> **注意：** 源码仅映射上述三种 `MessageContentType`；`activityType` 缺失或未知时组件输出为空。
+> `GOAL` 还会校验 `content`。单独使用 `MessageRender` 时，只有通过 `isGoalTaskGroup(content)` 校验的普通任务组会显示步骤卡片。
 
 ## 引用文档模式
 
@@ -381,7 +381,7 @@ FlowAgentContent（activityType = 'flow_agent'）
 
 ## GOAL 目标与任务
 
-`MessageContentType.Goal` 可携带会话摘要 `GoalInfo` 或实时快照 `GoalContent`。显式目标只更新 `ChatContainer` 输入框上方的目标栏和步骤浮层。仅普通任务组（`goal_content === ''`）在消息列表中展示卡片，默认展开。正文状态取自 `goal_status`，任务按 `tasks` 顺序渲染。v3.3 历史消息不含 `GOAL`。使用方先从会话详情恢复摘要，再用实时快照补齐步骤，详见[接入指南](/components/setup/goal-mode)。
+`GoalActivityMessage` 的 `activityType` 为 `MessageContentType.Goal`，`content` 必须是包含 `revision` 和 `tasks` 的完整快照 `GoalContent`。显式目标只更新 `ChatContainer` 输入框上方的目标栏和步骤浮层。仅普通任务组（`goal_content === ''`）在消息列表中展示卡片，默认展开。整体状态取自 `goal_status`，任务按 `tasks` 顺序渲染。会话恢复和步骤更新详见[接入指南](/components/setup/goal-mode)。
 
 ## 未知 activityType（不渲染）
 
@@ -499,6 +499,7 @@ type BkFlowNode = {
 
 enum MessageContentType {
   FlowAgent = 'flow_agent',
+  Goal = 'GOAL',
   KnowledgeRag = 'knowledge_rag',
   ReferenceDocument = 'reference_document',
   // ...
@@ -507,40 +508,34 @@ enum MessageContentType {
 
 ## 在 MessageContainer 中使用
 
-`ActivityMessage` 通常不需要单独使用，`MessageContainer` 会对 `role: 'activity'` 的消息自动渲染：
+独立使用 `MessageContainer` 时，通过 `useMessageGroup` 生成 `messageGroups`。下面的普通任务组会在消息区展示两步任务。将正文改为非空字符串后，需要使用 `ChatContainer` 才能看到输入区目标栏。
 
 ```vue
 <template>
-  <MessageContainer :messages="messages" />
+  <MessageContainer :messages="messages" :message-groups="messageGroups" />
 </template>
 
 <script setup lang="ts">
-  import { MessageContainer, MessageContentType, MessageStatus } from '@blueking/chat-x';
+  import { computed, shallowRef } from 'vue'
+  import {
+    MessageContainer, MessageContentType, MessageRole, MessageStatus,
+    useMessageGroup, type GoalActivityMessage, type Message,
+  } from '@blueking/chat-x'
 
-  const messages = [
-    // 知识检索消息
-    {
-      id: '1',
-      role: 'activity',
-      activityType: MessageContentType.KnowledgeRag, // 'knowledge_rag'
-      status: MessageStatus.Complete,
-      content: {
-        content: '根据知识库检索到以下相关信息...',
-        referenceDocument: [{ name: '文档A', url: 'https://example.com/a', originFile: 'a.md' }],
-      },
-    },
-    // 引用文档消息
-    {
-      id: '2',
-      role: 'activity',
-      activityType: MessageContentType.ReferenceDocument, // 'reference_document'
-      status: MessageStatus.Complete,
-      content: [
-        { name: '参考文档1', url: 'https://example.com/doc1', originFile: 'doc1.pdf' },
-        { name: '参考文档2', url: 'https://example.com/doc2', originFile: 'doc2.pdf' },
+  const group: GoalActivityMessage = {
+    id: 'tasks-1', messageId: 'tasks-1', role: MessageRole.Activity,
+    activityType: MessageContentType.Goal, status: MessageStatus.Complete,
+    content: {
+      goal_id: 'g1', goal_version: 1, source_message_id: 'u1', revision: 1,
+      goal_content: '', goal_status: 'running',
+      tasks: [
+        { task_id: 't1', subject: '读取数据', description: '读取发布单', status: 'completed' },
+        { task_id: 't2', subject: '生成周报', description: '整理发布记录', status: 'running' },
       ],
     },
-  ];
+  }
+  const messages = computed<Message[]>(() => [group])
+  const { messageGroups } = useMessageGroup({ messages, selectedUserMessages: shallowRef<Message[]>([]) })
 </script>
 ```
 
@@ -550,8 +545,8 @@ enum MessageContentType {
 
 | 属性名            | 类型                                                                        | 默认值 | 说明                                                                                         |
 | ----------------- | --------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------- |
-| content           | `ReferenceDocumentContent[] \| KnowledgeRagContent \| BkFlowMessageContent` | -      | 内容数据，格式随 `activityType` 不同                                                         |
-| activityType      | `'knowledge_rag' \| 'flow_agent' \| 'reference_document' \| string`         | -      | 活动类型；仅三种已知值会渲染，其余不渲染                                                     |
+| content | `ActivityMessage['content']` | - | `GOAL` 对应 `GoalContent`，其他活动按类型提供内容 |
+| activityType | `ActivityMessage['activityType']` | - | 见上方活动类型表。缺失或未知时不渲染 |
 | status            | `MessageStatus`                                                             | -      | `knowledge_rag` 影响标题/图标；`flow_agent` 影响标题 Loading                                 |
 | id                | `string \| number`                                                          | -      | 消息 ID                                                                                      |
 | messageId         | `string \| number`                                                          | -      | 消息唯一标识                                                                                 |
@@ -570,32 +565,19 @@ enum MessageContentType {
 
 ## 类型定义
 
+从包入口引入活动消息的类型。读取目标步骤时用 `isGoalActivity` 确认是完整快照，再用 `isGoalTaskGroup` 区分普通任务组和显式目标。
+
 ```typescript
-import { MessageContentType } from '@blueking/chat-x';
-
-// 引用文档条目
-type ReferenceDocumentContent = {
-  name: string; // 文档名称（显示文本）
-  url: string; // 文档访问链接
-  originFile: string; // 原始文件名
-};
-
-// 知识检索内容（knowledge_rag 模式）
-interface KnowledgeRagContent {
-  content: string; // 检索摘要，支持 Markdown
-  referenceDocument: ReferenceDocumentContent[]; // 引用文档列表
-}
-
-// activityType 枚举值
-enum MessageContentType {
-  FlowAgent = 'flow_agent',
-  KnowledgeRag = 'knowledge_rag',
-  ReferenceDocument = 'reference_document',
-  // ...
-}
+import {
+  MessageContentType, isGoalActivity, isGoalTaskGroup,
+  type ActivityMessage, type GoalActivityMessage,
+  type BkFlowMessageContent, type KnowledgeRagMessageContent, type ReferenceDocumentContent,
+} from '@blueking/chat-x'
 ```
 
 ## 使用场景
+
+- **展示目标和任务**时，由 `ChatContainer` 展示当前目标，普通任务组在消息列表中展示步骤。
 
 - **知识检索过程**：以 `knowledge_rag` 模式展示 RAG 检索全过程，从"检索中"到"检索完成"的状态流转
 - **参考资料引用**：以 `reference_document` 模式展示 AI 回复所引用的参考文档列表

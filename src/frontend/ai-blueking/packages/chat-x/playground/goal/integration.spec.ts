@@ -208,11 +208,13 @@ describe('目标模式示例接入', () => {
     expect(wrapper.get('.ai-message-container').text()).toContain('周报已整理完成');
     expect(wrapper.get('.goal-controls pre').text()).not.toContain('"action": "cancel_goal"');
   });
-  it('刷新后先展示摘要，再用接管快照补齐原进度，历史到达不覆盖编辑草稿', async () => {
+  it('刷新后立即恢复完整快照和原进度，接管和历史同步不覆盖编辑草稿', async () => {
     const { wrapper, control, chat } = setup();
+    const original = chat.props('messages')[1];
     await control('刷新会话');
+    expect(chat.props('messages')[1]).toEqual(original);
     expect(wrapper.get('.ai-goal-text').text()).toContain('Word 周报');
-    expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
+    expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
     expect(wrapper.text()).not.toContain('正在规划下一步');
     await wrapper.get('.ai-goal-edit').trigger('click');
     await wrapper.get('.ai-goal-editor textarea').setValue('继续修改');
@@ -230,36 +232,37 @@ describe('目标模式示例接入', () => {
     await wrapper.get('.ai-goal-editor textarea').setValue('整理灰度验证数据并导出 PDF');
     await wrapper.get('.ai-goal-editor .ai-goal-primary').trigger('click');
     await flushPromises();
-    const { request, session_property } = JSON.parse(wrapper.get('.goal-controls pre').text());
+    const { request, snapshot } = JSON.parse(wrapper.get('.goal-controls pre').text());
     expect(request.save.property.goal_mode).toBe(true);
     expect(request.execute.execute_kwargs).toMatchObject({
       expected_goal_version: 1,
       previous_run_id: expect.any(String),
     });
-    expect(session_property.goal_info.goal_version).toBe(2);
-    expect(session_property.goal_info).not.toHaveProperty('message_id');
+    expect(snapshot.content).toMatchObject({ goal_version: 2, revision: 1 });
+    expect(snapshot.content.tasks).toHaveLength(4);
+    expect(snapshot.content).not.toHaveProperty('run_id');
     expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
   });
   it('编辑遇到旧执行结束，补发后接管旧卡仍展示新版和已有进度', async () => {
     const { wrapper, control } = setup();
-    const readSummary = () => JSON.parse(wrapper.get('.goal-controls pre').text()).session_property.goal_info;
-    const previous = readSummary();
+    const readState = () => JSON.parse(wrapper.get('.goal-controls pre').text());
+    const previous = readState();
     const text = '汇总本周发布记录并补充灰度验证结论';
     await wrapper.get('select[aria-label="模拟回执"]').setValue('ended');
     await wrapper.get('.ai-goal-edit').trigger('click');
     await wrapper.get('.ai-goal-editor textarea').setValue(text);
     await wrapper.get('.ai-goal-editor .ai-goal-primary').trigger('click');
     await flushPromises();
-    const next = readSummary();
-    expect(next).toMatchObject({ goal_id: previous.goal_id, goal_version: 2, goal_content: text });
-    expect(next.run_id).not.toBe(previous.run_id);
+    const next = readState();
+    expect(next.snapshot.content).toMatchObject({ goal_id: previous.snapshot.content.goal_id, goal_version: 2, goal_content: text });
+    expect(next.runId).not.toBe(previous.runId);
     await control('接管并回放旧卡');
-    expect(readSummary()).toEqual(next);
+    expect(readState().snapshot).toEqual(next.snapshot);
     expect(wrapper.get('.ai-goal-text').text()).toBe(text);
     expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
     await control('完成');
     await control('刷新会话');
-    expect(readSummary()).toEqual({ ...next, goal_status: 'completed' });
+    expect(readState().snapshot.content).toMatchObject({ goal_version: 2, goal_status: 'completed', revision: 2 });
     expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
     expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
   });

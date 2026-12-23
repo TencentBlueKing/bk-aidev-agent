@@ -32,19 +32,6 @@ export type GoalActivityMessage = ActivityMessage & {
   content: GoalContent;
 };
 
-/** v3.3 会话详情中的 session_property.goal_info。即使没有活动流，也能恢复当前目标。 */
-export interface GoalInfo extends Pick<GoalContent, 'goal_content' | 'goal_id' | 'goal_status' | 'goal_version' | 'source_message_id'> {
-  run_id: string;
-}
-
-/** 由使用方在当前页面投影的摘要。messageId 是本地渲染键，不用作真实任务卡 ID。 */
-export type GoalInfoMessage = ActivityMessage & {
-  activityType: MessageContentType.Goal;
-  content: GoalInfo;
-};
-
-export type GoalMessage = GoalActivityMessage | GoalInfoMessage;
-
 /** GOAL 每次下发完整快照，同一正文版本内仅 revision 递增。 */
 export interface GoalContent {
   /** 空字符串表示普通对话拆出的任务组，不能开启目标模式。 */

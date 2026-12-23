@@ -26,7 +26,7 @@
  * IN THE SOFTWARE.
  */
 import type { MessageContentType } from './constants';
-import type { GoalContent, GoalInfo } from './goal';
+import type { GoalContent } from './goal';
 
 export interface BinaryInputContent {
   data?: string;
@@ -45,7 +45,7 @@ export type ContentMap = AIBluekingContentMap & {
   [MessageContentType.Binary]: BinaryInputContent;
   [MessageContentType.FlowAgent]: BkFlowMessageContent;
   [MessageContentType.Function]: string;
-  [MessageContentType.Goal]: GoalContent | GoalInfo;
+  [MessageContentType.Goal]: GoalContent;
   [MessageContentType.KeyValue]: {
     key: string;
     value: string;

@@ -25,22 +25,16 @@
  */
 import isEqual from 'lodash/isEqual';
 
-import { type Message, MessageRole } from '../../src/ag-ui/types';
-import { applyGoalStop, getGoalInterrupts, resolveGoalCard } from './messages';
+import { type GoalContent, type Message, MessageRole } from '../../src/ag-ui/types';
+import { type GoalSnapshotState, getGoalInterrupts, removeGoal, resolveGoalCard } from './messages';
 
 import type { GoalAction, GoalDraft } from '../../src/types';
-import type { GoalEditBinding, GoalInfo, GoalReceipt, GoalRecover, GoalSteer, GoalStop, SendRequest } from './protocol';
+import type { GoalEditBinding, GoalReceipt, GoalRecover, GoalSteer, GoalStop, SendRequest } from './protocol';
 
 export interface DemoSession {
   messages: Message[];
   notice?: string;
-  goal: {
-    activeRunId: null | string;
-    retired?: ReadonlySet<string>;
-    revising?: boolean;
-    goalInfo: GoalInfo | null;
-    sessionCode: string;
-  };
+  goal: Omit<GoalSnapshotState, 'messages'> & { activeRunId: null | string };
 }
 
 const requestId = () =>
@@ -50,6 +44,7 @@ const requestId = () =>
 export function createGoalConsumer(state: DemoSession, send: SendRequest, waitForRunEnd?: (runId: string) => Promise<void>) {
   const { goal } = state;
   const { sessionCode } = goal;
+  const current = () => resolveGoalCard(state.messages);
   let saved: undefined | { draft: GoalDraft; edit?: GoalEditBinding; id: string; mode: 'cancel' | 'enable' };
   let retry: GoalSteer | undefined;
   let recovery: GoalRecover | undefined;
@@ -76,19 +71,19 @@ export function createGoalConsumer(state: DemoSession, send: SendRequest, waitFo
   }
 
   // 收尾阶段只有 STEER_RUN_ENDED 可以有序补发。等待后重新核对当前会话、目标、版本和执行。
-  async function editPaused(info: GoalInfo, input: string) {
-    const current = goal.goalInfo;
+  async function editPaused(info: GoalContent, runId: string, input: string) {
+    const latest = current()?.content;
     if (!input.trim() || goal.activeRunId || goal.sessionCode !== sessionCode ||
-        current?.goal_status !== 'paused' || current.goal_id !== info.goal_id ||
-        current.goal_version !== info.goal_version || current.run_id !== info.run_id ||
-        getGoalInterrupts(state.messages, current).length) return reject('暂停状态已变化，请重新确认');
+        latest?.goal_status !== 'paused' || latest.goal_id !== info.goal_id ||
+        latest.goal_version !== info.goal_version || goal.runId !== runId ||
+        getGoalInterrupts(state.messages, latest.source_message_id, runId).length) return reject('暂停状态已变化，请重新确认');
     return start({ entry: 'input', content: input, docSchema: [] }, 'enable', {
-      goal_id: info.goal_id, expected_goal_version: info.goal_version, previous_run_id: info.run_id,
+      goal_id: info.goal_id, expected_goal_version: info.goal_version, previous_run_id: runId,
     });
   }
 
-  async function steer(info: GoalInfo, input: string, mode: 'cancel' | 'enable') {
-    if (goal.activeRunId !== info.run_id || !input.trim()) return reject('当前目标不可修改');
+  async function steer(info: GoalContent, runId: string, input: string, mode: 'cancel' | 'enable') {
+    if (goal.activeRunId !== runId || !input.trim()) return reject('当前目标不可修改');
     const request: GoalSteer =
       retry?.goal_id === info.goal_id && retry.input === input && retry.goal_mode === mode
         ? retry
@@ -96,8 +91,8 @@ export function createGoalConsumer(state: DemoSession, send: SendRequest, waitFo
     const result = await send(request);
     retry = result.status === 'unknown' ? request : undefined;
     if (mode === 'enable' && result.status === 'rejected' && result.code === 'STEER_RUN_ENDED') {
-      if (goal.activeRunId === info.run_id) await waitForRunEnd?.(info.run_id);
-      return editPaused(info, input);
+      if (goal.activeRunId === runId) await waitForRunEnd?.(runId);
+      return editPaused(info, runId, input);
     }
     if ('message_id' in result && result.message_id === request.message_id && result.session_code === sessionCode) return true;
     return failed(result);
@@ -113,18 +108,22 @@ export function createGoalConsumer(state: DemoSession, send: SendRequest, waitFo
         result.command_id !== request.command_id || result.session_code !== sessionCode ||
         result.goal_id !== request.goal_id || result.goal_version < request.expected_goal_version ||
         result.goal_status !== (request.action === 'pause_goal' ? 'paused' : 'cancelled')) return failed(result);
-    const info = goal.goalInfo;
+    const info = current()?.content;
+    const { runId } = goal;
     // 先入队的编辑可能已经换版。只允许同一执行的回执更新当前会话。
-    if (info && (info.goal_id !== result.goal_id || info.run_id !== request.run_id ||
+    if (info && (info.goal_id !== result.goal_id || runId !== request.run_id ||
         info.goal_version > result.goal_version)) return reject('目标已变化，请重新确认');
     if (result.goal_status === 'paused' && info?.goal_version !== result.goal_version) {
       return reject('任务已暂停，请刷新会话获取最新目标');
     }
     if (info) {
-      const next = applyGoalStop({ ...goal, messages: state.messages }, result.goal_status);
-      goal.goalInfo = next.goalInfo;
-      goal.retired = next.retired;
-      state.messages = next.messages;
+      // 暂停回执只确认执行已停止，等真实活动更新步骤、修订号和目标状态。
+      if (result.goal_status === 'cancelled') {
+        const next = removeGoal({ ...goal, messages: state.messages });
+        goal.runId = next.runId;
+        goal.retired = next.retired;
+        state.messages = next.messages;
+      }
       goal.activeRunId = null;
     }
     state.notice = '';
@@ -141,10 +140,10 @@ export function createGoalConsumer(state: DemoSession, send: SendRequest, waitFo
     pending.resolve(finishStop(pending.request, result));
   }
 
-  async function stop(info: GoalInfo, action: GoalStop['action']) {
+  async function stop(info: GoalContent, runId: string, action: GoalStop['action']) {
     const request: GoalStop = {
       kind: 'stop', sessionCode, action, command_id: requestId(),
-      goal_id: info.goal_id, expected_goal_version: info.goal_version, run_id: info.run_id,
+      goal_id: info.goal_id, expected_goal_version: info.goal_version, run_id: runId,
     };
     const result = await send(request);
     if (!pendingStop(request, result)) return finishStop(request, result);
@@ -155,42 +154,42 @@ export function createGoalConsumer(state: DemoSession, send: SendRequest, waitFo
   async function onGoalAction(action: GoalAction): Promise<boolean> {
     if (waiting) return false;
     state.notice = '';
-    const info = goal.goalInfo;
+    const card = current();
+    const info = card?.content;
+    const { runId } = goal;
     if (action.kind === 'create') {
-      if ((info && info.goal_status !== 'completed') || goal.activeRunId) return reject('当前会话有正在执行的任务');
+      if (info || goal.activeRunId) return reject('当前会话有正在执行的任务');
       return start(action.draft, 'enable');
     }
     const { message } = action;
-    const card = resolveGoalCard(state.messages, info);
     if (
       !info ||
-      !card ||
-      goal.revising ||
+      !runId ||
+      card.messageId !== message.messageId ||
       info.source_message_id !== message.content.source_message_id ||
-      ('run_id' in message.content && message.content.run_id !== info.run_id) ||
       info.goal_id !== message.content.goal_id ||
       info.goal_version !== message.content.goal_version ||
-      (goal.activeRunId && goal.activeRunId !== info.run_id)
+      (goal.activeRunId && goal.activeRunId !== runId)
     )
       return reject('目标已变化，请重新确认');
-    if (action.kind === 'delete') return stop(info, 'cancel_goal');
-    if (getGoalInterrupts(state.messages, info).length) return reject('请先处理当前问询或审批');
+    if (action.kind === 'delete') return stop(info, runId, 'cancel_goal');
+    if (getGoalInterrupts(state.messages, info.source_message_id, runId).length) return reject('请先处理当前问询或审批');
     if (action.kind === 'pause') {
-      if (goal.activeRunId !== info.run_id || card.content.goal_status !== 'running') return false;
-      return stop(info, 'pause_goal');
+      if (goal.activeRunId !== runId || card.content.goal_status !== 'running') return false;
+      return stop(info, runId, 'pause_goal');
     }
     if (action.kind === 'edit') {
-      if (info.goal_status === 'paused' && !goal.activeRunId) return editPaused(info, action.content);
+      if (info.goal_status === 'paused' && !goal.activeRunId) return editPaused(info, runId, action.content);
       if (info.goal_status !== 'running' && info.goal_status !== 'paused') return false;
-      return steer(info, action.content, 'enable');
+      return steer(info, runId, action.content, 'enable');
     }
     if (action.kind === 'exit') {
       if (!goal.activeRunId) return start(action.draft, 'cancel');
       if (action.draft.entry !== 'input' || typeof action.draft.content !== 'string')
         return reject('执行中请使用文本补充');
-      return steer(info, action.draft.content, 'cancel');
+      return steer(info, runId, action.draft.content, 'cancel');
     }
-    if (action.kind !== 'switch' || !(await stop(info, 'cancel_goal')) || goal.goalInfo || goal.activeRunId)
+    if (action.kind !== 'switch' || !(await stop(info, runId, 'cancel_goal')) || current() || goal.activeRunId)
       return false;
     const started = await start(action.draft, 'enable');
     if (!started) state.notice = `原目标已停止，新目标未启动。${state.notice}`;
@@ -198,21 +197,22 @@ export function createGoalConsumer(state: DemoSession, send: SendRequest, waitFo
   }
 
   function pause() {
-    const card = resolveGoalCard(state.messages, goal.goalInfo);
+    const card = current();
     return card ? onGoalAction({ kind: 'pause', message: card }) : false;
   }
 
   async function recover(action: 'continue' | 'retry') {
-    const info = goal.goalInfo;
-    if (waiting || !info || goal.activeRunId || getGoalInterrupts(state.messages, info).length) return false;
+    const info = current()?.content;
+    const { runId } = goal;
+    if (waiting || !info || !runId || goal.activeRunId || getGoalInterrupts(state.messages, info.source_message_id, runId).length) return false;
     if (info.goal_status !== (action === 'continue' ? 'paused' : 'failed')) return false;
     state.notice = '';
     const request: GoalRecover = recovery?.goal_id === info.goal_id && recovery.expected_goal_version === info.goal_version &&
-      recovery.previous_run_id === info.run_id && recovery.goal_action === action ? recovery : {
+      recovery.previous_run_id === runId && recovery.goal_action === action ? recovery : {
         kind: 'recover', sessionCode, command_id: requestId(), goal_action: action,
-        goal_id: info.goal_id, expected_goal_version: info.goal_version, previous_run_id: info.run_id,
+        goal_id: info.goal_id, expected_goal_version: info.goal_version, previous_run_id: runId,
       };
-    // 在发送前就固定命令。JSON applied 不携带新 Run，等下一份摘要或快照更新绑定后再换键。
+    // 在发送前就固定命令。JSON applied 不携带新 Run，等新执行的快照更新绑定后再换键。
     recovery = request;
     const result = await send(request);
     if (result.status === 'rejected' && recovery === request) recovery = undefined;

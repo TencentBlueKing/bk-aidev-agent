@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { GoalMessage, UserMessage } from '../ag-ui/types';
+import type { GoalActivityMessage, UserMessage } from '../ag-ui/types';
 import type { ReasoningEffort } from '../components/chat-input/model-selector/types';
 import type { TagSchema } from './input';
 import type { Shortcut } from './shortcut';
@@ -33,12 +33,12 @@ import type { Shortcut } from './shortcut';
  * 确认切换只触发一次 switch，具体的停止和新建流程由使用方处理。
  */
 export type GoalAction =
-  | { content: string; kind: 'edit'; message: GoalMessage }
+  | { content: string; kind: 'edit'; message: GoalActivityMessage }
   | { draft: GoalDraft; kind: 'create' }
-  | { draft: GoalDraft; kind: 'exit'; message: GoalMessage }
-  | { draft: GoalDraft; kind: 'switch'; message: GoalMessage }
-  | { kind: 'delete'; message: GoalMessage }
-  | { kind: 'pause'; message: GoalMessage };
+  | { draft: GoalDraft; kind: 'exit'; message: GoalActivityMessage }
+  | { draft: GoalDraft; kind: 'switch'; message: GoalActivityMessage }
+  | { kind: 'delete'; message: GoalActivityMessage }
+  | { kind: 'pause'; message: GoalActivityMessage };
 
 /** ChatInput 只消费本次输入需要的状态，不从历史气泡推断模式。 */
 export interface GoalComposer {

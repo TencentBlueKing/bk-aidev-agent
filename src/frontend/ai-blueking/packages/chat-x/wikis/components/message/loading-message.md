@@ -9,7 +9,7 @@ aiSummary: >
   源码位置：src/components/chat-message/loading-message/loading-message.vue。
 relatedComponents:
   - slug: message-container
-    relation: 在消息列表末尾自动追加 Loading 消息组
+    relation: 渲染 useMessageGroup 追加的 Loading 消息组
   - slug: message-render
     relation: role 为 loading 时由 MessageRender 渲染
   - slug: ai-loading
@@ -30,11 +30,11 @@ exportStatus: internal
 - **能力域**：消息系统
 - **能力说明**：消息列表中的加载占位，默认使用 AiLoading，也支持默认插槽覆盖。
 
-> **导出说明**：`LoadingMessage` **未**从包入口导出。消费方经 `MessageRender`（`role: 'loading'`）或由 `MessageContainer` 自动注入。下文 `LoadingMessageComp` 为文档站内部示例。
+> `LoadingMessage` **未**从包入口导出。接入方可通过 `MessageRender` 渲染 `role: 'loading'` 的消息。下文 `LoadingMessageComp` 为文档站内部示例。
 
 加载等待状态组件：`AiLoading`（18px）+ 默认文案「请求中...」。可通过默认插槽自定义文案。
 
-> **提示**：通常**不需要手动使用**，`MessageContainer` / `useMessageGroup` 会在满足条件时自动注入。
+> 使用 `ChatContainer` 时，组件已调用 `useMessageGroup` 生成等待占位。独立使用 `MessageContainer` 时需传入分组结果 `messageGroups`。
 
 ## 渲染效果
 
@@ -102,7 +102,7 @@ exportStatus: internal
 
 颜色均使用线性渐变：`#235DFA`（蓝）→ `#8A77EC`（紫）→ `#EB8CEC`（粉）。
 
-## 在 MessageContainer 中的自动注入
+## 自动追加 Loading 组
 
 非分享模式下，`useMessageGroup` 在末条用户消息后自动追加 Loading 组。如果该消息仍在等待确认（`loading: true`），只显示[用户气泡内的等待图标](/components/message/user-message#单条消息等待确认)。
 
@@ -119,7 +119,7 @@ if (shouldAppendLoading) {
         role: MessageRole.Loading,
         content: '',
         status: MessageStatus.Pending,
-        id: 'loading',
+        id: '__loading__',
         messageId: '',
       },
     ],
@@ -130,6 +130,7 @@ if (shouldAppendLoading) {
 
 - 下一条 AI 消息到来后，末尾不再是 user，Loading 组自动消失
 - **分享预览**（`renderMode === RenderMode.Share`）**不会**注入 Loading，避免分享页出现「请求中」占位
+- `ChatContainer` 还会按[目标状态和历史消息](/composables/use-message-group#goal-消息与等待占位)过滤多余的自动占位。`pendingSteers` 中的待采纳输入单独展示，不会触发分组
 
 **触发示例**：
 
@@ -137,19 +138,18 @@ if (shouldAppendLoading) {
 <template>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
-    :on-agent-action="handleAgentAction"
   />
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
-  import { MessageContainer, MessageRole, MessageStatus } from '@blueking/chat-x';
+  import { computed, ref } from 'vue';
+  import { MessageContainer, MessageRole, MessageStatus, useMessageGroup, type Message } from '@blueking/chat-x';
 
   const messageStatus = ref(MessageStatus.Pending);
 
-  // 最后一条是 user 消息 → MessageContainer 自动追加 LoadingMessage
-  const messages = ref([
+  const messages = ref<Message[]>([
     {
       id: '1',
       messageId: '1',
@@ -159,7 +159,10 @@ if (shouldAppendLoading) {
     },
   ]);
 
-  const handleAgentAction = async () => {};
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => messages.value),
+    selectedUserMessages: ref<Message[]>(),
+  });
 </script>
 ```
 
@@ -191,29 +194,25 @@ if (shouldAppendLoading) {
 ```typescript
 import { MessageRole, MessageStatus } from '@blueking/chat-x';
 
-// MessageContainer 自动注入的 Loading 消息结构
+// useMessageGroup 自动追加的 Loading 消息
 type LoadingMessageData = {
-  id: 'loading';
+  id: '__loading__';
+  uid: string;
   messageId: '';
   role: MessageRole.Loading; // 'loading'
   content: '';
   status: MessageStatus.Pending;
 };
-
-enum MessageRole {
-  Loading = 'loading',
-  // ...
-}
 ```
 
 ## 使用场景
 
-- **等待 AI 响应**：用户消息发出后、AI 首个 token 到达前的过渡状态，由 `MessageContainer` 自动管理
-- **手动控制场景**：在自定义聊天布局中手动展示加载态（直接引入即可，无需任何配置）
+- 等待 AI 响应时，由 `useMessageGroup` 追加占位，`MessageContainer` 负责渲染
+- 自定义聊天布局中，可向 `MessageRender` 传入 `role: 'loading'` 的消息
 - **自定义文案**：通过默认插槽传入自定义加载提示文案，满足不同业务场景的文案需求
 
 ## 关联组件
 
-- [MessageContainer](/components/setup/message-container) — 自动注入加载组
+- [MessageContainer](/components/setup/message-container) — 渲染加载组
 - [MessageRender](/components/message/message-render) — loading 角色派发
 - [AiLoading](/components/helper/ai-loading) — 内部动画组件

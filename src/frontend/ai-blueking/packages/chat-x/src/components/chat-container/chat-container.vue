@@ -407,7 +407,7 @@
   import { type ChatContainerResizeProps, useAsideResizeProps } from './use-aside-resize-props';
 
   import type { OnArtifactClick } from '../../ag-ui/types/file';
-  import type { GoalMessage } from '../../ag-ui/types/goal';
+  import type { GoalActivityMessage } from '../../ag-ui/types/goal';
   import type {
     AITippyProps,
     CustomBkFlowTabData,
@@ -461,7 +461,7 @@
     codeHeader: (props: { language: string; token: Token[] }) => null | undefined | VNode;
     default: (props: {
       commonTippyOptions?: AITippyProps;
-      goalCard?: GoalMessage;
+      goalCard?: GoalActivityMessage;
       handleAgentAction: typeof handleAgentAction;
       isShareMode: boolean;
       messageGroups: MessageContainerProps['messageGroups'];

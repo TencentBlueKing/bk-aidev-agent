@@ -2,7 +2,7 @@
   <div class="ai-goal-region">
     <template v-if="mode.card">
       <GoalProgress
-        v-if="mode.progress?.current && 'tasks' in mode.card.content"
+        v-if="mode.progress?.current"
         :key="mode.card.messageId"
         :progress="mode.progress"
         :running="mode.card.content.goal_status === 'running'"

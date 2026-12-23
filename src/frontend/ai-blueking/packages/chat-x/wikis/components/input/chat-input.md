@@ -6,7 +6,7 @@ domain: input
 description: 聊天输入区，组合富文本输入、统一菜单（@ / \ 与 + 号）、快捷指令、附件、引用、发送/停止等交互。
 aiSummary: >
   聊天输入区，组合富文本输入、统一菜单、快捷指令、附件、引用、发送/停止等交互。
-  菜单数据由单一 menuSources 提供，按 type 分发到 `/` `@` `\` 与左下角 + 号四种触发方式。
+  menuSources 提供业务菜单项。加号菜单根据 supportUpload 和 goalComposer 分别添加文件和目标入口。
   源码位置：src/components/chat-input/chat-input.vue。
 relatedComponents:
   - slug: ai-slash-input
@@ -104,6 +104,7 @@ sinceVersion: 1.0.0
 ai-chat-input-container（padding: 0 16px 16px）
 ├── slot#top（框体外顶部）
 ├── slot#interrupt（框体外顶部，位于 top 之后）
+├── slot#panel（提供时隐藏常规输入区，保留原草稿）
 └── chat-input-wrapper（宽度 168px ~ 1000px）
     └── InputMenu（vue-tippy 挂到输入框，菜单激活且有条目时展开；面板在 body，框体上方 8px、与框体等宽）
         └── chat-input（框体，min-height 110px，max-height 由 inputMaxHeight 控制）
@@ -111,7 +112,7 @@ ai-chat-input-container（padding: 0 16px 16px）
             ├── slot#files（默认：有上传文件时渲染 FileContent）
             ├── AiSlashInput（富文本编辑区，默认保持 4 行高度）
             └── InputAttachment（底部工具栏，固定 32px 高）
-                ├── slot#default → 隐藏 file input + AddMenuBtn（+ 号）+ 分隔线 + slot#attachment
+                ├── slot#default → 隐藏 file input + AddMenuBtn（+ 号）+ 分隔线 + GoalTag + slot#attachment
                 ├── slot#before-send → slot#model-selector（默认 ModelSelector）
                 └── slot#send-icon（默认：发送 / 停止图标）
 ```
@@ -204,7 +205,7 @@ ai-chat-input-container（padding: 0 16px 16px）
 - **去重**：已插入编辑器的标签按 `type:id` 从候选中剔除，不会重复出现。
 - **空面板不弹出**：初始化或搜索后没有任何匹配条目时，面板不会展示。空分组也不会被算进结果（见 [InputMenuPanel](/components/input/input-menu-panel)）。
 - **内置「文件」项**：`supportUpload` 为 `true` 时注入，**不要**写进 `menuSources`。选中后唤起隐藏文件选择器并走 `onUpload`；`accept` 与入队校验见 [文件上传](#file-upload)。
-- **内置「目标」项**由 `goalComposer` 控制。选择后保留原输入、附件与快捷指令。该动作不会写入正文或资源列表，详见[目标模式](/components/setup/goal-mode)。
+- **内置「目标」项**由 `goalComposer` 控制。选择后保留输入、附件和快捷指令。`goalComposer.selected` 控制标签，`goalComposer.submit` 决定本次提交是否交给目标回调。已有目标时直接补充仍走 `onSendMessage`，详见[目标模式](/components/setup/goal-mode)。
 - **+ 号显隐**由上传、目标能力和资源数据共同决定，任意一种可用就显示。
 - **选中动作**：`prompt` 整体替换输入框内容（取 `content`，缺省取 `name`）；`file` 唤起文件选择器；其余类型插入资源标签并补一个空格。
 
@@ -730,7 +731,7 @@ const defaultFiles: UploadFile[] = [
 | supportUpload      | `boolean`                                            | `true`   | -    | 是否开启上传能力（内置「文件」菜单项、拖拽与粘贴）                   |
 | accept             | `string`                                             | `DEFAULT_UPLOAD_ACCEPT` | - | 「文件」项 / 拖拽 / 粘贴的过滤类型，同时用于入队后的扩展名校验；空字符串表示不限制 |
 | tippyOptions       | `AITippyProps`                                       | -        | -    | 透传给 AddMenuBtn、InputAttachment、ModelSelector 的 tooltip 配置    |
-| goalComposer | `GoalComposer` | — | 可选，使用 `useGoalMode` 返回的 `composer`。通常由 ChatContainer 自动提供 |
+| goalComposer | `GoalComposer` | — | — | 使用 `useGoalMode` 返回的 `composer`。通常由 `ChatContainer` 自动提供 |
 | onSendMessage      | `(content: UserMessage['content'], docSchema: TagSchema, options?: { interrupt?: Interrupt; payload?: InterruptResume }) => Promise<void>` | - | - | 发送回调；无文件时 `content` 为字符串，有文件时为数组；第三参数由 [ChatContainer](/components/setup/chat-container) 在 UserQuestion 场景注入 |
 | onStopSending      | `() => Promise<void>`                                | -        | -    | 普通停止回调。通过 ChatContainer 接入[目标模式](/components/setup/goal-mode)后，运行中的目标由 `onGoalAction` 接收 `pause` 操作                                                         |
 | onUpload           | `(files: File[]) => Promise<ChatInputUploadResult \| ChatInputUploadResult[]>` | -        | -    | 文件上传回调（一次选择批量传入）；上传中/失败附件会阻塞发送 |
@@ -772,6 +773,7 @@ const defaultFiles: UploadFile[] = [
 | getUploadFiles     | `() => Partial<UploadFile>[]`     | 当前待发送附件快照（编辑态取消时据此清理本次新文件） |
 | triggerSendMessage | `() => Promise<boolean>`          | 手动触发发送；真正发出返回 `true`，上传中/失败拦截返回 `false` |
 | uploadedArtifacts  | `AIFileInfo[]`                    | 已上传且带 `outputId` 的附件列表（只读）         |
+| sendDisabledTip | `string \| undefined` | 当前阻止发送的提示，包含业务传入的提示、目标操作状态和附件上传状态 |
 
 ## 键盘快捷键
 

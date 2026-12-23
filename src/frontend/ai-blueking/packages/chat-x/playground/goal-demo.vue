@@ -5,7 +5,7 @@
   >
     <aside class="goal-controls">
       <h1>目标模式</h1>
-      <p>本地模拟 v3.3 协议。刷新会话可查看目标摘要，接管当前执行后恢复步骤。</p>
+      <p>本地模拟目标执行。刷新会话从完整快照恢复目标和步骤，接管时可验证旧进度不会覆盖新进度。</p>
       <div class="controls-row">
         <button @click="switchSession">{{ session === 's1' ? '切到会话 2' : '回到会话 1' }}</button>
         <button @click="reset(false)">空会话</button>
@@ -101,10 +101,8 @@
         <button @click="share = !share">{{ share ? '返回聊天' : '只读分享' }}</button>
       </div>
       <details>
-        <summary>最近的协议参数与会话摘要</summary>
-        <pre>{{
-          JSON.stringify({ request: state.lastRequest, session_property: { goal_info: state.goal.goalInfo } }, null, 2)
-        }}</pre>
+        <summary>最近的请求与本地目标快照</summary>
+        <pre>{{ JSON.stringify({ request: state.lastRequest, snapshot: demo.snapshot(), runId: state.goal.runId }, null, 2) }}</pre>
       </details>
     </aside>
     <section

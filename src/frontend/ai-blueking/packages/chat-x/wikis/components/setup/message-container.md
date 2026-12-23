@@ -6,7 +6,7 @@ domain: setup
 description: 负责按传入的 `messageGroups` 渲染、过程状态栏、滚动控制、工具栏和消息插槽透传。
 aiSummary: >
   负责按传入的 `messageGroups` 渲染、滚动控制、工具栏和消息插槽透传。
-  每一轮助手组默认展示过程状态栏：生成中为「处理中」，终态按最后一条显示已完成 / 失败 / 已停止 / 已禁用，默认保留最后一条 assistant 或更早的 flow_agent / 第三方审批及后续全部消息。enableMessageCollapse 为 false 时展示全部消息并隐藏过程状态栏和耗时。
+  仅含有效 GOAL 活动或这些活动与中断的组不显示过程栏和助手工具栏。终态默认保留最后一条 assistant 或更早的 flow_agent / 普通任务步骤卡 / 第三方审批及后续可见消息。关闭顶层折叠时仍过滤显式目标。
   不渲染消息定位器。expose getScrollElement 与 locate，供定位器判断可视区并滚动。visibleMessageGroups 是当前实际渲染的分组，分享态不含 Loading，定位器使用同一规则、不回读这份 expose。
   源码位置：src/components/chat-message/message-container/message-container.vue。
 relatedComponents:
@@ -17,7 +17,7 @@ relatedComponents:
   - slug: chat-input
     relation: 常与 ChatInput 组合构成完整对话界面
   - slug: loading-message
-    relation: 末尾用户消息确认后自动追加 Loading 消息组
+    relation: 渲染 useMessageGroup 追加的 Loading 消息组
   - slug: interrupt-message
     relation: 透传 onInterruptResume；末条 interrupt 消息不触发组 hover
 sinceVersion: 1.0.0
@@ -317,12 +317,10 @@ sinceVersion: 1.0.0
 
 > **能力域**：对话搭建
 
-消息列表容器组件，负责将原始的 `Message[]` 数组渲染为结构化的对话界面。核心能力：
+独立使用 `MessageContainer` 时，同时传入原始消息 `messages` 和 [useMessageGroup](/composables/use-message-group) 生成的 `messageGroups`。使用 `ChatContainer` 时，由它完成分组并传入。
 
-- **消息分组**：将连续的非用户消息合并为一组，每组共享一个工具栏
-- **Tool 消息关联**：自动将 `role: 'tool'` 消息注入到对应 Assistant 消息的 toolCall 中
-- 末条用户消息设置 `loading: true` 时，等待图标显示在该气泡内。确认后清除该字段，若末条仍为用户消息，恢复助手的「请求中」占位。
-- **过程状态栏**：有内容的助手组在消息上方展示状态。生成中（`streaming` / `stop-loading` / `fetching` / `pending`，且非分享态）最后一组显示「处理中」；终态按组内最后一条显示「失败 / 已停止 / 已禁用」，其余为「已完成」。终态默认保留本轮最后一条 `assistant` 或更早的 `flow_agent` / 第三方审批及后续全部消息，仅折叠展示起点之前的消息；没有 `assistant` 时全部展示
+- 末条用户消息设置 `loading: true` 时，等待图标显示在该气泡内，`useMessageGroup` 不再追加助手的「请求中」占位。
+- 助手组默认显示[过程状态栏](#助手过程状态栏)。仅含有效 `GOAL` 活动或这些活动与中断的组不显示过程栏和助手工具栏。
 - **滚动管理**：`messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，离开底部时显示「返回底部」；`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏也按终态展示。挂载时通过 `jumpToBottom()` 瞬时贴底，避免切换会话时从顶部平滑滚到底部的动画
 - **多选模式**：支持按消息组勾选，用户消息与 AI 回复联动选中
 
@@ -332,7 +330,8 @@ sinceVersion: 1.0.0
 <template>
   <MessageContainer
     :messages="messages"
-    message-status="complete"
+    :message-groups="messageGroups"
+    :message-status="MessageStatus.Complete"
     :on-agent-action="handleAgentAction"
     :on-agent-feedback="handleAgentFeedback"
     :on-user-action="handleUserAction"
@@ -341,8 +340,8 @@ sinceVersion: 1.0.0
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
-  import { MessageContainer, MessageRole, MessageStatus, type Message, type IToolBtn } from '@blueking/chat-x';
+  import { computed, ref } from 'vue';
+  import { MessageContainer, MessageRole, MessageStatus, useMessageGroup, type Message, type IToolBtn } from '@blueking/chat-x';
 
   const messages = ref<Message[]>([
     {
@@ -360,6 +359,12 @@ sinceVersion: 1.0.0
       status: MessageStatus.Complete,
     },
   ]);
+
+  const selectedUserMessages = ref<Message[]>([]);
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => messages.value),
+    selectedUserMessages,
+  });
 
   const handleAgentAction = async (tool: IToolBtn, messages: Message[]) => {
     // copy 操作由 MessageContainer 内部处理，此处无需额外实现
@@ -397,7 +402,7 @@ sinceVersion: 1.0.0
 
 ## 消息分组机制
 
-`MessageContainer` 在内部通过 `watchEffect` 将 `messages` 数组转换为消息组列表（`MessageGroup[]`）。分组规则如下：
+`useMessageGroup` 通过 `watchEffect` 监听 `messages`，按以下规则生成 `MessageGroup[]`。
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -422,7 +427,7 @@ sinceVersion: 1.0.0
     ④ 遍历结束后，将剩余 assistantMessages 推入 list
        每个 assistant 组计算 pause 字段：
        pause = assistantMessages.some(m => m.property?.extra?.pause)
-    ⑤ 如果最后一条消息 role === 'user' → 追加 Loading 消息组
+    ⑤ 非分享模式下，末条为 user 且没有 loading: true 时追加 Loading 组
 ```
 
 **关键细节**：
@@ -431,10 +436,8 @@ sinceVersion: 1.0.0
 - `role: 'tool'` 消息匹配到工具调用时，注入对应 AssistantMessage 的 `toolCall.toolMessage` 字段；未匹配时保留在 Assistant 组内并独立渲染
 - 若 `toolMessage.error` 存在，AssistantMessage 的 `status` 会被强制设为 `MessageStatus.Error`
 - 当消息组**最后一条**消息的 `role === 'interrupt'` 时，`mouseenter` **不会**设置 `isHover`，避免 AI 工具栏在审批卡片上误显
-- `MessageTools` 工具栏只在 `type === 'assistant'` 的消息组底部渲染（不依赖鼠标悬停，始终可见），且满足以下条件时**不渲染**：
-  - `renderMode === RenderMode.Share`（分享预览模式）
-  - 消息组的 `pause` 为 `true`（来源于 `message.property?.extra?.pause`）
-  - 多选模式（`enableSelection`）开启且消息组不是 Loading 类型
+- 助手组底部的 `MessageTools` 在悬停或工具操作加载中显示。分享、多选、组内 `pause` 为真、工具栏设为 `Hidden`，或组内只有有效 `GOAL` 活动和可选的中断时，不渲染该工具栏。
+- 默认列表仅展示 `goal_content === ''` 的有效 `GOAL` 任务快照。显式目标由 `ChatContainer` 在输入区展示。仅含显式目标或无效 `GOAL` 内容的组同时从列表和定位器中过滤，混合组保留原始 `group.messages`。
 - AI 消息组的时间通过 `MessageTools` 的 `#append` 插槽渲染在工具图标右侧，取值为组内**最后一条**带 `createdAt` 的消息（即本轮回答完成时间）；组内 `reasoning` / `activity` 等子消息不单独展示时间，全组都没有 `createdAt` 时不展示
 - `renderMode === RenderMode.Test` 时，工具栏会过滤掉「分享」按钮，其余正常
 - `renderMode === RenderMode.Share` 时，`message-group-messages` 自动添加 `message-group-enabled-selection` 类名（与 `enableSelection: true` 一致的多选视觉效果）
@@ -462,7 +465,7 @@ document.querySelectorAll('[data-message-group-id="xxx"] [data-message-id]');
 
 `.ai-message-item` 是 `MessageContainer` 统一包裹的容器，`#default` 插槽自定义渲染的消息同样被它包裹，因此无论用默认 `MessageRender` 还是自定义渲染，标识都一致存在。
 
-启用顶层折叠时，终态的过程状态栏默认折叠本轮[展示起点](#助手过程状态栏)之前的消息，它们不会进入 DOM，对应的 `[data-message-id]` 暂时不存在；点击状态栏展开后恢复。最后一条 `assistant` 或更早的 `flow_agent` / 第三方审批及后续全部消息始终保留；没有 `assistant` 时全部展示。`enableMessageCollapse` 为 `false` 时所有消息都参与渲染。
+启用顶层折叠时，终态默认折叠本轮[展示起点](#助手过程状态栏)之前的消息。被折叠的消息不进入 DOM，展开后恢复对应的 `[data-message-id]`。关闭折叠也不会显示已过滤的显式目标。
 
 ## 提问吸附置顶
 
@@ -475,10 +478,12 @@ AI 回复超出一屏时，本轮的用户提问组吸附在消息区顶部（`.
 
 ## 等待响应（Loading 自动注入）
 
-当 `messages` 末尾为 `role: 'user'` 时，自动追加 Loading 消息组，展示 AI 正在处理的加载动画（`renderMode` 为 `Share` 时不追加，且 `MessageContainer` 会过滤 Loading 组）：
+非分享模式下，末条消息为 `role: 'user'` 且未设置 `loading: true` 时，`useMessageGroup` 追加 Loading 组。`ChatContainer` 会按[目标状态和历史消息](/composables/use-message-group#goal-消息与等待占位)过滤多余的自动占位。分享时 `MessageContainer` 隐藏 Loading 组。
+
+在 [Goal 模式](/components/setup/goal-mode)下，接入方通过 `pendingSteers` 传入待采纳的补充，无需将它们重复放进 `messages`。默认在列表末尾、助手占位之前显示等待中的用户气泡。条目提供 `retry` 时显示「发送失败」和「重试」。分享和多选时隐藏这些气泡。
 
 <div class="demo">
-  <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">最后一条为 user 消息 → 自动显示 LoadingMessage</p>
+  <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">用户消息已确认，等待助手回复</p>
   <div style="height: 200px; border: 1px solid #eaebf0; border-radius: 8px; overflow: hidden;">
     <MessageContainerComp
       :messages="messagesLoading"
@@ -525,12 +530,16 @@ AI 回复超出一屏时，本轮的用户提问组吸附在消息区顶部（`.
   </div>
 </div>
 
-**流式输出完整示例**：
+下面用本地数据模拟流式输出。点击「开始演示」后，可以在接收回复期间停止生成。
 
 ```vue
 <template>
+  <button :disabled="messageStatus === MessageStatus.Streaming" @click="sendMessage('本周有哪些发布风险？')">
+    开始演示
+  </button>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :on-agent-action="handleAgentAction"
     :on-agent-feedback="handleAgentFeedback"
@@ -540,11 +549,22 @@ AI 回复超出一屏时，本轮的用户提问组吸附在消息区顶部（`.
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
-  import { MessageContainer, MessageRole, MessageStatus, type Message, type IToolBtn } from '@blueking/chat-x';
+  import { computed, reactive, ref } from 'vue';
+  import { MessageContainer, MessageRole, MessageStatus, useMessageGroup, type Message, type IToolBtn } from '@blueking/chat-x';
 
   const messageStatus = ref<MessageStatus>(MessageStatus.Complete);
   const messages = ref<Message[]>([]);
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => messages.value),
+    selectedUserMessages: ref<Message[]>(),
+  });
+
+  async function* fetchStream() {
+    for (const chunk of ['本周发布了 3 个版本。', '其中 2 个已全量。', '异步导出仍需关注灰度数据。']) {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      yield chunk;
+    }
+  }
 
   const sendMessage = async (userInput: string) => {
     // 1. 推入用户消息
@@ -557,18 +577,19 @@ AI 回复超出一屏时，本轮的用户提问组吸附在消息区顶部（`.
     });
 
     // 2. 推入空 assistant 消息（触发 Loading 消失）
-    const assistantMsg: Message = {
+    const assistantMsg = reactive({
       id: (Date.now() + 1).toString(),
       messageId: (Date.now() + 1).toString(),
-      role: MessageRole.Assistant,
+      role: MessageRole.Assistant as const,
       content: '',
       status: MessageStatus.Pending,
-    };
+    });
     messages.value.push(assistantMsg);
     messageStatus.value = MessageStatus.Streaming;
 
     // 3. 逐步追加流式内容
-    for await (const chunk of fetchStream(userInput)) {
+    for await (const chunk of fetchStream()) {
+      if (assistantMsg.status === MessageStatus.Stop) return;
       assistantMsg.content += chunk;
       assistantMsg.status = MessageStatus.Streaming;
     }
@@ -617,34 +638,36 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## 助手过程状态栏
 
-启用 `enableMessageCollapse` 时，有内容的助手消息组会在消息上方显示过程状态栏（内部组件 `MessageProcessList` / `MessageProcessHeader`，不从包入口导出）。用户消息组和空组不显示。
+启用 `enableMessageCollapse` 时，非空助手组默认在消息上方显示过程状态栏。若组内至少有一条有效 `GOAL` 活动（含普通任务步骤卡），其余消息也都是有效 `GOAL` 活动或中断，则不显示过程栏、耗时和助手工具栏。
 
-`enableMessageCollapse` 默认为 `true`。设为 `false` 时，所有轮次（包括分享模式）的消息均完整展示，整个过程状态栏不再渲染，包括折叠箭头、状态文案（如「已完成」「处理中」）和耗时。工具栏及消息自身的折叠行为不受影响；动态重新开启时恢复过程状态栏、耗时和以下折叠规则。
+`enableMessageCollapse` 默认为 `true`。设为 `false` 时，展开所有可见消息并隐藏过程栏，消息过滤、工具栏及消息自身的折叠行为不变。
+
+终态文案取组内最后一条可见的非 `GOAL` 消息的 `status`。即使任务快照最后到达，它的消息状态也不决定本轮结果。
 
 | 条件 | 文案 | 消息是否折叠 |
 | ---- | ---- | ------------ |
-| 容器仍在生成，且是最后一组；`renderMode` 不是 `Share` | 「处理中」，文字渐变闪动，不显示耗时 | 否，展示全部消息 |
+| 非分享模式下，容器仍在生成且当前为最后一个可见组 | 「处理中」，文字渐变闪动，不显示耗时 | 否，展示组内全部可见消息 |
 | 最后一条 `status` 为 `error` | 「失败」 | 按本轮展示起点折叠前序消息，见下方规则 |
 | 最后一条 `status` 为 `stop` | 「已停止」 | 同上 |
 | 最后一条 `status` 为 `disabled` | 「已禁用」 | 同上 |
 | 其余终态 | 「已完成」 | 同上 |
 
-本轮有[显式目标](/components/setup/goal-mode)和助手回复时，若目标为 `paused` 或 `failed`，过程栏会将上表中的「已完成」或「已停止」替换为「已暂停」或「失败」。暂停中有待处理的问询或审批时显示「待确认」。普通对话的任务步骤卡不改变状态文案。
+若同一助手组内最后一个[显式目标](/components/setup/goal-mode)的 `goal_status` 为 `paused` 或 `failed`，过程栏会将上表中的「已完成」或「已停止」替换为「已暂停」或「失败」。暂停时，若该组仍有待处理的问询或审批，显示「待确认」。普通任务步骤卡不改变状态文案。
 
 生成中与底部「停止生成」使用同一判断：`messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending`。分享态即使容器仍在生成，也按终态展示。更早的助手组在生成中仍按各自终态折叠。
 
-每轮独立计算终态的**展示起点**，起点消息本身及其后全部消息均不折叠：
+每个助手组在过滤隐藏消息后独立计算终态的**展示起点**，保留起点及之后的可见消息。
 
 - 没有 `assistant` 时全部展示。
 - 默认从本轮最后一条 `assistant` 开始展示。
-- 若更早的位置出现 `flow_agent` 或第三方审批，则提前到其中首次出现的位置；后续新增 `assistant` 不会将该位置重新折叠。
+- 若更早的位置出现 `flow_agent`、普通任务步骤卡或第三方审批，则从三者中最早出现的位置开始保留。后续新增 `assistant` 不会将该位置重新折叠。
 - `flow_agent` 按 `role === 'activity'` 且 `activityType === 'flow_agent'` 识别。
 - 第三方审批按 `role === 'interrupt'` 且审批类型为 `aidev:tool_approval` 识别，同时覆盖 `outcome.type === 'interrupt'` 的 `interrupts` 和 `outcome.type === 'success'` 的 `result`，已处理或取消的审批回显也保留。其他活动和用户提问中断不影响边界。
 
 耗时只在终态、且能同时取到两端时显示，格式为 `，耗时 2m2s`：
 
 - 起点：紧邻的上一组若是用户消息，取其第一条 `createdAt`
-- 终点：本组内最晚的 `createdAt`
+- 终点取本组过滤显式目标等隐藏消息后最晚的 `createdAt`，包括折叠起来的消息
 - 缺少任一端、或间隔为 0 时不显示；不足 1 秒显示 `<1s`；其余先舍去毫秒再格式化
 - 生成中不显示耗时，也不用当前时间刷新
 
@@ -656,44 +679,45 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 <template>
   <MessageContainer
     :messages="messages"
-    message-status="complete"
-    :on-agent-action="handleAgentAction"
-    :on-agent-feedback="handleAgentFeedback"
-    :on-user-action="handleUserAction"
-    @stop-streaming="handleStopStreaming"
+    :message-groups="messageGroups"
+    :message-status="MessageStatus.Complete"
   />
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
-  import { MessageContainer, type Message } from '@blueking/chat-x';
+  import { computed, ref } from 'vue';
+  import { MessageContainer, MessageRole, MessageStatus, useMessageGroup, type Message } from '@blueking/chat-x';
 
   const messages = ref<Message[]>([
     {
       id: 'process-user',
       messageId: 'process-user',
-      role: 'user',
+      role: MessageRole.User,
       content: '帮我查一下发布单',
-      status: 'complete',
+      status: MessageStatus.Complete,
       createdAt: 1710000000000,
     },
     {
       id: 'process-reasoning',
       messageId: 'process-reasoning',
-      role: 'reasoning',
+      role: MessageRole.Reasoning,
       content: ['先定位发布单，再核对变更项。'],
-      status: 'complete',
+      status: MessageStatus.Complete,
       createdAt: 1710000060000,
     },
     {
       id: 'process-assistant',
       messageId: 'process-assistant',
-      role: 'assistant',
+      role: MessageRole.Assistant,
       content: '发布单已核对，本次变更包含 2 个服务。',
-      status: 'complete',
+      status: MessageStatus.Complete,
       createdAt: 1710000122000,
     },
   ]);
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => messages.value),
+    selectedUserMessages: ref<Message[]>(),
+  });
 </script>
 ```
 
@@ -826,7 +850,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## Activity 知识检索消息
 
-`role: 'activity'` 消息同样被归入 AI 消息组，与 assistant 消息一起渲染：
+知识检索等 `role: 'activity'` 消息归入助手组。以下示例展示知识检索结果与助手回复。
 
 <div class="demo">
   <div style="height: 380px; border: 1px solid #eaebf0; border-radius: 8px; overflow: hidden;">
@@ -995,6 +1019,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
   <MessageContainer
     v-model:selected-user-messages="selectedUserMessages"
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :enable-selection="true"
     :on-agent-action="handleAgentAction"
@@ -1039,7 +1064,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 使用 `#group` 插槽可替换单个消息组的默认内容（Checkbox、过程状态栏、消息列表、`MessageTools`）。外层 `.message-group` 容器（含 `id`、hover 状态、选中背景色）仍由 `MessageContainer` 管理。
 
-> **注意**：提供 `#group` 后需自行编排组内全部 UI，过程状态栏不会自动出现。若只需替换单条消息，请使用 `#default` 插槽，折叠规则仍然生效。
+> `#group` 接收原始组内消息。自定义混合组时需自行过滤显式目标，接管末尾 Loading 组时还需自行展示待采纳的补充。只替换单条消息可用 `#default`，保留默认过滤和折叠规则。
 
 ```vue
 <template>
@@ -1103,6 +1128,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 <template>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :on-agent-action="handleAgentAction"
     :on-user-action="handleUserAction"
@@ -1119,7 +1145,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 </template>
 ```
 
-> 使用默认插槽后，每条消息由自定义组件完全接管渲染，但**消息分组逻辑和工具栏（`MessageTools`）仍由 `MessageContainer` 管理**。
+> 使用默认插槽后，`MessageContainer` 仍按传入的 `messageGroups` 管理组容器、过程状态栏和工具栏。
 
 ## 自定义工具栏 Tooltip 配置
 
@@ -1130,6 +1156,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
   <!-- tooltip 挂载到触发元素的父节点，避免被滚动容器裁剪 -->
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-tools-tippy-options="{ appendTo: 'parent' }"
     :on-agent-action="handleAgentAction"
     @stop-streaming="handleStopStreaming"
@@ -1147,6 +1174,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 <template>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :on-agent-action="handleAgentAction"
     :on-user-action="handleUserAction"
@@ -1176,9 +1204,9 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## copy 操作内置处理
 
-`MessageContainer` 内部对 `copy` 工具操作进行了特殊处理：当 `tool.id === 'copy'` 时，自动将当前消息组中所有**非 reasoning 消息**的内容拼接后复制到剪贴板，**无需在 `onAgentAction` 中自行实现**。
+点击 `copy` 时，`MessageContainer` 按组内顺序复制内容，跳过 `reasoning` 和已过滤的 `GOAL` 活动。普通任务步骤卡转为带序号和状态的步骤摘要，例如 `1. 检查发布单 (已完成)`。折叠不影响复制范围。
 
-其他工具操作（`like`、`unlike`、`share` 等）仍正常转发给 `onAgentAction` 回调。
+复制后仍会调用 `onAgentAction` 并传入原始组内消息，接入方无需重复写入剪贴板。
 
 ## 滚动控制
 
@@ -1200,7 +1228,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | messages                 | `Message[]`                                                                                  | —       | **必填**，消息列表                                                                                                                       |
 | messageGroups            | `MessageGroup[]`                                                                             | —       | **必填**。本组件不分组；由调用方用 `useMessageGroup` 算好后传入。`ChatContainer` 会代为计算。 |
-| enableMessageCollapse    | `boolean`                                                                                   | `true`  | 是否启用消息组的顶层折叠及过程状态栏；关闭时展示全部消息并隐藏状态栏和耗时，工具栏及消息自身的折叠行为不变 |
+| enableMessageCollapse    | `boolean`                                                                                   | `true`  | 是否启用顶层折叠及过程状态栏。关闭时展开可见消息并隐藏状态栏和耗时，不改变消息过滤规则 |
 | messageStatus            | `MessageStatus`                                                                              | —       | 当前整体消息状态。为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，并让最后一组助手过程状态显示「处理中」。`ChatContainer` 会结合末尾 Loading 占位推导 `fetching` 等再传入 |
 | messageTools             | `IToolBtn[]`                                                                                 | —       | AI 消息左侧工具（复制/引用等）的自定义配置；按 `id` 与内置 `CONST_MESSAGE_TOOLS` 合并（覆盖同 id、追加新 id、`hidden` 过滤），详见「自定义消息工具栏」 |
 | updateTools              | `IToolBtn[]`                                                                                 | —       | AI 消息右侧反馈工具（点赞/踩/删除等）的自定义配置；按 `id` 与内置 `CONST_UPDATE_TOOLS` 合并，规则同上                                     |
@@ -1237,7 +1265,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | ------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | getScrollElement     | `() => HTMLElement \| null`   | 消息列表的滚动容器。`ChatContainer` 把它交给消息定位器，作为可视区判断的 root                                                       |
 | locate               | `(uid: string) => void`       | 在滚动容器内按 `data-message-group-id` 找到目标（吸附中的提问组取所在轮次 wrapper 的位置），只滚动消息列表（不用 `scrollIntoView`，避免带动 window），并暂停自动贴底。找不到目标时不滚动 |
-| visibleMessageGroups | `MessageGroup[]`              | 当前实际渲染的消息组。分享态已去掉 Loading 组。定位器使用同一规则，不回读这份 expose                               |
+| visibleMessageGroups | `MessageGroup[]`              | 与定位器使用相同的分组过滤规则。排除仅含显式目标或无效 `GOAL` 内容的组，分享时还会排除 Loading 组。混合组保留原始消息 |
 
 ### Slots
 

@@ -27,8 +27,6 @@
 import type { GoalContent } from '../../src/ag-ui/types';
 import type { GoalDraft } from '../../src/types';
 
-export type { GoalInfo } from '../../src/ag-ui/types';
-
 export interface GoalActivitySnapshot {
   activityType: 'GOAL';
   content: GoalContent;

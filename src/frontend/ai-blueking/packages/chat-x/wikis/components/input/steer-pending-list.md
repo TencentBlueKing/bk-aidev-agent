@@ -39,11 +39,9 @@ sinceVersion: 3.2.0
 
 > **能力域**：输入交互 ｜ **源码**：`src/components/chat-input/steer-pending-list/steer-pending-list.vue`
 
-运行中已提交、尚未被后端吸收的 Agent Steering 指令列表。普通对话下，[ChatContainer](/components/setup/chat-container) 在 `pendingSteers` 非空时将列表挂到输入框 `#interrupt` 槽。目标模式下，待采纳的输入在消息末尾显示为带等待图标的[用户气泡](/components/message/user-message#单条消息等待确认)。
+[ChatContainer](/components/setup/chat-container) 根据是否有当前目标决定 `pendingSteers` 的展示位置。没有当前目标时，默认输入区用 `SteerPendingList` 展示待采纳输入。仅选中新建标签时仍使用此列表。有当前目标时，默认消息区改为展示[待采纳的用户气泡](/components/setup/goal-mode#待采纳的用户消息)，支持 `retry`，不显示 `dismiss` 按钮。
 
-等待插入的指令只读，由业务层在收到吸收回执后移除。失败条目提供 `retry` 时，以 BKUI 危险色 `#ea3636` 显示「发送失败」，并显示「重试」按钮。提供 `dismiss` 时还会显示「移除」。设置 `retryDisabled` 后，「重试」变灰且无法点击，「移除」仍可用。
-
-在 ai-blueking 的 ChatBot 中，流程智能体（`agent_type=flow`）不显示此列表。生成中即使输入了内容，也只显示停止按钮。
+接入方负责提交输入和移除已采纳条目。在 `SteerPendingList` 中，提供 `retry` 时显示「发送失败」和「重试」，提供 `dismiss` 时显示「移除」。`retryDisabled` 只禁用重试。
 
 ## 核心能力
 
@@ -74,6 +72,8 @@ sinceVersion: 3.2.0
 
 ```vue
 <ChatContainer
+  v-model="input"
+  :messages="messages"
   :pending-steers="pendingSteers"
   send-while-streaming
 />

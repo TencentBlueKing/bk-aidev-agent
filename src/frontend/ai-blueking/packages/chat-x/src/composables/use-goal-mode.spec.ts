@@ -30,7 +30,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageContentType, MessageRole, MessageStatus } from '../ag-ui/types';
 import { type GoalModeProps, useGoalMode } from './use-goal-mode';
 
-import type { GoalActivityMessage, GoalInfoMessage } from '../ag-ui/types';
+import type { GoalActivityMessage } from '../ag-ui/types';
 import type { GoalDraft, OnGoalAction } from '../types';
 
 const card = (version = 1, revision = 1): GoalActivityMessage => ({
@@ -47,21 +47,6 @@ const card = (version = 1, revision = 1): GoalActivityMessage => ({
     goal_content: `周报${version}`,
     goal_status: 'running',
     tasks: [],
-  },
-});
-const summary = (goal_status: 'paused' | 'running' = 'running'): GoalInfoMessage => ({
-  id: 'summary:s1',
-  messageId: 'summary:s1',
-  role: MessageRole.Activity,
-  status: MessageStatus.Complete,
-  activityType: MessageContentType.Goal,
-  content: {
-    goal_id: 'g1',
-    goal_version: 1,
-    goal_status,
-    goal_content: '周报1',
-    source_message_id: 'u1',
-    run_id: 'r1',
   },
 });
 const draft: GoalDraft = { entry: 'input', content: '月报', docSchema: [] };
@@ -207,9 +192,10 @@ describe('目标展示与输入', () => {
     expect(mode.composer?.disabled).toBe(true);
     expect(paused.content.goal_status).toBe('paused');
   });
-  it('无活动快照时只读摘要，暂停编辑使用原消息，等待问询时不能保存', async () => {
+  it('已暂停的快照可没有当前步，编辑使用原消息，等待问询时不能保存', async () => {
     const { props, mode, run, ui } = setup(false);
-    const paused = summary('paused');
+    const paused = card();
+    paused.content.goal_status = 'paused';
     props.messages = [paused];
     expect(mode.card?.content).toEqual(paused.content);
     expect(mode.progress?.current).toBeNull();
@@ -224,13 +210,11 @@ describe('目标展示与输入', () => {
     expect(await mode.saveEdit()).toBe(true);
     expect(run).toHaveBeenCalledExactlyOnceWith({ kind: 'edit', message: paused, content: '完整的修改稿' });
   });
-  it('同版本摘要补齐真实快照时保留草稿，换版时收起编辑器', async () => {
+  it('同版本快照更换消息 ID 时保留草稿，换版时收起编辑器', async () => {
     const { props, mode } = setup();
-    props.messages = [summary()];
-    await nextTick();
     mode.beginEdit();
     mode.editText = '暂未保存';
-    props.messages = [card()];
+    props.messages = [{ ...card(1, 2), id: 'new', messageId: 'new' }];
     await nextTick();
     expect(mode.editing).toBe(true);
     expect(mode.editText).toBe('暂未保存');
@@ -238,26 +222,29 @@ describe('目标展示与输入', () => {
     await nextTick();
     expect(mode.editing).toBe(false);
   });
-  it('同版本从摘要换成活动不会取消删除确认，提交时使用最新活动', async () => {
+  it('同版本更新进度时保留删除确认，提交时使用最新快照', async () => {
     const { mode, props, run } = setup();
-    props.messages = [summary()];
-    await nextTick();
     const result = mode.requestDelete();
     expect(mode.confirm).toBe('delete');
-    props.messages = [card()];
+    props.messages = [card(1, 2)];
     await nextTick();
     expect(mode.confirm).toBe('delete');
     mode.confirmAction();
     expect(await result).toBe(true);
     expect(run).toHaveBeenCalledExactlyOnceWith({ kind: 'delete', message: props.messages[0] });
   });
-  it('无任务的畸形快照和空正文摘要都不能开启目标模式', () => {
-    const { props, mode } = setup(false);
-    const partial = { ...summary(), content: { ...summary().content, revision: 2 } };
-    props.messages = [partial];
-    expect(mode.card).toBeUndefined();
-    props.messages = [{ ...summary(), content: { ...summary().content, goal_content: '' } }];
-    expect(mode.card).toBeUndefined();
+  it('缺少 tasks 或 revision 的活动不会恢复目标，也不会回退到旧目标', () => {
+    const { props, mode } = setup();
+    for (const keys of [['tasks'], ['revision'], ['tasks', 'revision']]) {
+      const invalid = card(2);
+      Object.assign(invalid.content, { run_id: 'r2' });
+      for (const key of keys) Reflect.deleteProperty(invalid.content, key);
+      props.messages = [card(), invalid];
+      expect(mode.card).toBeUndefined();
+      expect(mode.progress).toBeUndefined();
+      expect(mode.composer?.selected).toBe(false);
+      expect(mode.composer?.pause).toBeUndefined();
+    }
   });
   it('不接受用无效版本、空白正文或零修订伪装的快照', () => {
     const { props, mode } = setup(false);

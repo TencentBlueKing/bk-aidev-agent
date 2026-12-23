@@ -25,7 +25,7 @@
  */
 import { MessageContentType, MessageRole } from '../../ag-ui/types';
 
-import type { GoalActivityMessage, GoalContent, GoalInfo, GoalMessage, Message } from '../../ag-ui/types';
+import type { GoalActivityMessage, GoalContent, Message } from '../../ag-ui/types';
 
 const statuses = new Set(['running', 'paused', 'completed', 'failed', 'cancelled']);
 const stepStatuses = new Set([...statuses, 'pending', 'skipped']);
@@ -38,11 +38,29 @@ export function isGoalActivity(message: Message): message is GoalActivityMessage
   );
 }
 
+/** 普通任务组不覆盖目标。遇到终态或残缺的目标活动时停止查找，避免恢复旧版本。 */
+export function latestGoalActivity(messages: readonly Message[]): GoalActivityMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== MessageRole.Activity || message.activityType !== MessageContentType.Goal) continue;
+    if (!isGoalActivity(message)) return;
+    if (message.content.goal_content !== '') return message;
+  }
+}
+
 /** 仅检查消息能否安全展示。版本递增、来源和任务标识的一致性由使用方在合并时判断。 */
-export function isGoalContent(data: unknown): data is GoalContent {
+export function isGoalContent(value: unknown): value is GoalContent {
+  const data = value as GoalContent;
   return (
-    hasGoalFields(data) &&
-    'tasks' in data &&
+    typeof data?.goal_content === 'string' &&
+    (data.goal_content === '' || !!data.goal_content.trim()) &&
+    statuses.has(data.goal_status) &&
+    typeof data.goal_id === 'string' &&
+    !!data.goal_id.trim() &&
+    typeof data.source_message_id === 'string' &&
+    !!data.source_message_id.trim() &&
+    Number.isSafeInteger(data.goal_version) &&
+    data.goal_version > 0 &&
     Number.isSafeInteger(data.revision) &&
     data.revision > 0 &&
     Array.isArray(data.tasks) &&
@@ -56,33 +74,8 @@ export function isGoalContent(data: unknown): data is GoalContent {
   );
 }
 
-export function isGoalInfo(value: unknown): value is GoalInfo {
-  return (
-    hasGoalFields(value) &&
-    !!value.goal_content.trim() &&
-    !('tasks' in value) &&
-    !('revision' in value) &&
-    'run_id' in value &&
-    typeof value.run_id === 'string' &&
-    !!value.run_id.trim()
-  );
-}
-
-/** 摘要只参与目标栏渲染。没有任务和修订号的普通任务组或残缺快照不能作为摘要。 */
-export function isGoalMessage(message: Message): message is GoalMessage {
-  if (isGoalActivity(message)) return true;
-  if (
-    message.role !== MessageRole.Activity ||
-    message.activityType !== MessageContentType.Goal ||
-    message.messageId == null
-  ) {
-    return false;
-  }
-  return isGoalInfo(message.content);
-}
-
 /** 显式目标只驱动输入区，普通对话拆出的任务组才是可见的消息。 */
-export function isGoalTaskGroup(content: unknown): content is GoalContent {
+export function isGoalTaskGroup(content: unknown): content is GoalContent & { goal_content: '' } {
   return isGoalContent(content) && content.goal_content === '';
 }
 
@@ -91,20 +84,5 @@ export function isMessageListItem(message: Message) {
     message.role !== MessageRole.Activity ||
     message.activityType !== MessageContentType.Goal ||
     isGoalTaskGroup(message.content)
-  );
-}
-
-function hasGoalFields(value: unknown): value is GoalContent | GoalInfo {
-  const data = value as GoalContent | GoalInfo;
-  return (
-    typeof data?.goal_content === 'string' &&
-    (data.goal_content === '' || !!data.goal_content.trim()) &&
-    statuses.has(data.goal_status) &&
-    typeof data.goal_id === 'string' &&
-    !!data.goal_id.trim() &&
-    typeof data.source_message_id === 'string' &&
-    !!data.source_message_id.trim() &&
-    Number.isSafeInteger(data.goal_version) &&
-    data.goal_version > 0
   );
 }

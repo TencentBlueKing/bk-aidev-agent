@@ -283,9 +283,13 @@ h(AssistantMessage, props.message, {
 ### 消息结构
 
 ```typescript
-interface ActivityMessage extends BaseMessage<MessageRole.Activity, Flow | KnowledgeRag | ReferenceDocument> {
+interface ActivityMessage extends BaseMessage<
+  MessageRole.Activity,
+  BkFlowMessageContent | GoalContent | KnowledgeRagMessageContent | ReferenceDocumentContent[]
+> {
   activityType:
     | MessageContentType.FlowAgent
+    | MessageContentType.Goal
     | MessageContentType.KnowledgeRag
     | MessageContentType.ReferenceDocument
     | string;
@@ -301,17 +305,21 @@ interface ActivityMessage extends BaseMessage<MessageRole.Activity, Flow | Knowl
 | `activityType`（`MessageContentType`） | 组件 | 用途 |
 | -------------------------------------- | ---- | ---- |
 | `flow_agent` | `FlowAgentContent` | BkFlow 任务/节点、侧栏详情 Tab |
+| `GOAL` | `GoalActivityContent` | 仅渲染普通任务组。显式目标由 `ChatContainer` 的目标栏展示 |
 | `knowledge_rag` | `KnowledgeRagContent` | 检索摘要 + 引用 |
 | `reference_document` | `ReferenceDocContent` | 引用文档列表 |
 
 ```typescript
 const activityComponentMap: Record<string, Component> = {
   [MessageContentType.FlowAgent]: FlowAgentContent,
+  [MessageContentType.Goal]: GoalActivityContent,
   [MessageContentType.KnowledgeRag]: KnowledgeRagContent,
   [MessageContentType.ReferenceDocument]: ReferenceDocContent,
 };
 // activityType 不在 map 中 → 不渲染（v-if="activityComponent"）
 ```
+
+`GOAL` 还需通过 `isGoalTaskGroup(content)` 才会在消息区渲染。自定义 `#group` 时可用 `group.messages.filter(isMessageListItem)` 排除显式目标，避免重复展示。详见[目标模式](/components/setup/goal-mode)。
 
 新增 Activity 子类型需要 **修改 chat-x 源码**（增加组件并写入 `activityComponentMap`），或改用 **自定义 `message.role` + `#message` 插槽** 完全自绘。
 

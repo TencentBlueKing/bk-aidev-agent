@@ -41,6 +41,7 @@ import {
   MessageRole,
   MessageStatus,
 } from '../../src';
+import { latestGoalActivity } from '../../src/composables/goal/goal-message';
 import { weekly, weeklyReport } from './weekly-report';
 
 import type { ChatInputProps } from '../../src/components/chat-input/chat-input.vue';
@@ -48,7 +49,9 @@ import type { ChatInputProps } from '../../src/components/chat-input/chat-input.
 /** 一个本地对话。只向 ChatContainer 传递 chat-x 消息，不需要协议转换器或接口。 */
 export function useGoalMessageStream() {
   const messages = ref<Message[]>([]);
-  const goal = computed(() => messages.value.findLast(isGoalActivity));
+  const goal = computed(() => latestGoalActivity(messages.value));
+  // 编辑或删除只替换显式目标。普通对话的任务组仍属于原来的消息轮次。
+  const keepHistory = (message: Message) => !isGoalActivity(message) || !message.content.goal_content;
   const question = computed(() =>
     messages.value.findLast(
       (m): m is InterruptMessage => m.role === MessageRole.Interrupt && m.content.outcome?.type === 'interrupt',
@@ -91,7 +94,7 @@ export function useGoalMessageStream() {
       completedQueries.clear();
     }
     // 用户原文保留，输入区只需要当前版本的临时活动。
-    messages.value = [...messages.value.filter(m => !isGoalActivity(m)), user, activity];
+    messages.value = [...messages.value.filter(keepHistory), user, activity];
     const current = activity.content.tasks.findIndex(task => task.status === 'running');
     playback = conversation(Math.max(0, current));
     advance();
@@ -263,7 +266,7 @@ export function useGoalMessageStream() {
       reason,
       tasks: goal.value?.content.tasks.map(t => (t.status === 'completed' ? t : { ...t, status: 'cancelled' })),
     });
-    if (reason !== 'revised') messages.value = messages.value.filter(m => !isGoalActivity(m));
+    if (reason !== 'revised') messages.value = messages.value.filter(keepHistory);
   }
 
   const onGoalAction: OnGoalAction = action => {

@@ -41,7 +41,7 @@ interface BaseMessage<T extends MessageType, C = string> {
   // 消息唯一 ID（客户端生成）
   id: number | string;
 
-  // 消息 ID。目标摘要使用本地唯一 ID，实时快照使用服务端返回的 ID
+  // 消息 ID
   messageId: number | string;
 
   // 消息角色
@@ -311,28 +311,10 @@ const toolMessage: ToolMessage = {
 
 ### ActivityMessage
 
-活动消息包括引用文档、知识检索、流程执行和目标。接入[目标模式](/components/setup/goal-mode)时，`isGoalMessage(message)` 同时识别会话摘要和实时快照。读取 `message.content.tasks` 前，请先用 `isGoalActivity(message)` 确认为完整快照。
+活动消息包括引用文档、知识检索、流程执行和目标。接入[目标模式](/components/setup/goal-mode)时，使用 `isGoalActivity(message)` 将消息收窄为 `GoalActivityMessage` 后即可读取 `content.tasks`。用 `isGoalTaskGroup(message.content)` 可进一步判断是否为普通任务组。
 
 ```typescript
-// 引用文档内容类型
-type ReferenceDocumentContent = {
-  name: string;
-  originFile: string;
-  url: string;
-};
-
-// 知识检索内容类型
-type KnowledgeRagContent = {
-  content: string;
-  referenceDocument: ReferenceDocumentContent[];
-};
-
-interface ActivityMessage extends BaseMessage<
-  MessageRole.Activity,
-  BkFlowMessageContent | GoalContent | GoalInfo | KnowledgeRagContent | ReferenceDocumentContent[]
-> {
-  activityType: MessageContentType.FlowAgent | MessageContentType.Goal | MessageContentType.KnowledgeRag | MessageContentType.ReferenceDocument | string;
-}
+import { MessageContentType, MessageRole, MessageStatus, type ActivityMessage } from '@blueking/chat-x'
 
 // 示例 1：引用文档
 const referenceMessage: ActivityMessage = {
@@ -344,7 +326,7 @@ const referenceMessage: ActivityMessage = {
     { name: '参考文档 2', url: 'https://example.com/2', originFile: 'https://example.com/origin/2' },
   ],
   status: MessageStatus.Complete,
-  activityType: 'reference',
+  activityType: MessageContentType.ReferenceDocument,
 };
 
 // 示例 2：知识检索（knowledge_rag）
@@ -360,7 +342,7 @@ const knowledgeRagMessage: ActivityMessage = {
     ],
   },
   status: MessageStatus.Complete,
-  activityType: 'knowledge_rag',
+  activityType: MessageContentType.KnowledgeRag,
 };
 ```
 
@@ -368,10 +350,10 @@ const knowledgeRagMessage: ActivityMessage = {
 
 | activityType      | content 类型                 | 说明                                     |
 | ----------------- | ---------------------------- | ---------------------------------------- |
-| `'reference'`     | `ReferenceDocumentContent[]` | 引用文档列表                             |
-| `'knowledge_rag'` | `KnowledgeRagContent`        | 知识检索结果，包含检索过程内容和引用文档 |
-| `'GOAL'` | `GoalInfo` | 会话详情摘要，用于恢复目标栏，不含步骤 |
-| `'GOAL'` | `GoalContent` | 实时快照。正文非空时更新目标栏和进度，空字符串时在消息区展示普通任务步骤 |
+| `'reference_document'` | `ReferenceDocumentContent[]` | 引用文档列表                             |
+| `'flow_agent'` | `BkFlowMessageContent` | 流程执行记录 |
+| `'knowledge_rag'` | `KnowledgeRagMessageContent`        | 知识检索结果，包含检索过程内容和引用文档 |
+| `'GOAL'` | `GoalContent` | 完整快照，必须包含 `revision` 和 `tasks`。正文非空时更新目标栏和进度，空字符串时在消息区展示普通任务步骤 |
 
 **ReferenceDocumentContent 字段说明：**
 
@@ -504,7 +486,7 @@ enum MessageContentType {
   // 函数调用
   Function = 'function',
 
-  // 目标摘要和任务快照
+  // 目标和普通任务组的完整快照
   Goal = 'GOAL',
 
   // 键值对
@@ -547,6 +529,7 @@ interface CustomMessage extends BaseMessage<'custom-role'> {
 <template>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :on-agent-action="handleAgentAction"
     :on-user-action="handleUserAction"
@@ -554,8 +537,8 @@ interface CustomMessage extends BaseMessage<'custom-role'> {
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
-  import { MessageContainer, MessageRole, MessageStatus, type Message } from '@blueking/chat-x';
+  import { computed, ref, shallowRef } from 'vue';
+  import { MessageContainer, MessageRole, MessageStatus, useMessageGroup, type Message } from '@blueking/chat-x';
 
   const messageStatus = ref<MessageStatus>(MessageStatus.Complete);
 
@@ -584,11 +567,16 @@ interface CustomMessage extends BaseMessage<'custom-role'> {
     },
   ]);
 
-  const handleAgentAction = async tool => {
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => messages.value),
+    selectedUserMessages: shallowRef<Message[]>(),
+  });
+
+  const handleAgentAction = async (tool: unknown) => {
     console.log('Agent action:', tool);
   };
 
-  const handleUserAction = async tool => {
+  const handleUserAction = async (tool: unknown) => {
     console.log('User action:', tool);
   };
 </script>

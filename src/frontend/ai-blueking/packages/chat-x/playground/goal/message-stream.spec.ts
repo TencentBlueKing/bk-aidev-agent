@@ -132,6 +132,22 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('普通任务组不接管目标执行，编辑和删除显式目标都保留普通任务', async () => {
+    const { messages, goal, onGoalAction, scope } = start();
+    const original = goal();
+    const ordinary = {
+      ...original, id: 'ordinary', messageId: 'ordinary',
+      content: { ...original.content, goal_id: 'ordinary', goal_content: '', goal_status: 'completed' as const },
+    };
+    messages.value.push(ordinary);
+    await onGoalAction({ kind: 'edit', message: original, content: '改用精简版周报' });
+    expect(goal().content.goal_version).toBe(2);
+    expect(messages.value).toContainEqual(ordinary);
+    await onGoalAction({ kind: 'delete', message: goal() });
+    expect(messages.value.filter(isGoalActivity)).toEqual([ordinary]);
+    scope.stop();
+  });
+
   it('补充不改变目标，编辑生成新版本，删除待确认的目标不会再自动推进', async () => {
     const { goal, messages, onGoalAction, onSendMessage, question, scope } = start();
     const original = goal();

@@ -235,6 +235,11 @@ describe('ChatContainer 目标模式', () => {
     const failed = { ...goal, content: { ...goal.content, goal_status: 'failed' as const } };
     await wrapper.setProps({ messages: [user, failed, answer] });
     expect(status()).toBe('失败');
+    const incomplete = { ...makeCard(), id: 'm2', messageId: 'm2' };
+    Reflect.deleteProperty(incomplete.content, 'revision');
+    await wrapper.setProps({ messages: [user, failed, answer, incomplete] });
+    expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+    expect(status()).toBe('已完成');
     await wrapper.setProps({ messages: [user, goal, { ...answer, status: MessageStatus.Error }] });
     expect(status()).toBe('失败');
     await wrapper.setProps({ messages: [user, { ...goal, content: { ...goal.content, goal_content: '' } }, answer] });
@@ -265,11 +270,10 @@ describe('ChatContainer 目标模式', () => {
       expect(wrapper.find('.ai-user-message .ai-goal-badge').exists()).toBe(true);
     }
   });
-  it('历史缺少来源气泡时从会话摘要显示目标栏，接管流前没有进度和额外卡片', async () => {
-    const item = {
-      ...makeCard(),
-      messageId: 'summary:s1',
-      id: 'summary:s1',
+  it('只有目标正文和运行信息时不显示目标栏，收到完整快照后显示进度并支持暂停', async () => {
+    const item = makeCard();
+    const incomplete = {
+      ...item,
       content: {
         goal_id: 'g1',
         goal_version: 1,
@@ -279,17 +283,20 @@ describe('ChatContainer 目标模式', () => {
         source_message_id: 'u1',
       },
     };
-    const { wrapper, onGoalAction } = setup(true, { messages: [item], modelValue: '' });
-    expect(shouldShowMessageProcess({ type: MessageRole.Assistant, messages: [item] })).toBe(false);
-    expect(wrapper.find('.ai-goal-bar').exists()).toBe(true);
-    expect(wrapper.get('.ai-goal-text').text()).toBe('整理周报');
+    const { wrapper, onGoalAction } = setup(true, { messages: [incomplete], modelValue: '' });
+    expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
+    expect(wrapper.find('.ai-goal-tag').exists()).toBe(false);
     expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
     expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
+    expect(wrapper.find('[aria-label="暂停目标"]').exists()).toBe(false);
+
+    await wrapper.setProps({ messages: [item] });
+    expect(shouldShowMessageProcess({ type: MessageRole.Assistant, messages: [item] })).toBe(false);
+    expect(wrapper.get('.ai-goal-text').text()).toBe('整理周报');
+    expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
     await wrapper.get('[aria-label="暂停目标"]').trigger('click');
     await flushPromises();
     expect(onGoalAction).toHaveBeenCalledExactlyOnceWith({ kind: 'pause', message: item });
-    await wrapper.setProps({ messages: [makeCard()] });
-    expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
   });
   it('仅有历史目标气泡且没有执行时不反推目标，也不显示等待和停止生成', async () => {
     const { wrapper } = setup(false, { messages: [user, { ...user, id: 'u2', messageId: 'u2', content: '改为 PDF' }] });

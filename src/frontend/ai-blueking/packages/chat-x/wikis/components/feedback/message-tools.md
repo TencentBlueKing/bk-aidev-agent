@@ -415,12 +415,13 @@ const CONST_UPDATE_TOOLS = [
 
 ## 在 MessageContainer 中的使用
 
-`MessageContainer` 在每个 Assistant 消息组底部自动渲染 `MessageTools`，无需手动引入：
+`MessageContainer` 默认在符合条件的助手组底部渲染 `MessageTools`。仅有 `GOAL` 活动，或只有这些活动和中断的组，不显示助手工具栏。完整规则见 [MessageContainer](/components/setup/message-container)。
 
 ```vue
 <template>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :message-tools-status="messageToolsStatus"
     :on-agent-action="handleAgentAction"
@@ -431,8 +432,13 @@ const CONST_UPDATE_TOOLS = [
 
 <script setup lang="ts">
   import { computed, ref } from 'vue';
-  import { MessageContainer, MessageStatus, MessageToolsStatus, type Message, type IToolBtn } from '@blueking/chat-x';
+  import { MessageContainer, MessageStatus, MessageToolsStatus, useMessageGroup, type Message, type IToolBtn } from '@blueking/chat-x';
 
+  const props = defineProps<{ messages: Message[] }>()
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => props.messages),
+    selectedUserMessages: ref<Message[]>([]),
+  })
   const messageStatus = ref(MessageStatus.Complete);
 
   // 流式输出时禁用工具栏（复制按钮除外），避免误操作

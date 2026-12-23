@@ -25,20 +25,12 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { InterruptReason, MessageRole, MessageStatus } from '../../src/ag-ui/types';
+import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../src/ag-ui/types';
 import * as goal from './messages';
 
-import type { GoalContent, GoalStepStatus, Message } from '../../src/ag-ui/types';
-import type { GoalActivitySnapshot, GoalInfo } from './protocol';
+import type { GoalActivityMessage, GoalContent, GoalStepStatus, Message } from '../../src/ag-ui/types';
+import type { GoalActivitySnapshot } from './protocol';
 
-const info: GoalInfo = {
-  goal_id: 'g1',
-  goal_version: 1,
-  goal_content: '整理周报',
-  goal_status: 'running',
-  source_message_id: 'u1',
-  run_id: 'r1',
-};
 const user = {
   role: MessageRole.User,
   messageId: 'u1',
@@ -70,7 +62,15 @@ const snapshot = (changes: Partial<GoalContent> = {}, messageId = 'm1'): GoalAct
   content: content(['running'], changes),
 });
 const live = { sessionCode: 's1', runId: 'r1' };
-const empty = { sessionCode: 's1', goalInfo: null, messages: [] as Message[] };
+const empty = { sessionCode: 's1', messages: [] as Message[] };
+const activity = (changes: Partial<GoalContent> = {}): GoalActivityMessage => ({
+  role: MessageRole.Activity,
+  activityType: MessageContentType.Goal,
+  id: 'm1',
+  messageId: 'm1',
+  status: MessageStatus.Complete,
+  content: content(['running'], changes),
+});
 
 describe('示例会话中断', () => {
   it('只将本版当前运行未解决的问询映射为待确认', () => {
@@ -103,24 +103,25 @@ describe('示例会话中断', () => {
         },
       },
     };
-    expect(goal.getGoalInterrupts([ask('r1'), user, ask('old')], info)).toHaveLength(0);
-    expect(goal.getGoalInterrupts([user, ask('r1')], info)).toHaveLength(1);
-    expect(goal.getGoalInterrupts([user, ask('r1'), answer], info)).toHaveLength(0);
-    expect(goal.getGoalInterrupts([user, ask('r1'), answer, ask('r1')], info)).toHaveLength(0);
+    expect(goal.getGoalInterrupts([ask('r1'), user, ask('old')], 'u1', 'r1')).toHaveLength(0);
+    expect(goal.getGoalInterrupts([user, ask('r1')], 'u1', 'r1')).toHaveLength(1);
+    expect(goal.getGoalInterrupts([user, ask('r1'), answer], 'u1', 'r1')).toHaveLength(0);
+    expect(goal.getGoalInterrupts([user, ask('r1'), answer, ask('r1')], 'u1', 'r1')).toHaveLength(0);
   });
 });
 
-describe('会话摘要和临时快照', () => {
+describe('完整目标快照与会话恢复', () => {
   const first = () => goal.reduceGoalSnapshot(empty, snapshot(), { ...live, sourceMessageId: 'u1' });
   it('只通过可信实时来源新建当前目标，普通任务与旧流回放均不能重新开启目标', () => {
-    expect(first().goalInfo).toEqual(info);
-    expect(goal.reduceGoalSnapshot(empty, snapshot(), live).goalInfo).toBeNull();
-    expect(
-      goal.reduceGoalSnapshot(empty, snapshot({ goal_content: '' }), { ...live, sourceMessageId: 'u1' }).goalInfo,
-    ).toBeNull();
+    expect(first().messages).toEqual([activity()]);
+    expect(first().runId).toBe('r1');
+    expect(goal.reduceGoalSnapshot(empty, snapshot(), live).messages).toEqual([]);
+    const ordinary = goal.reduceGoalSnapshot(empty, snapshot({ goal_content: '' }), { ...live, sourceMessageId: 'u1' });
+    expect(ordinary.runId).toBeUndefined();
+    expect(goal.resolveGoalCard(ordinary.messages)).toBeUndefined();
     expect(goal.reduceGoalSnapshot(empty, snapshot(), { ...live, sessionCode: 's2' }).messages).toEqual([]);
   });
-  it('完成后保留六字段摘要，下一次显式创建不必先删除', () => {
+  it('完成后保留真实完成快照，下一次显式创建不必先删除', () => {
     const base = first();
     expect(
       goal.reduceGoalSnapshot(base, snapshot({ goal_content: '未更新版本的正文', revision: 3 }), live).conflict,
@@ -130,50 +131,67 @@ describe('会话摘要和临时快照', () => {
       snapshot({ revision: 3, tasks: [], goal_status: 'completed' }),
       live,
     );
-    expect(completed.goalInfo).toEqual({ ...info, goal_status: 'completed' });
-    expect(goal.resolveGoalCard(completed.messages, completed.goalInfo)).toBeUndefined();
+    expect(completed.messages).toEqual([activity({ revision: 3, tasks: [], goal_status: 'completed' })]);
+    expect(goal.resolveGoalCard(completed.messages)).toBeUndefined();
     const created = goal.reduceGoalSnapshot(completed, snapshot({ goal_id: 'g2', source_message_id: 'u2' }, 'm2'), {
       ...live,
       sourceMessageId: 'u2',
       runId: 'r2',
     });
     expect(created.messages.map(m => m.messageId)).toEqual(['m2']);
-    expect(created.goalInfo).toEqual({ ...info, goal_id: 'g2', source_message_id: 'u2', run_id: 'r2' });
+    expect(created.runId).toBe('r2');
+    expect(goal.resolveGoalCard(created.messages)?.content.goal_id).toBe('g2');
   });
-  it.each(['running', 'paused', 'failed'] as const)('仅凭 %s 摘要恢复目标，不要求历史中有来源或活动', goal_status => {
-    const detail = { ...info, goal_status };
-    const restored = goal.restoreGoalSession('s1', [], detail);
-    const active = goal.resolveGoalCard(restored.messages, detail);
-    expect(active?.content).toEqual(detail);
-    expect(active?.content).not.toHaveProperty('tasks');
-    expect(active?.content).not.toHaveProperty('revision');
-    expect(active?.messageId).toBeTruthy();
-    expect(goal.resolveGoalCard(restored.messages, null)).toBeUndefined();
+  it.each(['running', 'paused', 'failed'] as const)('刷新后用完整 %s 快照恢复原卡，保留修订号和步骤', goal_status => {
+    const card = activity({ goal_status, revision: 7 });
+    const restored = goal.restoreGoalSession('s1', [card], 'r1');
+    expect(restored.messages).toEqual([card]);
+    expect(goal.resolveGoalCard(restored.messages)).toEqual(card);
+    expect(restored.runId).toBe('r1');
+    expect(card.content).not.toHaveProperty('run_id');
   });
-  it('重载会话时丢弃临时卡，已结束、删除和无摘要的目标不由历史气泡重新激活', () => {
-    for (const detail of [null, undefined, { ...info, goal_status: 'completed' as const }]) {
-      const restored = goal.restoreGoalSession('s1', [user, ...first().messages], detail);
+  it('仅有用户标记、执行 ID 或残缺的活动时不创建目标，也不补造步骤和修订号', () => {
+    const { revision, tasks, ...partial } = activity().content;
+    for (const data of [partial, { ...partial, revision }, { ...partial, tasks }]) {
+      const malformed = { ...activity(), content: data } as Message;
+      const restored = goal.restoreGoalSession('s1', [user, malformed], 'r1');
       expect(restored.messages).toEqual([user]);
-      expect(goal.resolveGoalCard(restored.messages, restored.goalInfo)).toBeUndefined();
+      expect(restored.runId).toBeUndefined();
+      expect(goal.resolveGoalCard(restored.messages)).toBeUndefined();
     }
+    expect(goal.restoreGoalSession('s1', [user], 'r1').messages).toEqual([user]);
   });
-  it('历史、详情、快照独立到达，首尾历史替换保留实时活动且无重复', () => {
-    const restored = goal.restoreGoalSession('s1', [], info);
-    const next = goal.reduceGoalSnapshot(restored, snapshot({ revision: 5 }), live);
+  it('只有真实的空步骤快照可以展示无步骤的运行中目标', () => {
+    const card = activity({ tasks: [] });
+    const restored = goal.restoreGoalSession('s1', [user, card]);
+    expect(goal.resolveGoalCard(restored.messages)).toEqual(card);
+    expect(restored.runId).toBeUndefined();
+  });
+  it('历史中已删除的终态不会打开旧卡，也不阻止新目标开始', () => {
+    const removed = activity({ revision: 2, goal_status: 'cancelled', reason: 'removed' });
+    const restored = goal.restoreGoalSession('s1', [user, activity(), removed], 'r1');
+    expect(goal.resolveGoalCard(restored.messages)).toBeUndefined();
+    expect(goal.reduceGoalSnapshot(restored, snapshot(), { ...live, sourceMessageId: 'u1' }).messages).toBe(restored.messages);
+    const next = goal.reduceGoalSnapshot(restored, snapshot({ goal_id: 'g2', source_message_id: 'u2' }, 'm2'), {
+      ...live, runId: 'r2', sourceMessageId: 'u2',
+    });
+    expect(goal.resolveGoalCard(next.messages)?.messageId).toBe('m2');
+  });
+  it('历史替换保留实时活动且无重复，刷新后仍保留普通任务和显式目标', () => {
+    const next = goal.reduceGoalSnapshot(first(), snapshot({ revision: 5 }), live);
     expect(next.messages).toHaveLength(1);
     expect(next.messages[0]).toMatchObject({ messageId: 'm1', content: { revision: 5 } });
     const ordinary = goal.reduceGoalSnapshot(next, snapshot({ goal_id: 'other', goal_content: '' }, 't1'), live);
-    expect(ordinary.goalInfo).toEqual(info);
     const merged = goal.mergeGoalHistory(ordinary.messages, [user]);
     expect(merged.map(item => item.messageId).sort()).toEqual(['m1', 't1', 'u1']);
-    expect(goal.resolveGoalCard(merged, info)).toBe(next.messages[0]);
+    expect(goal.resolveGoalCard(merged)).toBe(next.messages[0]);
     expect(goal.mergeGoalHistory(merged, [user])).toEqual(merged);
-    expect(goal.restoreGoalSession('s1', merged, null).messages).toEqual([user]);
+    expect(goal.restoreGoalSession('s1', merged, 'r1').messages).toEqual(merged);
   });
-  it('恢复摘要后忽略旧执行、旧版本或其他目标，不能用不一致的正文替换摘要', () => {
-    const restored = goal.restoreGoalSession('s1', [], { ...info, goal_version: 2 });
+  it('刷新后忽略旧执行、旧版本或其他目标，拒绝同版本正文冲突', () => {
+    const restored = goal.restoreGoalSession('s1', [activity({ goal_version: 2 })], 'r1');
     expect(goal.reduceGoalSnapshot(restored, snapshot(), live).messages).toBe(restored.messages);
-    expect(goal.reduceGoalSnapshot(restored, snapshot({ goal_version: 2 }), { ...live, runId: 'old' }).messages).toBe(
+    expect(goal.reduceGoalSnapshot(restored, snapshot({ goal_version: 2, revision: 6 }), { ...live, runId: 'old' }).messages).toBe(
       restored.messages,
     );
     expect(goal.reduceGoalSnapshot(restored, snapshot({ goal_id: 'unrelated' }), live).messages).toBe(
@@ -200,14 +218,13 @@ describe('会话摘要和临时快照', () => {
       snapshot({ revision: 4, goal_status: 'cancelled', reason: 'revised' }),
       live,
     );
-    expect(old.goalInfo).toEqual(info);
-    expect(goal.resolveGoalCard(old.messages, old.goalInfo)?.content).not.toHaveProperty('tasks');
+    expect(old.messages).toEqual([activity({ revision: 4, goal_status: 'cancelled', reason: 'revised' })]);
+    expect(goal.resolveGoalCard(old.messages)).toBeUndefined();
     expect(goal.reduceGoalSnapshot(old, snapshot({ revision: 5 }), live).messages).toBe(old.messages);
     const newer = goal.reduceGoalSnapshot(old, snapshot({ goal_version: 2, source_message_id: 'u2' }, 'm2'), live);
     const late = goal.reduceGoalSnapshot(newer, snapshot({ revision: 6, goal_status: 'cancelled' }), live);
     expect(late.messages.map(m => m.messageId)).toEqual(['m2']);
-    expect(late.goalInfo).toEqual({ ...info, goal_version: 2, source_message_id: 'u2' });
-    expect(goal.resolveGoalCard(late.messages, info)).toBeUndefined();
+    expect(goal.resolveGoalCard(late.messages)?.content).toEqual(content(['running'], { goal_version: 2, source_message_id: 'u2' }));
   });
   it('删除时清临时卡，旧流包括最初的创建帧不能重开目标', () => {
     const state = first();
@@ -216,35 +233,31 @@ describe('会话摘要和临时快照', () => {
       snapshot({ revision: 2, goal_status: 'cancelled', reason: 'removed' }),
       live,
     );
-    expect(cancelled.goalInfo).toBeNull();
+    expect(cancelled.runId).toBeUndefined();
     expect(cancelled.messages).toEqual([user]);
     const replay = goal.reduceGoalSnapshot(cancelled, snapshot(), { ...live, sourceMessageId: 'u1' });
-    expect(replay.goalInfo).toBeNull();
+    expect(replay.runId).toBeUndefined();
     expect(replay.messages).toEqual([user]);
   });
   it('暂停编辑只接受绑定原执行的新流，换版后不会被原流覆盖', () => {
-    const paused = goal.restoreGoalSession('s1', [], { ...info, goal_status: 'paused' });
+    const paused = goal.restoreGoalSession('s1', [activity({ goal_status: 'paused' })], 'r1');
     const next = snapshot({ goal_version: 2, goal_content: '改为 PDF', source_message_id: 'u2' }, 'm2');
     expect(goal.reduceGoalSnapshot(paused, next, { ...live, runId: 'r2' }).messages).toBe(paused.messages);
     const updated = goal.reduceGoalSnapshot(paused, next, { ...live, runId: 'r2', previousRunId: 'r1' });
-    expect(updated.goalInfo).toEqual({
-      ...info,
-      goal_version: 2,
-      goal_content: '改为 PDF',
-      source_message_id: 'u2',
-      run_id: 'r2',
-    });
+    expect(updated.runId).toBe('r2');
+    expect(goal.resolveGoalCard(updated.messages)?.content).toEqual(next.content);
     expect(goal.reduceGoalSnapshot(updated, snapshot({ revision: 8 }), live).messages).toBe(updated.messages);
   });
-  it.each(['paused', 'failed'] as const)('%s 摘要不能被旧执行迟到的 running 重新激活', goal_status => {
-    const state = goal.restoreGoalSession('s1', [user], { ...info, goal_status });
-    expect(goal.reduceGoalSnapshot(state, snapshot(), live).messages).toBe(state.messages);
+  it.each(['paused', 'failed'] as const)('%s 快照不能被旧执行迟到的 running 重新激活', goal_status => {
+    const state = goal.restoreGoalSession('s1', [user, activity({ goal_status })], 'r1');
+    expect(goal.reduceGoalSnapshot(state, snapshot({ revision: 5 }), live).messages).toBe(state.messages);
     const resumed = goal.reduceGoalSnapshot(state, snapshot({ revision: 4 }), {
       ...live,
       runId: 'r2',
       previousRunId: 'r1',
     });
-    expect(resumed.goalInfo).toEqual({ ...info, run_id: 'r2' });
+    expect(resumed.runId).toBe('r2');
+    expect(goal.resolveGoalCard(resumed.messages)?.content).toEqual(content(['running'], { revision: 4 }));
   });
   it('不接收增量、非法序号、重复任务 ID 和同卡跨版本数据', () => {
     const state = first();

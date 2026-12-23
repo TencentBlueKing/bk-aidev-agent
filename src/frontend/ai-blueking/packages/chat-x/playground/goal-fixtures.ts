@@ -35,7 +35,7 @@ import {
   MessageRole,
   MessageStatus,
 } from '../src/ag-ui/types';
-import { isGoalActivity } from '../src/composables/goal/goal-message';
+import { isGoalActivity, latestGoalActivity } from '../src/composables/goal/goal-message';
 import { type DemoSession, createGoalConsumer } from './goal/consumer';
 import {
   mergeGoalHistory,
@@ -70,27 +70,23 @@ type Scene = 'approval' | 'completed' | 'failed' | 'long' | 'noSteps' | 'questio
 /** 只在 Playground 模拟宿主。把 HTTP 回执和后续活动分开推进，便于验证不同的到达次序。 */
 export function createGoalDemo(sessionCode: string) {
   const state = reactive<DemoState>({
-    goal: { sessionCode, activeRunId: null, goalInfo: null },
+    goal: { sessionCode, activeRunId: null },
     messages: [],
     pending: [],
     response: 'normal',
   });
   let index = 0;
-  // 模拟后端的缓存与页面分开，刷新后必须通过 attach / 恢复执行才能拿回任务列表。
+  // 只保留首帧供演示旧流回放。当前目标和进度始终从消息中的完整活动读取。
   let firstFrame: GoalActivitySnapshot | undefined;
-  let latestFrame: GoalActivitySnapshot | undefined;
   const stops = new Map<string, { request: GoalStop; result: GoalReceipt }>();
   const edits = new Map<string, { applied: boolean; request: GoalSteer }>();
   const id = (prefix: string) => prefix + ++index;
-  const current = () => resolveGoalCard(state.messages, state.goal.goalInfo);
-  const snapshot = () => {
-    const message = current();
-    if (message && isGoalActivity(message)) return message;
-  };
+  const current = () => resolveGoalCard(state.messages);
+  const snapshot = () => latestGoalActivity(state.messages);
   function update(event: GoalActivitySnapshot, sourceMessageId?: string, previousRunId?: string) {
     const next = reduceGoalSnapshot({ ...state.goal, messages: state.messages }, event, {
       sessionCode,
-      runId: state.goal.activeRunId ?? state.goal.goalInfo?.run_id ?? id('ordinary-run'),
+      runId: state.goal.activeRunId ?? state.goal.runId ?? id('ordinary-run'),
       sourceMessageId,
       previousRunId,
     });
@@ -100,16 +96,16 @@ export function createGoalDemo(sessionCode: string) {
     }
     if (next.messages === state.messages) return;
     state.messages = next.messages;
-    state.goal.goalInfo = next.goalInfo;
+    state.goal.runId = next.runId;
     state.goal.retired = next.retired;
-    state.goal.revising = next.revising;
-    if (event.content.goal_content) latestFrame = next.goalInfo ? event : undefined;
   }
   function refresh() {
-    state.messages = restoreGoalSession(sessionCode, state.messages, state.goal.goalInfo).messages;
+    const restored = restoreGoalSession(sessionCode, state.messages, state.goal.runId);
+    state.messages = restored.messages;
+    state.goal.runId = restored.runId;
   }
   function syncHistory() {
-    const history = restoreGoalSession(sessionCode, state.messages).messages;
+    const history = state.messages.filter(message => !isGoalActivity(message));
     state.messages = mergeGoalHistory(state.messages, history);
   }
   function frame(content: GoalContent, messageId = id('m')): GoalActivitySnapshot {
@@ -144,7 +140,7 @@ export function createGoalDemo(sessionCode: string) {
     });
   }
   function start(input: string, source_message_id: string, previous?: GoalContent) {
-    const previousRunId = state.goal.goalInfo?.run_id;
+    const previousRunId = state.goal.runId;
     state.goal.activeRunId ??= id('run');
     const first = frame({
       goal_id: previous?.goal_id ?? id('g'),
@@ -161,8 +157,8 @@ export function createGoalDemo(sessionCode: string) {
 
   // 普通消息激活、手动继续和重试沿用原始任务卡，新的 run_id 来自新执行。
   function restartExecution() {
-    const previous = latestFrame!;
-    const previousRunId = state.goal.goalInfo?.run_id;
+    const previous = current()!;
+    const previousRunId = state.goal.runId;
     state.goal.activeRunId = id('run');
     const tasks = previous.content.tasks.map(
       (task): GoalTask =>
@@ -176,7 +172,7 @@ export function createGoalDemo(sessionCode: string) {
           tasks,
           revision: previous.content.revision + 1,
         },
-        previous.messageId,
+        String(previous.messageId),
       ),
       undefined,
       previousRunId,
@@ -223,7 +219,7 @@ export function createGoalDemo(sessionCode: string) {
       messageId: item.id,
       role: MessageRole.Interrupt,
       status: MessageStatus.Complete,
-      content: { runId: state.goal.goalInfo?.run_id, outcome: { type: 'interrupt', interrupts: [item] } },
+      content: { runId: state.goal.runId, outcome: { type: 'interrupt', interrupts: [item] } },
     });
   }
   const waiting = () =>
@@ -231,17 +227,17 @@ export function createGoalDemo(sessionCode: string) {
       (m): m is InterruptMessage =>
         m.role === MessageRole.Interrupt &&
         m.content.outcome?.type === 'interrupt' &&
-        m.content.runId === state.goal.goalInfo?.run_id,
+        m.content.runId === state.goal.runId,
     );
 
   function show(scene: Scene) {
-    const card = latestFrame;
-    if (!card || !current()) return;
+    const card = current();
+    if (!card) return;
     const open = waiting();
     if (open) open.content.outcome = { type: 'success' };
     const paused = scene === 'question' || scene === 'approval';
     const status: GoalStatus = paused ? 'paused' : scene === 'failed' || scene === 'completed' ? scene : 'running';
-    const previousRunId = state.goal.goalInfo?.run_id;
+    const previousRunId = state.goal.runId;
     if (status === 'running' && !state.goal.activeRunId) state.goal.activeRunId = id('run');
     const subjects = [
       '汇总本周发布记录和变更范围',
@@ -270,14 +266,14 @@ export function createGoalDemo(sessionCode: string) {
       previousRunId,
     );
     if (paused) interrupt(scene === 'approval');
-    state.goal.activeRunId = status === 'running' ? (state.goal.goalInfo?.run_id ?? null) : null;
+    state.goal.activeRunId = status === 'running' ? (state.goal.runId ?? null) : null;
     if (status === 'completed') {
       assistant('周报已整理完成。发布记录、变更范围和验证结果均已核对。');
     }
   }
 
   function end(status: 'cancelled' | 'paused', reason?: GoalContent['reason']) {
-    const card = latestFrame!;
+    const card = current()!;
     const tasks = card.content.tasks.map((task): GoalTask => {
       if (
         task.status === 'completed' ||
@@ -297,7 +293,7 @@ export function createGoalDemo(sessionCode: string) {
     update(
       frame(
         { ...card.content, goal_status: status, reason, tasks, revision: card.content.revision + 1 },
-        card.messageId,
+        String(card.messageId),
       ),
     );
     if (reason === 'mode_cancelled') assistant('已退出目标模式，接下来按普通对话处理。');
@@ -307,8 +303,8 @@ export function createGoalDemo(sessionCode: string) {
     // 先前已受理的输入仍按入队顺序执行，同一 Run 内的换版不会使已入队的停止失效。
     deliverAll();
     state.stop = undefined;
-    const info = state.goal.goalInfo;
-    if (info?.goal_id !== stop.goal_id || info.run_id !== stop.run_id) {
+    const info = current()?.content;
+    if (info?.goal_id !== stop.goal_id || state.goal.runId !== stop.run_id) {
       return { status: 'rejected', code: '409', message: '目标已变化，请重新确认' };
     }
     const goal_status = stop.action === 'pause_goal' ? 'paused' : 'cancelled';
@@ -335,7 +331,7 @@ export function createGoalDemo(sessionCode: string) {
   }
   function deliver() {
     const item = state.pending.shift();
-    const previous = latestFrame?.content;
+    const previous = current()?.content;
     if (!item || !previous) return;
     state.notice = '';
     const edit = edits.get(item.messageId);
@@ -356,7 +352,7 @@ export function createGoalDemo(sessionCode: string) {
     state.lastRequest = requests;
     const conflict = { status: 'rejected', code: '409', message: '目标已变更，请重试' } as const;
     if (state.response === 'conflict' || action.sessionCode !== sessionCode) return conflict;
-    const info = state.goal.goalInfo;
+    const info = current()?.content;
     if (action.kind === 'start') {
       if (waiting() || state.goal.activeRunId) return conflict;
       const { draft, edit } = action;
@@ -365,7 +361,7 @@ export function createGoalDemo(sessionCode: string) {
         (info?.goal_status !== 'paused' ||
           info.goal_id !== edit.goal_id ||
           info.goal_version !== edit.expected_goal_version ||
-          info.run_id !== edit.previous_run_id)
+          state.goal.runId !== edit.previous_run_id)
       )
         return conflict;
       const content = draft.entry === 'input' ? draft.content : draft.shortcut.name;
@@ -379,7 +375,7 @@ export function createGoalDemo(sessionCode: string) {
       }
       if (action.goal_mode === 'enable') {
         if (edit && input === info?.goal_content) restartExecution();
-        else start(input, savedMessageId, edit ? latestFrame?.content : undefined);
+        else start(input, savedMessageId, edit ? info : undefined);
       } else if (action.goal_mode === 'cancel' && current()) {
         end('cancelled', 'mode_cancelled');
       } else if (info?.goal_status === 'paused' || info?.goal_status === 'failed') {
@@ -405,8 +401,7 @@ export function createGoalDemo(sessionCode: string) {
       if (
         info?.goal_id !== action.goal_id ||
         info.goal_version !== action.expected_goal_version ||
-        info.run_id !== action.run_id ||
-        !current()
+        state.goal.runId !== action.run_id
       )
         return conflict;
       state.stop = action;
@@ -452,7 +447,7 @@ export function createGoalDemo(sessionCode: string) {
     if (
       info?.goal_id !== action.goal_id ||
       info.goal_version !== action.expected_goal_version ||
-      info.run_id !== action.previous_run_id ||
+      state.goal.runId !== action.previous_run_id ||
       waiting() ||
       state.goal.activeRunId ||
       info.goal_status !== (action.goal_action === 'continue' ? 'paused' : 'failed')
@@ -517,14 +512,15 @@ export function createGoalDemo(sessionCode: string) {
       session_code: sessionCode,
       execute_kwargs: { stream: true, persist_input: false, stream_mode: 'attach' },
     };
-    const event = cached ? firstFrame : latestFrame;
-    if (event) update(event);
+    const card = current();
+    if (cached && firstFrame) update(firstFrame);
+    else if (card) update(frame(card.content, String(card.messageId)));
   }
   const consumer = createGoalConsumer(state, act);
   // 两个入口都只暂停当前执行，迟到的停止事件不能覆盖已暂停或已完成的目标。
   async function stop() {
     if (state.stop) return;
-    if (state.goal.goalInfo) {
+    if (snapshot()) {
       if (state.goal.activeRunId) await consumer.pause();
       return;
     }

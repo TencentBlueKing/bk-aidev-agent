@@ -25,10 +25,10 @@
  */
 import { computed, onScopeDispose, proxyRefs, shallowRef, watch } from 'vue';
 
-import { MessageContentType, MessageRole, MessageStatus } from '../ag-ui/types';
+import { MessageStatus } from '../ag-ui/types';
 import { isComposerSendBlocked } from '../components/chat-input/send-status';
 import { t } from '../lang/lang';
-import { isGoalMessage, isGoalTaskGroup } from './goal/goal-message';
+import { latestGoalActivity } from './goal/goal-message';
 import { selectGoalProgress } from './goal/goal-progress';
 
 import type { Message } from '../ag-ui/types';
@@ -46,22 +46,13 @@ export interface GoalModeProps {
 
 type Confirmation = 'delete' | 'switch';
 
-/** 只维护输入标签、编辑草稿和确认框。使用方可先传入摘要，再用同版本的实时活动补充进度。 */
+/** 从完整快照读取目标，组件只维护输入标签、编辑草稿和确认框。 */
 export function useGoalMode(
   props: GoalModeProps,
   options: { interrupted?: () => boolean; readOnly?: () => boolean } = {},
 ) {
-  const latestGoal = computed(() => {
-    // 普通补充或任务组不会覆盖目标。先定位最近的显式目标，再判断取消，避免删除后回退到旧版。
-    const last = props.messages.findLast(
-      message =>
-        message.role === MessageRole.Activity &&
-        message.activityType === MessageContentType.Goal &&
-        !isGoalTaskGroup(message.content),
-    );
-    if (last && isGoalMessage(last)) return last;
-  });
-  // 完成时摘要仍可查询，但目标栏和输入标签要同时退出，不回退到之前的活动。
+  const latestGoal = computed(() => latestGoalActivity(props.messages));
+  // 保留终态供消息列表判断是否显示等待占位，同时收起目标栏和输入标签。
   const latestGoalStatus = computed(() => latestGoal.value?.content.goal_status);
   const card = computed(() => {
     if (latestGoalStatus.value !== 'cancelled' && latestGoalStatus.value !== 'completed') return latestGoal.value;
@@ -199,7 +190,7 @@ export function useGoalMode(
     };
   });
 
-  // 摘要没有服务端卡片 ID。接管流时 messageId 会变，正文版本没变就保留未提交的输入。
+  // 更新进度时消息 ID 可能变化。只要目标和正文版本不变，就保留草稿和确认框。
   watch(
     [() => card.value?.content.goal_id, () => card.value?.content.goal_version],
     () => {

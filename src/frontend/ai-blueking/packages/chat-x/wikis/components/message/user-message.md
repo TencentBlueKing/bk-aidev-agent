@@ -139,7 +139,7 @@ exportStatus: internal
   <UserMessageComp content="附上灰度数据和用户反馈" loading />
 </div>
 
-通过 `ChatContainer` 的 `pendingSteers` 提交目标补充时，组件会自动控制待采纳气泡的图标。接入方只需在采纳时移除对应条目，详见[目标模式](/components/setup/goal-mode#待采纳的用户消息)。
+有当前目标时，`ChatContainer` 用 `pendingSteers` 展示待采纳输入。未设置 `retry` 的条目自动显示等待图标。收到正式消息后，接入方更新 `messages` 并移除对应条目，详见[目标模式](/components/setup/goal-mode#待采纳的用户消息)。
 
 ## 组件结构
 
@@ -194,7 +194,7 @@ exportStatus: internal
 
 ## 目标标记
 
-`property.goal_mode === true` 时，在非编辑态的用户消息上方显示「目标」。普通补充不继承标记。待采纳的修改也需在对应的 `pendingSteers` 条目上设置标记。正式回显到达后，使用方更新消息并移除对应的待采纳条目。编辑历史气泡走原有回调，详情见[目标模式](/components/setup/goal-mode)。
+`property.goal_mode === true` 时，在非编辑态的用户消息上方显示「目标」。待采纳输入和正式消息各自读取这个布尔值。目标完成或删除后，历史气泡的标记可以保留。编辑历史气泡走 `onInputConfirm` 或 `onShortcutConfirm`，编辑目标栏才走 `onGoalAction` 的 `edit`，详见[目标模式](/components/setup/goal-mode)。
 
 ## 资源标签回显与正文折叠
 
@@ -242,7 +242,7 @@ exportStatus: internal
   <UserMessageComp :content="textContent" :on-action="handleAction" />
 </div>
 
-> **工具栏**：悬停时显示「复制」「编辑」「删除」（CSS `visibility`，始终占位）。
+> 默认悬停时显示「复制」「编辑」「删除」。等待确认的气泡隐藏工具栏。
 
 ## 多媒体消息
 
@@ -476,7 +476,7 @@ binaryFiles 有值   → 进入编辑模式（editContent 可为空）
 
 ## 工具按钮
 
-工具栏使用 CSS `visibility` 控制可见性（非 `display`），始终占位，hover 时显示：
+默认工具栏通过 CSS `visibility` 控制悬停显示。`loading: true` 或 `messageToolsStatus: MessageToolsStatus.Hidden` 时不挂载工具栏。
 
 **内置工具列表（`CONST_USER_MESSAGE_TOOLS`）**
 
@@ -539,7 +539,7 @@ binaryFiles 有值   → 进入编辑模式（editContent 可为空）
 | content            | `string \| InputContent[]`                                                                 | 消息内容，字符串或含 text/binary 的数组                                   |
 | loading | `boolean` | 默认关闭。开启后在气泡内显示等待图标并隐藏本条消息的工具栏 |
 | createdAt          | `number \| string`                                                                         | 消息创建时间，经 `MessageTools` 的 `#prepend` 插槽交给 `MessageTime` 渲染在工具图标左侧；无值时不展示 |
-| property           | `{ docSchema?: TagSchema; extra?: MessageExtra; artifacts?: AIFileInfo[] }`                                       | 附加属性；本组件消费 `docSchema` 与 `extra.cite` / `extra.shortcut` / `extra.context`  |
+| property | `UserMessage['property']` | `goal_mode` 控制目标标记，`docSchema` 恢复资源标签，`extra` 提供引用和快捷指令内容 |
 | messageTools       | `IToolBtn[]`                                                                               | 自定义用户消息工具组；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，`{ id, hidden: true }` 可隐藏 |
 | messageToolsStatus | `MessageToolsStatus`                                                                       | 工具按钮状态，`disabled` 禁用、`hidden` 从 DOM 移除                       |
 | onAction           | `MessageToolsProps['onAction']`                                                            | 工具回调；`copy`/`edit` 有内置行为，`delete` 等异步操作返回未决 Promise 期间对应按钮展示 loading 且工具栏保持可见 |

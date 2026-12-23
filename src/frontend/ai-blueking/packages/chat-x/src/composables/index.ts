@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-export * from './goal/goal-message';
+export { isGoalActivity, isGoalContent, isGoalTaskGroup, isMessageListItem } from './goal/goal-message';
 export * from './goal/goal-progress';
 export * from './use-animation-text';
 export * from './use-artifact-preview';

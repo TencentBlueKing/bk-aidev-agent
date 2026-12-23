@@ -27,7 +27,7 @@
 <script setup lang="ts">
   import { computed, shallowRef, watch } from 'vue';
 
-  import { isGoalActivity, isGoalMessage, isMessageListItem } from '../../../composables/goal/goal-message';
+  import { isGoalActivity, isMessageListItem, latestGoalActivity } from '../../../composables/goal/goal-message';
   import { hasPendingMessageInterrupt } from '../../../composables/use-message-group';
   import { t } from '../../../lang/lang';
   import { goalStatusLabel } from '../../goal/goal-display';
@@ -35,7 +35,7 @@
   import { resolveProcessCollapseIndex, resolveProcessLabelKey } from './message-process-status';
   import { resolveLatestCreatedAt, toTimestamp } from './resolve-process-elapsed';
 
-  import type { GoalMessage, Message } from '../../../ag-ui/types';
+  import type { Message } from '../../../ag-ui/types';
 
   const props = withDefaults(
     defineProps<{
@@ -68,7 +68,7 @@
     const key = resolveProcessLabelKey(replies, props.generating);
     // 仅补充本轮显式目标的状态。问询消息已完整送达、助手停止输出都不代表目标已结束。
     if (key === '已完成' || key === '已停止') {
-      const goal = props.messages.findLast((m): m is GoalMessage => isGoalMessage(m) && !!m.content.goal_content);
+      const goal = latestGoalActivity(props.messages);
       if (goal?.content.goal_status === 'paused') {
         return goalStatusLabel(hasPendingMessageInterrupt(replies) ? 'waiting' : 'paused');
       }
