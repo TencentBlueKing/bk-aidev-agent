@@ -4,7 +4,7 @@
 
 **Goal 目标模式（待发布）**
 
-`ChatContainer` 支持在输入框上方展示目标和步骤进度，并通过 `onGoalAction` 交给接入方处理目标操作。普通对话无需新增配置。完整示例见[目标模式接入指南](./wikis/components/setup/goal-mode.md)。
+`ChatContainer` 支持在输入框上方展示目标和步骤进度，并通过 `onGoalAction` 交给接入方处理目标操作。普通对话无需新增目标配置，原有功能开关的迁移见下方 `features` 升级说明。完整示例见[目标模式接入指南](./wikis/components/setup/goal-mode.md)。
 
 ### Added
 
@@ -13,7 +13,7 @@
 | 显示目标栏 | 在 `messages` 中传入 `GoalActivityMessage` 完整快照，设置 `role: MessageRole.Activity`、`activityType: MessageContentType.Goal`（`'GOAL'`）。目标正文非空且有当前步骤时同时显示进度 |
 | 开放目标操作 | 给 `ChatContainer` 传入 `onGoalAction`。默认输入框会提供「＋ → 目标」，无需配置 `menuSources`。省略回调仍能查看已有目标 |
 | 标记用户气泡 | 仅对需要标记的消息设置 `property.goal_mode: true`。气泡标记独立于当前目标，目标结束后可保留 |
-| 生成中补充或编辑 | 开启 `sendWhileStreaming`。直接补充仍走 `onSendMessage`，修改目标全文走 `onGoalAction` 的 `edit` |
+| 生成中补充或编辑 | 开启 `features.sessionSteer`。直接补充仍走 `onSendMessage`，修改目标全文走 `onGoalAction` 的 `edit` |
 | 展示待采纳输入 | 将 `SteerPendingItem[]` 传给 `pendingSteers`。有当前目标时在消息末尾展示气泡，普通对话沿用输入框上方的 `SteerPendingList` |
 
 **目标栏按消息顺序和 `content.goal_status` 更新。** `running`、`paused`、`failed` 保留目标栏。暂停且有待答问询或待处理审批时显示「待确认」。`completed` 或 `cancelled` 收起目标栏和当前目标标签。完整快照的 `goal_content === ''` 表示普通任务组，只在消息区展示步骤卡片。
@@ -25,7 +25,7 @@
 | `create` | `draft` | 选择新建并提交 |
 | `switch` | `message`、`draft` | 已有目标时再次新建，提交并确认，只回调一次 |
 | `edit` | `message`、`content` | 保存目标栏中的完整正文 |
-| `pause` | `message` | 运行中的目标通过任一默认停止按钮暂停 |
+| `pause` | `message` | 运行中的目标通过任一默认停止按钮暂停，受 `features.stopGeneration` 控制 |
 | `delete` | `message` | 确认删除当前目标 |
 | `exit` | `message`、`draft` | 关闭当前目标标签后提交下一条输入，提交前可撤销 |
 
@@ -41,10 +41,219 @@
 
 - **恢复会话和处理目标操作**时统一使用 `GoalActivityMessage`。每条快照都需要正安全整数 `revision` 和数组 `tasks`。缺少任一字段时无法恢复目标栏。已有快照且 `tasks: []` 时可以显示目标栏，步数隐藏。
 - **自定义菜单和渲染**时，补齐 `MenuItemType` 的 `'goal'` 与 `MessageContentType.Goal`。`ActivityMessage.content` 新增 `GoalContent`。读取 `tasks` 前用 `isGoalActivity` 判断，自定义分组可用 `isMessageListItem` 过滤显式目标。独立组装输入区时可复用 `useGoalMode` 和 `GoalBar`。
-- **使用快捷指令**时，按 `GoalDraft.entry` 区分 `input`、`form`、`shortcut`。普通表单仍走 `shortcutSubmit`。已选择新建、切换或准备退出时，可调用实例方法 `submitShortcut(shortcut)` 直接提交指令。`property.extra.context[]` 新增 `checkboxGroup`，动态字段值为 `unknown`，请先判断类型。
+- **使用快捷指令**时，确保 `features.shortcuts` 已开启，按 `GoalDraft.entry` 区分 `input`、`form`、`shortcut`。普通表单仍走 `shortcutSubmit`。已选择新建、切换或准备退出时，可调用实例方法 `submitShortcut(shortcut)` 直接提交指令。`property.extra.context[]` 新增 `checkboxGroup`，动态字段值为 `unknown`，请先判断类型。
 - **试用过早期 Goal 分支的项目**可移除对 `#pending` 和 `GoalPlanning` 的依赖，待采纳输入改用 `pendingSteers`。没有当前步骤时只显示目标栏。`GoalContent.reason` 仅保留 `removed`、`mode_cancelled`、`revised`。
 
 在 `packages/chat-x` 运行 `pnpm dev`，用 [`/?demo=goal-stream`](./playground/goal/goal-stream.vue) 查看周报对话，用 [`/?demo=goal`](./playground/goal-demo.vue) 验证编辑、删除和消息回显。两个示例均使用本地数据。
+
+## 2026-12-21 17:38:22
+
+### Breaking Changes · ChatContainer 统一使用 features
+
+**未发布，供 `ai-blueking` 对接。** 本次只改动 `@blueking/chat-x`。`ChatContainer` 用一个 `features` 属性管理 15 项常驻功能，移除了 4 个同义属性和 `IToolBtn.hidden`，没有兼容别名。平台 11 项能力中有 5 项映射到组件开关，其余 6 项由业务配置页或中断流程处理。
+
+建议先按第 1、2 节替换旧配置，再用第 3 节合并平台能力。第 4、5 节列出插槽、回调和 SDK 各入口要改的位置，第 6 节提供扫描命令和联调验收场景。
+
+> **升级前先核对两处行为。** 直接升级后，原来通过 `hidden: true` 隐藏的编辑、删除、重新生成和分享按钮可能重新出现。原来通过 `supportUpload`、`sendWhileStreaming` 开启的上传和生成中引导则会关闭。请把组件升级和调用方迁移放在同一次联调中验证。
+
+#### 1. ChatBot 最小接入改动
+
+在 [`chat-bot.vue`](../ai-blueking/src/components/chat-bot.vue) 的 `ChatContainer` 上移除 `:send-while-streaming`、`:support-upload`、`:enable-message-collapse`，改传 `:features="effectiveFeatures"`。保留原有的消息状态、工具文案、自定义按钮、数据源和事件绑定。以下只列出相关绑定，`effectiveFeatures` 的计算见第 3 节。
+
+```vue
+<ChatContainer
+  v-model:render-mode="internalRenderMode"
+  :model-value="userInput"
+  :messages="messages"
+  :message-status="messageStatus"
+  :message-tools-status="messageToolsStatus"
+  :features="effectiveFeatures"
+  :message-tools="props.messageTools"
+  :update-tools="props.updateTools"
+  :on-send-message="handleSendMessage"
+  :on-stop-sending="handleStopSending"
+  @stop-streaming="handleStopStreaming"
+/>
+```
+
+- `ai-blueking` 现有的 `enableSteer`、`enableModelSelect`、`enableMessageCollapse` 分别迁到 `features.sessionSteer`、`features.modelSelector`、`features.messageCollapse`。原有的 `effectiveSupportUpload` 对应 `features.fileUpload`。SDK 目前默认允许上传和引导，需在合并平台限制**之前**补上这两项默认值，并保留调用方显式传入的 `false`。
+- [`use-chatbot-state.ts`](../ai-blueking/src/components/composables/use-chatbot-state.ts) 中的 `CLAW_HIDDEN_*` 和 `withClawHiddenTools` 依赖旧的 `hidden`。将限制移到计算 `effectiveFeatures` 的地方。原先只为隐藏工具而创建的 `effectiveUserMessageTools` 可以移除。若有自定义用户侧工具，仍通过 `userMessageTools` 传入。
+- 标题栏的 `dropdownMenuConfig.showShare` 属于 SDK。若统一到 SDK 的 `features.sessionShare`，请在外层消费该扩展字段。`ChatFeatures` 没有 `sessionShare`，`messageShare` 仅控制消息工具栏的内置分享。
+
+#### 2. 旧配置、默认值与作用范围
+
+下表默认值适用于直接使用 `ChatContainer` 的普通聊天场景。省略 `features`、传入 `{}` 或省略某个键时都使用对应默认值。开关为 `true` 时仍受消息状态、渲染模式和数据是否就绪的限制。
+
+| `features` 字段 | 默认值 | 旧入口或触发条件 | 生效范围 |
+| --- | --- | --- | --- |
+| `sessionSteer` | `false` | `sendWhileStreaming` | 生成中允许点击发送、按回车、提交快捷表单和重试失败的引导。引导请求由接入方发起。 |
+| `stopGeneration` | `true` | 新增独立开关 | 输入框和消息区两个停止入口。关闭停止不会放开普通发送。 |
+| `sessionFork` | `true` | `fork.hidden` 取反 | 创建分支。已有分叉点的来源链接仍可通过 `onForkSourceClick` 回跳。 |
+| `messageCopy` | 两侧 `true` | `copy.hidden` 取反 | 用户和助手消息工具栏的复制按钮。 |
+| `messageEdit` | `true` | `edit.hidden` 取反 | 用户消息编辑入口、文本提交和快捷表单提交。 |
+| `messageDelete` | 两侧 `true` | `delete.hidden` 取反 | 独立控制两侧删除入口。实际删除范围由接入方的回调决定。 |
+| `messageRebuild` | `true` | `rebuild.hidden` 取反 | 重新生成回复。 |
+| `messageShare` | `true` | `share.hidden` 取反 | 内置消息分享。关闭时退出该按钮发起的多选，保留手动多选和收藏等自定义多选。 |
+| `messageFeedback` | 两项 `true` | `like.hidden`、`unlike.hidden` 分别取反 | 赞、踩及对应原因提交。 |
+| `fileUpload` | `false` | 组件布尔属性 `supportUpload` | 主输入和历史编辑的文件选择、拖放、粘贴。关闭时保留已有附件。接口数据里的 `supportUpload.vision` 保留。 |
+| `modelSelector` | `true` | 原先依赖 `models` | 控制内置模型选择器和 `ChatInput` 的 `#model-selector`。模型数据与请求仍由接入方管理。 |
+| `shortcuts` | `true` | 原先依赖 `shortcuts` 列表 | 快捷指令按钮、选中态、表单和对应历史消息编辑。`shortcuts` 属性仍传列表。 |
+| `promptMenu` | `true` | `menuSources` 中的 `type: 'prompt'` | 输入模板候选。其他资源、已插入标签及历史回显保留。 |
+| `messageCollapse` | `true` | `enableMessageCollapse` | 顶层过程折叠、状态栏和耗时。关闭后展开完整过程，消息内部折叠独立。 |
+| `messageMinimap` | `true` | `enableMessageMinimap` | 内置消息列表左侧的定位器，默认至少 5 轮才显示。 |
+
+**分项写法。** `messageCopy`、`messageDelete` 支持 `boolean | { user?: boolean; assistant?: boolean }`，`messageFeedback` 支持 `boolean | { like?: boolean; unlike?: boolean }`。传布尔值同时控制两个子项，省略的子项默认 `true`。下面的示例隐藏用户侧删除、踩和内置分享，保留助手侧删除、赞及自定义收藏。
+
+```ts
+import type { ChatFeatures, IToolBtn } from '@blueking/chat-x';
+
+const features: ChatFeatures = {
+  messageDelete: { user: false },
+  messageFeedback: { unlike: false },
+  messageShare: false,
+};
+
+const messageTools: IToolBtn[] = [
+  { id: 'copy', description: '复制全文' },
+  { id: 'save', name: '收藏', triggerSelection: true },
+];
+```
+
+`userMessageTools` 对应用户侧，`messageTools` 和 `updateTools` 都属于助手侧。内置项按 `id` 合并后再按功能过滤，换到另一个工具组也遵守相同开关。自定义按钮需要隐藏时，从传入数组中省略该项。`mergeToolsById` 只负责合并。直接使用 `MessageTools` 或自绘工具栏时，可用 `isMessageToolEnabled(resolved, 'assistant', tool)` 过滤内置项，自定义 ID 由业务判断。
+
+示例中点击收藏会进入多选。保留 `@confirm-share="handleConfirmShare"` 绑定，在 `handleConfirmShare(messages, source)` 里用 `source?.id === 'save'` 区分收藏和内置分享。
+
+#### 3. 平台能力如何合并到 features
+
+**接入方待实现。** `chat-x` 不读取 `agent/info`，也不解析 Dockerfile。当前 [`chat-helper` 的响应转换](../chat-helper/src/http/transform/agent.ts) 和 [智能体类型](../chat-helper/src/agent/type.ts) 还需要透传 `capabilities`。请保留明确的空表 `{}` 和字段缺失之间的区别。
+
+| 平台能力键 | 接入方式 |
+| --- | --- |
+| `session_steer` | 与 `features.sessionSteer` 取交集，独立保留停止能力。 |
+| `msg_edit` | 与 `features.messageEdit` 取交集。 |
+| `msg_delete` | 为 `false` 时关闭两侧删除。为 `true` 时保留业务配置的分侧值。 |
+| `msg_rebuild` | 与 `features.messageRebuild` 取交集。 |
+| `session_fork` | 与 `features.sessionFork` 取交集。预览由接入方关闭创建入口，`RenderMode.Test` 由组件直接关闭。 |
+| `tool_approval`、`tool_approval_run_as_approver` | 由审批配置页处理。以审批人身份执行还要求 `tool_approval` 开启。 |
+| `memory_personal`、`agent_sub_link`、`prompt_collection` | 由业务配置页处理。个人记忆还需核对环境、用户权限和设置。角色提示词集合与输入模板 `promptMenu` 分开处理。 |
+| `ask_user_question` | 根据实际收到的中断消息展示并恢复执行。保留已有提问和审批的操作路径。 |
+
+下面的函数可放在 `ai-blueking` 内。示例使用平台布尔表，只有明确为 `true` 的能力才开放。智能体信息加载中、能力表缺失或仍为历史数组时，示例先关闭依赖平台的五项。若需兼容已确认的旧插件，请在接入层先按旧规则补齐有效表，例如旧版 Claw 关闭编辑、删除和重新生成。不要将空表当作旧插件，也不要将历史数组当作 Dockerfile 声明。
+
+```ts
+import { RenderMode, resolveChatFeatures } from '@blueking/chat-x';
+import type { ChatFeatures, ResolvedChatFeatures } from '@blueking/chat-x';
+
+type ChatKey = 'session_steer' | 'msg_edit' | 'msg_delete' | 'msg_rebuild' | 'session_fork';
+
+type AgentForChat = {
+  agentType?: string;
+  capabilities?: Partial<Record<ChatKey, boolean>> | string[] | null;
+};
+
+export function buildChatFeatures(
+  requested: ChatFeatures | undefined,
+  agent: AgentForChat | null | undefined,
+  mode: RenderMode,
+  isPreview: boolean,
+): ResolvedChatFeatures {
+  const base = resolveChatFeatures({
+    ...requested,
+    // 保留 SDK 默认值，同时尊重调用方显式传入的 false。
+    fileUpload: requested?.fileUpload ?? true,
+    sessionSteer: requested?.sessionSteer ?? true,
+  }, mode);
+
+  const caps = agent?.capabilities;
+  const allowed = (key: ChatKey) => {
+    if (agent?.agentType === 'flow' && key !== 'msg_edit' && key !== 'msg_delete') return false;
+    return caps != null && !Array.isArray(caps) && caps[key] === true;
+  };
+
+  return {
+    ...base,
+    sessionSteer: base.sessionSteer && allowed('session_steer'),
+    sessionFork: base.sessionFork && !isPreview && allowed('session_fork'),
+    messageEdit: base.messageEdit && allowed('msg_edit'),
+    messageDelete: allowed('msg_delete') ? base.messageDelete : { user: false, assistant: false },
+    messageRebuild: base.messageRebuild && allowed('msg_rebuild'),
+  };
+}
+```
+
+在 `ChatBot` 的 `useChatbotInit` 返回后，用已有的 `computed` 和 `chatHelper` 计算第 1 节的 `effectiveFeatures`。下例假设已给 `ChatBotProps` 增加 `features?: ChatFeatures`，并从业务场景取得响应式预览标记 `isPreview`。预览标记由接入方提供，无需给 `ChatContainer` 增加属性。
+
+```ts
+const effectiveFeatures = computed(() =>
+  buildChatFeatures(
+    props.features,
+    (props.chatHelper ?? chatHelper.value)?.agent.info.value,
+    internalRenderMode.value,
+    isPreview.value,
+  ),
+);
+```
+
+发送、重试、工具回调和程序化方法也应读取同一份 `effectiveFeatures.value`。切换智能体时先清除旧权限，丢弃迟到的旧响应。
+
+**注意分项对象的真假判断。** `resolveChatFeatures(features, renderMode?)` 会把复制、删除和反馈展开成布尔子项。即使传入 `messageDelete: false`，展开后的对象仍为真。判断删除权限请读 `effectiveFeatures.value.messageDelete.user` 或 `.assistant`，也可复用 `isMessageToolEnabled`。传给组件时建议一次性替换完整对象，避免覆盖其他子项。
+
+#### 4. 组件、插槽和操作回调
+
+`ChatContainer` 的 `#message` 和 `MessageContainer` 的默认插槽都提供 `MessageSlotProps`。模板里可直接使用 `<MessageRender v-bind="slotProps" />`。在 `chat-bot.vue` 中可直接替换原来的 `renderDefaultMessage`，沿用当前文件的 `slots` 和导入。
+
+```ts
+const renderDefaultMessage = (slotProps: MessageSlotProps): VNode =>
+  h(MessageRender, { ...slotProps }, slots.codeHeader ? { codeHeader: slots.codeHeader } : undefined);
+```
+
+这样可以保留 `features`、用户工具配置、浮层选项和 `codeHeader` 插槽。`onAction`、`onInputConfirm` 和 `onShortcutConfirm` 已绑定当前消息，并会在执行时重新检查开关。用 SDK 原始回调覆盖它们会绕过这层检查。
+
+- **独立组件。** 按[类型定义](./src/types/features.ts)，`ChatContainer` 使用完整的 `ChatFeatures`。`ChatInputFeatures` 只含 `sessionSteer`、`stopGeneration`、`fileUpload`、`modelSelector`、`shortcuts`、`promptMenu`。单独使用 `ChatInput` 时上传默认开启。`MessageContainerFeatures` 包含除 `sessionSteer`、`modelSelector`、`messageMinimap` 以外的字段。
+- **自定义渲染。** `ChatContainer` 的 `#default` 提供解析后的 `features` 和 `handleAgentAction` 等回调。替换整块消息区时将它们传给自己的消息列表。完全自绘的 `#group`、工具栏或业务按钮要主动遵守当前开关。
+- **历史编辑。** 自行调用 `useGlobalConfig` 时，将 `supportUpload` 改成 `features: ComputedRef<ChatFeatures>`。保留 `menuSources`、`menuItemSlot`、`onUpload`、`onDeleteFile`。编辑中关闭 `messageEdit` 时，草稿和取消按钮保留，发送与回车提交被阻止。
+- **生成与中断。** 在 `Pending`、`Streaming`、`Fetching` 时，开启 `sessionSteer` 才能提交非空输入。`StopLoading` 和 `Disabled` 仍禁止发送。待审批或存在活动提问时，快捷表单提交和失败引导重试都被拦截。处理 `onSendMessage(content, docSchema, options)` 时保留第三个参数，优先处理其中的 `interrupt` 和 `payload`，避免将提问恢复误发成引导。
+- **模式和临时状态。** `RenderMode.Test` 同时关闭 `fork` 和 `share`，覆盖旧版测试模式仍可创建分支的行为。`RenderMode.Share` 继续只读浏览，分叉点不可点击。自绘操作区要单独判断只读模式，`resolveChatFeatures` 不会把分享页的所有开关改成 `false`。`messageStatus` 和 `messageToolsStatus` 继续表达生成中、禁用或临时隐藏等状态。
+
+#### 5. ai-blueking 对接清单
+
+以下均为接入方工作，文件链接指向当前调用位置。
+
+| 检查位置 | 需要同步的行为 |
+| --- | --- |
+| [浮窗入口](../ai-blueking/src/ai-blueking.vue)、[外层类型](../ai-blueking/src/types.ts)、[ChatBot 类型](../ai-blueking/src/components/types.ts)、[默认值](../ai-blueking/src/config/prop-defaults.ts) | 统一公开 `features`，移除同义开关及旧默认值。浮窗、内嵌、[Vue 2](../ai-blueking/src/vue2.ts) 和 [独立挂载](../ai-blueking/src/standalone-mount.ts) 传递相同配置，动态更新时保留当前会话和草稿。 |
+| [消息发送](../ai-blueking/src/components/composables/use-message-sender.ts)、[快捷指令](../ai-blueking/src/components/composables/use-shortcuts.ts) | `onSendMessage` 仍是统一入口，先处理提问中断恢复。生成中允许引导才调用引导接口，禁止时保留输入，避免退回普通发送。点击、回车、重试、快捷指令直发和程序化发送应使用相同判断。排队请求及降级重发在实际发出前再次检查。 |
+| [停止与消息工具](../ai-blueking/src/components/composables/use-tool-actions.ts)、[分支](../ai-blueking/src/components/composables/use-fork-session.ts) | 输入框走 `onStopSending`，消息区走 `@stop-streaming`。两者都由 `stopGeneration` 控制。工具回调按操作和消息侧检查，异步获取分叉点后、创建前再次检查 `sessionFork`。保留已有分支回跳。 |
+| [模型初始化](../ai-blueking/src/bootstrap/agent-bootstrap.ts)、[useChatBootstrap](../ai-blueking/src/composables/use-chat-bootstrap.ts)、[浮窗初始化](../ai-blueking/src/composables/use-ai-blueking-init.ts)、[内嵌初始化](../ai-blueking/src/components/composables/use-chatbot-init.ts)、[模型管理](../ai-blueking/src/manager/business/model-selection-manager.ts) | 用同一 `modelSelector` 处理模型列表请求、外部 `models` 同步、建会话校验和默认思考档位。仅隐藏选择器无法阻止请求。重新开启时使用最新数据源，防止旧响应覆盖外部列表。 |
+| [标题栏](../ai-blueking/src/components/ai-header/index.vue)、[划词入口](../ai-blueking/src/composables/use-ai-selection.ts) | 标题栏分享单独判断。手动 `enterShareMode()` 和带 `triggerSelection` 的自定义按钮不受 `messageShare` 控制。关闭快捷指令时也需处理划词弹窗、已选指令和直接发送，防止普通消息继续携带旧的 `extra.command`。 |
+| [消息业务管理](../ai-blueking/src/manager/business/chat-business-manager.ts) | 现有两侧删除按轮处理。编辑和重新生成会并行发起删除与重发，`deleteMessages` 的范围包括目标提问及其后续消息。请单独联调禁止主动删除但允许编辑或重新生成的组合，核对服务端授权和历史记录。 |
+
+#### 6. 迁移检查与联调验收
+
+从 `packages/ai-blueking` 目录运行以下只读命令。第一条扫描 `chat-x` 旧属性的驼峰和短横线写法、工具项 `hidden` 及动态透传。第二条补查 SDK 自己的开关和派生状态。
+
+```sh
+node ../chat-x/scripts/check-features-migration.mjs src playground
+rg -n 'enableSteer|enable-steer|enableModelSelect|enable-model-select|showShare|isSteerEnabled|effectiveSupportUpload|CLAW_HIDDEN_' src playground
+```
+
+[迁移脚本](./scripts/check-features-migration.mjs) 返回 `0` 表示没有候选项，`1` 表示需要人工核对，`2` 表示读取失败。文本匹配会命中注释、测试和二次封装。检查动态 `v-bind` 的数据来源，避免批量替换接口中的同名字段。
+
+以 `upstream/develop` 的 `37eebd18` 为基线，第一条命令命中 36 处，其中 18 处在测试里，2 处在类型注释里，其余 16 处对应 7 个文件的 14 行代码。同一行的模板属性名和绑定值可能各计一次。更新用例时，把对旧属性和 `hidden` 的断言改为检查 `features`、实际可见性和回调次数。
+
+联调前核对 [SDK 的依赖与 peerDependencies](../ai-blueking/package.json)。基线中 `dependencies` 使用 `workspace:*`，`peerDependencies` 指定 `3.2.0-beta.7`。请同时检查工作区和独立安装的解析结果，确保两种方式都能导入 `resolveChatFeatures` 和 `ChatFeatures` 类型。
+
+| 场景 | 预期结果 |
+| --- | --- |
+| 平台信息尚未加载，随后返回 `{}` | 按第 3 节示例，五项平台操作始终关闭。复制、停止等其他开关独立生效。 |
+| Flow 收到五项全为 `true` 的表 | 五项中最多开放编辑和删除，业务仍可进一步关闭。切换智能体后旧响应不会恢复权限。 |
+| 生成中输入草稿，关闭引导后按回车 | 没有新请求，草稿保留。停止仍可用。再关闭停止，两个停止入口均消失，回车仍不能发送。 |
+| 业务传 `messageDelete: { user: false }`，平台从允许改为禁止 | 先只显示助手侧删除，再同时隐藏两侧。其他实例不受影响。 |
+| 编辑中撤销权限，或填写快捷表单时临时关闭指令 | 编辑草稿可取消且不可提交。重新开启相同快捷指令后恢复表单草稿，主动取消后再次打开为空或初始值。 |
+| 切换测试、预览、分享模式，或使用自定义 `#message` | 核对创建分支、来源回跳、分享、收藏和编辑回调。默认渲染与自定义渲染遵守相同限制。 |
+| 同时关闭上传、输入模板和模型选择 | 主输入与历史编辑不能新增附件，已有附件仍可查看。其他资源候选保留。重新开启模型选择后显示最新列表。 |
+
+更多用法见 [ChatContainer 组件文档](./wikis/components/setup/chat-container.md#features) 和 [功能解析实现](./src/utils/chat-features.ts)。
 
 ## 2026-11-17 11:30:00
 

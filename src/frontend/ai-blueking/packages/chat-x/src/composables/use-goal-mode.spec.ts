@@ -58,7 +58,7 @@ function setup(active = true) {
   const props = reactive<GoalModeProps>({
     messages: active ? [card()] : [],
     onGoalAction: run,
-    sendWhileStreaming: true,
+    features: { sessionSteer: true },
     messageStatus: active ? MessageStatus.Streaming : MessageStatus.Complete,
   });
   const ui = reactive({ readOnly: false, interrupted: false });

@@ -311,10 +311,23 @@ const toolMessage: ToolMessage = {
 
 ### ActivityMessage
 
-活动消息包括引用文档、知识检索、流程执行和目标。接入[目标模式](/components/setup/goal-mode)时，使用 `isGoalActivity(message)` 将消息收窄为 `GoalActivityMessage` 后即可读取 `content.tasks`。用 `isGoalTaskGroup(message.content)` 可进一步判断是否为普通任务组。
+活动消息包括引用文档、知识检索、流程执行、单轮初始化进度和目标。接入[目标模式](/components/setup/goal-mode)时，使用 `isGoalActivity(message)` 将消息收窄为 `GoalActivityMessage` 后即可读取 `content.tasks`。用 `isGoalTaskGroup(message.content)` 可进一步判断是否为普通任务组。
 
 ```typescript
 import { MessageContentType, MessageRole, MessageStatus, type ActivityMessage } from '@blueking/chat-x'
+
+// 单轮初始化进度
+const initialization: ActivityMessage = {
+  id: 'init-1',
+  messageId: 'init-1',
+  role: MessageRole.Activity,
+  activityType: MessageContentType.RunInitialization,
+  status: MessageStatus.Streaming,
+  content: {
+    threadId: 's1', runId: 'r1',
+    operation: 'cold_start', status: 'started', message: '正在启动沙箱…',
+  },
+}
 
 // 示例 1：引用文档
 const referenceMessage: ActivityMessage = {
@@ -354,6 +367,7 @@ const knowledgeRagMessage: ActivityMessage = {
 | `'flow_agent'` | `BkFlowMessageContent` | 流程执行记录 |
 | `'knowledge_rag'` | `KnowledgeRagMessageContent`        | 知识检索结果，包含检索过程内容和引用文档 |
 | `'GOAL'` | `GoalContent` | 完整快照，必须包含 `revision` 和 `tasks`。正文非空时更新目标栏和进度，空字符串时在消息区展示普通任务步骤 |
+| `'run.initialization'` | `RunInitializationMessageContent` | [单轮初始化进度](../components/message/activity-message.md#单轮初始化进度)，加载行展示 `message` |
 
 **ReferenceDocumentContent 字段说明：**
 
@@ -500,6 +514,9 @@ enum MessageContentType {
 
   // 引用文档
   ReferenceDocument = 'reference_document',
+
+  // 单轮初始化进度
+  RunInitialization = 'run.initialization',
 
   // 文本
   Text = 'text',

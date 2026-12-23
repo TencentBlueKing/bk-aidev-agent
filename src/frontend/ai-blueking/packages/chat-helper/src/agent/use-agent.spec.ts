@@ -10,10 +10,19 @@ import { ref } from 'vue';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { AGUIProtocol, CustomEventName, EventType, InterruptReason, RunFinishedOutcomeType, ApprovalInterruptTicketStatus } from '../event';
+import {
+  AGUIProtocol,
+  CustomEventName,
+  EventType,
+  InterruptReason,
+  RunFinishedOutcomeType,
+  RunInitializationOperation,
+  RunInitializationStatus,
+  ApprovalInterruptTicketStatus,
+} from '../event';
 import { transferAgentInfoApi2AgentInfo } from '../http/transform/agent';
 import { useMessage } from '../message';
-import { MessageRole, MessageStatus, UserOperation } from '../message/type';
+import { ActivityType, MessageRole, MessageStatus, UserOperation } from '../message/type';
 import { SessionStatus } from '../session/type';
 import {
   STEER_HITL_BLOCKED_MESSAGE,
@@ -571,9 +580,36 @@ describe('agent.steer & pendingSteers', () => {
     await startRunningStream(harness);
     harness.agent.info.value = transferAgentInfoApi2AgentInfo({ agent_name: '流程', agent_type: 'flow' });
 
-    await expect(harness.agent.steer({ sessionCode: 's1', content: '补充' })).rejects.toThrow(/flow/i);
+    await expect(harness.agent.steer({ sessionCode: 's1', content: '补充' })).rejects.toThrow(/steer/i);
     expect(harness.agent.pendingSteers.value).toEqual([]);
     expect(harness.steerHttp).not.toHaveBeenCalled();
+  });
+
+  it('session_steer 为 false 时即使不是 flow 也不入队或发请求', async () => {
+    const harness = createHarness();
+    await startRunningStream(harness);
+    harness.agent.info.value = transferAgentInfoApi2AgentInfo({
+      agent_name: '普通',
+      agent_type: 'single',
+      capabilities: { session_steer: false },
+    });
+
+    await expect(harness.agent.steer({ sessionCode: 's1', content: '补充' })).rejects.toThrow(/steer/i);
+    expect(harness.agent.pendingSteers.value).toEqual([]);
+    expect(harness.steerHttp).not.toHaveBeenCalled();
+  });
+
+  it('flow 且 session_steer 为 true 时允许发送改道', async () => {
+    const harness = createHarness();
+    await startRunningStream(harness);
+    harness.agent.info.value = transferAgentInfoApi2AgentInfo({
+      agent_name: '流程',
+      agent_type: 'flow',
+      capabilities: { session_steer: true },
+    });
+
+    await harness.agent.steer({ sessionCode: 's1', content: '补充' });
+    expect(harness.steerHttp).toHaveBeenCalledTimes(1);
   });
 
   it.each([EventType.RunStarted, EventType.RunFinished])(
@@ -589,7 +625,7 @@ describe('agent.steer & pendingSteers', () => {
       callbacks.onMessage({ type, runId: 1, threadId: 's1' });
       if (type === EventType.RunFinished) callbacks.onDone();
 
-      await expect(queued).rejects.toThrow(/flow/i);
+      await expect(queued).rejects.toThrow(/steer/i);
       expect(harness.agent.pendingSteers.value).toEqual([]);
       expect(harness.steerHttp).not.toHaveBeenCalled();
       expect(harness.plusMessageHttp).not.toHaveBeenCalled();
@@ -1733,5 +1769,109 @@ describe('agent.steer & pendingSteers', () => {
     await flush();
     expect(harness.agent.isChatting.value).toBe(true);
     expect(harness.streamRequest).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('useAgent run.initialization with AGUIProtocol', () => {
+  it('消费本轮 run.initialization 事件并忽略旧连接与切换会话后的迟到事件', async () => {
+    const streamRequest = vi.fn().mockResolvedValue(undefined);
+    const protocol = new AGUIProtocol();
+    const mediator = {
+      agent: null,
+      http: {
+        fetchClient: { streamRequest },
+        message: {
+          stopChat: vi.fn().mockResolvedValue(undefined),
+          getMessages: vi.fn().mockResolvedValue([]),
+          plusMessage: vi.fn().mockImplementation(async (msg: IMessage) => ({ ...msg, id: 'saved-user-id' })),
+        },
+        session: { isResumeSession: vi.fn().mockResolvedValue(false) },
+        agent: { getLlms: vi.fn(), getAgentInfo: vi.fn(), steer: vi.fn() },
+      },
+      session: {
+        current: ref({ sessionCode: 's1', status: SessionStatus.Running }),
+        getSession: vi.fn().mockResolvedValue(undefined),
+      },
+      message: null,
+    } as unknown as IMediatorModule;
+    (mediator as { message: unknown }).message = useMessage(mediator);
+    const agent = useAgent(mediator, protocol);
+
+    await agent.chat('启动测试', 's1');
+    const firstStream = streamRequest.mock.calls[0][0];
+    firstStream.onStart();
+    firstStream.onMessage({ type: EventType.RunStarted, threadId: 's1', runId: 'run-1' });
+    firstStream.onMessage({
+      type: EventType.Custom,
+      name: CustomEventName.RunInitialization,
+      value: {
+        threadId: 's1',
+        runId: 'run-1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: '正在启动沙箱…',
+      },
+    });
+    expect(mediator.message!.list.value).toHaveLength(2);
+    expect(mediator.message!.list.value[1]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      status: MessageStatus.Streaming,
+      content: {
+        threadId: 's1',
+        runId: 'run-1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Started,
+        message: '正在启动沙箱…',
+      },
+    });
+
+    // 开启新连接取代旧连接后，旧连接迟到的 run.initialization 应被忽略
+    await agent.streamRequest({ sessionCode: 's1' });
+    const secondStream = streamRequest.mock.calls[1][0];
+    secondStream.onStart();
+
+    firstStream.onMessage({
+      type: EventType.Custom,
+      name: CustomEventName.RunInitialization,
+      value: {
+        threadId: 's1',
+        runId: 'run-1',
+        operation: RunInitializationOperation.ColdStart,
+        status: RunInitializationStatus.Failed,
+        message: '旧连接失败提示',
+      },
+    });
+    expect(mediator.message!.list.value[1]).toMatchObject({
+      status: MessageStatus.Streaming,
+      content: { message: '正在启动沙箱…' },
+    });
+
+    // 新连接收到 RUN_STARTED + run.initialization 后覆盖更新最新消息
+    secondStream.onMessage({ type: EventType.RunStarted, threadId: 's1', runId: 'run-2' });
+    secondStream.onMessage({
+      type: EventType.Custom,
+      name: CustomEventName.RunInitialization,
+      value: {
+        threadId: 's1',
+        runId: 'run-2',
+        operation: RunInitializationOperation.ConfigReload,
+        status: RunInitializationStatus.Succeeded,
+        message: '智能体配置已更新',
+      },
+    });
+    expect(mediator.message!.list.value).toHaveLength(2);
+    expect(mediator.message!.list.value[1]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.RunInitialization,
+      status: MessageStatus.Complete,
+      content: {
+        threadId: 's1',
+        runId: 'run-2',
+        operation: RunInitializationOperation.ConfigReload,
+        status: RunInitializationStatus.Succeeded,
+        message: '智能体配置已更新',
+      },
+    });
   });
 });

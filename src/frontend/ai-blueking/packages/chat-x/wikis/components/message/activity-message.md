@@ -3,9 +3,9 @@ name: ActivityMessage 活动消息
 slug: activity-message
 kind: component
 domain: message
-description: 按 activityType 展示流程、知识召回、引用文档和普通任务步骤。
+description: 按 activityType 展示单轮初始化进度、流程、知识召回、引用文档和普通任务步骤。
 aiSummary: >
-  按 activityType 分发活动。GOAL 中只有 goal_content 为空字符串的完整任务快照在消息列表中渲染。
+  run.initialization 通过 LoadingMessage 展示 content.message。GOAL 中只有 goal_content 为空字符串的完整任务快照在消息列表中渲染。
   源码位置：src/components/chat-message/activity-message/activity-message.vue。
 relatedComponents:
   - slug: message-render
@@ -18,6 +18,8 @@ relatedComponents:
     relation: activityType 为 knowledge_rag 时渲染
   - slug: reference-doc-content
     relation: activityType 为 reference_document 时渲染
+  - slug: loading-message
+    relation: 展示 run.initialization 的进度文案
   - slug: chat-container
     relation: uid / onInterruptResume / 侧栏 Tab 与 ChatContainer 联动
 sinceVersion: 0.0.20
@@ -67,7 +69,7 @@ exportStatus: internal
 
 > **导出说明**：`ActivityMessage` **未**从 `@blueking/chat-x` 包入口导出（入口同名导出是 TS interface）。消费方请通过 `MessageRender` / `MessageContainer` 渲染 `role: 'activity'`。下文带 `*Comp` 的 demo 为文档站内部相对路径示例。
 
-`ActivityMessage` 按 `activityType` 选择子组件。知识检索、引用文档、FlowAgent 流程和普通任务组可以在消息区显示。显式目标由 `ChatContainer` 在输入框上方展示。
+`ActivityMessage` 按 `activityType` 选择子组件。初始化进度显示在加载行中。知识检索、引用文档与 FlowAgent 使用可折叠的活动面板。普通任务组在消息区显示，显式目标由 `ChatContainer` 在输入框上方展示。
 
 组件会将父级传入消息上的 **`uid`** 以 **`message-uid`** 形式透传给各活动子组件（`FlowAgentContent` / `KnowledgeRagContent` / `ReferenceDocContent`），用于侧栏自定义 Tab、`addCustomTab` 的 `data.messageUid` 与主对话区「在对话中定位」联动（详见 [ChatContainer](/components/setup/chat-container)）。
 
@@ -82,10 +84,31 @@ exportStatus: internal
 | `'knowledge_rag'`       | 知识检索模式   | 检索中 / 检索完成（随 status 切换）  | Loading / 文档   | Markdown 检索摘要 + 引用列表        |
 | `'flow_agent'`          | FlowAgent 模式 | 执行情况: 成功 N / 失败 N / 执行中 N | Loading / 箭头   | 任务节点树 + 节点详情（自定义 Tab） |
 | `'reference_document'`  | 引用文档模式   | 引用 N 篇资料作为参考                | 文档图标（固定） | 引用文档列表                        |
+| `'run.initialization'` | 单轮初始化 | 无折叠标题 | Loading | `content.message` 纯文本 |
 | `'GOAL'` | [目标和任务](/components/setup/goal-mode) | 普通任务步骤及当前状态 | 目标图标 | 有序任务列表 |
 | 其他未映射值            | —              | —                                    | —                | **不渲染**（`activityComponent` 为 falsy） |
 
 > `GOAL` 还会校验 `content`。单独使用 `MessageRender` 时，只有通过 `isGoalTaskGroup(content)` 校验的普通任务组会显示步骤卡片。
+
+## 单轮初始化进度
+
+`chat-helper` 将 `CUSTOM run.initialization` 事件转换为 `role: 'activity'` 消息。将消息列表交给 `ChatContainer` 即可。自定义 `#message` 插槽时，保留原始消息并交给 `MessageRender` 渲染。
+
+<div class="demo">
+  <ActivityMessageComp
+    activity-type="run.initialization"
+    status="streaming"
+    :content="{ threadId: 's1', runId: 'r1', operation: 'cold_start', status: 'started', message: '正在启动沙箱…' }"
+  />
+</div>
+
+| `content.status` | 消息 `status` | 加载行 |
+| --- | --- | --- |
+| `started` | `streaming` | 显示动画和服务端文案，文案为空时显示「请求中...」 |
+| `succeeded` | `complete` | 暂停动画，显示成功文案 |
+| `failed` | `error` | 暂停动画，显示失败文案 |
+
+冷启动（`cold_start`）、适配器升级（`adapter_upgrade`）和配置重载（`config_reload`）共用同一行。连续事件原地更新，HTML 和 Markdown 按纯文本展示。下一条消息到达后，加载行消失。分享预览和回答复制都不包含这条进度。
 
 ## 引用文档模式
 
@@ -545,9 +568,9 @@ enum MessageContentType {
 
 | 属性名            | 类型                                                                        | 默认值 | 说明                                                                                         |
 | ----------------- | --------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------- |
-| content | `ActivityMessage['content']` | - | `GOAL` 对应 `GoalContent`，其他活动按类型提供内容 |
+| content | `ActivityMessage['content']` | - | `GOAL` 对应 `GoalContent`，`run.initialization` 对应 `RunInitializationMessageContent` |
 | activityType | `ActivityMessage['activityType']` | - | 见上方活动类型表。缺失或未知时不渲染 |
-| status            | `MessageStatus`                                                             | -      | `knowledge_rag` 影响标题/图标；`flow_agent` 影响标题 Loading                                 |
+| status            | `MessageStatus`                                                             | -      | `knowledge_rag` 影响标题和图标，`flow_agent` 影响标题 Loading，`run.initialization` 用于判断是否继续播放加载动画                                 |
 | id                | `string \| number`                                                          | -      | 消息 ID                                                                                      |
 | messageId         | `string \| number`                                                          | -      | 消息唯一标识                                                                                 |
 | uid               | `string`                                                                    | -      | 透传为子组件 `message-uid`，用于侧栏 Tab / 「在对话中定位」                                  |
@@ -570,7 +593,7 @@ enum MessageContentType {
 ```typescript
 import {
   MessageContentType, isGoalActivity, isGoalTaskGroup,
-  type ActivityMessage, type GoalActivityMessage,
+  type ActivityMessage, type GoalActivityMessage, type RunInitializationMessageContent,
   type BkFlowMessageContent, type KnowledgeRagMessageContent, type ReferenceDocumentContent,
 } from '@blueking/chat-x'
 ```

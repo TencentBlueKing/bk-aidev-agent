@@ -7,15 +7,16 @@
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
  */
 
-import type { Ref } from 'vue';
-import { ref } from 'vue';
+import { type Ref, getCurrentInstance, onBeforeUnmount, ref } from 'vue';
+
+import { createFloatingFullscreenSync } from './floating-window-fullscreen';
 
 import type ChatBot from '../components/chat-bot.vue';
 import type { ComponentManager } from '../manager/component-manager';
 import type { PositionAndSize } from '../manager/types';
 import type { IShortcut } from '../types';
-import type { TagSchema } from '@blueking/chat-x';
 import type { EventForwarders, ForwardToManagerFn } from './use-ai-blueking-init';
+import type { TagSchema } from '@blueking/chat-x';
 
 const SIDE_PANEL_EXTRA_WIDTH = 560;
 
@@ -34,6 +35,7 @@ export function usePanelContainer(params: UsePanelContainerParams) {
 
   const asideCollapsed = ref(true);
   let extraWidth = SIDE_PANEL_EXTRA_WIDTH;
+  let asideSequence = 0;
 
   // ==================== 面板控制 ====================
   const show = async (sessionCode?: string) => {
@@ -53,8 +55,6 @@ export function usePanelContainer(params: UsePanelContainerParams) {
   };
 
   const hide = () => {
-    asideCollapsed.value = true;
-    componentManager.abortSidePanelSequence();
     componentManager.hidePanel();
   };
 
@@ -111,42 +111,44 @@ export function usePanelContainer(params: UsePanelContainerParams) {
     }
   };
 
-  const expandAside = async () => {
-    if (!asideCollapsed.value) return;
-    await componentManager.expandForSidePanel(extraWidth, {
-      onBeforeSizeChange: () => {
-        asideCollapsed.value = false;
-      },
-    });
-    asideCollapsed.value = false;
-  };
-
-  const collapseAside = async () => {
-    if (asideCollapsed.value) return;
-    await componentManager.collapseSidePanel({
-      onBeforeSizeChange: () => {
-        asideCollapsed.value = true;
-      },
-    });
-    asideCollapsed.value = true;
-  };
-
-  const handleToggleAside = async () => {
-    if (asideCollapsed.value) {
-      await expandAside();
-    } else {
-      await collapseAside();
-    }
-  };
-
-  const handleAsideCollapsedUpdate = async (collapsed: boolean) => {
+  const handleAsideCollapsedUpdate = async (collapsed: boolean): Promise<void> => {
     if (collapsed === asideCollapsed.value) return;
+    const id = ++asideSequence;
+    const commit = (): void => {
+      if (id === asideSequence) asideCollapsed.value = collapsed;
+    };
+    const hooks = { onBeforeSizeChange: commit };
     if (collapsed) {
-      await collapseAside();
+      await componentManager.collapseSidePanel(hooks);
     } else {
-      await expandAside();
+      await componentManager.expandForSidePanel(extraWidth, hooks);
     }
+    commit();
   };
+
+  const handleToggleAside = (): Promise<void> => handleAsideCollapsedUpdate(!asideCollapsed.value);
+
+  // 全屏按钮在侧栏里。打开浮窗前先读标记；节点要等面板显示后才能请求浏览器全屏
+  const fullscreenSync = createFloatingFullscreenSync({
+    expandForFullscreen: () => handleAsideCollapsedUpdate(false),
+  });
+  componentManager.setPrepareShow?.(() => {
+    void fullscreenSync.restoreOnOpen();
+  });
+  fullscreenSync.start();
+  // 快捷键直接调用 hidePanel，所有关闭入口都在此取消待完成的展开并收回侧栏。
+  const stopPanelHide = componentManager.on('panel-hide', () => {
+    fullscreenSync.markPanelClosing();
+    asideSequence += 1;
+    asideCollapsed.value = true;
+    componentManager.abortSidePanelSequence();
+  });
+  if (getCurrentInstance()) {
+    onBeforeUnmount(() => {
+      stopPanelHide();
+      fullscreenSync.stop();
+    });
+  }
 
   // ==================== 消息事件转发 ====================
   const sendMessage = async (message: string) => {

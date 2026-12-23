@@ -8,10 +8,11 @@
  */
 import { type MaybeRefOrGetter, type Ref, computed, onMounted, onUnmounted, ref, toValue, watch } from 'vue';
 
+import { readFloatingWindowCache, writeFloatingWindowCache } from '../utils/floating-window-cache';
 import { resolveNimbusDimensions, resolveNimbusLayout } from './nimbus-geometry';
 
-import type { NimbusDimensions, NimbusDockSide, NimbusLayout } from './nimbus-geometry';
 import type { NimbusPosition, NimbusSize } from '../types';
+import type { NimbusDimensions, NimbusDockSide, NimbusLayout } from './nimbus-geometry';
 
 /** 竖向位移达到该阈值（px）视为拖拽，抑制紧随其后的 click 误触 */
 const DRAG_CLICK_THRESHOLD = 3;
@@ -33,15 +34,6 @@ export interface UseNimbusReturn {
   /** 已提交到视图与拖拽层的尺寸（拖拽期间冻结，松手/取消后原子生效） */
   dimensions: Ref<NimbusDimensions>;
   dockSide: Ref<NimbusDockSide>;
-  handleClick: () => void;
-  handleDragCancel: () => void;
-  handleDragging: (x: number, y: number) => void;
-  handleDragStop: (x: number, y: number) => void;
-  handleMinimize: () => void;
-  handleMouseDown: () => void;
-  handleMouseEnter: () => void;
-  handleMouseLeave: () => void;
-  handleMouseUp: () => void;
   isDragging: Ref<boolean>;
   isHovering: Ref<boolean>;
   /** 逻辑最小化状态（双向绑定对外同步） */
@@ -51,20 +43,15 @@ export interface UseNimbusReturn {
   nimbusTop: Ref<number>;
   /** 已提交到视图的最小化状态（拖拽期间冻结，松手/取消后与坐标/尺寸原子生效） */
   renderedMinimize: Ref<boolean>;
-}
-
-function getViewportSize(): { height: number; width: number } {
-  if (typeof window === 'undefined') {
-    return { width: 0, height: 0 };
-  }
-  return { width: window.innerWidth, height: window.innerHeight };
-}
-
-function snapshotPosition(position: NimbusPosition | undefined): string {
-  if (!position) {
-    return '';
-  }
-  return `${String(position.left ?? '')}|${String(position.right ?? '')}|${String(position.top ?? '')}|${String(position.bottom ?? '')}`;
+  handleClick: () => void;
+  handleDragCancel: () => void;
+  handleDragging: (x: number, y: number) => void;
+  handleDragStop: (x: number, y: number) => void;
+  handleMinimize: () => void;
+  handleMouseDown: () => void;
+  handleMouseEnter: () => void;
+  handleMouseLeave: () => void;
+  handleMouseUp: () => void;
 }
 
 export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
@@ -72,11 +59,23 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
 
   const targetDimensions = computed(() => resolveNimbusDimensions(toValue(options.size)));
   const dimensions = ref<NimbusDimensions>(targetDimensions.value);
-  const isMinimize = ref(toValue(options.isMinimize) ?? defaultMinimize);
+  const cachedNimbus = readFloatingWindowCache();
+  const isMinimize = ref(
+    typeof cachedNimbus?.nimbusMinimized === 'boolean'
+      ? cachedNimbus.nimbusMinimized
+      : (toValue(options.isMinimize) ?? defaultMinimize),
+  );
   const renderedMinimize = ref(isMinimize.value);
   const isHovering = ref(false);
   const isDragging = ref(false);
-  const dragDeltaY = ref(0);
+  const dragDeltaY = ref(cachedNimbus?.nimbusDragDeltaY ?? 0);
+
+  const persistNimbus = (): void => {
+    writeFloatingWindowCache({
+      nimbusDragDeltaY: dragDeltaY.value,
+      nimbusMinimized: isMinimize.value,
+    });
+  };
   const nimbusLeft = ref(0);
   const nimbusTop = ref(0);
   const dockSide = ref<NimbusDockSide>('right');
@@ -91,11 +90,7 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
   let hasPendingLayout = false;
   let ignoreGestureY = false;
 
-  const resolveLayout = (overrides?: {
-    dragDeltaY?: number;
-    isMinimized?: boolean;
-    size?: number;
-  }): NimbusLayout => {
+  const resolveLayout = (overrides?: { dragDeltaY?: number; isMinimized?: boolean; size?: number }): NimbusLayout => {
     const { width: viewportWidth, height: viewportHeight } = getViewportSize();
     return resolveNimbusLayout({
       viewportWidth,
@@ -140,6 +135,7 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
     isMinimize.value = !isMinimize.value;
     emit('minimize', isMinimize.value);
     applyLayout();
+    persistNimbus();
   };
 
   const handleDragging = (_x: number, y: number): void => {
@@ -167,8 +163,7 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
     }
 
     const baselineTop =
-      gestureBaseTop ??
-      resolveLayout({ isMinimized: false, dragDeltaY: 0, size: dimensions.value.container }).baseTop;
+      gestureBaseTop ?? resolveLayout({ isMinimized: false, dragDeltaY: 0, size: dimensions.value.container }).baseTop;
     dragDeltaY.value = y - baselineTop;
     nimbusTop.value = Math.round(y);
   };
@@ -193,6 +188,7 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
     }
 
     applyLayout({ remountIfIdle: hadPendingLayout || finalY === undefined });
+    persistNimbus();
   };
 
   const handleDragStop = (_x: number, y: number): void => {
@@ -241,6 +237,7 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
     () => snapshotPosition(toValue(options.position)),
     () => {
       dragDeltaY.value = 0;
+      persistNimbus();
       if (isPointerDragging) {
         ignoreGestureY = true;
       }
@@ -263,6 +260,7 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
         return;
       }
       isMinimize.value = value;
+      persistNimbus();
       applyLayout();
     },
   );
@@ -304,4 +302,18 @@ export function useNimbus(options: UseNimbusOptions): UseNimbusReturn {
     handleMouseDown,
     handleMouseUp,
   };
+}
+
+function getViewportSize(): { height: number; width: number } {
+  if (typeof window === 'undefined') {
+    return { width: 0, height: 0 };
+  }
+  return { width: window.innerWidth, height: window.innerHeight };
+}
+
+function snapshotPosition(position: NimbusPosition | undefined): string {
+  if (!position) {
+    return '';
+  }
+  return `${String(position.left ?? '')}|${String(position.right ?? '')}|${String(position.top ?? '')}|${String(position.bottom ?? '')}`;
 }

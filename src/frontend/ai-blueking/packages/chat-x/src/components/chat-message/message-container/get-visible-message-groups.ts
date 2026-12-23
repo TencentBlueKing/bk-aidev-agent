@@ -23,15 +23,30 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { MessageRole } from '../../../ag-ui/types';
+import { MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types';
 import { RenderMode } from '../../../common';
 import { isMessageListItem } from '../../../composables/goal/goal-message';
+import { isMessageGenerating } from '../message-process/message-process-status';
 
 import type { MessageGroup } from '../../../composables';
 
-/** 消息列表和定位器共用过滤规则，避免仅含目标快照的组留下空行或定位点。 */
-export const getVisibleMessageGroups = (groups: MessageGroup[], renderMode?: RenderMode) =>
-  groups.filter(group => {
+/** 消息列表和定位器共用过滤规则。混合组保留原消息，供过程栏读取目标状态。 */
+export const getVisibleMessageGroups = (groups: MessageGroup[], renderMode?: RenderMode, status?: MessageStatus) => {
+  const visible = groups.filter(group => {
     if (renderMode === RenderMode.Share && group.type === MessageRole.Loading) return false;
     return !group.messages.length || group.messages.some(isMessageListItem);
   });
+
+  // 断线后宿主可能已确认本轮结束，但没有收到 RUN_FINISHED，末条进度仍是流式状态。
+  const last = visible.at(-1);
+  const progress = last?.type === MessageRole.Loading ? last.messages[0] : undefined;
+  if (
+    progress?.role === MessageRole.Activity &&
+    progress.activityType === MessageContentType.RunInitialization &&
+    (progress.status === MessageStatus.Streaming || progress.status === MessageStatus.Pending) &&
+    status !== undefined && !isMessageGenerating(status)
+  ) {
+    return visible.slice(0, -1);
+  }
+  return visible;
+};

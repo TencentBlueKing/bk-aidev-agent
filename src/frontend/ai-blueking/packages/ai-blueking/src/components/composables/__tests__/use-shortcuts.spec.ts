@@ -10,7 +10,7 @@ import {
 } from '../../../__tests__/helpers';
 
 import { useShortcuts } from '../use-shortcuts';
-import type { UseShortcutsParams } from '../use-shortcuts';
+import type { DoSendMessageFn, UseShortcutsParams } from '../use-shortcuts';
 import type { ChatBotProps } from '../../types';
 
 function withSetup(composableFn: () => any) {
@@ -38,7 +38,7 @@ function createParams(overrides: Partial<UseShortcutsParams> = {}): UseShortcuts
       setShortcuts: vi.fn(),
       setAgentShortcuts: vi.fn(),
     } as any),
-    doSendMessage: vi.fn().mockResolvedValue(undefined),
+    doSendMessage: vi.fn<DoSendMessageFn>(async (_message, options) => options?.onAccepted?.()),
     selectedShortcut: ref(null),
     ...overrides,
   };
@@ -180,6 +180,11 @@ describe('useShortcuts', () => {
   });
 
   describe('handleShortcutSubmit', () => {
+    const rejectSubmission: DoSendMessageFn = async (_message, options) => {
+      options?.onAccepted?.();
+      throw new Error('send failed');
+    };
+
     it('should call doSendMessage with property and close shortcut panel', async () => {
       const params = createParams();
       const shortcut = createMockShortcut();
@@ -191,14 +196,14 @@ describe('useShortcuts', () => {
 
       expect(params.doSendMessage).toHaveBeenCalledWith('Test Shortcut', {
         property: expect.objectContaining({ extra: expect.any(Object) }),
+        onAccepted: expect.any(Function),
       });
       expect(params.selectedShortcut.value).toBeNull();
       wrapper.unmount();
     });
 
-    it('should restore previousShortcut on error', async () => {
-      const doSendMessage = vi.fn().mockRejectedValue(new Error('send failed'));
-      const params = createParams({ doSendMessage });
+    it('should restore the submitted form values on error', async () => {
+      const params = createParams({ doSendMessage: rejectSubmission });
       const shortcut = createMockShortcut();
       params.selectedShortcut.value = shortcut as any;
 
@@ -206,9 +211,19 @@ describe('useShortcuts', () => {
 
       await result.handleShortcutSubmit({ input: 'value' });
 
-      expect(params.selectedShortcut.value).toEqual(shortcut);
+      expect(params.selectedShortcut.value).toEqual({ ...shortcut, formModel: { input: 'value' } });
       expect(params.emit).toHaveBeenCalledWith('error', expect.any(Error));
       wrapper.unmount();
+    });
+
+    it('does not replace a newly selected shortcut with a late failure', async () => {
+      const params = createParams({ doSendMessage: rejectSubmission });
+      const shortcuts = useShortcuts(params);
+      shortcuts.selectShortcutWithText({ id: 'first', name: '第一条' });
+      const pending = shortcuts.handleShortcutSubmit({});
+      shortcuts.selectShortcutWithText({ id: 'next', name: '第二条' });
+      await pending;
+      expect(params.selectedShortcut.value?.id).toBe('next');
     });
 
     it('should do nothing when no selectedShortcut', async () => {

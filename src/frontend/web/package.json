@@ -1,7 +1,12 @@
 {
   "name": "ai-blueking-docs",
-  "version": "3.2.1-beta.3",
+  "version": "3.2.1-beta.4",
   "description": "AI 小鲸智能对话组件文档 — v3.2",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TencentBlueKing/bk-aidev-agent.git",
+    "directory": "src/frontend/web"
+  },
   "main": "dist/index.cjs",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
@@ -43,9 +48,9 @@
     "express-rate-limit": "^7.5.1"
   },
   "devDependencies": {
-    "@blueking/ai-blueking": "3.2.0-beta.7",
-    "@blueking/chat-helper": "3.2.0-beta.7",
-    "@blueking/chat-x": "3.2.0-beta.7",
+    "@blueking/ai-blueking": "3.2.0-beta.9",
+    "@blueking/chat-helper": "3.2.0-beta.9",
+    "@blueking/chat-x": "3.2.0-beta.9",
     "@koa/router": "^12.0.0",
     "@types/koa": "^3.0.2",
     "@types/koa-send": "^4.1.6",
@@ -63,7 +68,8 @@
     "x-mavon-editor": "^0.0.20"
   },
   "publishConfig": {
-    "registry": "https://registry.npmjs.org/"
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
   },
   "overrides": {
     "proxy-addr": ">=2.0.8"

@@ -45,6 +45,9 @@ export interface DraggableContainerExpose {
   /** 中止进行中的侧面板展开/收起并恢复收起布局 */
   abortSidePanelSequence: () => void;
 
+  /** 按缓存恢复位置、尺寸和压缩状态；无效时回到当前默认可见位置 */
+  applyPersistedLayout: () => void;
+
   /** 折叠侧面板：左边缘不动，从右侧收窄到原始宽度 */
   collapseSidePanel: (hooks?: SidePanelGeometryHooks) => Promise<void>;
 
@@ -186,16 +189,18 @@ export interface UseDraggableReturn {
   width: Ref<number>;
 
   abortSidePanelSequence: () => void;
+  /** 按缓存恢复位置、尺寸和压缩状态；无效时回到当前默认可见位置 */
+  applyPersistedLayout: () => void;
   collapseSidePanel: (hooks?: SidePanelGeometryHooks) => Promise<void>;
   expandForSidePanel: (extraWidth: number, hooks?: SidePanelGeometryHooks) => Promise<void>;
-  /** 侧栏拖拽变宽/变窄后同步窗口下限 */
-  setSidePanelWidth: (width: number) => void;
   // 事件处理方法
   handleDragging: (x: number, y: number) => void;
   handleDragStop: (x: number, y: number) => void;
   handleResizeStop: (x: number, y: number, width: number, height: number) => void;
-
   handleResizing: (x: number, y: number, width: number, height: number) => void;
+
+  /** 侧栏拖拽变宽/变窄后同步窗口下限 */
+  setSidePanelWidth: (width: number) => void;
   toggleCompression: () => void;
   // 编程式控制方法
   updatePosition: (x: number, y: number) => void;

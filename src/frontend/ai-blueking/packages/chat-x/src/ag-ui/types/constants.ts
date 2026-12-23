@@ -51,6 +51,7 @@ export enum MessageContentType {
   KnowledgeRag = 'knowledge_rag',
   Other = 'other',
   ReferenceDocument = 'reference_document',
+  RunInitialization = 'run.initialization',
   Text = 'text',
 }
 

@@ -26,6 +26,7 @@
 
 export * from './custom';
 export * from './editor';
+export * from './features';
 export * from './goal';
 export * from './image';
 export * from './input';

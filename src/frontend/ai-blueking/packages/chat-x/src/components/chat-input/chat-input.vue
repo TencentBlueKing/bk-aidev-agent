@@ -68,6 +68,7 @@
             @upload="handleUpload"
           />
           <InputAttachment
+            :can-stop="resolvedFeatures.stopGeneration"
             :message-state="messageState"
             :send-disabled-tip="effectiveSendDisabledTip"
             :stop-label="goalComposer?.pause ? t('暂停目标') : undefined"
@@ -77,6 +78,7 @@
           >
             <template #default>
               <input
+                v-if="resolvedFeatures.fileUpload"
                 ref="fileInputRef"
                 :accept="fileInputAccept"
                 class="chat-input-file-input"
@@ -91,7 +93,7 @@
                 @toggle="handleToggleAddMenu"
               />
               <span
-                v-if="hasAddMenu && (shortcuts?.length || selectedShortcut)"
+                v-if="hasAddMenu && resolvedFeatures.shortcuts && (shortcuts?.length || selectedShortcut)"
                 class="ai-divider"
               />
               <GoalTag
@@ -101,7 +103,7 @@
               />
               <slot name="attachment">
                 <ShortcutBtns
-                  v-if="shortcuts && !selectedShortcut"
+                  v-if="resolvedFeatures.shortcuts && shortcuts && !selectedShortcut"
                   :shortcuts="shortcuts"
                   @select-shortcut="handleSelectShortcut"
                 />
@@ -118,6 +120,7 @@
             </template>
             <template #before-send>
               <slot
+                v-if="resolvedFeatures.modelSelector"
                 name="model-selector"
                 v-bind="{ models, selectedModel, reasoningEffort }"
               >
@@ -179,6 +182,7 @@
   import { t } from '../../lang/lang';
   import {
     type AITippyProps,
+    type ChatInputFeatures,
     type GoalComposer,
     type IInputMenuItem,
     type MenuTrigger,
@@ -197,6 +201,7 @@
     toArtifactMenuItem,
     toUploadArtifact,
   } from '../../utils';
+  import { resolveChatFeatures } from '../../utils/chat-features';
   import AddMenuBtn from '../ai-buttons/add-menu-btn/add-menu-btn.vue';
   import ShortcutBtn from '../ai-shortcut/shortcut-btn/shortcut-btn.vue';
   import ShortcutBtns from '../ai-shortcut/shortcut-btns/shortcut-btns.vue';
@@ -245,6 +250,7 @@
   export type ChatInputProps = {
     accept?: string; // 「文件」项 / 拖拽 / 粘贴的过滤类型，同时用于入队校验
     defaultUploadFiles?: UploadFile[];
+    features?: ChatInputFeatures;
     /** 由 useGoalMode 提供。嵌在历史气泡中的编辑器不接收此属性。 */
     goalComposer?: GoalComposer;
     inputMaxHeight?: number;
@@ -264,11 +270,8 @@
     onUpload?: (files: File[]) => Promise<ChatInputUploadResult | ChatInputUploadResult[]>;
     placeholder?: string;
     sendDisabledTip?: string;
-    /** 允许在 Streaming / Pending / Fetching（请求中）状态下输入内容后切为发送按钮并提交（用于 Agent Steering）；输入为空或 StopLoading 时保持停止按钮 */
-    sendWhileStreaming?: boolean;
     shortcutId?: string;
     shortcuts?: Shortcut[];
-    supportUpload?: boolean; // 是否支持上传文件 默认是true
     tippyOptions?: AITippyProps; // tips配置
   };
   export type ChatInputUploadResult = {
@@ -282,11 +285,13 @@
     menuSources: () => [],
     menuGroupItemLimit: DEFAULT_GROUP_ITEM_LIMIT,
     inputMaxHeight: 280,
-    sendWhileStreaming: false,
-    supportUpload: true,
     accept: DEFAULT_UPLOAD_ACCEPT,
   });
   const emit = defineEmits<ChatInputEmits>();
+  // 独立输入框沿用默认允许上传的行为，容器会显式传入已解析的上传开关。
+  const resolvedFeatures = computed(() =>
+    resolveChatFeatures({ ...props.features, fileUpload: props.features?.fileUpload ?? true }),
+  );
   /** 数据源里存在的菜单类型，用于决定 placeholder 展示哪几行提示 */
   const sourceTypes = computed(() => new Set(resolvedMenuSources.value.map(item => item.type)));
   const resolvedPlaceholder = computed(() => {
@@ -319,8 +324,13 @@
     }
     return sources;
   });
-  const resolvedMenuSources = computed(() => [...menuSourceMap.value.values()]);
+  // 仅过滤可选项。编辑器仍用完整索引回显历史标签。
+  const menuItemEnabled = (item: IInputMenuItem) =>
+    (item.type !== 'prompt' || resolvedFeatures.value.promptMenu) &&
+    (item.type !== 'file' || resolvedFeatures.value.fileUpload);
+  const resolvedMenuSources = computed(() => [...menuSourceMap.value.values()].filter(menuItemEnabled));
   const selectedShortcut = computed(() => {
+    if (!resolvedFeatures.value.shortcuts) return undefined;
     return props.shortcuts?.find(shortcut => shortcut.id === props.shortcutId);
   });
 
@@ -346,7 +356,8 @@
     if (props.goalComposer) {
       list.unshift({ id: '__built_in_goal__', type: 'goal', name: t('目标'), disabled: props.goalComposer.disabled });
     }
-    if (props.supportUpload) list.unshift({ id: '__built_in_file__', type: 'file', name: t('文件') });
+    // 「文件」是组件内置的上传入口，只在 + 号聚合菜单的「添加」分组里出现
+    if (resolvedFeatures.value.fileUpload) list.unshift({ id: '__built_in_file__', type: 'file', name: t('文件') });
     return list;
   });
   const fileInputAccept = computed(() => props.accept || undefined);
@@ -364,7 +375,10 @@
   const isMenuVisible = computed(() => Boolean(menuTrigger.value) && hasContent.value);
   /** 既不能上传也没有任何可选项时不展示 + 号 */
   const hasAddMenu = computed(
-    () => props.supportUpload || !!props.goalComposer || props.menuSources.some(item => item.type !== 'goal'),
+    () =>
+      resolvedFeatures.value.fileUpload ||
+      !!props.goalComposer ||
+      props.menuSources.some(item => item.type !== 'goal' && menuItemEnabled(item)),
   );
 
   const handleMenuChange = (payload: { keyword: string; trigger: MenuTrigger | null }) => {
@@ -388,6 +402,7 @@
     fileInputRef.value?.click();
   };
   const handleSelectMenuItem = (item: IInputMenuItem) => {
+    if (!menuItemEnabled(item)) return;
     if (item.type === 'goal') {
       if (!props.goalComposer || props.goalComposer.disabled) return;
       if (menuKeyword.value) aiSlashInputRef.value?.consumeTriggerText?.();
@@ -418,7 +433,7 @@
   const messageState = computed(() => {
     if (props.messageStatus && STOP_MESSAGE_STATUSES.includes(props.messageStatus)) {
       if (
-        props.sendWhileStreaming &&
+        resolvedFeatures.value.sessionSteer &&
         STEERABLE_MESSAGE_STATUSES.includes(props.messageStatus) &&
         hasSendableContent.value
       ) {
@@ -473,7 +488,7 @@
       if (slots.panel || effectiveSendDisabledTip.value || messageState.value === MessageStatus.Disabled) {
         return false;
       }
-      // 停止态禁止发送（开启 sendWhileStreaming 且有输入内容时，messageState 已切为 Complete）
+      // 停止态禁止发送（开启 sessionSteer 且有输入内容时，messageState 已切为 Complete）
       if (messageState.value && STOP_MESSAGE_STATUSES.includes(messageState.value)) {
         return false;
       }
@@ -568,6 +583,7 @@
   };
   const handleStopSending = async () => {
     try {
+      if (!resolvedFeatures.value.stopGeneration) return;
       if (props.goalComposer?.pause) {
         // 使用方拒绝暂停时保留当前执行，不能再调用可能终止目标的普通停止。
         await props.goalComposer.pause();
@@ -582,16 +598,16 @@
     citeModel.value = '';
   };
   const handleSelectShortcut = (shortcut: Shortcut) => {
-    emit('selectShortcut', shortcut);
+    if (resolvedFeatures.value.shortcuts) emit('selectShortcut', shortcut);
   };
   const handleDeleteShortcut = () => {
     emit('deleteShortcut');
   };
   const handleModelChange = (model: IModelOption) => {
-    emit('modelChange', model);
+    if (resolvedFeatures.value.modelSelector) emit('modelChange', model);
   };
   const handleReasoningEffortChange = (model: IModelOption, effort: ReasoningEffort) => {
-    emit('reasoningEffortChange', model, effort);
+    if (resolvedFeatures.value.modelSelector) emit('reasoningEffortChange', model, effort);
   };
   const maxUploadMb = (MAX_UPLOAD_FILE_SIZE / (1024 * 1024)).toFixed(1);
   const applyUploadResult = (fileItem: Partial<UploadFile>, res?: ChatInputUploadResult) => {
@@ -609,7 +625,7 @@
     fileItem.status = UploadStatus.Error;
   };
   const handleUpload = async (files: File[]) => {
-    if (!props.supportUpload) {
+    if (!resolvedFeatures.value.fileUpload) {
       return;
     }
     const existingKeys = new Set(uploadFiles.value.map(item => (item.file ? getFileIdentity(item.file) : '')));
@@ -684,7 +700,7 @@
   // 子元素间移动会连续触发 enter/leave，用计数抵消，避免高亮闪烁
   let dragDepth = 0;
   const isFileDragEvent = (event: DragEvent) => !!event.dataTransfer?.types?.includes('Files');
-  const canAcceptDrag = (event: DragEvent) => props.supportUpload && isFileDragEvent(event);
+  const canAcceptDrag = (event: DragEvent) => resolvedFeatures.value.fileUpload && isFileDragEvent(event);
   const handleDragEnter = (event: DragEvent) => {
     if (!canAcceptDrag(event)) return;
     dragDepth += 1;

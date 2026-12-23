@@ -41,11 +41,8 @@ describe('mergeToolsById', () => {
     expect(result.at(-1)?.id).toBe('save');
   });
 
-  it('hidden 为 true 的项应被过滤', () => {
-    const result = mergeToolsById(BASE, [
-      { id: 'edit', hidden: true },
-      { id: 'delete', hidden: true },
-    ]);
-    expect(result.map(tool => tool.id)).toEqual(['copy', 'cite']);
+  it('合并只定制内容，遗留的 hidden 不应继续控制功能', () => {
+    const oldConfig = [{ id: 'edit', hidden: true }];
+    expect(mergeToolsById(BASE, oldConfig).map(tool => tool.id)).toEqual(['copy', 'cite', 'edit', 'delete']);
   });
 });

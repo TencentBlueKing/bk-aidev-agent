@@ -49,8 +49,8 @@
               :items="pendingSteers"
             />
             <MessageProcessList
-              :enable-message-collapse="enableMessageCollapse"
               :enabled="shouldShowMessageProcess(group)"
+              :features="resolvedFeatures"
               :generating="isGenerating && groupIndex === visibleMessageGroups.length - 1"
               :messages="group.messages"
               :request-created-at="resolveRequestCreatedAt(groupIndex)"
@@ -105,7 +105,7 @@
               :update-tools="updateTools"
               @feedback="
                 (tool: IToolBtn, reasonList: string[], otherReason: string) =>
-                  props.onAgentFeedback?.(tool, group.messages, reasonList, otherReason)
+                  messageActions.onAgentFeedback(tool, group.messages, reasonList, otherReason)
               "
               @loading-change="(loading: boolean) => handleToolsLoadingChange(group.uid, loading)"
             >
@@ -130,6 +130,7 @@
     />
     <div class="ai-message-fixed-bottom">
       <ScrollBtn
+        v-if="resolvedFeatures.stopGeneration"
         v-show="isGenerating"
         :loading="messageStatus === MessageStatus.StopLoading"
         :title="messageStatus === MessageStatus.StopLoading ? t('正在停止') : t('停止生成')"
@@ -172,6 +173,7 @@
   import { type Token } from '../../../markdown-it';
   import { MessageToolsStatus } from '../../../types/tool';
   import { mergeToolsById } from '../../../utils';
+  import { isMessageToolEnabled, resolveChatFeatures } from '../../../utils/chat-features';
   import ScrollBtn from '../../ai-buttons/scroll-btn/scroll-btn.vue';
   import { goalSummary } from '../../goal/goal-display';
   import GoalPendingMessages from '../../goal/goal-pending-messages.vue';
@@ -185,9 +187,10 @@
   } from '../message-process/message-process-status';
   import MessageRender from '../message-render/message-render.vue';
   import { getVisibleMessageGroups } from './get-visible-message-groups';
+  import { guardMessageActions } from './message-actions';
 
   import type { OnInterruptResume } from '../../../ag-ui/types/interrupt';
-  import type { IToolBtn, MessageSlotProps, TagSchema } from '../../../types';
+  import type { IToolBtn, MessageContainerFeatures, MessageSlotProps, TagSchema } from '../../../types';
   import type { SteerPendingItem } from '../../chat-input/steer-pending-list';
   import type { UserQuestionAnsweredCardSlots } from '../interrupt-message/user-question/user-question-answered-card.vue';
 
@@ -196,9 +199,9 @@
   };
 
   export type MessageContainerProps = {
-    /** 是否启用消息组的顶层折叠及过程状态栏；关闭时展示全部消息，消息内部的折叠行为不变 */
-    enableMessageCollapse?: boolean;
     enableSelection?: boolean; // 是否启用多选模式
+    /** 消息工具、过程折叠及消息区停止入口。 */
+    features?: MessageContainerFeatures;
     messageGroups: MessageGroup[]; // 消息分组列表
     messages: Message[];
     messageStatus?: MessageStatus;
@@ -218,7 +221,7 @@
     steerRetryDisabled?: boolean;
     // 自定义 AI 消息反馈工具组（like/unlike/delete 一排）；以内置列表为基底，按 id 覆盖同名项、追加新项
     updateTools?: IToolBtn[];
-    // 自定义用户消息工具组（copy/cite/edit/delete）；以内置列表为基底，按 id 覆盖同名项、追加新项；{ id, hidden: true } 可隐藏
+    // 自定义用户消息工具组（copy/cite/edit/delete）；以内置列表为基底，按 id 覆盖同名项、追加新项
     userMessageTools?: IToolBtn[];
   } & {
     onUserInputConfirm?: (message: Message, content: UserMessage['content'], docSchema: TagSchema) => Promise<void>;
@@ -249,9 +252,10 @@
   type UserActionCallback = (tool: IToolBtn, message: Message) => Promise<string[] | void> | string[] | void;
 
   const props = withDefaults(defineProps<MessageContainerProps>(), {
-    enableMessageCollapse: true,
     enableSelection: false,
   });
+  const resolvedFeatures = computed(() => resolveChatFeatures(props.features, props.renderMode));
+  const messageActions = guardMessageActions(props, resolvedFeatures);
   // 选中的消息
   const selectedUserMessages = defineModel<Message[]>('selectedUserMessages', {
     required: false,
@@ -320,7 +324,7 @@
     container.scrollTo({ top: anchor.offsetTop, behavior: 'smooth' });
   };
 
-  const visibleMessageGroups = computed(() => getVisibleMessageGroups(props.messageGroups, props.renderMode));
+  const visibleMessageGroups = computed(() => getVisibleMessageGroups(props.messageGroups, props.renderMode, props.messageStatus));
   const showSteers = computed(() => props.pendingSteers?.length && !props.enableSelection && props.renderMode !== RenderMode.Share);
 
   /** 按问答轮次切分：每个用户消息组开启新一轮，保留全局下标供生成态 / 请求时间等按序号判断 */
@@ -413,11 +417,9 @@
   });
 
   const { copy } = useClipboard();
-  const messageTools = computed(() => {
-    const tools = mergeToolsById(CONST_MESSAGE_TOOLS, props.messageTools);
-    return tools.filter(tool => props.renderMode !== RenderMode.Test || tool.id !== 'share');
-  });
-  const updateTools = computed(() => mergeToolsById(CONST_UPDATE_TOOLS, props.updateTools));
+  const allowAgentTool = (tool: IToolBtn) => isMessageToolEnabled(resolvedFeatures.value, 'assistant', tool);
+  const messageTools = computed(() => mergeToolsById(CONST_MESSAGE_TOOLS, props.messageTools).filter(allowAgentTool));
+  const updateTools = computed(() => mergeToolsById(CONST_UPDATE_TOOLS, props.updateTools).filter(allowAgentTool));
   // 「停止生成」按钮的显示条件；生成中时最后一组的过程状态栏显示「处理中」，其余各组都已结束
   const isGenerating = computed(
     () => props.renderMode !== RenderMode.Share && isMessageGenerating(props.messageStatus),
@@ -472,6 +474,7 @@
   };
 
   const handleAgentAction = (tool: IToolBtn, messages: Message[]) => {
+    if (!allowAgentTool(tool)) return;
     if (tool.id === 'copy') {
       const markdownContent = messages
         .filter(message => message.role !== MessageRole.Reasoning && isMessageListItem(message))
@@ -489,41 +492,22 @@
     // 需要 return 以便 like/unlike 等操作能获取返回的原因列表，以及让 MessageTools 追踪异步 loading
     return props.onAgentAction?.(tool, messages);
   };
-  const handleUserAction = (tool: IToolBtn, message: Message) => {
-    return props.onUserAction?.(tool, message);
-  };
-
-  /**
-   * 处理用户输入确认
-   * @param content 用户输入内容
-   * @param docSchema 用户输入文档结构
-   */
-  const handleUserInputConfirm = async (message: Message, content: UserMessage['content'], docSchema: TagSchema) => {
-    props.onUserInputConfirm?.(message, content, docSchema);
-  };
-  /**
-   * 处理用户快捷指令输入确认提交
-   * @param formModel 用户快捷表单数据
-   */
-  const handleUserShortcutConfirm = async (message: Message, formModel: Record<string, unknown>) => {
-    props.onUserShortcutConfirm?.(message, formModel);
-  };
-
   /** 默认插槽与内部 MessageRender 共用同一份作用域，回调已绑定当前 message */
   const resolveMessageSlotProps = (message: Message): MessageSlotProps => ({
     message,
+    features: resolvedFeatures.value,
     messageTools: props.userMessageTools,
     messageToolsStatus: props.messageToolsStatus,
-    onAction: (tool: IToolBtn) => handleUserAction(tool, message),
+    onAction: (tool: IToolBtn) => messageActions.onUserAction(tool, message),
     // 分享态是只读浏览；未接入回调时分隔线也不应呈现为可点击
     onForkSourceClick:
       props.renderMode === RenderMode.Share || !props.onForkSourceClick
         ? undefined
         : (forkInfo: MessageForkInfo) => props.onForkSourceClick?.(forkInfo, message),
     onInputConfirm: (content: UserMessage['content'], docSchema: TagSchema) =>
-      handleUserInputConfirm(message, content, docSchema),
+      messageActions.onUserInputConfirm(message, content, docSchema),
     onInterruptResume: props.onInterruptResume,
-    onShortcutConfirm: (formModel: Record<string, unknown>) => handleUserShortcutConfirm(message, formModel),
+    onShortcutConfirm: (formModel: Record<string, unknown>) => messageActions.onUserShortcutConfirm(message, formModel),
     tippyOptions: props.messageToolsTippyOptions,
   });
 </script>

@@ -6,7 +6,7 @@ domain: setup
 description: 负责按传入的 `messageGroups` 渲染、过程状态栏、滚动控制、工具栏和消息插槽透传。
 aiSummary: >
   负责按传入的 `messageGroups` 渲染、滚动控制、工具栏和消息插槽透传。
-  仅含有效 GOAL 活动或这些活动与中断的组不显示过程栏和助手工具栏。终态默认保留最后一条 assistant 或更早的 flow_agent / 普通任务步骤卡 / 第三方审批及后续可见消息。关闭顶层折叠时仍过滤显式目标。
+  仅含有效 GOAL 活动或这些活动与中断的组不显示过程栏和助手工具栏。终态默认保留最后一条 assistant 或更早的 flow_agent / 普通任务步骤卡 / 第三方审批及后续可见消息。features.messageCollapse 为 false 时展开可见消息并隐藏过程栏和耗时，仍过滤显式目标。
   不渲染消息定位器。expose getScrollElement 与 locate，供定位器判断可视区并滚动。visibleMessageGroups 是当前实际渲染的分组，分享态不含 Loading，定位器使用同一规则、不回读这份 expose。
   源码位置：src/components/chat-message/message-container/message-container.vue。
 relatedComponents:
@@ -319,9 +319,10 @@ sinceVersion: 1.0.0
 
 独立使用 `MessageContainer` 时，同时传入原始消息 `messages` 和 [useMessageGroup](/composables/use-message-group) 生成的 `messageGroups`。使用 `ChatContainer` 时，由它完成分组并传入。
 
-- 末条用户消息设置 `loading: true` 时，等待图标显示在该气泡内，`useMessageGroup` 不再追加助手的「请求中」占位。
+- `useMessageGroup` 负责分组和 Tool 消息关联。非分享模式下，末条为未设置 `loading: true` 的用户消息时，追加助手的「请求中」占位。
+- 末条用户消息设置 `loading: true` 时，只在气泡内显示等待图标。非分享模式下，末条为 `run.initialization` 时，加载行显示单轮初始化进度。
 - 助手组默认显示[过程状态栏](#助手过程状态栏)。仅含有效 `GOAL` 活动或这些活动与中断的组不显示过程栏和助手工具栏。
-- **滚动管理**：`messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，离开底部时显示「返回底部」；`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏也按终态展示。挂载时通过 `jumpToBottom()` 瞬时贴底，避免切换会话时从顶部平滑滚到底部的动画
+- **滚动管理**：开启 `features.stopGeneration` 且 `messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，离开底部时显示「返回底部」；`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏也按终态展示。挂载时通过 `jumpToBottom()` 瞬时贴底，避免切换会话时从顶部平滑滚到底部的动画
 - **多选模式**：支持按消息组勾选，用户消息与 AI 回复联动选中
 
 ## 基础用法
@@ -428,6 +429,7 @@ sinceVersion: 1.0.0
        每个 assistant 组计算 pause 字段：
        pause = assistantMessages.some(m => m.property?.extra?.pause)
     ⑤ 非分享模式下，末条为 user 且没有 loading: true 时追加 Loading 组
+       run.initialization 不进入助手组，仅在末尾且非分享时单独归入 Loading 组
 ```
 
 **关键细节**：
@@ -439,7 +441,7 @@ sinceVersion: 1.0.0
 - 助手组底部的 `MessageTools` 在悬停或工具操作加载中显示。分享、多选、组内 `pause` 为真、工具栏设为 `Hidden`，或组内只有有效 `GOAL` 活动和可选的中断时，不渲染该工具栏。
 - 默认列表仅展示 `goal_content === ''` 的有效 `GOAL` 任务快照。显式目标由 `ChatContainer` 在输入区展示。仅含显式目标或无效 `GOAL` 内容的组同时从列表和定位器中过滤，混合组保留原始 `group.messages`。
 - AI 消息组的时间通过 `MessageTools` 的 `#append` 插槽渲染在工具图标右侧，取值为组内**最后一条**带 `createdAt` 的消息（即本轮回答完成时间）；组内 `reasoning` / `activity` 等子消息不单独展示时间，全组都没有 `createdAt` 时不展示
-- `renderMode === RenderMode.Test` 时，工具栏会过滤掉「分享」按钮，其余正常
+- `renderMode === RenderMode.Test` 时，工具栏会过滤掉「分享」和「创建分支」按钮
 - `renderMode === RenderMode.Share` 时，`message-group-messages` 自动添加 `message-group-enabled-selection` 类名（与 `enableSelection: true` 一致的多选视觉效果）
 - Loading 消息组的 `type` 是 `MessageRole.Loading`，不显示工具栏和多选 Checkbox
 - 带 `property.fork_info` 的 `info` 消息（分支会话的分叉点提示）与 user 消息一样，先结束当前 assistant 组再**单独成组**（`type: MessageRole.Info`），渲染为「从其他会话中继续」分隔线，位于上一轮回复的工具栏之后；该组不显示工具栏和多选 Checkbox，也不进入 AI 组的复制 / 删除 / 反馈范围。普通 `info` 消息仍并入 assistant 组
@@ -465,7 +467,7 @@ document.querySelectorAll('[data-message-group-id="xxx"] [data-message-id]');
 
 `.ai-message-item` 是 `MessageContainer` 统一包裹的容器，`#default` 插槽自定义渲染的消息同样被它包裹，因此无论用默认 `MessageRender` 还是自定义渲染，标识都一致存在。
 
-启用顶层折叠时，终态默认折叠本轮[展示起点](#助手过程状态栏)之前的消息。被折叠的消息不进入 DOM，展开后恢复对应的 `[data-message-id]`。关闭折叠也不会显示已过滤的显式目标。
+启用顶层折叠时，终态默认折叠本轮[展示起点](#助手过程状态栏)之前的消息。被折叠的消息不进入 DOM，展开后恢复对应的 `[data-message-id]`。将 `features.messageCollapse` 设为 `false` 后，仍不会显示已过滤的显式目标。
 
 ## 提问吸附置顶
 
@@ -497,9 +499,11 @@ AI 回复超出一屏时，本轮的用户提问组吸附在消息区顶部（`.
   </div>
 </div>
 
+收到 [单轮初始化进度](../message/activity-message.md#单轮初始化进度) 时，加载行直接显示服务端的 `content.message`。建议同步传入会话级 `messageStatus`。断线后若会话已结束，组件会移除仍处于流式状态的旧进度，保留已返回的成功或失败文案。
+
 ## 流式输出与停止生成
 
-当 `messageStatus` 为 `streaming`、`stop-loading`、`fetching` 或 `pending` 时，底部固定区域显示「停止生成」按钮（`stop-loading` 时按钮展示为正在停止），点击后触发 `@stop-streaming` 事件。同一组状态也会让**最后一组**助手过程状态栏显示「处理中」。`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏按终态展示。
+当 `messageStatus` 为 `streaming`、`stop-loading`、`fetching` 或 `pending` 时，底部固定区域默认显示「停止生成」按钮（`stop-loading` 时按钮展示为正在停止），点击后触发 `@stop-streaming` 事件。关闭 `features.stopGeneration` 会隐藏此按钮，不影响生成状态。上述状态也会让**最后一组**助手过程状态栏显示「处理中」。`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏按终态展示。
 
 点击下方按钮体验完整的流式输出过程：
 
@@ -638,9 +642,9 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## 助手过程状态栏
 
-启用 `enableMessageCollapse` 时，非空助手组默认在消息上方显示过程状态栏。若组内至少有一条有效 `GOAL` 活动（含普通任务步骤卡），其余消息也都是有效 `GOAL` 活动或中断，则不显示过程栏、耗时和助手工具栏。
+启用 `features.messageCollapse` 时，非空助手组默认在消息上方显示过程状态栏（内部组件 `MessageProcessList` / `MessageProcessHeader`）。若组内至少有一条有效 `GOAL` 活动（含普通任务步骤卡），其余消息也都是有效 `GOAL` 活动或中断，则不显示过程栏、耗时和助手工具栏。
 
-`enableMessageCollapse` 默认为 `true`。设为 `false` 时，展开所有可见消息并隐藏过程栏，消息过滤、工具栏及消息自身的折叠行为不变。
+`features.messageCollapse` 默认为 `true`。设为 `false` 时，展开所有可见消息并隐藏过程栏，消息过滤、工具栏及消息自身的折叠行为不变。重新开启时恢复状态栏、耗时和折叠规则。
 
 终态文案取组内最后一条可见的非 `GOAL` 消息的 `status`。即使任务快照最后到达，它的消息状态也不决定本轮结果。
 
@@ -654,7 +658,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 若同一助手组内最后一个[显式目标](/components/setup/goal-mode)的 `goal_status` 为 `paused` 或 `failed`，过程栏会将上表中的「已完成」或「已停止」替换为「已暂停」或「失败」。暂停时，若该组仍有待处理的问询或审批，显示「待确认」。普通任务步骤卡不改变状态文案。
 
-生成中与底部「停止生成」使用同一判断：`messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending`。分享态即使容器仍在生成，也按终态展示。更早的助手组在生成中仍按各自终态折叠。
+`messageStatus` 为 `streaming`、`stop-loading`、`fetching` 或 `pending` 时均视为生成中，与 `features.stopGeneration` 无关。分享态即使容器仍在生成，也按终态展示。更早的助手组在生成中仍按各自终态折叠。
 
 每个助手组在过滤隐藏消息后独立计算终态的**展示起点**，保留起点及之后的可见消息。
 
@@ -886,7 +890,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## 消息定位器
 
-本组件不再接收 `enableMessageMinimap`，也不再渲染 `MessageMinimap`。定位器由 [ChatContainer](/components/setup/chat-container#消息定位器) 挂在主栏左侧。
+`features.messageMinimap` 仅在顶层容器生效。定位器由 [ChatContainer](/components/setup/chat-container#消息定位器) 挂在主栏左侧。
 
 单独使用 `MessageContainer` 时不会出现定位器。需要接入时，用 expose：`getScrollElement()` 交出滚动容器，`locate(uid)` 只滚动到对应消息组并暂停自动贴底。`visibleMessageGroups` 是当前实际渲染的分组，分享态不含 Loading。详见 [Expose](#expose)。
 
@@ -896,7 +900,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 - **覆盖**：`id` 命中内置项时，做字段级浅合并（仅覆盖传入的字段，其余保留），不新增条目
 - **追加**：`id` 为内置列表中不存在的新值时，追加到该组末尾（如自定义「保存」「收藏」按钮）
-- **隐藏**：传入 `{ id: 'xxx', hidden: true }` 可移除对应内置项（如隐藏「分享」；不需要分支会话时传 `{ id: 'fork', hidden: true }`）
+- 按操作 ID 设置 `features`，例如 `messageShare: false` 或 `sessionFork: false`。自定义工具可按条件加入数组。
 - **自定义图标**：通过 `icon`（组件/VNode）为自定义按钮提供图标，优先级高于内置 `ToolIconsMap`
 - 不传 `messageTools` / `updateTools` 时，各自使用内置默认列表
 
@@ -906,6 +910,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
     :messages="messages"
     :message-groups="messageGroups"
     message-status="complete"
+    :features="{ messageShare: false }"
     :message-tools="customMessageTools"
     :update-tools="customUpdateTools"
     :on-agent-action="handleAgentAction"
@@ -919,7 +924,6 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
   const customMessageTools: IToolBtn[] = [
     { id: 'save', name: '保存', description: '保存该回答', icon: DownloadIcon }, // 追加新按钮
     { id: 'copy', description: '复制全文' }, // 覆盖内置 copy 的 description
-    { id: 'share', hidden: true }, // 隐藏内置「分享」
   ];
   const customUpdateTools: IToolBtn[] = [
     { id: 'collect', name: '收藏', description: '收藏到我的空间', icon: DownloadIcon },
@@ -933,7 +937,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 </script>
 ```
 
-> **合并优先级**：`RenderMode.Test` 下仍会额外过滤掉「分享」按钮（即便合并后存在）；即测试模式对 `share` 的过滤在自定义合并之后生效。
+> `RenderMode.Test` 下关闭消息分享和创建分支。合并工具组后仍会过滤 `share` 和 `fork`，已有分支的来源链接保留。
 
 ## 工具栏状态控制
 
@@ -1204,7 +1208,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## copy 操作内置处理
 
-点击 `copy` 时，`MessageContainer` 按组内顺序复制内容，跳过 `reasoning` 和已过滤的 `GOAL` 活动。普通任务步骤卡转为带序号和状态的步骤摘要，例如 `1. 检查发布单 (已完成)`。折叠不影响复制范围。
+助手侧开启 `features.messageCopy` 时，点击 `copy` 会按组内顺序复制内容，跳过 `reasoning` 和已过滤的 `GOAL` 活动。普通任务步骤卡转为带序号和状态的步骤摘要，例如 `1. 检查发布单 (已完成)`。折叠不影响复制范围。
 
 复制后仍会调用 `onAgentAction` 并传入原始组内消息，接入方无需重复写入剪贴板。
 
@@ -1214,7 +1218,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 | 按钮         | 显示条件                                                                                       | 点击行为               |
 | ------------ | ---------------------------------------------------------------------------------------------- | ---------------------- |
-| 「停止生成」 | `messageStatus` 为 `streaming`、`pending`、`fetching` 或 `stop-loading`（停止中 loading 态），且 `renderMode` 不为 `Share` | 触发 `@stop-streaming` |
+| 「停止生成」 | 开启 `features.stopGeneration`，`messageStatus` 为 `streaming`、`pending`、`fetching` 或 `stop-loading`（停止中 loading 态），且 `renderMode` 不为 `Share` | 触发 `@stop-streaming` |
 | 「返回底部」 | `debouncedShowScrollBottomBtn`（距底部 > 100px，且防抖 300ms 后才显示/隐藏）                     | 平滑滚动到消息列表底部（显式 `toScrollBottom('smooth')`） |
 
 > **防抖说明**：「返回底部」按钮的显隐使用 300ms 防抖，避免快速滚动时按钮频繁闪烁。隐藏时立即生效（无防抖），显示时延迟 300ms。
@@ -1228,11 +1232,11 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | messages                 | `Message[]`                                                                                  | —       | **必填**，消息列表                                                                                                                       |
 | messageGroups            | `MessageGroup[]`                                                                             | —       | **必填**。本组件不分组；由调用方用 `useMessageGroup` 算好后传入。`ChatContainer` 会代为计算。 |
-| enableMessageCollapse    | `boolean`                                                                                   | `true`  | 是否启用顶层折叠及过程状态栏。关闭时展开可见消息并隐藏状态栏和耗时，不改变消息过滤规则 |
-| messageStatus            | `MessageStatus`                                                                              | —       | 当前整体消息状态。为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，并让最后一组助手过程状态显示「处理中」。`ChatContainer` 会结合末尾 Loading 占位推导 `fetching` 等再传入 |
-| messageTools             | `IToolBtn[]`                                                                                 | —       | AI 消息左侧工具（复制/引用等）的自定义配置；按 `id` 与内置 `CONST_MESSAGE_TOOLS` 合并（覆盖同 id、追加新 id、`hidden` 过滤），详见「自定义消息工具栏」 |
+| features | `MessageContainerFeatures` | `{}` | [消息工具、过程折叠和历史编辑功能](./chat-container#features)。 |
+| messageStatus            | `MessageStatus`                                                                              | —       | 当前整体消息状态。为 `streaming` / `stop-loading` / `fetching` / `pending` 时默认显示「停止生成」，并让最后一组助手过程状态显示「处理中」。`ChatContainer` 会结合末尾 Loading 占位推导 `fetching` 等再传入 |
+| messageTools             | `IToolBtn[]`                                                                                 | —       | 助手侧主工具组。按 `id` 与 `CONST_MESSAGE_TOOLS` 合并后，由 `features` 控制内置项显隐，详见[自定义消息工具栏](#自定义消息工具栏) |
 | updateTools              | `IToolBtn[]`                                                                                 | —       | AI 消息右侧反馈工具（点赞/踩/删除等）的自定义配置；按 `id` 与内置 `CONST_UPDATE_TOOLS` 合并，规则同上                                     |
-| userMessageTools         | `IToolBtn[]`                                                                                 | —       | 自定义用户消息工具组，透传给 `MessageRender` → `UserMessage`；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，`{ id, hidden: true }` 可隐藏     |
+| userMessageTools         | `IToolBtn[]`                                                                                 | —       | 自定义用户消息工具组，透传给 `MessageRender` → `UserMessage`；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，内置项显隐由 `features` 控制     |
 | messageToolsStatus       | `MessageToolsStatus`                                                                         | —       | 工具栏状态，透传给 `MessageTools` 和 `MessageRender`                                                                                     |
 | messageToolsTippyOptions | `AITippyProps`                                                                               | —       | 透传给 `MessageTools` 和 `MessageRender`（进而透传给 `UserMessage` 的工具栏）的 Tippy 配置，用于自定义 tooltip 挂载点、位置等（如 `appendTo`、`placement`、`zIndex`） |
 | enableSelection          | `boolean`                                                                                    | `false` | 是否启用多选模式                                                                                                                         |
@@ -1245,7 +1249,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | onUserShortcutConfirm    | `(message: Message, formModel: Record<string, unknown>) => Promise<void>`                    | —       | 用户快捷指令表单提交回调                                                                                                                 |
 | onInterruptResume        | `OnInterruptResume`                                                                          | —       | AG-UI human-in-the-loop 中断响应回调，透传给 `MessageRender` → `InterruptMessageRender`                                                  |
 | onForkSourceClick        | `(forkInfo: MessageForkInfo, message: Message) => Promise<void> \| void`                     | —       | 点击分支会话「从其他会话中继续」分隔线的回调，经 `MessageRender` → `InfoMessage` 触发；`message` 为该条分叉点提示消息，返回未决 Promise 期间分隔线展示 loading 并防连点。业务方据 `forkInfo.source_session_code` 切回来源会话。分享态不向消息透传，未传入时分隔线不可点击 |
-| renderMode               | `RenderMode`                                                                                 | —       | 渲染模式。`Share` 模式下启用多选样式，隐藏工具栏与「停止生成」，过程状态栏按终态展示；`Test` 模式下过滤掉「分享」按钮；不传或 `Chat` 为默认行为 |
+| renderMode               | `RenderMode`                                                                                 | —       | 渲染模式。`Share` 模式下启用多选样式，隐藏工具栏与「停止生成」，过程状态栏按终态展示；`Test` 模式下过滤掉「分享」和「创建分支」按钮；不传或 `Chat` 为默认行为 |
 
 ### v-model
 
@@ -1273,7 +1277,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | ---------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | answeredQuestion | `{ item, index, status }`                                                                                   | 自定义 UserQuestion 已回答回显，透传给 MessageRender → InterruptMessageRender            |
 | codeHeader       | `{ language: string; token: Token[] }`                                                                      | 代码块头部，透传给默认 MessageRender                                                      |
-| default          | `MessageSlotProps`：`{ message, messageTools, messageToolsStatus, tippyOptions, onAction, onForkSourceClick, onInputConfirm, onShortcutConfirm, onInterruptResume }` | 自定义单条消息渲染；字段与 MessageRender props 对齐，可 `<MessageRender v-bind="slotProps" />`，回调已绑定当前消息。终态折叠时只传入当前可见消息；消息分组外层容器与 `#group` 未覆盖时的过程状态栏、工具栏仍由容器管理 |
+| default          | `MessageSlotProps`：`{ message, features, messageTools, messageToolsStatus, tippyOptions, onAction, onForkSourceClick, onInputConfirm, onShortcutConfirm, onInterruptResume }` | 自定义单条消息渲染；字段与 MessageRender props 对齐，可 `<MessageRender v-bind="slotProps" />`，回调已绑定当前消息。终态折叠时只传入当前可见消息；消息分组外层容器与 `#group` 未覆盖时的过程状态栏、工具栏仍由容器管理 |
 | group            | `{ group: MessageGroup }`                                                                                   | 自定义单个消息组内容，替换默认 Checkbox、过程状态栏、消息列表与 `MessageTools`；外层组容器仍由组件管理 |
 
 ## 类型定义

@@ -534,6 +534,54 @@ describe('ChatInput', () => {
       expect(wrapper.find('.mock-ai-slash-input').attributes('aria-placeholder')).toBe('');
     });
 
+    it('已有数据时可单独关闭模型、快捷指令和提示词，不影响其它资源', async () => {
+      wrapper = mount(ChatInput, {
+        props: {
+          modelValue: '',
+          models: [{ id: 'model', name: 'model' }],
+          shortcuts: [{ id: 'q', name: '提问' }],
+          menuSources: [
+            { id: 'q', name: '分析', type: 'prompt' },
+            { id: 'k', name: '文档', type: 'doc' },
+          ],
+          features: { modelSelector: false, shortcuts: false, promptMenu: false, fileUpload: false },
+        },
+      });
+      expect(wrapper.find('.mock-model-selector').exists()).toBe(false);
+      expect(wrapper.find('.mock-shortcut-btns').exists()).toBe(false);
+      emitMenuChange(wrapper, 'plus');
+      await nextTick();
+      expect(wrapper.get('.mock-input-menu-panel').attributes('data-groups')).toBe('knowledgebase');
+      await wrapper.setProps({ menuSources: [{ id: 'q', name: '分析', type: 'prompt' }] });
+      expect(wrapper.find('.mock-add-menu-btn').exists()).toBe(false);
+      await wrapper.setProps({ features: { fileUpload: false } });
+      expect(wrapper.get('.mock-input-menu-panel').attributes('data-groups')).toBe('prompt');
+      expect(wrapper.find('.mock-shortcut-btns').exists()).toBe(true);
+      expect(wrapper.find('.mock-model-selector').exists()).toBe(true);
+    });
+
+    it('关闭上传与停止后不接收粘贴、停止事件，生成期间仍不可普通发送', async () => {
+      const onUpload = vi.fn();
+      const onStopSending = vi.fn();
+      const onSendMessage = vi.fn();
+      wrapper = mount(ChatInput, {
+        props: {
+          modelValue: '补充内容',
+          messageStatus: MessageStatus.Streaming,
+          onUpload,
+          onStopSending,
+          onSendMessage,
+          features: { fileUpload: false, stopGeneration: false },
+        },
+      });
+      emitUpload(wrapper, [new File(['hello'], 'test.txt', { type: 'text/plain' })]);
+      await wrapper.get('.stop-btn').trigger('click');
+      await wrapper.get('.mock-ai-slash-input').trigger('keydown', { key: 'Enter' });
+      expect(onUpload).not.toHaveBeenCalled();
+      expect(onStopSending).not.toHaveBeenCalled();
+      expect(onSendMessage).not.toHaveBeenCalled();
+    });
+
     it('应该正确接收 models', () => {
       const models = [{ id: 'gpt-4', name: 'GPT-4' }];
 
@@ -854,6 +902,19 @@ describe('ChatInput', () => {
       expect(onSendMessage).not.toHaveBeenCalled();
     });
 
+    it('编辑禁用时阻止带草稿的按钮和编程式发送，重新开启后可以继续发送', async () => {
+      const onSendMessage = vi.fn();
+      wrapper = mount(ChatInput, {
+        props: { modelValue: '草稿', messageStatus: MessageStatus.Disabled, onSendMessage },
+      });
+      const input = wrapper.vm as { triggerSendMessage: () => Promise<boolean> };
+      expect(await input.triggerSendMessage()).toBe(false);
+      expect(onSendMessage).not.toHaveBeenCalled();
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      expect(await input.triggerSendMessage()).toBe(true);
+      expect(onSendMessage).toHaveBeenCalledOnce();
+    });
+
     it('Enter 键在 Fetching 状态下不应该发送消息', async () => {
       const onSendMessage = vi.fn();
 
@@ -910,7 +971,7 @@ describe('ChatInput', () => {
       expect(onSendMessage).not.toHaveBeenCalled();
     });
 
-    it('未开启 sendWhileStreaming 时有输入仍保持停止态，回车和发送事件均不提交', async () => {
+    it('未开启 features.sessionSteer 时有输入仍保持停止态，回车和发送事件均不提交', async () => {
       const onSendMessage = vi.fn();
 
       wrapper = mount(ChatInput, {
@@ -930,14 +991,14 @@ describe('ChatInput', () => {
       expect(onSendMessage).not.toHaveBeenCalled();
     });
 
-    it('开启 sendWhileStreaming 时，输入为空显示停止按钮，Streaming / Pending / Fetching 有内容切为发送按钮且回车/点击均可发送，仅 StopLoading 仍拦截', async () => {
+    it('开启 features.sessionSteer 时，输入为空显示停止按钮，Streaming / Pending / Fetching 有内容切为发送按钮且回车/点击均可发送，仅 StopLoading 仍拦截', async () => {
       const onSendMessage = vi.fn();
 
       wrapper = mount(ChatInput, {
         props: {
           modelValue: '',
           messageStatus: MessageStatus.Streaming,
-          sendWhileStreaming: true,
+          features: { sessionSteer: true },
           onSendMessage,
         },
       });
@@ -1543,7 +1604,7 @@ describe('ChatInput', () => {
       expect(wrapper.emitted('deleteFile')).toEqual([[files[0]]]);
     });
 
-    it('supportUpload 默认为 true 时应该渲染 + 号按钮', () => {
+    it('features.fileUpload 默认为 true 时应该渲染 + 号按钮', () => {
       wrapper = mount(ChatInput, {
         props: {
           modelValue: '',
@@ -1557,7 +1618,7 @@ describe('ChatInput', () => {
       wrapper = mount(ChatInput, {
         props: {
           modelValue: '',
-          supportUpload: false,
+          features: { fileUpload: false },
         },
       });
 
@@ -1568,7 +1629,7 @@ describe('ChatInput', () => {
       wrapper = mount(ChatInput, {
         props: {
           modelValue: '',
-          supportUpload: false,
+          features: { fileUpload: false },
           menuSources: [{ id: 's1', type: 'skill', name: 'Code Review' }] as IInputMenuItem[],
         },
       });
@@ -2249,11 +2310,11 @@ describe('ChatInput', () => {
       expect(wrapper.find('.chat-input').classes()).not.toContain('is-dragover');
     });
 
-    it('supportUpload 为 false 时不响应拖拽', async () => {
+    it('features.fileUpload 为 false 时不响应拖拽', async () => {
       const onUpload = vi.fn();
 
       wrapper = mount(ChatInput, {
-        props: { modelValue: '', onUpload, supportUpload: false },
+        props: { modelValue: '', onUpload, features: { fileUpload: false } },
       });
 
       const file = new File(['test'], 'test.txt', { type: 'text/plain' });

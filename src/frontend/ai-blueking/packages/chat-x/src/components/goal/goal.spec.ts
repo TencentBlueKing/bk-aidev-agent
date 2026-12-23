@@ -90,8 +90,7 @@ function setup(active = true, extra: Record<string, unknown> = {}) {
       messages,
       onGoalAction,
       onSendMessage,
-      supportUpload: false,
-      sendWhileStreaming: true,
+      features: { sessionSteer: true },
       messageStatus: active ? MessageStatus.Streaming : MessageStatus.Complete,
       messageToolsStatus: MessageToolsStatus.Hidden,
       ...extra,
@@ -409,6 +408,26 @@ describe('ChatContainer 目标模式', () => {
     });
     expect(wrapper.emitted('shortcutSubmit')).toBeUndefined();
   });
+  it('临时关闭快捷指令时保留目标表单草稿，并阻止表单和直接提交', async () => {
+    const form: Shortcut = { ...shortcut, components: [{ type: 'text', name: '渠道', key: 'channel' }] };
+    const { wrapper, chooseGoal, onGoalAction } = setup(false, { shortcuts: [form] });
+    await chooseGoal();
+    await wrapper.setProps({ selectedShortcut: form });
+    const original = wrapper.getComponent(ShortcutRender);
+    await original.get('input').setValue('门户');
+    expect(original.vm.matchesForm({ channel: '门户' })).toBe(true);
+    await wrapper.setProps({ features: { shortcuts: false } });
+    expect(wrapper.find('.ai-shortcut-render-header').exists()).toBe(false);
+    expect(wrapper.get('.ai-goal-tag').isVisible()).toBe(true);
+    original.vm.$emit('submit', { channel: '门户' });
+    expect(onGoalAction).not.toHaveBeenCalled();
+    expect(wrapper.emitted('shortcutSubmit')).toBeUndefined();
+    await wrapper.setProps({ features: { shortcuts: true } });
+    expect(wrapper.getComponent(ShortcutRender).vm.matchesForm({ channel: '门户' })).toBe(true);
+    await wrapper.setProps({ features: { shortcuts: false }, selectedShortcut: null });
+    expect(await wrapper.vm.submitShortcut(shortcut)).toBe(false);
+    expect(onGoalAction).not.toHaveBeenCalled();
+  });
   it('直接发送为补充，原目标和快捷入口保持，待处理项不复用旧列表', async () => {
     const { wrapper, onSendMessage, onGoalAction } = setup(true, {
       pendingSteers: [
@@ -477,6 +496,24 @@ describe('ChatContainer 目标模式', () => {
     expect(onSendMessage).not.toHaveBeenCalled();
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
   });
+  it('运行时引导与停止独立受控，关闭停止后不能触发目标暂停', async () => {
+    const { wrapper, onGoalAction } = setup(true, {
+      modelValue: '',
+      features: { sessionSteer: false, stopGeneration: false },
+    });
+    expect(wrapper.get('.ai-goal-edit').attributes('disabled')).toBeDefined();
+    expect(wrapper.find('[aria-label="暂停目标"]').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-scroll-btn').some(btn => btn.isVisible() && btn.text() === '停止生成')).toBe(false);
+    wrapper.getComponent({ name: 'MessageContainer' }).vm.$emit('stopStreaming');
+    expect(onGoalAction).not.toHaveBeenCalled();
+    expect(wrapper.emitted('stopStreaming')).toBeUndefined();
+    await wrapper.setProps({ features: { sessionSteer: true, stopGeneration: false } });
+    expect(wrapper.get('.ai-goal-edit').attributes('disabled')).toBeUndefined();
+    expect(wrapper.find('[aria-label="暂停目标"]').exists()).toBe(false);
+    await wrapper.setProps({ features: { sessionSteer: false, stopGeneration: true } });
+    await wrapper.get('[aria-label="暂停目标"]').trigger('click');
+    expect(onGoalAction).toHaveBeenCalledExactlyOnceWith({ kind: 'pause', message: wrapper.props('messages')[1] });
+  });
   it('运行时两个停止入口只发暂停意图，目标状态由使用方回填', async () => {
     const onStopSending = vi.fn(async () => {});
     const { wrapper, onGoalAction, onSendMessage } = setup(true, { modelValue: '', onStopSending });
@@ -539,7 +576,7 @@ describe('ChatContainer 目标模式', () => {
   });
   it('暂停请求在途不重复派发，拒绝或者抛错不降级为普通停止', async () => {
     const onStopSending = vi.fn(async () => {});
-    const { wrapper, onGoalAction } = setup(true, { modelValue: '', onStopSending, sendWhileStreaming: false });
+    const { wrapper, onGoalAction } = setup(true, { modelValue: '', onStopSending, features: { sessionSteer: false } });
     const stop = wrapper.getComponent(ChatInput).get('.send-message-icon');
     const pending = Promise.withResolvers<boolean>();
     onGoalAction.mockReturnValueOnce(pending.promise);
@@ -843,7 +880,7 @@ describe('输入快照与提交门控', () => {
   });
   it('提交过程中增加待上传文件，成功回执不能清掉新附件', async () => {
     const { wrapper, chooseGoal, onGoalAction } = setup(false, {
-      supportUpload: true,
+      features: { fileUpload: true, sessionSteer: true },
       onUpload: () => new Promise(() => {}),
     });
     await chooseGoal();

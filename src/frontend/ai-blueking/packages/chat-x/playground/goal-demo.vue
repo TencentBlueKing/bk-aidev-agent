@@ -134,7 +134,7 @@
           v-model:selected-model="model"
           v-model:selected-shortcut="selectedShortcut"
           :common-tippy-options="isFullScreen && preview ? { appendTo: preview } : undefined"
-          :enable-message-minimap="false"
+          :features="{ fileUpload: true, messageMinimap: false, sessionSteer: true }"
           :message-status="
             state.stop
               ? MessageStatus.StopLoading
@@ -152,10 +152,8 @@
           opening-remark="点击输入框下方的加号，选择目标，描述希望交付的结果。"
           :pending-steers="state.pending"
           :render-mode="share ? RenderMode.Share : RenderMode.Chat"
-          send-while-streaming
           :shortcuts="shortcuts"
           :size="large ? 'normal' : 'small'"
-          support-upload
           welcome-title="想完成什么目标？"
           @delete-shortcut="selectedShortcut = null"
           @select-shortcut="selectedShortcut = $event"

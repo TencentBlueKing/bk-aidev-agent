@@ -54,6 +54,7 @@ export type ContentMap = AIBluekingContentMap & {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   [MessageContentType.Other]: any;
   [MessageContentType.ReferenceDocument]: ReferenceDocumentContent[];
+  [MessageContentType.RunInitialization]: RunInitializationMessageContent;
   [MessageContentType.Text]: string;
 };
 
@@ -65,6 +66,15 @@ export type ReferenceDocumentContent = {
   name: string;
   originFile: string;
   url: string;
+};
+
+/** chat-helper 将 CUSTOM run.initialization 的 value 原样放入活动消息。 */
+export type RunInitializationMessageContent = {
+  message: string;
+  operation: 'adapter_upgrade' | 'cold_start' | 'config_reload';
+  runId: string;
+  status: 'failed' | 'started' | 'succeeded';
+  threadId: string;
 };
 
 export type TextInputContent = {

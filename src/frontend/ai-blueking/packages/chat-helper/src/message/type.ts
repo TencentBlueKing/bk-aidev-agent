@@ -24,13 +24,19 @@
  * IN THE SOFTWARE.
  */
 
-import type { IArtifactsGeneratedCustomValue, IFlowAgentResultCustomValue, IRunFinishedEvent } from '../event/type';
+import type {
+  IArtifactsGeneratedCustomValue,
+  IFlowAgentResultCustomValue,
+  IRunFinishedEvent,
+  IRunInitializationCustomValue,
+} from '../event/type';
 
 export enum ActivityType {
   ArtifactsGenerated = 'artifacts_generated',
   FlowAgent = 'flow_agent',
   KnowledgeRag = 'knowledge_rag',
   ReferenceDocument = 'reference_document',
+  RunInitialization = 'run.initialization',
   Info = 'info',
   Interrupt = 'interrupt',
 }
@@ -98,14 +104,24 @@ export type IUserOperationPayload =
 
 export interface IActivityMessage extends IBaseMessage {
   activityType: ActivityType;
-  content: IArtifactsGeneratedCustomValue | IFlowAgentResultCustomValue | IKnowledgeRag | IReferenceDocument;
+  content:
+    | IArtifactsGeneratedCustomValue
+    | IFlowAgentResultCustomValue
+    | IKnowledgeRag
+    | IReferenceDocument
+    | IRunInitializationCustomValue;
   property?: IMessageProperty;
   role: MessageRole.Activity;
 }
 
 export interface IActivityMessageApi extends IBaseMessageApi {
   activity_type: ActivityType;
-  content: IArtifactsGeneratedCustomValue | IFlowAgentResultCustomValue | IKnowledgeRagApi | IReferenceDocumentApi;
+  content:
+    | IArtifactsGeneratedCustomValue
+    | IFlowAgentResultCustomValue
+    | IKnowledgeRagApi
+    | IReferenceDocumentApi
+    | IRunInitializationCustomValue;
   property?: IMessageProperty;
   role: MessageRole.Activity;
 }

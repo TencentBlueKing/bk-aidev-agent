@@ -75,7 +75,7 @@ sinceVersion: 3.2.0
   v-model="input"
   :messages="messages"
   :pending-steers="pendingSteers"
-  send-while-streaming
+  :features="{ sessionSteer: true }"
 />
 ```
 

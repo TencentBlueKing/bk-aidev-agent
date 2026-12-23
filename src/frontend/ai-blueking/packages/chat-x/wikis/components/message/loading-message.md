@@ -44,7 +44,7 @@ exportStatus: internal
 
 ## 基础用法
 
-组件无 Props。文档站内部示例：
+文档站内部示例
 
 ```vue
 <template>
@@ -104,33 +104,16 @@ exportStatus: internal
 
 ## 自动追加 Loading 组
 
-非分享模式下，`useMessageGroup` 在末条用户消息后自动追加 Loading 组。如果该消息仍在等待确认（`loading: true`），只显示[用户气泡内的等待图标](/components/message/user-message#单条消息等待确认)。
+`useMessageGroup` 根据最后一条消息决定加载行的内容。分享预览中隐藏加载行。
 
-```typescript
-// use-message-group.ts（简化）
-const last = messages.at(-1);
-const shouldAppendLoading =
-  last?.role === MessageRole.User && !last.loading && renderMode !== RenderMode.Share;
+| 最后一条消息 | 展示效果 |
+| --- | --- |
+| `user` 且未设置 `loading: true` | 添加普通占位，显示「请求中...」并贴底 |
+| `user` 且 `loading: true` | 只显示[用户气泡内的等待图标](/components/message/user-message#单条消息等待确认)，不追加加载组 |
+| `activity` 且 `activityType` 为 `run.initialization` | [单轮初始化进度](./activity-message.md#单轮初始化进度)原地更新文案，保留用户的滚动位置 |
+| 其他消息 | 移除加载行 |
 
-if (shouldAppendLoading) {
-  list.push({
-    messages: [
-      {
-        role: MessageRole.Loading,
-        content: '',
-        status: MessageStatus.Pending,
-        id: '__loading__',
-        messageId: '',
-      },
-    ],
-    type: MessageRole.Loading,
-  });
-}
-```
-
-- 下一条 AI 消息到来后，末尾不再是 user，Loading 组自动消失
-- **分享预览**（`renderMode === RenderMode.Share`）**不会**注入 Loading，避免分享页出现「请求中」占位
-- `ChatContainer` 还会按[目标状态和历史消息](/composables/use-message-group#goal-消息与等待占位)过滤多余的自动占位。`pendingSteers` 中的待采纳输入单独展示，不会触发分组
+`ChatContainer` 还会按[目标状态和历史消息](/composables/use-message-group#goal-消息与等待占位)过滤多余的自动占位。`pendingSteers` 中的待采纳输入单独展示，不会触发分组。
 
 **触发示例**：
 
@@ -148,7 +131,6 @@ if (shouldAppendLoading) {
   import { MessageContainer, MessageRole, MessageStatus, useMessageGroup, type Message } from '@blueking/chat-x';
 
   const messageStatus = ref(MessageStatus.Pending);
-
   const messages = ref<Message[]>([
     {
       id: '1',
@@ -168,7 +150,6 @@ if (shouldAppendLoading) {
 
 ## 注意事项
 
-- **无 Props**：`LoadingMessage` 组件内部没有 `defineProps`，`MessageRender` 向其传入 message 对象的字段均被忽略
 - **默认插槽**：可通过默认插槽自定义加载文案，未传入时显示内置的 "请求中..."
 - **i18n 支持**：默认文案 "请求中..." 通过内置 `t()` 函数处理，英文环境自动显示 "Requesting..."
 - **选择模式**：`MessageContainer` 开启 `enableSelection` 时，Loading 消息组不显示复选框
@@ -179,9 +160,10 @@ if (shouldAppendLoading) {
 
 ### Props
 
-组件无 Props。
-
-> `MessageRender` 渲染 `role: 'loading'` 消息时会传入 message 对象字段，但 `LoadingMessage` 内部无 `defineProps`，所有传入字段均被忽略。
+| 内部属性 | 默认值 | 说明 |
+| --- | --- | --- |
+| `autoScroll` | `true` | 挂载时贴底并恢复跟随。初始化进度设为 `false` |
+| `stopLoading` | `false` | 暂停图标动画，保留当前文案 |
 
 ### Slots
 
@@ -194,7 +176,7 @@ if (shouldAppendLoading) {
 ```typescript
 import { MessageRole, MessageStatus } from '@blueking/chat-x';
 
-// useMessageGroup 自动追加的 Loading 消息
+// useMessageGroup 在末条用户消息后追加的普通占位。初始化进度沿用原活动消息。
 type LoadingMessageData = {
   id: '__loading__';
   uid: string;

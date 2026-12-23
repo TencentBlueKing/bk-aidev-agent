@@ -6,7 +6,7 @@ description: >-
   核心消息分组逻辑，将原始 `Message[]` 数组转换为结构化的 `MessageGroup[]`。处理 Tool 消息合并、Loading
   自动注入、会话产物收集和消息多选/分享等逻辑。
 aiSummary: >
-  useMessageGroup 接收 messages、selectedUserMessages，通过 watchEffect 产出 messageGroups（User/Assistant/Tool 合并、末尾 Loading 注入且占位 id 为 LOADING_MESSAGE_ID、pause 与分享勾选等）。
+  useMessageGroup 接收 messages、selectedUserMessages，通过 watchEffect 产出 messageGroups（User/Assistant/Tool 合并、普通占位使用 LOADING_MESSAGE_ID、末尾 run.initialization 保留原活动、pause 与分享勾选等）。
   并暴露 sessionArtifacts、isShareMode、全选与 onConfirmShare。
   ChatContainer 组装后传给 MessageContainer。
 relatedComponents:
@@ -66,7 +66,8 @@ role=user  role=tool     其他 role
  成组           后 continue
 
 ④ 遍历结束后将剩余 assistantMessages 推入 list
-⑤ 末尾为 user 消息 → 追加 Loading 消息组（用户气泡自身处于 `loading` 或 `renderMode` 为 `Share` 时不追加）
+⑤ 非分享模式下，末条为 user 且未设置 loading: true 时追加普通 Loading 组
+   run.initialization 不进入助手组，仅在末尾且非分享时单独归入 Loading 组
 ```
 
 **分支会话分叉点：** 带 `property.fork_info` 的 `info` 消息按 ① 处理——先把累积的 assistant 消息推入 list，再单独成组，组 `type` 为 `MessageRole.Info`。这样「从其他会话中继续」分隔线排在上一轮回复的工具栏之后，也不进入该轮的复制 / 删除 / 反馈范围。普通 `info` 消息仍按 ③ 并入 assistant 组。
@@ -81,6 +82,10 @@ role=user  role=tool     其他 role
 - 没有当前显式目标，`messageStatus === MessageStatus.Complete`，且末尾连续的用户消息中有一条带 `property.goal_mode === true`。
 
 保留占位时，`ChatContainer` 向 `ChatInput` 和 `MessageContainer` 下传 `MessageStatus.Fetching`，停止请求期间优先使用 `MessageStatus.StopLoading`。单独使用 `useMessageGroup` 时，接入方自行处理上述目标状态。
+
+### 单轮初始化进度
+
+`run.initialization` 活动消息仅在列表末尾且非分享预览时进入 Loading 组。组内保留原始 `activity` 对象，方便自定义插槽读取 `content.message`，并跟随 `chat-helper` 原地更新。它没有占位 ID，不会强制输入框进入 `Fetching`。后续消息到达后，旧进度不进入助手组。
 
 ### Tool 消息处理
 

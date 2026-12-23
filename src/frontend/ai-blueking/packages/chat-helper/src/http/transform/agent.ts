@@ -23,6 +23,8 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { transferAgentCapabilities } from '../../agent/capabilities';
+
 import type { IAgentInfo, IAgentInfoApi, ILlmItem, ILlmItemApi } from '../../agent/type';
 
 /**
@@ -86,6 +88,7 @@ export const transferAgentInfoApi2AgentInfo = (data: IAgentInfoApi): IAgentInfo 
     : undefined,
   saasUrl: data?.saas_url,
   resources: data?.resources,
+  capabilities: transferAgentCapabilities(data?.capabilities),
 });
 
 /**

@@ -36,11 +36,14 @@ vi.mock('bkui-vue', () => ({ Message: vi.fn() }));
 
 // 仅展开浮层的两个插槽，点击、条目选择、编辑器和 v-model 均走真实链路。
 vi.mock('vue-tippy', async importOriginal => ({
-  ...await importOriginal<typeof import('vue-tippy')>(),
+  ...(await importOriginal<typeof import('vue-tippy')>()),
   directive: {},
   Tippy: defineComponent({
     inheritAttrs: false,
-    setup: (_, { slots }) => () => h('div', [slots.default?.(), slots.content?.()]),
+    setup:
+      (_, { slots }) =>
+      () =>
+        h('div', [slots.default?.(), slots.content?.()]),
   }),
 }));
 
@@ -52,16 +55,26 @@ it('点击自定义菜单内容后，在编辑器显示同一个 Vue 图标，�
     name: '代码审查',
     icon: defineComponent({ setup: () => () => h('svg', { class: 'review-icon' }) }),
   };
-  const host = mount(defineComponent({
-    setup: () => () => h(ChatInput, {
-      modelValue: model.value,
-      'onUpdate:modelValue': (value: string | TagSchema) => { model.value = value; },
-      menuSources: [item],
-      supportUpload: false,
-    }, {
-      'menu-item': () => h('strong', '开始审查'),
+  const host = mount(
+    defineComponent({
+      setup: () => () =>
+        h(
+          ChatInput,
+          {
+            modelValue: model.value,
+            'onUpdate:modelValue': (value: string | TagSchema) => {
+              model.value = value;
+            },
+            menuSources: [item],
+            features: { fileUpload: false },
+          },
+          {
+            'menu-item': () => h('strong', '开始审查'),
+          },
+        ),
     }),
-  }), { attachTo: document.body });
+    { attachTo: document.body },
+  );
   try {
     await host.get('.ai-add-menu-btn').trigger('click');
     expect(host.get('.ai-input-menu-option .review-icon').exists()).toBe(true);
@@ -72,10 +85,12 @@ it('点击自定义菜单内容后，在编辑器显示同一个 Vue 图标，�
     expect(tag.get('.review-icon').exists()).toBe(true);
     expect(tag.text()).toBe(item.name);
     expect(tag.attributes('data-tag-icon')).toBeUndefined();
-    expect(model.value).toEqual([[
-      { type: 'tag', data: { type: 'skill', value: 'review', label: '代码审查', icon: '', description: '' } },
-      { type: 'text', text: ' ' },
-    ]]);
+    expect(model.value).toEqual([
+      [
+        { type: 'tag', data: { type: 'skill', value: 'review', label: '代码审查', icon: '', description: '' } },
+        { type: 'text', text: ' ' },
+      ],
+    ]);
   } finally {
     host.unmount();
   }

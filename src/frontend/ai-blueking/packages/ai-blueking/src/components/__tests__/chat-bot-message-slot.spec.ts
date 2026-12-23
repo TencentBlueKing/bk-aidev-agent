@@ -177,6 +177,7 @@ vi.mock('../composables/use-chatbot-state', () => ({
     pendingSteers: ref([]),
     messageStatus: ref({}),
     messageToolsStatus: ref({}),
+    chatFeatures: ref({}),
     effectiveMessageTools: ref(undefined),
     effectiveUpdateTools: ref(undefined),
     effectiveUserMessageTools,

@@ -28,7 +28,7 @@
       <ChatContainer
         :key="generation"
         v-model="draft"
-        :enable-message-minimap="false"
+        :features="{ messageMinimap: false, sessionSteer: true }"
         :message-status="messageStatus"
         :message-tools-status="MessageToolsStatus.Hidden"
         :messages="messages"
@@ -36,8 +36,6 @@
         :on-goal-action="onGoalAction"
         :on-interrupt-resume="onInterruptResume"
         :on-send-message="onSendMessage"
-        send-while-streaming
-        :support-upload="false"
       />
     </div>
   </main>

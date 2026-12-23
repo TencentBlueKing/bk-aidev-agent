@@ -1,0 +1,81 @@
+name: Plan npm dist-tag promotion
+
+# 过渡期：仅提供只读计划与脚本测试；正式写 job / OIDC / npm dist-tag 绑定在后续 PR
+#（统一发布编排 + 可信来源证明）完成并验收后再恢复，详见 docs/frontend-release.md。
+on:
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "要提升到的 dist-tag"
+        required: true
+        type: choice
+        options:
+          - beta
+          - latest
+          - rc
+        default: "beta"
+      stage_tag:
+        description: "提升完成后清理的临时 dist-tag（如 rel-<batch>-stage）"
+        required: false
+        type: string
+        default: ""
+      chat_helper_version:
+        description: "@blueking/chat-helper 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      chat_x_version:
+        description: "@blueking/chat-x 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      ai_blueking_version:
+        description: "@blueking/ai-blueking 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      docs_version:
+        description: "ai-blueking-docs 要提升的版本（留空则跳过）"
+        required: false
+        type: string
+        default: ""
+      version_wait_seconds:
+        description: "等待目标版本在 npm 可见的最长秒数（处理发布后 validating 延迟）"
+        required: false
+        type: string
+        default: "900"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run promote script tests
+        run: node --test scripts/promote_npm_dist_tags.test.mjs
+
+      - name: Plan dist-tag promotion (read-only)
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
+          STAGE_TAG: ${{ inputs.stage_tag }}
+          VERSION_WAIT_SECONDS: ${{ inputs.version_wait_seconds }}
+          DRY_RUN: "true"
+          INPUT_CHAT_HELPER_VERSION: ${{ inputs.chat_helper_version }}
+          INPUT_CHAT_X_VERSION: ${{ inputs.chat_x_version }}
+          INPUT_AI_BLUEKING_VERSION: ${{ inputs.ai_blueking_version }}
+          INPUT_DOCS_VERSION: ${{ inputs.docs_version }}
+        run: node scripts/promote_npm_dist_tags.mjs

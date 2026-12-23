@@ -36,12 +36,14 @@ export interface ActivityMessage extends BaseMessage<
   | ContentMap[MessageContentType.Goal]
   | ContentMap[MessageContentType.KnowledgeRag]
   | ContentMap[MessageContentType.ReferenceDocument]
+  | ContentMap[MessageContentType.RunInitialization]
 > {
   activityType:
     | MessageContentType.FlowAgent
     | MessageContentType.Goal
     | MessageContentType.KnowledgeRag
     | MessageContentType.ReferenceDocument
+    | MessageContentType.RunInitialization
     | string;
 }
 

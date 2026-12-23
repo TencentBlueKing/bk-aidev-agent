@@ -76,6 +76,7 @@
         v-if="shortcut"
         v-bind="shortcut"
         class="user-shortcut-render"
+        :submit-disabled="!canEdit"
         @close="handleClose"
         @submit="handleSubmit"
       />
@@ -85,10 +86,11 @@
         v-model="editContent"
         class="user-edit-input"
         :default-upload-files="binaryFiles"
+        :features="resolvedFeatures"
         :menu-sources="globalConfig?.menuSources?.value ?? []"
+        :message-status="canEdit ? undefined : MessageStatus.Disabled"
         :on-send-message="handleSendMessage"
         :on-upload="globalConfig?.onUpload"
-        :support-upload="globalConfig?.supportUpload.value ?? false"
         @delete-file="handleDraftDeleteFile"
       >
         <template
@@ -115,7 +117,7 @@
               }"
             >
               <Button
-                :disabled="Boolean(sendDisabledTip)"
+                :disabled="!canEdit || Boolean(sendDisabledTip)"
                 size="small"
                 theme="primary"
                 @click="handleSave"
@@ -134,13 +136,14 @@
   import { Button } from 'bkui-vue';
   import { directive as vTippy } from 'vue-tippy';
 
-  import { type InputContent, type TextInputContent, MessageContentType } from '../../../ag-ui/types';
+  import { type InputContent, type TextInputContent, MessageContentType, MessageStatus } from '../../../ag-ui/types';
   import { CONST_USER_MESSAGE_MAX_HEIGHT, CONST_USER_MESSAGE_TOOLS } from '../../../common/constants';
   import { useClipboard } from '../../../composables';
   import { injectGlobalConfig } from '../../../composables/use-global-config';
   import { t } from '../../../lang/lang';
   import {
     type IToolBtn,
+    type MessageContainerFeatures,
     type Shortcut,
     type ShortcutComponent,
     type TagSchema,
@@ -148,6 +151,7 @@
     MessageToolsStatus,
   } from '../../../types';
   import { mergeToolsById, omitArtifactTags } from '../../../utils';
+  import { isMessageToolEnabled, resolveChatFeatures } from '../../../utils/chat-features';
   import ShortcutRender from '../../ai-shortcut/shortcut-render/shortcut-render.vue';
   import CiteContent from '../../chat-content/cite-content/cite-content.vue';
   import CollapsibleContent from '../../chat-content/collapsible-content/collapsible-content.vue';
@@ -165,6 +169,7 @@
   import 'tippy.js/dist/tippy.css';
 
   export type UserMessageActionsProps = {
+    features?: MessageContainerFeatures;
     messageToolsStatus?: MessageToolsStatus;
     onInputConfirm?: (content: UserMessage['content'], docSchema: TagSchema) => Promise<void>;
     onShortcutConfirm?: (formModel: Record<string, unknown>) => Promise<void>;
@@ -188,7 +193,15 @@
   const props = defineProps<UserMessageProps>();
   const globalConfig = injectGlobalConfig();
   const { copy } = useClipboard();
-  const mergedMessageTools = computed(() => mergeToolsById(CONST_USER_MESSAGE_TOOLS, props.messageTools));
+  const resolvedFeatures = computed(() => resolveChatFeatures(props.features ?? globalConfig?.features?.value));
+  const canEdit = computed(
+    () => resolvedFeatures.value.messageEdit && (!shortcut.value || resolvedFeatures.value.shortcuts),
+  );
+  const allowUserTool = (tool: IToolBtn) =>
+    (tool.id !== 'edit' || canEdit.value) && isMessageToolEnabled(resolvedFeatures.value, 'user', tool);
+  const mergedMessageTools = computed(() =>
+    mergeToolsById(CONST_USER_MESSAGE_TOOLS, props.messageTools).filter(allowUserTool),
+  );
   const isEdit = shallowRef(false);
   const editContent = shallowRef<string | TagSchema>('');
   const chatInputRef = useTemplateRef<InstanceType<typeof ChatInput>>('chatInputRef');
@@ -206,7 +219,7 @@
     }
     return cite.data;
   });
-  const shortcut = computed(() => {
+  const shortcut = computed<null | Partial<Shortcut>>(() => {
     if (!props.property?.extra) return null;
     const { extra } = props.property;
     const { shortcut, cite, context } = extra || {};
@@ -237,7 +250,7 @@
       };
     }
     return null;
-  }) as Partial<Shortcut>;
+  });
 
   // 二进制文件
   const binaryFiles = computed(() => {
@@ -266,6 +279,7 @@
       .map(item => item.text);
   });
   const handleAction = (tool: IToolBtn) => {
+    if (!allowUserTool(tool)) return;
     if (tool.id === 'edit') {
       if (textParts.value.length) {
         // 有富文本文档时用它回填，否则编辑态会把已选资源退化成纯文本
@@ -312,6 +326,7 @@
    * 调用 onAction 传递 edit-confirm 事件和编辑后的内容
    */
   const handleSave = async () => {
+    if (!canEdit.value) return;
     const sent = await chatInputRef.value?.triggerSendMessage?.();
     if (sent) {
       isEdit.value = false;
@@ -331,10 +346,12 @@
    * 处理快捷表单提交
    */
   const handleSubmit = async (formModel: Record<string, unknown>) => {
+    if (!canEdit.value) return;
     props.onShortcutConfirm?.(formModel);
     isEdit.value = false;
   };
   const handleSendMessage = async (content: UserMessage['content'], docSchema: TagSchema) => {
+    if (!canEdit.value) return;
     props.onInputConfirm?.(content, docSchema);
     isEdit.value = false;
   };

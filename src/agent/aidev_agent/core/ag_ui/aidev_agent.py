@@ -32,7 +32,7 @@ from aidev_agent.packages.interrupt_manager import (
     ApproveResultLiteral,
 )
 from aidev_agent.packages.interrupt_manager.processor import InterruptProcessor
-from aidev_agent.utils.event import stamp_round_end_event
+from aidev_agent.utils.event import stamp_round_end_event, stamp_run_trace_id
 
 from .agent import LangGraphAGUIAgent
 from .event_builders import (
@@ -559,6 +559,7 @@ class AidevAGUIAgent(LangGraphAGUIAgent):
         """DB + SSE 纯分发（转换已在构造侧 _handle_single_event 覆写完成）。"""
         if isinstance(event, (RunFinishedEvent, RunErrorEvent)):
             stamp_round_end_event(event)
+        stamp_run_trace_id(event, event_handler=self._event_handler)
         if self._event_handler:
             try:
                 self._event_handler(event)

@@ -11,6 +11,7 @@ import { defineComponent, nextTick, ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { FLOATING_WINDOW_STORAGE_KEY } from '../../utils/floating-window-cache';
 import NimbusButton from '../nimbus.vue';
 
 import type { NimbusPosition, NimbusSize } from '../../types';
@@ -38,6 +39,7 @@ describe('NimbusButton with real vue-draggable-resizable', () => {
   let hostEl: HTMLDivElement;
 
   beforeEach(() => {
+    localStorage.removeItem(FLOATING_WINDOW_STORAGE_KEY);
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
     // happy-dom 实现了已废弃的 IE8 attachEvent（冒泡阶段），会导致 vue-draggable-resizable 绕过现代浏览器 capture 路径
@@ -49,6 +51,7 @@ describe('NimbusButton with real vue-draggable-resizable', () => {
   });
 
   afterEach(() => {
+    localStorage.removeItem(FLOATING_WINDOW_STORAGE_KEY);
     hostEl.remove();
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });

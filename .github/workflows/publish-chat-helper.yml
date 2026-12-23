@@ -1,36 +1,41 @@
-name: Publish chat-helper
+name: Internal publish chat-helper
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: '版本号（如 0.0.2-beta.1），留空则自动 patch 自增'
-        required: false
+      batch_id:
+        description: "Internal only. Requires a grant from Release frontend candidates."
+        required: true
         type: string
-        default: ''
-      target_branch:
-        description: '推送目标分支'
-        required: false
-        type: string
-        default: '2.0.0'
-      npm_tag:
-        description: 'npm dist-tag 覆盖（留空则按版本号自动解析：beta/rc/latest）'
-        required: false
-        type: string
-        default: ''
-
-permissions:
-  contents: write
-  id-token: write
+permissions: {}
+env:
+  STAGE: chat-helper
+  BATCH_ID: ${{ inputs.batch_id }}
 
 jobs:
-  publish:
+  build:
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      stage_tag: ${{ steps.meta.outputs.stage_tag }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_integrity: ${{ steps.pack.outputs.tarball_integrity }}
+      artifact_id: ${{ steps.upload.outputs['artifact-id'] }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.target_branch }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -42,34 +47,192 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: "src/frontend/**/pnpm-lock.yaml"
-          registry-url: https://registry.npmjs.org/
+          cache-dependency-path: "src/frontend/ai-blueking/pnpm-lock.yaml"
 
       - name: Install dependencies
         working-directory: src/frontend/ai-blueking
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Bump version
-        id: bump-version
-        working-directory: src/frontend/ai-blueking
-        run: node scripts/bump-version.mjs packages/chat-helper "${{ inputs.version }}" "${{ inputs.npm_tag }}" >> "$GITHUB_OUTPUT"
+      - name: Check release version config
+        run: node scripts/frontend-release-version.mjs check
+
+      - name: Compute release version and stage tag
+        id: meta
+        env:
+          BATCH_ID: ${{ inputs.batch_id }}
+        run: |
+          set -eo pipefail
+          VERSION="$(node -p "require('./src/frontend/ai-blueking/packages/chat-helper/package.json').version")"
+          STAGE_TAG="rel-${BATCH_ID}-stage"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "stage_tag=$STAGE_TAG" >> "$GITHUB_OUTPUT"
+          echo "using version=$VERSION stage_tag=$STAGE_TAG at $GITHUB_SHA"
 
       - name: Build chat-helper
         working-directory: src/frontend/ai-blueking
         run: pnpm --filter @blueking/chat-helper build
 
-      - name: Publish chat-helper to npm
+      - name: Pack and validate tarball
+        id: pack
         working-directory: src/frontend/ai-blueking/packages/chat-helper
-        run: pnpm publish --no-git-checks --access public --tag ${{ steps.bump-version.outputs.npm_tag }}
-
-      - name: Configure git
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          set -eo pipefail
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          TARBALL_NAME="blueking-chat-helper-${VERSION}.tgz"
+          TARBALL_PATH="$RUNNER_TEMP/$TARBALL_NAME"
+          test -f "$TARBALL_PATH"
+          node "$GITHUB_WORKSPACE/scripts/validate-release-tarball.mjs" \
+            --package @blueking/chat-helper \
+            --version "$VERSION" \
+            --tarball "$TARBALL_PATH"
+          echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
+          INTEGRITY="$(node -e 'const fs=require("fs"),c=require("crypto");process.stdout.write("sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$TARBALL_PATH")"
+          echo "tarball_integrity=$INTEGRITY" >> "$GITHUB_OUTPUT"
 
-      - name: Commit and push changes
+      - name: Upload build artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: chat-helper-release-build
+          path: ${{ runner.temp }}/${{ steps.pack.outputs.tarball_name }}
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    environment: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    concurrency:
+      group: npm-release-write
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      - name: Use npm with Trusted Publishing support
         run: |
-          git add -A
-          git diff --cached --quiet && echo "No changes to commit" && exit 0
-          git commit -m "chore(release): chat-helper@${{ steps.bump-version.outputs.version }}"
-          git push origin HEAD:${{ inputs.target_branch }}
+          npm install -g npm@11.21.3 --ignore-scripts
+          echo "npm version: $(npm --version)"
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: chat-helper-release-build
+          path: ${{ runner.temp }}/chat-helper-release-artifact
+
+      - name: Verify parent authorization and release SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs authorize
+
+      - name: Publish once and persist receipt before registry polling
+        env:
+          PACKAGE_NAME: '@blueking/chat-helper'
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ runner.temp }}/chat-helper-release-artifact/${{ needs.build.outputs.tarball_name }}
+          TARGET_TAG: ${{ needs.build.outputs.stage_tag }}
+          WRITE_ONLY: "true"
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/publish_npm_tarball.mjs
+
+      - name: Create write record
+        env:
+          PACKAGE_NAME: '@blueking/chat-helper'
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG: ${{ needs.build.outputs.stage_tag }}
+          WORKFLOW_PATH: .github/workflows/publish-chat-helper.yml
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          TARBALL: ${{ runner.temp }}/chat-helper-release-artifact/${{ needs.build.outputs.tarball_name }}
+          OUT_FILE: ${{ runner.temp }}/release-write-record.json
+        run: node scripts/release-evidence.mjs record-write
+
+      - name: Upload write record
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-write-record-blueking-chat-helper
+          path: ${{ runner.temp }}/release-write-record.json
+          retention-days: 30
+          if-no-files-found: error
+
+  evidence:
+    needs: [build, publish]
+    if: ${{ github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: chat-helper-release-build
+          path: ${{ runner.temp }}/chat-helper-release-artifact
+
+      - name: Download write record
+        uses: actions/download-artifact@v4
+        with:
+          name: release-write-record-blueking-chat-helper
+          path: ${{ runner.temp }}/release-write-record
+
+      - name: Wait for exact version, digest and candidate tag
+        env:
+          PACKAGE_NAME: '@blueking/chat-helper'
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ runner.temp }}/chat-helper-release-artifact/${{ needs.build.outputs.tarball_name }}
+          TARGET_TAG: ${{ needs.build.outputs.stage_tag }}
+          VERIFY_ONLY: "true"
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_TARBALL_INTEGRITY: ${{ needs.build.outputs.tarball_integrity }}
+        run: node scripts/publish_npm_tarball.mjs
+
+      - name: Emit release evidence
+        env:
+          PACKAGE_NAME: '@blueking/chat-helper'
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG: ${{ needs.build.outputs.stage_tag }}
+          WORKFLOW_PATH: .github/workflows/publish-chat-helper.yml
+          RUN_ID: ${{ github.run_id }}
+          EVIDENCE_ATTEMPT: ${{ github.run_attempt }}
+          WRITE_RECORD_FILE: ${{ runner.temp }}/release-write-record/release-write-record.json
+          TARBALL: ${{ runner.temp }}/chat-helper-release-artifact/${{ needs.build.outputs.tarball_name }}
+          OUT_FILE: ${{ runner.temp }}/release-evidence.json
+        run: node scripts/release-evidence.mjs emit
+
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-blueking-chat-helper-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-evidence.json
+          retention-days: 30
+          if-no-files-found: error

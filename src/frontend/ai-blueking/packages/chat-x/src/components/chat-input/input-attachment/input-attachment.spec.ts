@@ -84,6 +84,16 @@ describe('InputAttachment', () => {
       expect(wrapper.find('.ai-input-attachment').exists()).toBe(true);
     });
 
+    it('关闭停止按钮时不回退到发送，直到允许发送', async () => {
+      wrapper = mount(InputAttachment, {
+        props: { messageState: MessageStatus.Streaming, canStop: false },
+      });
+      expect(wrapper.find('.send-message-icon').exists()).toBe(false);
+      await wrapper.setProps({ messageState: MessageStatus.Complete });
+      await wrapper.get('.send-message-icon').trigger('click');
+      expect(wrapper.emitted('sendMessage')).toHaveLength(1);
+    });
+
     it('默认应该渲染 SendMessageIcon', () => {
       wrapper = mount(InputAttachment, {
         global: {

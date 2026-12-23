@@ -219,6 +219,35 @@ describe('useMessageGroup', () => {
       expect(lastGroup?.type).toBe(MessageRole.Loading);
     });
 
+    it('仅将末尾的 run.initialization 放入加载组，后续正文不携带初始化消息', async () => {
+      const user = createUserMessage('1');
+      const initialization: Message = {
+        id: '',
+        messageId: '',
+        role: MessageRole.Activity,
+        activityType: 'run.initialization',
+        status: MessageStatus.Streaming,
+        content: { threadId: 's1', runId: 'r1', operation: 'cold_start', status: 'started', message: '正在启动沙箱…' },
+      };
+      const messages = deepRef<Message[]>([user, initialization]);
+      const { messageGroups, renderModeRef } = setupMessageGroup(messages.value);
+
+      expect(messageGroups.value.map(group => group.type)).toEqual([MessageRole.User, MessageRole.Loading]);
+      // 保留原始 activity 供自定义消息插槽使用，避免占位 ID 强制输入框进入 Fetching。
+      expect(messageGroups.value[1].messages).toEqual([initialization]);
+
+      renderModeRef.value = RenderMode.Share;
+      await nextTick();
+      expect(messageGroups.value.map(group => group.type)).toEqual([MessageRole.User]);
+
+      renderModeRef.value = RenderMode.Chat;
+      const answer = createAssistantMessage('2');
+      messages.value.push(answer);
+      await nextTick();
+      expect(messageGroups.value.map(group => group.type)).toEqual([MessageRole.User, MessageRole.Assistant]);
+      expect(messageGroups.value[1].messages).toEqual([answer]);
+    });
+
     it('末尾为助手消息时不应追加 Loading 组', async () => {
       const messages = [createUserMessage('1'), createAssistantMessage('2')];
       const { messageGroups } = setupMessageGroup(messages);

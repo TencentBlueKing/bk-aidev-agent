@@ -32,7 +32,7 @@ import { latestGoalActivity } from './goal/goal-message';
 import { selectGoalProgress } from './goal/goal-progress';
 
 import type { Message } from '../ag-ui/types';
-import type { GoalAction, GoalComposer, GoalDraft, OnGoalAction } from '../types';
+import type { ChatFeatures, GoalAction, GoalComposer, GoalDraft, OnGoalAction } from '../types';
 
 export type GoalMode = ReturnType<typeof useGoalMode>;
 
@@ -41,7 +41,7 @@ export interface GoalModeProps {
   messageStatus?: MessageStatus;
   onGoalAction?: OnGoalAction;
   sendDisabledTip?: string;
-  sendWhileStreaming?: boolean;
+  features?: Pick<ChatFeatures, 'sessionSteer' | 'stopGeneration'>;
 }
 
 type Confirmation = 'delete' | 'switch';
@@ -74,7 +74,7 @@ export function useGoalMode(
   );
   const disabled = computed(() => locked.value || busy.value || interrupted.value);
   const canSend = computed(
-    () => !locked.value && !interrupted.value && !props.sendDisabledTip && !isComposerSendBlocked(props),
+    () => !locked.value && !interrupted.value && !props.sendDisabledTip && !isComposerSendBlocked({ messageStatus: props.messageStatus, sessionSteer: props.features?.sessionSteer }),
   );
   const canSubmit = computed(() => !busy.value && canSend.value);
   const canEdit = computed(
@@ -147,7 +147,7 @@ export function useGoalMode(
 
   async function requestPause() {
     const message = card.value;
-    if (disabled.value || message?.content.goal_status !== 'running') return false;
+    if (disabled.value || props.features?.stopGeneration === false || message?.content.goal_status !== 'running') return false;
     return dispatch({ kind: 'pause', message });
   }
 

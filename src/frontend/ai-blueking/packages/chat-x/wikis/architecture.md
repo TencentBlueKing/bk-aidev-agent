@@ -66,7 +66,7 @@ ChatContainer                          ← 一站式对话布局
 └── AiSelection                        ← 划词选择浮窗（独立于 ChatContainer）
 ```
 
-Assistant 消息组由内部 `MessageProcessList` / `MessageProcessHeader` 管理顶层过程折叠与状态展示。仅含有效 `GOAL` 活动或这些活动与中断的组不显示过程栏和助手工具栏。`ChatContainer` 和 `MessageContainer` 的 `enableMessageCollapse` 默认开启，设为 `false` 时展开可见消息并隐藏过程栏，仍过滤显式目标。具体边界见 [MessageContainer 折叠规则](./components/setup/message-container.md)。
+Assistant 消息组由内部 `MessageProcessList` / `MessageProcessHeader` 管理顶层过程折叠与状态展示。仅含有效 `GOAL` 活动或这些活动与中断的组不显示过程栏和助手工具栏。`ChatContainer` 和 `MessageContainer` 的 `features.messageCollapse` 默认开启，设为 `false` 时展开可见消息并隐藏过程栏，仍过滤显式目标。具体边界见 [MessageContainer 折叠规则](./components/setup/message-container.md)。
 
 ## 数据流
 
@@ -149,7 +149,7 @@ interface ToolMessage extends BaseMessage<'tool', string> {
   error?: boolean | string;
 }
 interface ActivityMessage extends BaseMessage<'activity', ...> {
-  activityType: string;       // FlowAgent / KnowledgeRag / ReferenceDocument / GOAL
+  activityType: string;       // FlowAgent / KnowledgeRag / ReferenceDocument / GOAL / RunInitialization
 }
 
 // 总联合类型
@@ -164,6 +164,7 @@ type Message = MessageMap[MessageType];
 | -------------- | -------------------------------------------------------------------------------------------- |
 | 遇到 User 消息 | 将之前累积的非 User 消息打包为一个 Assistant 组，User 消息单独成组                           |
 | 遇到 Tool 消息 | 匹配到 AssistantMessage.toolCalls 时注入 `toolCall.toolMessage`，不独立入组；未匹配时保留在 Assistant 组中 |
+| `run.initialization` | 跳过助手分组，仅在末尾且非分享时将原活动放入 Loading 组，展示[单轮初始化进度](./components/message/activity-message.md#单轮初始化进度) |
 | 遇到其他角色   | 累积到当前 Assistant 组缓冲区                                                                |
 | 末尾是 User    | 非分享模式且末条用户消息未设置 `loading: true` 时追加 Loading 组。等待确认时仅显示气泡内的等待图标 |
 

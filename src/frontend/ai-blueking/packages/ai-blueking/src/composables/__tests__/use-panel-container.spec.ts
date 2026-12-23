@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { defineComponent, ref } from 'vue';
 
 /*
  * Tencent is pleased to support the open source community by making
@@ -25,8 +25,12 @@ import { ref } from 'vue';
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useDraggable } from '../../containers/use-draggable';
+import { createComponentManager } from '../../manager/component-manager';
+import { FLOATING_WINDOW_STORAGE_KEY, writeFloatingWindowCache } from '../../utils/floating-window-cache';
 import { usePanelContainer } from '../use-panel-container';
 
 import type { ComponentManager } from '../../manager/component-manager';
@@ -52,6 +56,7 @@ function createMockComponentManager() {
     collapseSidePanel: vi.fn().mockResolvedValue(undefined),
     setSidePanelWidth: vi.fn(),
     abortSidePanelSequence: vi.fn(),
+    on: vi.fn(() => () => undefined),
   } as unknown as ComponentManager;
 }
 
@@ -195,7 +200,9 @@ describe('usePanelContainer aside orchestration', () => {
   });
 
   it('hide should abort side panel sequence', () => {
-    const componentManager = createMockComponentManager();
+    const componentManager = createComponentManager();
+    vi.spyOn(componentManager, 'abortSidePanelSequence');
+    vi.spyOn(componentManager, 'hidePanel');
     const { hide, asideCollapsed } = usePanelContainer(createParams(componentManager));
 
     hide();
@@ -203,5 +210,127 @@ describe('usePanelContainer aside orchestration', () => {
     expect(asideCollapsed.value).toBe(true);
     expect(componentManager.abortSidePanelSequence).toHaveBeenCalledTimes(1);
     expect(componentManager.hidePanel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('usePanelContainer floating restore', () => {
+  function mountPanel() {
+    vi.stubGlobal('innerWidth', 1920);
+    vi.stubGlobal('innerHeight', 1080);
+    const manager = createComponentManager();
+    let draggable!: ReturnType<typeof useDraggable>;
+    let panel!: ReturnType<typeof usePanelContainer>;
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          draggable = useDraggable({ maxWidthPercent: 80 });
+          manager.setContainerRef(draggable);
+          panel = usePanelContainer({
+            componentManager: manager,
+            chatBotRef: ref(undefined),
+            forwarders: {} as never,
+            forwardToManager: vi.fn(),
+          });
+          return () => null;
+        },
+      }),
+    );
+    return { draggable, manager, panel, wrapper };
+  }
+
+  function mockFullscreenRequest() {
+    document.body.innerHTML = '<div class="ai-blueking-v2"><div class="ai-full-screen-wrapper"></div></div>';
+    const target = document.querySelector('.ai-full-screen-wrapper');
+    if (!(target instanceof HTMLElement)) {
+      throw new Error('missing fullscreen target');
+    }
+    const requestFullscreen = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(target, 'requestFullscreen', { configurable: true, value: requestFullscreen });
+    return requestFullscreen;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.removeItem(FLOATING_WINDOW_STORAGE_KEY);
+    document.body.innerHTML = '';
+  });
+
+  it('cancels a pending fullscreen expand on hide and permits the next expand', async () => {
+    writeFloatingWindowCache({ fullscreen: true });
+    const requestFullscreen = mockFullscreenRequest();
+    const { draggable, manager, panel, wrapper } = mountPanel();
+
+    manager.showPanel();
+    panel.hide();
+    await flushPromises();
+
+    expect(requestFullscreen).not.toHaveBeenCalled();
+    expect(panel.asideCollapsed.value).toBe(true);
+    expect(draggable.isSidePanelExpanded.value).toBe(false);
+    expect(draggable.left.value).toBe(1520);
+    expect(draggable.width.value).toBe(400);
+
+    manager.showPanel();
+    await flushPromises();
+    expect(requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(panel.asideCollapsed.value).toBe(false);
+    expect(draggable.isSidePanelExpanded.value).toBe(true);
+    expect(draggable.width.value).toBe(960);
+
+    wrapper.unmount();
+  });
+
+  it('resets the expanded aside when the keyboard shortcut calls hidePanel directly', async () => {
+    const { draggable, manager, panel, wrapper } = mountPanel();
+    manager.showPanel();
+    await panel.handleToggleAside();
+    expect(draggable.width.value).toBe(960);
+
+    manager.hidePanel();
+    manager.showPanel();
+    await flushPromises();
+
+    expect(panel.asideCollapsed.value).toBe(true);
+    expect(draggable.isSidePanelExpanded.value).toBe(false);
+    expect(draggable.left.value).toBe(1520);
+    expect(draggable.width.value).toBe(400);
+
+    wrapper.unmount();
+  });
+
+  it('reads fullscreen, position, and size before the popup shows the window', async () => {
+    writeFloatingWindowCache({
+      compressed: false,
+      fullscreen: true,
+      height: 640,
+      width: 480,
+      x: 80,
+      y: 24,
+    });
+    const requestFullscreen = mockFullscreenRequest();
+
+    const manager = createComponentManager();
+    let visibleWhenApplied: boolean | null = null;
+    manager.setContainerRef({
+      applyPersistedLayout: () => {
+        visibleWhenApplied = manager.panelVisible.value;
+      },
+      toggleCompression: () => undefined,
+    });
+    const { asideCollapsed } = usePanelContainer({
+      chatBotRef: ref(undefined) as never,
+      componentManager: manager,
+      forwarders: {} as never,
+      forwardToManager: vi.fn(),
+    });
+
+    manager.showPanel();
+
+    expect(visibleWhenApplied).toBe(false);
+    expect(manager.panelVisible.value).toBe(true);
+    await vi.waitFor(() => {
+      expect(requestFullscreen).toHaveBeenCalledWith();
+    });
+    expect(asideCollapsed.value).toBe(false);
   });
 });

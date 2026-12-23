@@ -4,7 +4,7 @@
     :class="{ 'is-enabled': enabled }"
   >
     <MessageProcessHeader
-      v-if="enabled && enableMessageCollapse"
+      v-if="enabled && features?.messageCollapse !== false"
       :collapsible="collapsible"
       :end-at="bounds.endAt"
       :expanded="collapsible && expanded"
@@ -40,7 +40,7 @@
   const props = withDefaults(
     defineProps<{
       enabled?: boolean;
-      enableMessageCollapse?: boolean;
+      features?: { messageCollapse?: boolean };
       /** 本轮是否仍在生成，由容器按「停止生成」按钮的同一判断传入 */
       generating?: boolean;
       messages: Message[];
@@ -48,7 +48,6 @@
       requestCreatedAt?: number | string;
     }>(),
     {
-      enableMessageCollapse: true,
       enabled: false,
       generating: false,
     },
@@ -62,7 +61,7 @@
   // 目标快照可和助手回复交错到达。只过滤渲染列表，保留原始消息供输入区读取。
   const listMessages = computed(() => props.messages.filter(isMessageListItem));
   const collapseIndex = computed(() => resolveProcessCollapseIndex(listMessages.value, props.generating));
-  const collapsible = computed(() => props.enableMessageCollapse && collapseIndex.value > 0);
+  const collapsible = computed(() => props.features?.messageCollapse !== false && collapseIndex.value > 0);
   const label = computed(() => {
     const replies = listMessages.value.filter(m => !isGoalActivity(m));
     const key = resolveProcessLabelKey(replies, props.generating);

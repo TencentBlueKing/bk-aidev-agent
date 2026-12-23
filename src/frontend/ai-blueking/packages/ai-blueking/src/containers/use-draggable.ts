@@ -9,6 +9,13 @@
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
+import {
+  readFloatingWindowCache,
+  resolveFloatingWindowGeometry,
+  writeFloatingWindowCache,
+} from '../utils/floating-window-cache';
+
+import type { FloatingWindowGeometry, FloatingWindowGeometryLimits } from '../utils/floating-window-cache';
 import type { PositionAndSize, SidePanelGeometryHooks, UseDraggableOptions, UseDraggableReturn } from './types';
 
 /** 小于该像素的位移视为点击抖动，而非用户主动挪窗 */
@@ -41,28 +48,58 @@ export function useDraggable(
   const compressedHeight = options.compressedHeight || 800;
   const compressedPadding = options.compressedPadding !== undefined ? options.compressedPadding : 0;
 
-  // 计算初始位置
-  const initialX = ref(options.defaultLeft !== undefined ? options.defaultLeft : window.innerWidth - initWidth);
-  const initialTop = ref(options.defaultTop !== undefined ? options.defaultTop : 0);
-  // 初始高度：如果未指定 defaultHeight，则占满窗口高度（减去 top 偏移）
-  const initialHeight = ref(
-    options.defaultHeight !== undefined
-      ? options.defaultHeight
-      : window.innerHeight - (options.defaultTop !== undefined ? options.defaultTop : 0),
-  );
-  const initialWidth = ref(initWidth);
+  const geometryLimits = (): FloatingWindowGeometryLimits => ({
+    minWidth: Math.min(baseMinWidth, window.innerWidth),
+    minHeight: Math.min(minHeight, window.innerHeight),
+    maxWidth: Math.min(window.innerWidth, Math.max(window.innerWidth * (maxWidthPercent / 100), baseMinWidth, initWidth)),
+    maxHeight: window.innerHeight,
+  });
 
-  // 状态管理
-  const top = ref(initialTop.value);
-  const left = ref(initialX.value);
-  const width = ref(initialWidth.value);
-  const height = ref(initialHeight.value);
-  const maxWidth = ref(Math.max(window.innerWidth * (maxWidthPercent / 100), width.value));
-  const isCompressed = ref(false);
-  const leftDiff = ref(0);
+  /** 先限制尺寸，再按剩余空间限制坐标；视口比最小尺寸还小时以视口为准。 */
+  const clampToViewport = (target: PositionAndSize): PositionAndSize => {
+    const limits = geometryLimits();
+    const w = Math.max(limits.minWidth, Math.min(target.width, limits.maxWidth));
+    const h = Math.max(limits.minHeight, Math.min(target.height, limits.maxHeight));
+    return {
+      x: Math.max(0, Math.min(target.x, window.innerWidth - w)),
+      y: Math.max(0, Math.min(target.y, window.innerHeight - h)),
+      width: w,
+      height: h,
+    };
+  };
+
+  /** 压缩开关回到当前视口下的配置默认值，不复用挂载时的坐标。 */
+  const currentDefaultFrame = (): PositionAndSize => {
+    const y = options.defaultTop ?? 0;
+    return clampToViewport({
+      x: options.defaultLeft ?? window.innerWidth - initWidth,
+      y,
+      width: initWidth,
+      height: options.defaultHeight ?? window.innerHeight - y,
+    });
+  };
+
+  const readRestorableFrame = (): FloatingWindowGeometry | null =>
+    resolveFloatingWindowGeometry(
+      readFloatingWindowCache(),
+      { width: window.innerWidth, height: window.innerHeight },
+      geometryLimits(),
+    );
+
+  const restoredFrame = readRestorableFrame();
+  const startFrame = restoredFrame ?? currentDefaultFrame();
+
+  // 状态管理。刷新后先用上次落在屏幕内的位置，避免先闪到默认位置
+  const top = ref(startFrame.y);
+  const left = ref(startFrame.x);
+  const width = ref(startFrame.width);
+  const height = ref(startFrame.height);
+  const maxWidth = ref(geometryLimits().maxWidth);
+  const isCompressed = ref(restoredFrame?.compressed ?? false);
+  const leftDiff = ref(startFrame.x - (window.innerWidth - startFrame.width));
 
   // 侧面板展开状态：记忆收起/展开两种布局
-  let collapsedPosition: null | PositionAndSize = null;
+  let collapsedPosition: null | Pick<PositionAndSize, 'width' | 'x'> = null;
   let expandedPosition: null | PositionAndSize = null;
   let lastExtraWidth = 0;
   let sequenceId = 0;
@@ -90,25 +127,10 @@ export function useDraggable(
   const minWidth = computed(() => {
     const reserved = isSidePanelExpanded.value ? sidePanelWidth.value : 0;
     const floor = baseMinWidth + reserved;
-    const limit = Math.min(maxWidth.value, window.innerWidth);
-    if (limit < baseMinWidth) return baseMinWidth;
-    return Math.min(floor, limit);
+    return Math.min(floor, maxWidth.value);
   });
 
   const clampWidth = (w: number): number => Math.max(minWidth.value, Math.min(w, maxWidth.value));
-
-  /**
-   * 将目标位置和尺寸约束到视口内
-   */
-  const clampToViewport = (target: PositionAndSize): PositionAndSize => {
-    const viewportWidth = window.innerWidth;
-    const clamped = { ...target };
-    if (clamped.width > viewportWidth) clamped.width = viewportWidth;
-    const rightEdge = clamped.x + clamped.width;
-    if (rightEdge > viewportWidth) clamped.x = viewportWidth - clamped.width;
-    if (clamped.x < 0) clamped.x = 0;
-    return clamped;
-  };
 
   /**
    * 获取当前位置和大小
@@ -119,6 +141,46 @@ export function useDraggable(
     width: width.value,
     height: height.value,
   });
+
+  /** 收起、关闭和缓存都只回滚侧栏的横向占位，保留最新的高度和纵坐标。 */
+  const getUserFrame = (): PositionAndSize => {
+    const frame = getPositionAndSize();
+    if (collapsedPosition) {
+      frame.width = collapsedPosition.width;
+      if (shiftedForSidePanel) frame.x = collapsedPosition.x;
+    } else if (isSidePanelExpanded.value && lastExtraWidth > 0) {
+      frame.width -= sidePanelWidth.value;
+    }
+    return clampToViewport(frame);
+  };
+
+  const persistUserFrame = (): void => {
+    writeFloatingWindowCache({ ...getUserFrame(), compressed: isCompressed.value });
+  };
+
+  /** 应用可见矩形并同步右侧偏移，不直接写缓存。 */
+  const applyFrame = (frame: PositionAndSize, compressed: boolean): void => {
+    maxWidth.value = geometryLimits().maxWidth;
+    const visible = clampToViewport({ ...frame, width: clampWidth(frame.width) });
+    left.value = visible.x;
+    top.value = visible.y;
+    width.value = visible.width;
+    height.value = visible.height;
+    isCompressed.value = compressed;
+    syncLeftDiff();
+  };
+
+  /**
+   * 再次读取缓存。点击悬浮球打开浮窗前调用，换过屏幕后越界的值会回到当前默认位置。
+   */
+  const applyPersistedLayout = (): void => {
+    const restored = readRestorableFrame();
+    if (restored) {
+      applyFrame(restored, restored.compressed);
+      return;
+    }
+    applyFrame(currentDefaultFrame(), false);
+  };
 
   /**
    * 用户真的挪窗才让展开前快照失效。
@@ -167,15 +229,14 @@ export function useDraggable(
    * 处理拖拽停止
    */
   const handleDragStop = (x: number, y: number): void => {
-    left.value = x;
-    top.value = y;
-    leftDiff.value = x - (window.innerWidth - width.value);
-    noteUserAdjustment(x, width.value);
+    applyFrame({ x, y, width: width.value, height: height.value }, isCompressed.value);
+    noteUserAdjustment(left.value, width.value);
     if (isSidePanelExpanded.value) {
       expandedPosition = getPositionAndSize();
     } else {
       expandedPosition = null;
     }
+    persistUserFrame();
     callbacks?.onDragStop?.(getPositionAndSize());
   };
 
@@ -183,16 +244,14 @@ export function useDraggable(
    * 处理调整大小停止
    */
   const handleResizeStop = (x: number, y: number, w: number, h: number): void => {
-    left.value = x;
-    top.value = y;
-    width.value = clampWidth(w);
-    height.value = h;
-    noteUserAdjustment(x, width.value);
+    applyFrame({ x, y, width: w, height: h }, isCompressed.value);
+    noteUserAdjustment(left.value, width.value);
     if (isSidePanelExpanded.value) {
       expandedPosition = getPositionAndSize();
     } else {
       expandedPosition = null;
     }
+    persistUserFrame();
     callbacks?.onResizeStop?.(getPositionAndSize());
   };
 
@@ -200,69 +259,68 @@ export function useDraggable(
    * 窗口大小变化处理器
    */
   const handleWindowResize = (): void => {
-    // 更新最大宽度
-    maxWidth.value = Math.max(window.innerWidth * (maxWidthPercent / 100), width.value);
-
-    nextTick(() => {
-      if (isCompressed.value) {
-        // 压缩状态下，保持容器贴在右侧，保留间距
-        left.value = window.innerWidth - width.value - compressedPadding;
-        top.value = window.innerHeight - compressedHeight - compressedPadding;
-      } else {
-        // 正常状态下，保持容器贴在右侧
-        const newLeft = window.innerWidth - width.value - leftDiff.value;
-        left.value = Math.max(0, newLeft);
-        setTimeout(() => {
-          height.value = window.innerHeight - top.value;
-        }, 0);
-      }
-
-      // 检查并调整宽度，确保不会超出最大限制
-      if (width.value > maxWidth.value) {
-        width.value = maxWidth.value;
-      }
-    });
+    const frame = clampToViewport(getPositionAndSize());
+    // leftDiff 是相对右贴边的偏移。缩小态则保持右下角留白。
+    frame.x = window.innerWidth - frame.width + (isCompressed.value ? -compressedPadding : leftDiff.value);
+    if (isCompressed.value) {
+      frame.y = window.innerHeight - frame.height - compressedPadding;
+    }
+    applyFrame(frame, isCompressed.value);
+    if (isSidePanelExpanded.value) committedLayout = getPositionAndSize();
+    persistUserFrame();
   };
 
-  /**
-   * 切换压缩状态
-   */
-  const toggleCompression = (): void => {
-    if (isCompressed.value) {
-      // 恢复到用户设置的初始位置和尺寸
-      top.value = initialTop.value;
-      nextTick(() => {
-        height.value = initialHeight.value;
-        left.value = initialX.value;
-        width.value = Math.max(initialWidth.value, minWidth.value);
-      });
-    } else {
-      // 切换到压缩状态
-      top.value = window.innerHeight - compressedHeight - compressedPadding;
-      left.value = initialX.value - compressedPadding;
-      width.value = Math.max(initWidth, minWidth.value);
-      height.value = compressedHeight;
+  const applyCompression = (compressed: boolean): void => {
+    const frame = currentDefaultFrame();
+    if (compressed) {
+      frame.x -= compressedPadding;
+      frame.y = window.innerHeight - compressedHeight - compressedPadding;
+      frame.height = compressedHeight;
     }
-    isCompressed.value = !isCompressed.value;
+    if (isSidePanelExpanded.value) {
+      frame.x = left.value;
+      frame.width = width.value;
+    }
+    applyFrame(frame, compressed);
+    persistUserFrame();
+  };
+
+  const toggleCompression = (): void => {
+    if (!isCompressed.value) {
+      applyCompression(true);
+      return;
+    }
+    // 拖拽组件按当前 top 计算可用高度，恢复时先上移，再增高。
+    top.value = currentDefaultFrame().y;
+    isCompressed.value = false;
+    nextTick(() => {
+      if (!isCompressed.value) applyCompression(false);
+    });
   };
 
   /**
    * 编程式更新位置
    */
-  const updatePosition = (x: number, y: number): void => {
+  const updatePosition = (x: number, y: number, persist = true): void => {
     left.value = x;
     top.value = y;
     leftDiff.value = x - (window.innerWidth - width.value);
+    if (persist) {
+      persistUserFrame();
+    }
   };
 
   /**
    * 编程式更新大小
    */
-  const updateSize = (w: number, h: number): void => {
+  const updateSize = (w: number, h: number, persist = true): void => {
     // 确保宽度不超过最大值和最小值
     width.value = clampWidth(w);
-    // 确保高度不低于最小值
-    height.value = Math.max(minHeight, h);
+    height.value = Math.min(window.innerHeight, Math.max(minHeight, h));
+    syncLeftDiff();
+    if (persist) {
+      persistUserFrame();
+    }
   };
 
   /**
@@ -294,13 +352,13 @@ export function useDraggable(
 
     const applyX = async (): Promise<void> => {
       if (!xChanged) return;
-      updatePosition(target.x, target.y);
+      updatePosition(target.x, top.value, false);
       await nextTick();
     };
     const applyWidth = async (): Promise<void> => {
       hooks?.onBeforeSizeChange?.();
-      if (!sizeChanged) return;
-      updateSize(target.width, target.height);
+      if (id !== sequenceId || !sizeChanged) return;
+      updateSize(target.width, height.value, false);
       await nextTick();
     };
 
@@ -316,8 +374,10 @@ export function useDraggable(
       if (id !== sequenceId) return;
       await applyX();
     } finally {
-      syncLeftDiff();
-      committedLayout = getPositionAndSize();
+      if (id === sequenceId) {
+        syncLeftDiff();
+        committedLayout = getPositionAndSize();
+      }
     }
   };
 
@@ -328,7 +388,7 @@ export function useDraggable(
   const expandForSidePanel = async (extraWidth: number, hooks?: SidePanelGeometryHooks): Promise<void> => {
     if (isSidePanelExpanded.value) return;
     const current = getPositionAndSize();
-    collapsedPosition = { ...current };
+    collapsedPosition = { x: current.x, width: current.width };
     reserveSidePanel(extraWidth);
     const id = ++sequenceId;
 
@@ -353,14 +413,13 @@ export function useDraggable(
     const shift = Math.max(0, needed - rightSpace);
     const nextX = Math.max(0, current.x - shift);
     targetWidth = Math.min(targetWidth, viewportWidth - nextX);
-    lastExtraWidth = Math.max(0, targetWidth - current.width);
-
     const target = clampToViewport({
       x: nextX,
       y: current.y,
       width: targetWidth,
       height: current.height,
     });
+    lastExtraWidth = Math.max(0, target.width - current.width);
     shiftedForSidePanel = target.x !== current.x;
 
     await commitLayout(current, target, id, hooks, 'expand');
@@ -376,22 +435,15 @@ export function useDraggable(
     if (!isSidePanelExpanded.value) return;
     const current = getPositionAndSize();
     expandedPosition = { ...current };
+    const target = getUserFrame();
     releaseSidePanel();
     const id = ++sequenceId;
 
-    const snapshot = collapsedPosition;
-    const shouldRestoreShift = shiftedForSidePanel && snapshot !== null;
-    const targetWidth = snapshot?.width ?? Math.max(baseMinWidth, current.width - lastExtraWidth);
-    const target = clampToViewport({
-      x: shouldRestoreShift && snapshot ? snapshot.x : current.x,
-      y: current.y,
-      width: targetWidth,
-      height: current.height,
-    });
-    shiftedForSidePanel = false;
-
     await commitLayout(current, target, id, hooks, 'collapse');
     if (id !== sequenceId) return;
+    shiftedForSidePanel = false;
+    collapsedPosition = null;
+    persistUserFrame();
   };
 
   /**
@@ -404,17 +456,18 @@ export function useDraggable(
   };
 
   /**
-   * 中止进行中的展开/收起，恢复本次序列开始时的收起布局
+   * 中止进行中的展开/收起，移除侧栏的临时宽度和位移。
    */
   const abortSidePanelSequence = (): void => {
     sequenceId += 1;
+    const frame = isSidePanelExpanded.value || collapsedPosition ? getUserFrame() : null;
     releaseSidePanel();
     shiftedForSidePanel = false;
-    if (collapsedPosition) {
-      updatePosition(collapsedPosition.x, collapsedPosition.y);
-      updateSize(collapsedPosition.width, collapsedPosition.height);
+    collapsedPosition = null;
+    if (frame) {
+      applyFrame(frame, isCompressed.value);
+      persistUserFrame();
     }
-    syncLeftDiff();
     committedLayout = getPositionAndSize();
   };
 
@@ -445,6 +498,7 @@ export function useDraggable(
     handleDragStop,
     handleResizeStop,
     toggleCompression,
+    applyPersistedLayout,
 
     // 编程式控制方法
     updatePosition,

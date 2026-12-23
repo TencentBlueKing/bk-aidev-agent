@@ -122,6 +122,10 @@ class ResourceManagerProtocol(Protocol):
         """
         ...
 
+    def get_agent_observability(self, *, username: str, environment: str = "", **kwargs) -> dict:
+        """获取当前智能体在目标环境下的消息栏观测配置（fail-closed：不可用返回 enabled=False）。"""
+        ...
+
     def get_agent_config(self, agent_code: str, version: Optional[str] = None, **kwargs) -> "AgentConfig":
         """取回装配后的 ``AgentConfig``（dict → AgentConfig 装配统一收敛在本协议）。
 

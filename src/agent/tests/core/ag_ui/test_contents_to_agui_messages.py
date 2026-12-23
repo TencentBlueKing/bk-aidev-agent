@@ -8,6 +8,7 @@
 import json
 
 import pytest
+
 from aidev_agent.core.ag_ui.types import (
     ExtendActivityMessage,
     ExtendAssistantMessage,
@@ -388,6 +389,36 @@ def test_contents_to_agui_assistant_artifacts_from_builtin_property() -> None:
         "artifacts": [{"outputId": "out-1", "type": "file", "name": "报告.pdf", "size": 1024}]
     }
     assert messages[1].property is None
+
+
+def test_contents_to_agui_assistant_retains_trace_id_alongside_artifacts() -> None:
+    """assistant property.trace_id 经转换器保留，并与 artifacts 共存。"""
+    records = [
+        {
+            "id": "a-trace-only",
+            "role": "assistant",
+            "content": "仅 trace_id",
+            "property": {"trace_id": "a" * 32},
+            "status": "complete",
+        },
+        {
+            "id": "a-both",
+            "role": "assistant",
+            "content": "同时带 artifacts 与 trace_id",
+            "builtin_property": {"artifacts": [{"outputId": "out-1", "name": "report.md"}]},
+            "__pydantic_extra__": {"property": {"trace_id": "b" * 32}},
+            "status": "complete",
+        },
+        {"id": "a-empty", "role": "assistant", "content": "无属性", "status": "complete"},
+    ]
+    messages = contents_to_agui_messages(records)
+
+    assert messages[0].property == {"trace_id": "a" * 32}
+    assert messages[1].property == {
+        "artifacts": [{"outputId": "out-1", "name": "report.md"}],
+        "trace_id": "b" * 32,
+    }
+    assert messages[2].property is None
 
 
 def test_contents_to_agui_chatprompt_shape_status_and_tool_calls() -> None:

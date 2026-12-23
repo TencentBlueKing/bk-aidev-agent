@@ -6,7 +6,10 @@
     <div class="ai-input-attachment-before-send">
       <slot name="before-send" />
     </div>
-    <slot name="send-icon">
+    <slot
+      v-if="!isStopState || canStop !== false"
+      name="send-icon"
+    >
       <div
         :aria-disabled="sendDisabled"
         :aria-label="isStopState ? stopText : t('发送')"
@@ -53,12 +56,16 @@
 
   import 'tippy.js/dist/tippy.css';
 
-  const props = defineProps<{
-    messageState?: MessageStatus;
-    sendDisabledTip?: string;
-    stopLabel?: string;
-    tippyOptions?: AITippyProps;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      canStop?: boolean;
+      messageState?: MessageStatus;
+      sendDisabledTip?: string;
+      stopLabel?: string;
+      tippyOptions?: AITippyProps;
+    }>(),
+    { canStop: true },
+  );
   const emit = defineEmits<{
     (e: 'sendMessage'): void;
     (e: 'stopSending'): void;
@@ -73,7 +80,7 @@
   );
   const handleButtonClick = () => {
     if (isStopState.value) {
-      emit('stopSending');
+      if (props.canStop !== false) emit('stopSending');
       return;
     }
     if (sendDisabled.value) {
