@@ -1230,7 +1230,7 @@ ai-chat-container（:data-ai-size="size"）
 
 ### Props
 
-ChatContainer 的 Props 继承自 `ChatInputProps`（排除内部传递的 `goalComposer`）和 `MessageContainerProps`（排除 `enableSelection`、`messageGroups`、`messageToolsTippyOptions`），另外新增：
+ChatContainer 的 Props 继承自 `ChatInputProps`（排除 `goalComposer`）和 `MessageContainerProps`（排除 `enableSelection`、`messageGroups`、`messageToolsTippyOptions`、`pendingSteers`、`steerRetryDisabled`）。ChatContainer 单独接收 `pendingSteers`，根据当前模式决定展示位置，并在内部计算是否禁用重试。下表列出容器自身的属性。
 
 | 属性名                    | 类型                                                                                     | 默认值    | 说明                                                                                                                                 |
 | ------------------------- | ---------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1290,7 +1290,6 @@ ChatContainer 的 Props 继承自 `ChatInputProps`（排除内部传递的 `goal
 | ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | menu-item | `{ item: IInputMenuItem; active: boolean }` | 自定义主输入框和消息编辑态的菜单行内容，示例见 [ChatInput](/components/input/chat-input#自定义菜单项内容) |
 | codeHeader        | `{ language: string; token: Token[] }`                                                       | 代码块头部自定义操作区域，经 MessageContainer 透传给默认 MessageRender                                   |
-| pending | 无 | 默认消息列表末尾的自定义内容，可用于展示使用方提供的规划提示。分享和多选时隐藏 |
 | default           | `{ messages, goalCard, pendingSteers, messageStatus, messageGroups, selectedUserMessages, messageToolsStatus, isShareMode, commonTippyOptions, handleAgentAction, onAgentFeedback, onForkSourceClick, onInterruptResume, onUserAction, onUserInputConfirm, onUserShortcutConfirm }` | 自定义消息列表区域；未提供时渲染默认 `MessageContainer`。替换后没有内置滚动容器，[消息定位器](#消息定位器)不会出现 |
 | group             | `{ group: MessageGroup }`                                                                    | 自定义单个消息组，透传至 MessageContainer `#group`；替换默认 Checkbox、消息列表与工具栏                  |
 | interruptQuestion | `{ question, qIndex, answer, setAnswer, confirm }`                                           | 自定义 UserQuestion 单题渲染，透传至 UserQuestionCard `#question`                                        |

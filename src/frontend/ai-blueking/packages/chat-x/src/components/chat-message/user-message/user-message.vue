@@ -1,5 +1,8 @@
 <template>
-  <div class="ai-user-message">
+  <div
+    :aria-busy="loading || undefined"
+    class="ai-user-message"
+  >
     <GoalBadge v-if="!isEdit && property?.goal_mode === true" />
     <CiteContent
       v-if="citeContent && typeof citeContent === 'string'"
@@ -17,11 +20,20 @@
         variant="message"
       />
       <div
-        v-if="citeContent || textParts.length"
+        v-if="loading || citeContent || textParts.length"
         class="ai-user-message-content"
       >
+        <span
+          v-if="loading"
+          :aria-label="t('处理中')"
+          class="ai-user-message-loading"
+          role="status"
+        />
         <!-- 设计稿标注：消息最高显示 200px，超出后由「显示更多 / 收起」控制 -->
-        <CollapsibleContent :max-height="CONST_USER_MESSAGE_MAX_HEIGHT">
+        <CollapsibleContent
+          v-if="citeContent || textParts.length"
+          :max-height="CONST_USER_MESSAGE_MAX_HEIGHT"
+        >
           <template v-if="Array.isArray(citeContent)">
             <!-- property.extra.cite 是数组时，显示结构化内容 -->
             <KeyValueContent
@@ -44,7 +56,7 @@
         </CollapsibleContent>
       </div>
       <MessageTools
-        v-if="messageToolsStatus !== MessageToolsStatus.Hidden"
+        v-if="!loading && messageToolsStatus !== MessageToolsStatus.Hidden"
         class="ai-user-message-tools"
         :message-tools="mergedMessageTools"
         :message-tools-status="messageToolsStatus"
@@ -162,6 +174,7 @@
     content?: InputContent[] | string;
     createdAt?: UserMessage['createdAt'];
     id?: UserMessage['id'];
+    loading?: boolean;
     messageId?: UserMessage['messageId'];
     messageTools?: IToolBtn[];
     name?: UserMessage['name'];
@@ -338,7 +351,9 @@
 
     &-content {
       display: flex;
+      gap: 6px;
       width: fit-content;
+      max-width: 100%;
       padding: 8px var(--ai-spacing-comfortable, 8px);
       word-break: break-all;
       background-color: #e1ecff;
@@ -351,6 +366,18 @@
         background-color: transparent;
         border-radius: 0;
       }
+    }
+
+    &-loading {
+      box-sizing: border-box;
+      flex: none;
+      align-self: center;
+      width: 11px;
+      height: 11px;
+      border: 1px solid #3a84ff;
+      border-left-color: transparent;
+      border-radius: 50%;
+      animation: ai-user-message-spin 1s linear infinite;
     }
 
     &-tools {
@@ -389,6 +416,12 @@
       .ai-user-message-tools {
         visibility: visible;
       }
+    }
+  }
+
+  @keyframes ai-user-message-spin {
+    to {
+      transform: rotate(360deg);
     }
   }
 </style>

@@ -65,7 +65,7 @@ interface DemoState extends DemoSession {
   response: 'accepted' | 'conflict' | 'ended' | 'failStart' | 'normal' | 'unknown';
   stop?: GoalStop;
 }
-type Scene = 'approval' | 'completed' | 'failed' | 'long' | 'planning' | 'question' | 'replan' | 'running';
+type Scene = 'approval' | 'completed' | 'failed' | 'long' | 'noSteps' | 'question' | 'replan' | 'running';
 
 /** 只在 Playground 模拟宿主。把 HTTP 回执和后续活动分开推进，便于验证不同的到达次序。 */
 export function createGoalDemo(sessionCode: string) {
@@ -253,7 +253,7 @@ export function createGoalDemo(sessionCode: string) {
     if (scene === 'long') subjects.splice(1, 0, ...Array.from({ length: 26 }, (_, i) => `核对第 ${i + 1} 批发布记录`));
     const currentIndex = scene === 'long' ? 23 : 1;
     const tasks: GoalTask[] =
-      scene === 'planning'
+      scene === 'noSteps'
         ? []
         : subjects.map((subject, i) => ({
             subject,

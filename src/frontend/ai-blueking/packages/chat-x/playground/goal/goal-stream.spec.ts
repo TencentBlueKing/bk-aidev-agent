@@ -83,14 +83,16 @@ describe('目标对话示例', () => {
       const messages = () => chat().props('messages');
       expect(wrapper.find('.goal-controls').exists()).toBe(false);
       expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
-      expect(wrapper.get('.ai-goal-planning').text()).toContain('正在规划下一步');
+      expect(wrapper.get('.ai-goal-bar').text()).toContain('进行中的目标');
+      expect(wrapper.text()).not.toContain('正在规划下一步');
+      expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
       await vi.advanceTimersByTimeAsync(2000);
       expect(wrapper.get('.ai-goal-progress').text()).toContain('第 1 / 4 步');
       await wrapper.get('[aria-label="暂停目标"]').trigger('click');
       await flushPromises();
       expect(wrapper.get('.ai-goal-bar').text()).toContain('已暂停');
       expect(wrapper.text()).not.toContain('正在调用');
-      await wrapper.get('.resume').trigger('click');
+      await wrapper.get('header .resume').trigger('click');
       await vi.advanceTimersByTimeAsync(12000);
       expect(wrapper.get('.ai-goal-progress').text()).toContain('第 3 / 4 步');
       expect(wrapper.get('.ai-goal-bar').text()).toContain('待确认');

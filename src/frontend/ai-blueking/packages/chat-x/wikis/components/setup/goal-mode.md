@@ -36,17 +36,13 @@ relatedComponents:
     :on-stop-sending="stop"
     send-while-streaming
     @stop-streaming="stop"
-  >
-    <template #pending>
-      <GoalPlanning v-if="planning" />
-    </template>
-  </ChatContainer>
+  />
 </template>
 ```
 
 示例中的 `sessionKey` 是 Vue 组件的 key。切换会话时更换 key，并切换各自的输入草稿和待处理消息，防止旧会话的编辑框、确认框或异步回调影响新会话。新建会话收到正式编码时，可以沿用这次输入的 key。
 
-`canUseGoal`、`planning` 和所有请求方法都由使用方提供。接入 v3.3 时，只有后端声明 `capabilities.goal_protocol === 3` 才提供操作回调。该值表示主版本，不能区分 3.1 与 3.3。仅展示历史消息可以直接使用 [MessageRender](/components/message/message-render)。
+`canUseGoal` 和请求方法由使用方提供。接入 v3.3 时，只有后端声明 `capabilities.goal_protocol === 3` 才提供操作回调。该值表示主版本，不能区分 3.1 与 3.3。仅展示历史消息可以直接使用 [MessageRender](/components/message/message-render)。
 
 ## 从会话恢复目标
 
@@ -125,7 +121,13 @@ const message: GoalActivityMessage = {
 - 使用方每次只提供一个当前显式目标。普通补充、普通任务、回复和中断不会将它替换。删除或退出生效后，清理临时活动，保留所有历史气泡。
 - 整体状态取自 `content.goal_status`。外层 `status: 'complete'` 表示消息完整。`running`、`paused`、`failed` 保留目标栏。`paused` 且有待处理问询或审批时显示「待确认」。`completed` 自动收起目标栏和选中标签，保留摘要及交付内容，之后可直接新建。
 - 步骤按 `tasks` 顺序渲染。当前步优先取 `running`，否则取最后一个 `paused`。尚未开始的 `pending` 不计作当前步。没有当前步时隐藏步数。
-- 协议没有独立的「正在规划下一步」状态。空任务列表不会自动生成提示。使用方按实际状态通过 `#pending` 展示 `GoalPlanning`，默认插槽可替换提示文案。图标使用 `AiLoading`，文字使用标准正文色。分享和多选时隐藏。
+- v3.3 没有独立的规划状态。只有目标摘要、`tasks` 为空或所有步骤都尚未开始时，保留目标栏，省略步骤进度和规划提示。
+
+### 待采纳的用户消息
+
+目标执行中提交的补充和修改放入 `pendingSteers`。组件复用 [UserMessage](/components/message/user-message) 渲染气泡，等待采纳时显示 loading，提供 `retry` 时显示「发送失败」和「重试」。目标修改需带 `property.goal_mode: true`，普通补充省略该标记。
+
+收到正式回显后，按 `rawEvent.data.input_id` 移除对应的待采纳项，并将正式用户消息合入 `messages`。同一条输入只需放在一处，避免重复展示。
 
 ## 本轮状态和耗时
 
@@ -189,7 +191,7 @@ const message: GoalActivityMessage = {
 
 1. 按会话隔离摘要和临时活动。`MESSAGES_SNAPSHOT` 只同步对话，不覆盖当前临时卡。显式目标换版替换原活动，保留用户原文。`revised` 只结束旧版，删除或退出后忽略该目标的迟到帧。
 2. 校验流所属的会话和执行。同一个 `goal_id` 先比较 `goal_version`，同版用真实 `messageId` 定位，只应用更高的 `revision`，整表替换 `tasks`。沿用任务保留 `task_id`。只有 `goal_status` 能确认目标完成，不能靠已完成步数或 `RUN_FINISHED` 推断。
-3. 新建或修改的用户消息设置 `property.goal_mode: true`。普通补充和退出消息省略标记。该标识不决定当前目标。待采纳编辑也要带此属性。在 `rawEvent.data.input_id` 对应的正式回显到达时移除该待采纳项，按真实用户消息 ID 合并正文与标记。
+3. 新建或修改的用户消息设置 `property.goal_mode: true`。普通补充和退出消息省略标记。该标识不决定当前目标。按真实用户消息 ID 合并正文与标记。
 4. `202` 仅表示已受理。结果未知时保留原键、原参数，按退避策略回原接口确认。编辑复用 `message_id`，其他控制复用 `command_id`。停止回执不含 `activity`。先编辑后暂停时，暂停可能作用于同一次执行中的新版目标。不要通过会话详情查询命令。
 5. 暂停确认后设置 `messageStatus` 为 `MessageStatus.Complete`。有对应暂停快照时可保留步骤，否则只显示摘要。后续发送时同步更新 `messageStatus`，例如 `Pending` 或 `Streaming`。
 
@@ -198,7 +200,7 @@ const message: GoalActivityMessage = {
 在 `packages/chat-x` 运行 `pnpm dev`，打开开发地址下的 `/?demo=goal-stream`。页面直接用 `Message[]` 回放一段发布周报对话，使用本地样例数据。组件接线见 `playground/goal/goal-stream.vue`，消息写入见 `playground/goal/message-stream.ts`。
 
 1. 带 `property.goal_mode` 的用户消息发起目标。后续步骤更新同一条 `GOAL` 活动的 `content` 和 `revision`。
-2. 两次工具调用分别读取发布单和灰度数据。`assistant.toolCalls[].id` 与 `tool.toolCallId` 对应。助手文本分段追加到同一条消息。执行中可以暂停和继续。
+2. 两次工具调用分别读取发布单和灰度数据。`assistant.toolCalls[].id` 与 `tool.toolCallId` 对应。助手文本分段追加到同一条消息。手动暂停后，点击示例页头的「继续执行」恢复。
 3. 第三步通过 `interrupt` 询问阅读对象，等待作答期间保留当前步骤。选择「研发团队」或「项目负责人」并点击「完成」后，在原中断消息回填结果，继续第四步。跳过时默认生成研发版。
 4. 最后一条助手消息包含周报正文和 `property.artifacts`。点击 Markdown 文件可预览或下载，内容直接取自该消息。点击「重新演示」会清空本地对话并从第一条消息重新开始。
 

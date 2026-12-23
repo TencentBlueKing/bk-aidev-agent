@@ -104,12 +104,13 @@ exportStatus: internal
 
 ## 在 MessageContainer 中的自动注入
 
-`useMessageGroup` 构建分组时，若**最后一条为用户消息**且 **`renderMode !== RenderMode.Share`**，自动在末尾追加 Loading 组：
+非分享模式下，`useMessageGroup` 在末条用户消息后自动追加 Loading 组。如果该消息仍在等待确认（`loading: true`），只显示[用户气泡内的等待图标](/components/message/user-message#单条消息等待确认)。
 
 ```typescript
 // use-message-group.ts（简化）
+const last = messages.at(-1);
 const shouldAppendLoading =
-  messages.at(-1)?.role === MessageRole.User && renderMode !== RenderMode.Share;
+  last?.role === MessageRole.User && !last.loading && renderMode !== RenderMode.Share;
 
 if (shouldAppendLoading) {
   list.push({

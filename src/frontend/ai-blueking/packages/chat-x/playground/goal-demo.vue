@@ -91,13 +91,6 @@
           接管并回放旧卡
         </button>
       </div>
-      <p
-        v-if="state.notice && !state.messages.length"
-        class="goal-notice"
-        role="status"
-      >
-        {{ state.notice }}
-      </p>
       <h2>输入与布局</h2>
       <div class="controls-row">
         <button @click="selectedShortcut = shortcuts[0]">无表单指令</button>
@@ -128,6 +121,13 @@
           {{ isFullScreen ? '退出全屏' : '全屏' }}
         </button>
       </header>
+      <p
+        v-if="state.notice && !share"
+        class="goal-notice"
+        role="status"
+      >
+        {{ state.notice }}
+      </p>
       <div class="goal-chat">
         <ChatContainer
           :key="session + generation"
@@ -163,18 +163,7 @@
           @select-shortcut="selectedShortcut = $event"
           @shortcut-submit="submitForm"
           @stop-streaming="demo.stop"
-        >
-          <template #pending>
-            <GoalPlanning v-if="planning" />
-            <p
-              v-if="state.notice"
-              class="goal-notice"
-              role="status"
-            >
-              {{ state.notice }}
-            </p>
-          </template>
-        </ChatContainer>
+        />
       </div>
     </section>
   </main>
@@ -187,7 +176,6 @@
     type TagSchema,
     ChatContainer,
     GoalIcon,
-    GoalPlanning,
     MessageStatus,
     RenderMode,
     useFullScreen,
@@ -214,7 +202,7 @@
     },
   ];
   const scenes = {
-    planning: '规划中',
+    noSteps: '暂无步骤',
     running: '第 2 / 4 步',
     question: '等待问询',
     approval: '等待审批',
@@ -232,15 +220,6 @@
   const demo = shallowRef(sessions.s1);
   const state = computed(() => demo.value.state);
   const card = computed(() => demo.value.current());
-  // 仅本地规划场景显示提示。刷新后只有会话摘要，等待接管时不推断正在规划。
-  const planning = computed(
-    () =>
-      card.value?.content.goal_status === 'running' &&
-      'tasks' in card.value.content &&
-      card.value.content.tasks.every(task => task.status === 'pending') &&
-      state.value.messages.at(-1)?.messageId === card.value.messageId &&
-      !state.value.stop,
-  );
   const upload = (files: File[]) => Promise.all(files.map(mockUploadFileToSession));
   const submitForm = () => {
     if (state.value.goal.activeRunId) {
@@ -420,7 +399,8 @@
   }
 
   .goal-notice {
-    padding: 6px 0;
+    padding: 6px 16px;
+    margin: 0;
     font-size: 12px;
     color: #af6100;
   }

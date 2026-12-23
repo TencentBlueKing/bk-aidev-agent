@@ -114,13 +114,12 @@ describe('目标模式示例接入', () => {
     expect(input.get('.send-message-icon').attributes('aria-label')).toBe('发送');
   });
 
-  it('规划时使用标准加载图标及纯色文字，不渲染渐变动画和消息卡', async () => {
-    const { wrapper, control } = setup();
-    await control('规划中');
-    const planning = wrapper.get('.ai-goal-planning');
-    expect(planning.text()).toBe('正在规划下一步');
-    expect(planning.find('.ai-message-loading-char').exists()).toBe(false);
-    expect(planning.get('.ai-loading').attributes('style')).toContain('32px');
+  it('运行中的目标尚无步骤时保留目标栏，不推测规划状态或步数', async () => {
+    const { wrapper, chat, control } = setup();
+    await control('暂无步骤');
+    expect(chat.props('messages')[1].content).toMatchObject({ goal_status: 'running', tasks: [] });
+    expect(wrapper.get('.ai-goal-bar').text()).toContain('进行中的目标');
+    expect(wrapper.text()).not.toContain('正在规划下一步');
     expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
     expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
   });
@@ -214,7 +213,7 @@ describe('目标模式示例接入', () => {
     await control('刷新会话');
     expect(wrapper.get('.ai-goal-text').text()).toContain('Word 周报');
     expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
-    expect(wrapper.find('.ai-goal-planning').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('正在规划下一步');
     await wrapper.get('.ai-goal-edit').trigger('click');
     await wrapper.get('.ai-goal-editor textarea').setValue('继续修改');
     await control('接管当前执行');
@@ -271,11 +270,13 @@ describe('目标模式示例接入', () => {
     await flushPromises();
     const request = wrapper.get('.goal-controls pre').text();
     expect(request).toContain('"action": "pause_goal"');
+    expect(wrapper.get('.goal-preview .goal-notice').text()).toContain('确认停止生效');
     expect(wrapper.get('.ai-goal-bar').text()).toContain('进行中的目标');
     await input.get('.send-message-icon').trigger('click');
     expect(wrapper.get('.goal-controls pre').text()).toBe(request);
     await control('确认停止生效');
     await flushPromises();
+    expect(wrapper.find('.goal-notice').exists()).toBe(false);
     expect(wrapper.get('.ai-goal-bar').text()).toContain('已暂停');
     await wrapper.get('select[aria-label="模拟回执"]').setValue('normal');
     await wrapper.get('.ai-goal-delete').trigger('click');
@@ -293,11 +294,15 @@ describe('目标模式示例接入', () => {
     await typeDraft('转成普通问答');
     expect(await input.vm.triggerSendMessage()).toBe(true);
     await flushPromises();
-    expect(wrapper.get('.ai-goal-pending-message').text()).toContain('转成普通问答');
-    expect(wrapper.find('.ai-goal-pending-message .ai-goal-badge').exists()).toBe(false);
+    const pending = wrapper.findAll('.ai-user-message').at(-1)!;
+    expect(pending.text()).toContain('转成普通问答');
+    expect(pending.find('.ai-user-message-loading').exists()).toBe(true);
+    expect(pending.find('.ai-goal-badge').exists()).toBe(false);
     await control('采纳最早一条 (1)');
     await flushPromises();
     expect(wrapper.text()).toContain('已退出目标模式');
+    expect(wrapper.find('.ai-user-message-loading').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-user-message').filter(row => row.text().includes('转成普通问答'))).toHaveLength(1);
     expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(1);
     expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
     expect(wrapper.find('.ai-loading-message').exists()).toBe(false);
@@ -323,7 +328,7 @@ describe('目标模式示例接入', () => {
     expect(wrapper.get('.ai-goal-text').text()).toBe('整理下月迭代计划');
     expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
     expect(wrapper.find('.ai-goal-content').exists()).toBe(false);
-    expect(wrapper.find('.ai-goal-planning').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain('正在规划下一步');
     expect(readDraft()).toBe('');
     await control('接管并回放旧卡');
     expect(wrapper.get('.ai-goal-text').text()).toBe('整理下月迭代计划');

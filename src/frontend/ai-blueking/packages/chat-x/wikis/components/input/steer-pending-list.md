@@ -39,7 +39,7 @@ sinceVersion: 3.2.0
 
 > **能力域**：输入交互 ｜ **源码**：`src/components/chat-input/steer-pending-list/steer-pending-list.vue`
 
-运行中已提交、尚未被后端吸收的 Agent Steering 指令列表。由 [ChatContainer](/components/setup/chat-container) 在 `pendingSteers` 非空时挂到输入框 `#interrupt` 槽，业务也可单独使用。
+运行中已提交、尚未被后端吸收的 Agent Steering 指令列表。普通对话下，[ChatContainer](/components/setup/chat-container) 在 `pendingSteers` 非空时将列表挂到输入框 `#interrupt` 槽。目标模式下，待采纳的输入在消息末尾显示为带等待图标的[用户气泡](/components/message/user-message#单条消息等待确认)。
 
 等待插入的指令只读，由业务层在收到吸收回执后移除。失败条目提供 `retry` 时，以 BKUI 危险色 `#ea3636` 显示「发送失败」，并显示「重试」按钮。提供 `dismiss` 时还会显示「移除」。设置 `retryDisabled` 后，「重试」变灰且无法点击，「移除」仍可用。
 

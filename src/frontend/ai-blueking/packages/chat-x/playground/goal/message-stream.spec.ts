@@ -57,12 +57,13 @@ describe('只通过 chat-x Message[] 回放周报对话', () => {
     vi.useRealTimers();
   });
 
-  it('从规划推进到问询，收到答案后在同一条活动上完成四步并交付可打开的周报', async () => {
-    const { messages, messageStatus, planning, goal, question, answer, onArtifactClick, scope } = start();
+  it('从空步骤推进到问询，收到答案后在同一条活动上完成四步并交付可打开的周报', async () => {
+    const { messages, messageStatus, goal, question, answer, onArtifactClick, scope } = start();
     const first = goal();
     expect(messages.value[0]).toMatchObject({ role: MessageRole.User, property: { goal_mode: true } });
     expect(first.content.source_message_id).toBe(messages.value[0].messageId);
-    expect(planning.value).toBe(true);
+    expect(first.content).toMatchObject({ goal_status: 'running', tasks: [] });
+    expect(messageStatus.value).toBe(MessageStatus.Streaming);
     const steps: number[] = [];
     const revisions: number[] = [];
     scope.run(() =>

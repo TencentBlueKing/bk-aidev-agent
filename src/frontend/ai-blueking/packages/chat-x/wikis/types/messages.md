@@ -41,7 +41,7 @@ interface BaseMessage<T extends MessageType, C = string> {
   // 消息唯一 ID（客户端生成）
   id: number | string;
 
-  // 消息 ID（服务端返回）
+  // 消息 ID。目标摘要使用本地唯一 ID，实时快照使用服务端返回的 ID
   messageId: number | string;
 
   // 消息角色
@@ -68,6 +68,8 @@ interface BaseMessage<T extends MessageType, C = string> {
     // 发送时输入框的富文本文档；content 仍是纯文本（不改后端契约），
     // 有这份文档时用户消息会把 @ 选中的资源原样还原成标签，编辑回填也不会丢标签
     docSchema?: TagSchema;
+    // 新建或修改目标的用户气泡标记，独立于当前目标的执行状态
+    goal_mode?: boolean;
     extra?: {
       // 引用内容
       cite:
@@ -79,8 +81,8 @@ interface BaseMessage<T extends MessageType, C = string> {
           };
       // 快捷指令名称
       command: string;
-      // 上下文信息
-      context: Record<string, any>[];
+      // 上下文支持 checkboxGroup 等表单值，读取动态字段前请先判断类型
+      context: Record<string, unknown>[];
       // 快捷指令配置
       shortcut?: Shortcut;
       // 暂停标记：为 true 时该消息所在消息组不显示 MessageTools 工具栏
@@ -194,7 +196,10 @@ enum MessageStatus {
 用户消息：
 
 ```typescript
-type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string>;
+type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string> & {
+  // 单条输入等待确认时设为 true，正式回显后清除
+  loading?: boolean;
+};
 
 // 示例
 const userMessage: UserMessage = {
@@ -306,7 +311,7 @@ const toolMessage: ToolMessage = {
 
 ### ActivityMessage
 
-活动消息（如引用文档、知识检索）：
+活动消息包括引用文档、知识检索、流程执行和目标。接入[目标模式](/components/setup/goal-mode)时，`isGoalMessage(message)` 同时识别会话摘要和实时快照。读取 `message.content.tasks` 前，请先用 `isGoalActivity(message)` 确认为完整快照。
 
 ```typescript
 // 引用文档内容类型
@@ -322,8 +327,11 @@ type KnowledgeRagContent = {
   referenceDocument: ReferenceDocumentContent[];
 };
 
-interface ActivityMessage extends BaseMessage<MessageRole.Activity, KnowledgeRagContent | ReferenceDocumentContent[]> {
-  activityType: MessageContentType.KnowledgeRag | MessageContentType.ReferenceDocument | string;
+interface ActivityMessage extends BaseMessage<
+  MessageRole.Activity,
+  BkFlowMessageContent | GoalContent | GoalInfo | KnowledgeRagContent | ReferenceDocumentContent[]
+> {
+  activityType: MessageContentType.FlowAgent | MessageContentType.Goal | MessageContentType.KnowledgeRag | MessageContentType.ReferenceDocument | string;
 }
 
 // 示例 1：引用文档
@@ -362,6 +370,8 @@ const knowledgeRagMessage: ActivityMessage = {
 | ----------------- | ---------------------------- | ---------------------------------------- |
 | `'reference'`     | `ReferenceDocumentContent[]` | 引用文档列表                             |
 | `'knowledge_rag'` | `KnowledgeRagContent`        | 知识检索结果，包含检索过程内容和引用文档 |
+| `'GOAL'` | `GoalInfo` | 会话详情摘要，用于恢复目标栏，不含步骤 |
+| `'GOAL'` | `GoalContent` | 实时快照。正文非空时更新目标栏和进度，空字符串时在消息区展示普通任务步骤 |
 
 **ReferenceDocumentContent 字段说明：**
 
@@ -493,6 +503,9 @@ enum MessageContentType {
 
   // 函数调用
   Function = 'function',
+
+  // 目标摘要和任务快照
+  Goal = 'GOAL',
 
   // 键值对
   KeyValue = 'key_value',

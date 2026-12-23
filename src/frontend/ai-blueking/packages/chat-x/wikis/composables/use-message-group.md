@@ -66,7 +66,7 @@ role=user  role=tool     其他 role
  成组           后 continue
 
 ④ 遍历结束后将剩余 assistantMessages 推入 list
-⑤ 末尾为 user 消息 → 追加 Loading 消息组（`renderMode` 为 `Share` 时不追加）
+⑤ 末尾为 user 消息 → 追加 Loading 消息组（用户气泡自身处于 `loading` 或 `renderMode` 为 `Share` 时不追加）
 ```
 
 **分支会话分叉点：** 带 `property.fork_info` 的 `info` 消息按 ① 处理——先把累积的 assistant 消息推入 list，再单独成组，组 `type` 为 `MessageRole.Info`。这样「从其他会话中继续」分隔线排在上一轮回复的工具栏之后，也不进入该轮的复制 / 删除 / 反馈范围。普通 `info` 消息仍按 ③ 并入 assistant 组。

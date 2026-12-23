@@ -57,8 +57,6 @@ export function useGoalMessageStream() {
   const running = computed(() => goal.value?.content.goal_status === 'running');
   const messageStatus = computed(() => (running.value ? MessageStatus.Streaming : MessageStatus.Complete));
   const canContinue = computed(() => goal.value?.content.goal_status === 'paused' && !question.value);
-  // 只有这个剧本的第一次规划会发空步骤，其他接入方由自己的消息流决定何时展示提示。
-  const planning = computed(() => running.value && !goal.value?.content.tasks.length);
 
   let sequence = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -342,7 +340,6 @@ export function useGoalMessageStream() {
   return {
     messages,
     messageStatus,
-    planning,
     canContinue,
     onGoalAction,
     onInterruptResume,

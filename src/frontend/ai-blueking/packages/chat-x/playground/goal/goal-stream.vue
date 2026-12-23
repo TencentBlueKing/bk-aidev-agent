@@ -15,6 +15,14 @@
         />
         重新演示
       </button>
+      <button
+        v-if="canContinue"
+        class="resume"
+        type="button"
+        @click="resume"
+      >
+        继续执行
+      </button>
     </header>
     <div class="conversation">
       <ChatContainer
@@ -30,32 +38,19 @@
         :on-send-message="onSendMessage"
         send-while-streaming
         :support-upload="false"
-      >
-        <template #pending>
-          <GoalPlanning v-if="planning" />
-          <button
-            v-else-if="canContinue"
-            class="resume"
-            type="button"
-            @click="resume"
-          >
-            继续执行
-          </button>
-        </template>
-      </ChatContainer>
+      />
     </div>
   </main>
 </template>
 <script setup lang="ts">
   import { ref } from 'vue';
 
-  import { type TagSchema, ChatContainer, GoalIcon, GoalPlanning, MessageToolsStatus, ReloadIcon } from '../../src';
+  import { type TagSchema, ChatContainer, GoalIcon, MessageToolsStatus, ReloadIcon } from '../../src';
   import { useGoalMessageStream } from './message-stream';
 
   const {
     messages,
     messageStatus,
-    planning,
     canContinue,
     onGoalAction,
     onInterruptResume,
@@ -131,6 +126,17 @@
   .resume {
     padding: 6px 14px;
     border: 1px solid #a3c5fd;
+  }
+
+  @media (width <= 400px) {
+    header > span {
+      display: none;
+    }
+
+    header {
+      gap: 4px;
+      padding-inline: 8px;
+    }
   }
 
   button:hover {

@@ -161,8 +161,10 @@ export const useMessageGroup = (options: {
         pause: assistantMessages?.some(m => m.property?.extra?.pause) ?? false,
       });
     }
+    // 待确认的输入已有气泡内的等待提示，确认后才进入等待助手回复的阶段。
+    const lastMessage = options.messages.value.at(-1);
     const shouldAppendLoading =
-      options.messages.value.at(-1)?.role === MessageRole.User && toValue(options.renderMode) !== RenderMode.Share;
+      lastMessage?.role === MessageRole.User && !lastMessage.loading && toValue(options.renderMode) !== RenderMode.Share;
     if (shouldAppendLoading) {
       list.push({
         messages: [

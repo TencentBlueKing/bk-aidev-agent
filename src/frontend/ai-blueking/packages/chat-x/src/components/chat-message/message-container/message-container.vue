@@ -43,9 +43,10 @@
               width: hasSelectionCheckbox(group) ? 'calc(100% - 16px)' : '100%',
             }"
           >
-            <slot
-              v-if="group.type === MessageRole.Loading && groupIndex === visibleMessageGroups.length - 1"
-              name="pending"
+            <GoalPendingMessages
+              v-if="showSteers && group.type === MessageRole.Loading && groupIndex === visibleMessageGroups.length - 1"
+              :disabled="steerRetryDisabled"
+              :items="pendingSteers"
             />
             <MessageProcessList
               :enable-message-collapse="enableMessageCollapse"
@@ -117,9 +118,10 @@
         </slot>
       </div>
     </div>
-    <slot
-      v-if="visibleMessageGroups.at(-1)?.type !== MessageRole.Loading"
-      name="pending"
+    <GoalPendingMessages
+      v-if="showSteers && visibleMessageGroups.at(-1)?.type !== MessageRole.Loading"
+      :disabled="steerRetryDisabled"
+      :items="pendingSteers"
     />
     <div
       ref="messageContainerBottomRef"
@@ -172,6 +174,7 @@
   import { mergeToolsById } from '../../../utils';
   import ScrollBtn from '../../ai-buttons/scroll-btn/scroll-btn.vue';
   import { goalSummary } from '../../goal/goal-display';
+  import GoalPendingMessages from '../../goal/goal-pending-messages.vue';
   import MessageTime from '../../message-tools/message-time/message-time.vue';
   import MessageTools, { type MessageToolsProps } from '../../message-tools/message-tools.vue';
   import MessageProcessList from '../message-process/message-process-list.vue';
@@ -185,6 +188,7 @@
 
   import type { OnInterruptResume } from '../../../ag-ui/types/interrupt';
   import type { IToolBtn, MessageSlotProps, TagSchema } from '../../../types';
+  import type { SteerPendingItem } from '../../chat-input/steer-pending-list';
   import type { UserQuestionAnsweredCardSlots } from '../interrupt-message/user-question/user-question-answered-card.vue';
 
   export type MessageContainerEmits = {
@@ -208,7 +212,10 @@
     onForkSourceClick?: (forkInfo: MessageForkInfo, message: Message) => Promise<void> | void;
     onInterruptResume?: OnInterruptResume; // ag-ui human-in-the-loop 中断响应回调
     onUserAction?: UserActionCallback;
+    /** 尚未采纳的输入单独显示，避免打断当前助手回复的分组、耗时和吸顶。 */
+    pendingSteers?: SteerPendingItem[];
     renderMode?: RenderMode;
+    steerRetryDisabled?: boolean;
     // 自定义 AI 消息反馈工具组（like/unlike/delete 一排）；以内置列表为基底，按 id 覆盖同名项、追加新项
     updateTools?: IToolBtn[];
     // 自定义用户消息工具组（copy/cite/edit/delete）；以内置列表为基底，按 id 覆盖同名项、追加新项；{ id, hidden: true } 可隐藏
@@ -260,7 +267,6 @@
     // 自定义单条消息渲染（默认回退到内部 MessageRender）
     default: (props: MessageSlotProps) => unknown;
     group: (props: { group: MessageGroup }) => unknown;
-    pending?: () => unknown;
   }>();
 
   /**
@@ -315,6 +321,7 @@
   };
 
   const visibleMessageGroups = computed(() => getVisibleMessageGroups(props.messageGroups, props.renderMode));
+  const showSteers = computed(() => props.pendingSteers?.length && !props.enableSelection && props.renderMode !== RenderMode.Share);
 
   /** 按问答轮次切分：每个用户消息组开启新一轮，保留全局下标供生成态 / 请求时间等按序号判断 */
   const messageTurns = computed(() =>

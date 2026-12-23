@@ -127,6 +127,20 @@ exportStatus: internal
 
 用户消息展示组件，右对齐。支持纯文本、多媒体（图片/文件）、文本引用、结构化引用、快捷指令，以及内联编辑。
 
+## 单条消息等待确认
+
+在 `UserMessage` 顶层设置 `loading: true`，该气泡会显示等待图标并暂时隐藏工具栏。收到确认后，将同一条消息的 `loading` 改为 `false` 或用正式消息替换。此字段仅用于前端展示，无需写入历史消息。
+
+```vue
+<MessageRender :message="{ ...userMessage, loading: true }" />
+```
+
+<div class="demo">
+  <UserMessageComp content="附上灰度数据和用户反馈" loading />
+</div>
+
+通过 `ChatContainer` 的 `pendingSteers` 提交目标补充时，组件会自动控制待采纳气泡的图标。接入方只需在采纳时移除对应条目，详见[目标模式](/components/setup/goal-mode#待采纳的用户消息)。
+
 ## 组件结构
 
 **正常模式**
@@ -143,13 +157,14 @@ exportStatus: internal
 │     .ai-user-message-binary-files → FileContent（readonly=true，每个文件独立渲染）
 │
 ├── .ai-user-message-content（气泡：bg #e1ecff，padding 8×12，border-radius 4px）
+│   ├── 蓝色旋转圆环（loading 为 true 时显示）
 │   └── CollapsibleContent（maxHeight = CONST_USER_MESSAGE_MAX_HEIGHT，200px）
 │         v-if: cite 为数组   → KeyValueContent（title + key/value 列表）
 │         v-else-if: 文档含标签 → MentionText（还原 @ 选中的资源）
 │         v-else-if: content   → TextContent × N（textParts 中每个文本片段一个实例）
 │
 └── MessageTools（.ai-user-message-tools）
-      v-if: messageToolsStatus !== 'hidden'
+      v-if: !loading && messageToolsStatus !== 'hidden'
       visibility: hidden（默认）→ visible（:hover 时）
       tools: [copy, edit, delete]，updateTools: []
       #prepend slot → MessageTime（createdAt，工具图标左侧）
@@ -522,6 +537,7 @@ binaryFiles 有值   → 进入编辑模式（editContent 可为空）
 | 属性名             | 类型                                                                                       | 说明                                                                      |
 | ------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | content            | `string \| InputContent[]`                                                                 | 消息内容，字符串或含 text/binary 的数组                                   |
+| loading | `boolean` | 默认关闭。开启后在气泡内显示等待图标并隐藏本条消息的工具栏 |
 | createdAt          | `number \| string`                                                                         | 消息创建时间，经 `MessageTools` 的 `#prepend` 插槽交给 `MessageTime` 渲染在工具图标左侧；无值时不展示 |
 | property           | `{ docSchema?: TagSchema; extra?: MessageExtra; artifacts?: AIFileInfo[] }`                                       | 附加属性；本组件消费 `docSchema` 与 `extra.cite` / `extra.shortcut` / `extra.context`  |
 | messageTools       | `IToolBtn[]`                                                                               | 自定义用户消息工具组；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，`{ id, hidden: true }` 可隐藏 |

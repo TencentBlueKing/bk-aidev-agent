@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { h, nextTick } from 'vue';
+import { nextTick } from 'vue';
 
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -41,7 +41,6 @@ import {
   shouldShowMessageProcess,
 } from '../chat-message/message-process/message-process-status';
 import MessageRender from '../chat-message/message-render/message-render.vue';
-import GoalPlanning from './goal-planning.vue';
 import GoalProgress from './goal-progress.vue';
 
 import type { GoalActivityMessage, Message, UserMessage } from '../../ag-ui/types';
@@ -113,11 +112,16 @@ describe('目标消息渲染', () => {
     await wrapper.setProps({ message: { ...user, property: {} } });
     expect(wrapper.find('.ai-goal-badge').exists()).toBe(false);
   });
-  it('规划提示由使用方决定展示时机和文案，文本不使用渐变动画', () => {
-    const wrapper = mount(GoalPlanning, { slots: { default: '正在思考中...' } });
-    expect(wrapper.get('[role="status"]').text()).toBe('正在思考中...');
-    expect(wrapper.find('.ai-loading').exists()).toBe(true);
-    expect(wrapper.find('.ai-message-loading-char').exists()).toBe(false);
+  it('用户气泡的等待状态由单条消息控制，关闭后保留正文和目标标记', async () => {
+    const wrapper = mount(MessageRender, { props: { message: { ...user, loading: true } } });
+    expect(wrapper.get('.ai-user-message').attributes('aria-busy')).toBe('true');
+    expect(wrapper.get('.ai-user-message-loading').attributes('aria-label')).toBe('处理中');
+    expect(wrapper.find('.ai-user-message-tools').exists()).toBe(false);
+    await wrapper.setProps({ message: { ...user, loading: false } });
+    expect(wrapper.find('.ai-user-message-loading').exists()).toBe(false);
+    expect(wrapper.find('.ai-user-message-tools').exists()).toBe(true);
+    expect(wrapper.get('.ai-user-message-content').text()).toBe('整理周报');
+    expect(wrapper.get('.ai-goal-badge').text()).toBe('目标');
   });
   it('普通任务组展示步骤，不能触发目标操作，状态取自活动正文', () => {
     const message = makeCard();
@@ -405,7 +409,10 @@ describe('ChatContainer 目标模式', () => {
         { messageId: 'in2', content: '补充要求' },
       ],
     });
-    expect(wrapper.findAll('.ai-goal-pending-message')).toHaveLength(2);
+    expect(wrapper.findAll('.ai-user-message-loading')).toHaveLength(2);
+    expect(wrapper.findAll('.ai-user-message-content').map(row => row.text())).toEqual(['整理周报', '补充要求', '补充要求']);
+    expect(wrapper.findAll('.ai-message-turn')).toHaveLength(1);
+    expect(wrapper.find('.ai-loading-message').exists()).toBe(false);
     expect(wrapper.find('.ai-steer-pending-list').exists()).toBe(false);
     expect(wrapper.get('.ai-goal-progress').text()).toContain('第 2 / 4 步');
     await wrapper.getComponent(ChatInput).vm.triggerSendMessage();
@@ -425,16 +432,13 @@ describe('ChatContainer 目标模式', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(onGoalAction).not.toHaveBeenCalled();
   });
-  it('空计划不推测规划文案和步数，使用方可以在消息末尾提供提示', () => {
+  it('空计划只保留目标栏，不推测规划文案和步数', () => {
     const card = makeCard();
     card.content.tasks = [];
     const { wrapper } = setup(true, { messages: [user, card] });
     expect(wrapper.text()).not.toContain('正在规划下一步');
     expect(wrapper.find('.ai-goal-progress').exists()).toBe(false);
-    const custom = mount(() =>
-      h(ChatContainer, { modelValue: '', messages: [user, card] }, { pending: () => '自定义规划提示' }),
-    );
-    expect(custom.text()).toContain('自定义规划提示');
+    expect(wrapper.get('.ai-goal-text').text()).toBe('整理周报');
   });
   it('确认删除只通知一次，直到外部替换消息才收起目标栏', async () => {
     const { wrapper, onGoalAction } = setup();
@@ -701,32 +705,44 @@ describe('引导回显与中断边界', () => {
       { messageId: 'edit', content, property: { goal_mode: true } },
     ];
     await wrapper.setProps({ pendingSteers });
-    const rows = wrapper.findAll('.ai-goal-pending-message');
+    const rows = wrapper.findAll('.ai-user-message').slice(1);
     expect(rows[0].find('.ai-goal-badge').exists()).toBe(false);
     expect(rows[1].get('.ai-goal-badge').text()).toBe('目标');
-    expect(rows[1].find('.ai-goal-pending-spinner').exists()).toBe(true);
+    expect(rows[1].find('.ai-user-message-loading').exists()).toBe(true);
     response.resolve(true);
     await flushPromises();
     expect(wrapper.get('.ai-goal-text').text()).toBe('整理周报');
     await wrapper.setProps({ messages: [user, makeCard(), { ...user, id: 'u2', messageId: 'u2', content }] });
-    expect(wrapper.findAll('.ai-goal-pending-message')).toHaveLength(2);
+    expect(wrapper.findAll('.ai-user-message-loading')).toHaveLength(2);
+    expect(wrapper.get('.ai-message-container').text()).toMatch(/导出 PDF.*请求中/);
     await wrapper.setProps({ pendingSteers: pendingSteers.slice(0, 1) });
-    expect(wrapper.findAll('.ai-goal-pending-message')).toHaveLength(1);
-    expect(wrapper.find('.ai-goal-pending .ai-goal-badge').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-user-message-loading')).toHaveLength(1);
+    expect(wrapper.findAll('.ai-user-message').at(-1)!.find('.ai-goal-badge').exists()).toBe(false);
     expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
   });
-  it('重新挂载时只按待采纳项的目标标记展示，失败重试保留标记', () => {
+  it('失败的目标编辑保留标记并显示重试，遵守输入框的禁用状态', async () => {
+    const retry = vi.fn();
     const { wrapper } = setup(true, {
       pendingSteers: [
-        { messageId: 'edit', content: '修改目标', property: { goal_mode: true }, retry: vi.fn() },
+        { messageId: 'edit', content: '修改目标', property: { goal_mode: true }, retry },
         { messageId: 'cancel', content: '退出', property: { goal_mode: false } },
         { messageId: 'normal', content: '普通补充' },
       ],
     });
-    const rows = wrapper.findAll('.ai-goal-pending-message');
+    const rows = wrapper.findAll('.ai-user-message').slice(1);
     expect(rows[0].get('.ai-goal-badge').text()).toBe('目标');
-    expect(rows[0].text()).toContain('重试');
-    expect(wrapper.findAll('.ai-goal-pending .ai-goal-badge')).toHaveLength(1);
+    expect(rows[0].find('.ai-user-message-loading').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-user-message-loading')).toHaveLength(2);
+    expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
+    const button = () => wrapper.get('.ai-message-container button');
+    expect(button().text()).toBe('重试');
+    await wrapper.setProps({ messageStatus: MessageStatus.Disabled });
+    expect(button().attributes('disabled')).toBeDefined();
+    await button().trigger('click');
+    expect(retry).not.toHaveBeenCalled();
+    await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+    await button().trigger('click');
+    expect(retry).toHaveBeenCalledTimes(1);
   });
   it('目标执行中普通表单沿用指令事件，由使用方决定如何处理', async () => {
     const form = { ...shortcut, components: [{ type: 'input', name: '渠道', key: 'channel' }] };

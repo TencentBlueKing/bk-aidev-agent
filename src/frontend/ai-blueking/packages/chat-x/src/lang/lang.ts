@@ -31,7 +31,6 @@ export const lang = {
   添加目标: 'Add goal',
   关闭目标模式: 'Leave goal mode',
   进行中的目标: 'Active goal',
-  正在规划下一步: 'Planning the next step',
   '目标操作失败，请重试': 'Goal action failed. Please try again.',
   修改目标: 'Edit goal',
   删除目标: 'Delete goal',

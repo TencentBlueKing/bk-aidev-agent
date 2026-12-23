@@ -56,7 +56,6 @@ export type { SteerPendingItem, SteerPendingListProps } from './chat-input/steer
 // } from './chat-message/interrupt-message';
 export * from './chat-message/interrupt-message';
 export { default as GoalBar } from './goal/goal-bar.vue';
-export { default as GoalPlanning } from './goal/goal-planning.vue';
 export { default as GoalProgress } from './goal/goal-progress.vue';
 export { default as GoalTag } from './goal/goal-tag.vue';
 import MessageContainer from './chat-message/message-container/message-container.vue';

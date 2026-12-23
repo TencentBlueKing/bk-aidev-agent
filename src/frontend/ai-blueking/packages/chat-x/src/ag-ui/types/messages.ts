@@ -227,4 +227,7 @@ export interface ToolMessage extends BaseMessage<MessageRole.Tool, string> {
   toolCallId: string;
 }
 
-export type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string>;
+export type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string> & {
+  /** 这条输入正在等待确认。由前端控制，收到正式回显后清除。 */
+  loading?: boolean;
+};

@@ -17,7 +17,7 @@ relatedComponents:
   - slug: chat-input
     relation: 常与 ChatInput 组合构成完整对话界面
   - slug: loading-message
-    relation: 末尾为用户消息时自动追加 Loading 消息组
+    relation: 末尾用户消息确认后自动追加 Loading 消息组
   - slug: interrupt-message
     relation: 透传 onInterruptResume；末条 interrupt 消息不触发组 hover
 sinceVersion: 1.0.0
@@ -321,7 +321,7 @@ sinceVersion: 1.0.0
 
 - **消息分组**：将连续的非用户消息合并为一组，每组共享一个工具栏
 - **Tool 消息关联**：自动将 `role: 'tool'` 消息注入到对应 Assistant 消息的 toolCall 中
-- **Loading 自动注入**：末尾为用户消息时，自动追加 Loading 动画组
+- 末条用户消息设置 `loading: true` 时，等待图标显示在该气泡内。确认后清除该字段，若末条仍为用户消息，恢复助手的「请求中」占位。
 - **过程状态栏**：有内容的助手组在消息上方展示状态。生成中（`streaming` / `stop-loading` / `fetching` / `pending`，且非分享态）最后一组显示「处理中」；终态按组内最后一条显示「失败 / 已停止 / 已禁用」，其余为「已完成」。终态默认保留本轮最后一条 `assistant` 或更早的 `flow_agent` / 第三方审批及后续全部消息，仅折叠展示起点之前的消息；没有 `assistant` 时全部展示
 - **滚动管理**：`messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，离开底部时显示「返回底部」；`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏也按终态展示。挂载时通过 `jumpToBottom()` 瞬时贴底，避免切换会话时从顶部平滑滚到底部的动画
 - **多选模式**：支持按消息组勾选，用户消息与 AI 回复联动选中
@@ -1208,6 +1208,8 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | messageToolsStatus       | `MessageToolsStatus`                                                                         | —       | 工具栏状态，透传给 `MessageTools` 和 `MessageRender`                                                                                     |
 | messageToolsTippyOptions | `AITippyProps`                                                                               | —       | 透传给 `MessageTools` 和 `MessageRender`（进而透传给 `UserMessage` 的工具栏）的 Tippy 配置，用于自定义 tooltip 挂载点、位置等（如 `appendTo`、`placement`、`zIndex`） |
 | enableSelection          | `boolean`                                                                                    | `false` | 是否启用多选模式                                                                                                                         |
+| pendingSteers | `SteerPendingItem[]` | — | 在消息末尾、助手加载占位之前显示待采纳的用户气泡。分享和多选时隐藏 |
+| steerRetryDisabled | `boolean` | `false` | 禁用发送失败条目的重试按钮。使用 ChatContainer 时由输入框发送状态决定 |
 | onAgentAction            | `(tool: IToolBtn, messages: Message[]) => Promise<string[] \| void> \| string[] \| void`     | —       | AI 消息工具操作回调；`copy` 操作由内部处理，`like/unlike` 应返回反馈原因字符串数组；非本地按钮返回未决 Promise 时自动展示 loading 并保持该组工具栏可见 |
 | onAgentFeedback          | `(tool: IToolBtn, messages: Message[], reasonList: string[], otherReason: string) => void`   | —       | AI 消息反馈提交回调（点赞/踩选完原因后触发）                                                                                             |
 | onUserAction             | `(tool: IToolBtn, message: Message) => Promise<string[] \| void> \| string[] \| void`        | —       | 用户消息工具操作回调；返回未决 Promise 时对应按钮自动展示 loading                                                                        |
@@ -1244,7 +1246,6 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | answeredQuestion | `{ item, index, status }`                                                                                   | 自定义 UserQuestion 已回答回显，透传给 MessageRender → InterruptMessageRender            |
 | codeHeader       | `{ language: string; token: Token[] }`                                                                      | 代码块头部，透传给默认 MessageRender                                                      |
 | default          | `MessageSlotProps`：`{ message, messageTools, messageToolsStatus, tippyOptions, onAction, onForkSourceClick, onInputConfirm, onShortcutConfirm, onInterruptResume }` | 自定义单条消息渲染；字段与 MessageRender props 对齐，可 `<MessageRender v-bind="slotProps" />`，回调已绑定当前消息。终态折叠时只传入当前可见消息；消息分组外层容器与 `#group` 未覆盖时的过程状态栏、工具栏仍由容器管理 |
-| pending          | 无 | 默认分组下在最后一条消息之后展示临时内容。若末组为自动追加的 Loading，插槽位于加载提示前 |
 | group            | `{ group: MessageGroup }`                                                                                   | 自定义单个消息组内容，替换默认 Checkbox、过程状态栏、消息列表与 `MessageTools`；外层组容器仍由组件管理 |
 
 ## 类型定义
@@ -1293,4 +1294,4 @@ enum MessageToolsStatus {
 - [MessageTime](/components/feedback/message-time) — AI 消息组工具栏右侧的时间
 - [InterruptMessage 中断消息](/components/agent/interrupt-message) — `role: 'interrupt'` 的渲染与 `onInterruptResume` 透传
 - [ChatInput](/components/input/chat-input) — 常与输入区组合构成完整对话界面
-- [LoadingMessage](/components/message/loading-message) — 末尾为用户消息时自动追加加载组
+- [LoadingMessage](/components/message/loading-message) — 等待助手回复时显示的加载组

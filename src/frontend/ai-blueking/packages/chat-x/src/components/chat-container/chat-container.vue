@@ -179,22 +179,13 @@
             :on-user-action="onUserAction"
             :on-user-input-confirm="onUserInputConfirm"
             :on-user-shortcut-confirm="onUserShortcutConfirm"
+            :pending-steers="directSteers"
             :render-mode="renderMode"
+            :steer-retry-disabled="steerRetryDisabled"
             :update-tools="updateTools"
             :user-message-tools="userMessageTools"
             @stop-streaming="handleStopStreaming"
           >
-            <template
-              v-if="!readOnly && (directSteers?.length || $slots.pending)"
-              #pending
-            >
-              <GoalPendingMessages
-                v-if="directSteers?.length"
-                :disabled="steerRetryDisabled"
-                :items="directSteers"
-              />
-              <slot name="pending" />
-            </template>
             <template #group="{ group }">
               <slot
                 name="group"
@@ -410,7 +401,6 @@
   import { isMessageGenerating } from '../chat-message/message-process/message-process-status';
   import GoalBar from '../goal/goal-bar.vue';
   import GoalEditor from '../goal/goal-editor.vue';
-  import GoalPendingMessages from '../goal/goal-pending-messages.vue';
   import MessageLoading from '../message-loading/message-loading.vue';
   import SelectionFooter from '../selection-footer/selection-footer.vue';
   import { scrollLocateTarget } from './locate-message-scroll';
@@ -491,7 +481,6 @@
     interruptQuestion: UserQuestionCardSlots['question'];
     'menu-item'?: InstanceType<typeof ChatInput>['$slots']['menu-item'];
     message: (props: MessageSlotProps) => null | undefined | VNode;
-    pending?: () => unknown;
     welcome: (props: {
       openingRemark: ChatContainerProps['openingRemark'];
       welcomeTitle: ChatContainerProps['welcomeTitle'];
@@ -501,7 +490,7 @@
     defineProps<
       ChatContainerProps &
         Omit<ChatInputProps, 'goalComposer'> &
-        Omit<MessageContainerProps, 'enableSelection' | 'messageGroups' | 'messageToolsTippyOptions'>
+        Omit<MessageContainerProps, 'enableSelection' | 'messageGroups' | 'messageToolsTippyOptions' | 'pendingSteers' | 'steerRetryDisabled'>
     >(),
     {
       // 显式给 undefined，避免 Boolean 类型 prop 在未传时被 Vue 转成 false，从而无法区分「外部受控」与「内部自持」

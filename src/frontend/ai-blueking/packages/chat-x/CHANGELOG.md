@@ -1,5 +1,117 @@
 # Changelog
 
+## 2026-12-23 11:16:04
+
+**Goal 目标模式（待发布）**
+
+`@blueking/chat-x` 新增目标栏、步骤进度、目标操作和待采纳输入的气泡展示。本次适配业务协议 v3.3，组件包版本以实际发布为准。
+
+- **仅使用普通对话**可沿用原配置。自定义消息渲染、菜单和快捷指令的项目请检查下方的类型变化。
+- **只展示已有目标**时，把当前会话的目标摘要或实时快照合入 `messages` 即可。组件可以只读展示目标栏，不需要操作回调。
+- **开放目标操作**时，由接入方检查 `capabilities.goal_protocol === 3`，确认服务端支持 v3.3 后传入 `onGoalAction`。能力值只区分主版本。`chat-x` 负责展示和交互，接入方负责请求、解析 SSE、合并消息和处理回执。
+
+### Added
+
+#### 在现有 ChatContainer 中接入
+
+沿用现有的普通发送、停止和中断回调。示例中的 `canUseGoal` 表示已通过上述能力检查。支持执行中补充、改写或切换目标时，设 `canSteer` 为 `true`。`sendWhileStreaming` 默认关闭，不影响暂停。
+
+```vue
+<ChatContainer
+  :key="sessionKey"
+  v-model="input"
+  :messages="messages"
+  :message-status="messageStatus"
+  :on-goal-action="canUseGoal ? handleGoalAction : undefined"
+  :send-while-streaming="canSteer"
+  :pending-steers="pendingSteers"
+  :on-send-message="sendMessage"
+  :on-interrupt-resume="resume"
+  :on-stop-sending="stop"
+  @stop-streaming="stop"
+/>
+```
+
+切换会话时更换 `sessionKey`，按会话隔离草稿、消息、待采纳输入和执行信息，避免旧流写入新会话。
+
+| 界面 | 显示条件与更新方式 |
+| --- | --- |
+| 「＋ → 目标」与输入框标签 | 传入 `onGoalAction` 后显示内置入口，选择后可新建。无需在 `menuSources` 添加 `goal`。分享和多选时隐藏输入区 |
+| 用户气泡上方的「目标」 | 仅在 `UserMessage.property.goal_mode === true` 时显示。新建和修改全文时保存并回显该标记，普通补充和退出时省略。目标结束后历史标记保留 |
+| 输入框上方的目标栏 | 取 `messages` 中最后一条显式目标，读取 `content.goal_status`。`running` 显示「进行中的目标」，`paused` 显示「已暂停」，有未处理的问询或审批时显示「待确认」。`failed` 保留目标栏并显示「失败」。`completed` 或 `cancelled` 收起目标栏和当前目标标签，不回退到旧目标 |
+| 「第 N / M 步」 | 仅在 `running` 或 `paused` 时，从 `tasks` 取第一个执行中步骤，否则取最后一个暂停步骤。悬浮或聚焦可查看详情。仅有摘要、任务为空或尚无当前步时隐藏步数，协议没有独立的规划状态 |
+| 普通任务步骤卡 | 快照的 `goal_content === ''` 时，仅在消息区展开步骤，不替换当前目标。正文非空的显式目标不在消息区重复渲染 |
+
+#### 接收六种 GoalAction
+
+`onGoalAction` 的类型为 `OnGoalAction`，支持同步和异步返回。返回 `false` 或抛错会保留草稿，不触发普通发送。返回 `true` 或正常结束表示接受本次提交。**目标栏只随接入方回填的 `messages` 更新**。除 `create` 外，操作都携带当前 `message`，提交前请核对会话、执行、`goal_id` 和 `goal_version`。
+
+| `action.kind` | 额外字段 | 接入方处理 |
+| --- | --- | --- |
+| `create` 新建 | `draft` | 先调用 `session_content/` 保存带 `property.goal_mode: true` 的用户消息，再调用 `chat_completion/`，在 `execute_kwargs` 中传 `goal_mode: 'enable'`、`persist_input: false` |
+| `edit` 修改 | `message, content` | `content` 是完整正文。执行中调用 `chat_steer/`，顶层传 `goal_id`、`message_id`、`input`，在 `execute_kwargs` 中传 `goal_mode: 'enable'`、`persist_input: true`，无需另存。手动暂停后按新建流程保存并启动，执行参数补充 `goal_id`、`expected_goal_version`、`previous_run_id` |
+| `pause` 暂停 | `message` | 执行中的两个停止按钮都触发此操作。调用 `session_content/stop/`，传 `action: 'pause_goal'`。确认生效后更新目标并将 `messageStatus` 设为 `MessageStatus.Complete`。暂停被拒绝时保留原执行，避免再发普通停止请求 |
+| `delete` 删除 | `message` | 用户确认后调用 `session_content/stop/`，传 `action: 'cancel_goal'`。生效后移除临时目标，保留历史对话 |
+| `switch` 切换 | `message, draft` | 确认后只回调一次 `switch`。先等旧目标的 `cancel_goal` 生效，再按 `create` 新建 |
+| `exit` 退出 | `message, draft` | 关闭当前目标标签后可撤销，下一次发送才触发。传 `execute_kwargs.goal_mode: 'cancel'`。有活动执行时走 `chat_steer/`，否则先保存再启动 |
+
+- 按 `GoalDraft.entry` 处理草稿。`input` 携带 `content`、`docSchema` 和可选的 `shortcut`。`form` 携带 `shortcut` 和 `formModel`。`shortcut` 由实例方法 `submitShortcut(shortcut)` 直接提交。三种入口都可携带 `model`、`reasoningEffort` 和 `cite`。普通表单仍触发 `shortcutSubmit`。
+- 普通补充走 `onSendMessage`，省略 `execute_kwargs.goal_mode`，默认保留当前目标（`keep`）。暂停或失败后发送普通消息可重新激活原目标。问询或审批走原中断的 `resume`，处理前不能直接编辑或继续。
+- 手动继续和失败重试由接入方提供入口。调用 `chat_completion/` 时在 `execute_kwargs` 传 `goal_action: 'continue'` 或 `'retry'` 及 `previous_run_id`，省略 `goal_mode`。这两项不触发 `onGoalAction`。重新执行时同步更新 `messageStatus` 为 `Pending` 或 `Streaming`。
+- 上述请求都带 `session_code`。新建、改写、退出、继续和重试的执行请求在 `execute_kwargs` 中传 `stream: true`、`stream_mode: 'start'`。暂停、删除、继续和重试都需要 `goal_id`、`expected_goal_version`、`command_id`。停止接口另传 `run_id`，继续和重试的控制字段放在 `execute_kwargs` 内。
+- HTTP 202 仅表示受理。结果未知时按原参数退避重试，控制操作复用 `command_id`，Steer 复用 `message_id`。已保存但启动失败时只重试启动。根据 `Content-Type` 区分 SSE 与 JSON 回执。
+- 运行中编辑遇到 `STEER_RUN_ENDED` 时，等原流结束。只有确认仍是同一会话、目标版本和执行，且目标已暂停、没有待处理的中断时，才按暂停编辑流程补发。
+
+#### 恢复会话和合并实时进度
+
+摘要和快照都使用 `MessageRole.Activity` 和 `MessageContentType.Goal`（`'GOAL'`）。将下面的快照放入 `messages`，可看到「进行中的目标」和「第 1 / 2 步」。将 `goal_status` 改为 `'completed'` 即可验证目标栏收起。
+
+```ts
+import { MessageContentType, MessageRole, MessageStatus, type GoalActivityMessage } from '@blueking/chat-x'
+
+const goal: GoalActivityMessage = {
+  id: 'm1', messageId: 'm1', role: MessageRole.Activity,
+  activityType: MessageContentType.Goal, status: MessageStatus.Complete,
+  content: {
+    goal_id: 'g1', goal_version: 1, revision: 1, source_message_id: 'u1',
+    goal_content: '整理本周发布记录并标注风险', goal_status: 'running',
+    tasks: [
+      { task_id: 't1', subject: '汇总记录', description: '读取发布单', status: 'running' },
+      { task_id: 't2', subject: '标注风险', description: '核对灰度数据', status: 'pending' },
+    ],
+  },
+}
+```
+
+`message.status` 表示单条消息状态，`messageStatus` 控制本轮交互。**只有 `content.goal_status` 能确认目标是否完成**，不能根据步数或 `RUN_FINISHED` 收起目标栏。
+
+1. **刷新或切换会话**时，从 `session_property.goal_info` 恢复 `GoalInfoMessage`。`content` 包含 `goal_id`、`goal_version`、`source_message_id`、`goal_content`、`goal_status`、`run_id`。使用本地唯一的 `id` 和 `messageId`，无需补造 `revision` 和 `tasks`。历史接口及 `MESSAGES_SNAPSHOT` 只同步对话，保留当前临时目标。
+2. **接管已有执行**时用 `attach`。收到 `activityType: 'GOAL'`、`replace: true` 的 `ACTIVITY_SNAPSHOT` 后，核对会话和执行归属，用真实 `messageId` 和完整快照替换摘要。同一 `goal_id` 先比较 `goal_version`，同版按真实 `messageId` 仅接受更高的 `revision`。版本号与修订号都需为正安全整数。每次整表替换 `tasks`，保留已有任务的 `task_id`。
+3. **换版、删除或退出**时，每个会话只保留一个当前显式目标。`revised` 只结束旧版。删除或退出生效后忽略旧目标的迟到快照，保留用户原文和交付内容。
+
+### Changed
+
+- **待采纳输入**沿用 `pendingSteers`。有目标时在消息末尾展示用户气泡，普通对话继续使用 `SteerPendingList`。`SteerPendingItem` 传入 `messageId`、`content`，修改目标时加 `property.goal_mode: true`。等待时沿用蓝色圆环，提供 `retry` 时显示「发送失败」和「重试」。
+- **正式回显**时，用 `rawEvent.data.input_id` 匹配待采纳项的 `messageId`，从 `pendingSteers` 移除该项。按正式 `messageId` 将正文和 `rawEvent.data.message.property.goal_mode` 合入 `messages`。同一输入只放在一个列表中，避免重复显示。
+- **单条用户消息**新增顶层 `UserMessage.loading?: boolean`。接入方直接在 `messages` 中展示等待确认的输入时，设为 `true` 可显示圆环并隐藏该条工具栏。末条用户消息等待确认时不再追加助手加载提示。正式回显后清除该字段。
+- **助手过程栏**沿用 `enableMessageCollapse`，默认开启。仅有目标快照时隐藏。要展示耗时，请在用户提问和最终回复上提供 `createdAt`（毫秒时间戳或可解析的时间字符串），耗时包含等待用户确认的时间。
+
+### 升级检查
+
+- **自定义渲染与类型映射**需覆盖 `MenuItemType` 的 `'goal'` 和 `MessageContentType.Goal`。`ActivityMessage.content` 新增 `GoalInfo` 和 `GoalContent`。`property.extra.context[]` 支持 `checkboxGroup`，动态字段值从 `string` 放宽为 `unknown`，读取前先判断类型。
+- **自定义消息区**可从 `ChatContainer` 的 `#default` 取得 `goalCard` 和 `pendingSteers`。自定义 `#group` 或 `onAgentAction` 仍会收到原始消息组，可用 `isMessageListItem` 过滤显式目标。独立使用 `MessageContainer` 时自行传入 `pendingSteers` 和 `steerRetryDisabled`。
+- **自行组合组件**时，`ChatInput` 可通过 `useGoalMode` 返回的 `composer` 设置 `goalComposer`，用 `#panel` 展示编辑面板。包入口导出 `GoalBar`、`GoalProgress`、`GoalTaskList`、`GoalTag`、`GoalActivityContent`、`GoalIcon` 和 `selectGoalProgress`。
+- **已接入早期 Goal 分支**的项目请移除 `#pending` 和 `GoalPlanning`，等待采纳的输入改用 `pendingSteers`，无需推断「正在规划下一步」。操作携带的 `message` 类型扩展为 `GoalMessage`，用 `isGoalMessage` 识别摘要和快照，读取 `tasks` 前先用 `isGoalActivity` 判断。`GoalContent.reason` 仅保留 `removed`、`mode_cancelled`、`revised`。
+
+### 本地联调
+
+在 `packages/chat-x` 运行 `pnpm dev`，访问开发服务下的两个示例。示例使用本地模拟数据，不随组件包发布。
+
+- [周报对话](./playground/goal/goal-stream.vue) `/?demo=goal-stream` 可验证暂停与继续、问询恢复、步骤更新和完成收起。
+- [协议示例](./playground/goal-demo.vue) `/?demo=goal` 可验证刷新恢复摘要、接管恢复步骤、同步历史、重复回执和保存成功后启动失败。
+
+完整代码见[目标模式接入指南](./wikis/components/setup/goal-mode.md)、[操作类型](./src/types/goal.ts)、[消息类型](./src/ag-ui/types/goal.ts)、[请求构造](./playground/goal/requests.ts)、[回执处理](./playground/goal/consumer.ts)和[消息合并](./playground/goal/messages.ts)。
+
 ## 2026-11-17 11:30:00
 
 修复提问吸附后「在对话中定位」被挡住，以及分享态分叉点仍可点击。
