@@ -9,7 +9,8 @@
 
 import type { Ref } from 'vue';
 
-import { MessageRole } from '@blueking/chat-x';
+import { buildObservabilityTraceUrl, canOpenAgentObservation, resolveAssistantTraceId } from '@blueking/chat-helper';
+import { MessageRole, useClipboard } from '@blueking/chat-x';
 
 import {
   applyRequestOptionsContext,
@@ -72,6 +73,7 @@ export function useToolActions(params: UseToolActionsParams): UseToolActionsRetu
     reportError,
     stopGeneration,
   } = params;
+  const { copy } = useClipboard();
 
   /**
    * 处理删除消息（AI 消息组 + 对应的用户消息）
@@ -166,6 +168,22 @@ export function useToolActions(params: UseToolActionsParams): UseToolActionsRetu
 
     if (tool.id === 'delete') {
       await handleDeleteMessages(messages);
+      return;
+    }
+
+    if (tool.id === 'copyRequestId') {
+      const traceId = resolveAssistantTraceId(messages);
+      if (!traceId) return;
+      await copy(traceId);
+      return;
+    }
+
+    if (tool.id === 'agentObservation') {
+      const observability = chatHelper.value?.agent.observability?.value;
+      if (!observability || !canOpenAgentObservation(observability)) return;
+      const url = buildObservabilityTraceUrl(observability.traceUrlTemplate, resolveAssistantTraceId(messages));
+      if (!url) return;
+      window.open(url, '_blank', 'noopener,noreferrer');
       return;
     }
 

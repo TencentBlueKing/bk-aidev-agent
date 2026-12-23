@@ -248,7 +248,7 @@ const handleError = (error: Error) => {
 | `shareLoading` | `boolean` | `false` | 分享操作加载中（仅集成模式，独立模式自动管理） |
 | `helloText` | `string` | - | 欢迎语 |
 | `messageTools` | `IToolBtn[]` | - | 自定义 AI 消息主工具组（与内置按 id 合并） |
-| `updateTools` | `IToolBtn[]` | - | 自定义 AI 消息反馈工具组（与内置按 id 合并） |
+| `updateTools` | `MessageToolsConfig` | - | 支持 `IToolBtn[]` 或 `(messages: readonly Message[]) => IToolBtn[]`，按当前助手消息组与内置工具合并。`more`、`copyRequestId`、`agentObservation` 为小鲸保留 ID。 |
 | `prompts` | `string[]` | - | 预设提示词列表 |
 | `resources` | `IHostResourceItem[]` | - | 资源列表（`@` 触发）；内部映射为 `menuSources` |
 

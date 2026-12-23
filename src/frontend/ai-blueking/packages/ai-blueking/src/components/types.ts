@@ -23,7 +23,7 @@ import type {
 } from '../types';
 import type { IAgentInfo, ILlmItem, ISession } from '@blueking/chat-helper';
 import type { RenderMode, TagSchema } from '@blueking/chat-x';
-import type { AiSizeMode, IModelOption, IToolBtn, Message, MessageSlotProps } from '@blueking/chat-x';
+import type { AiSizeMode, IModelOption, IToolBtn, Message, MessageSlotProps, MessageToolsConfig } from '@blueking/chat-x';
 import type { TippyOptions } from 'vue-tippy';
 
 /**
@@ -258,10 +258,10 @@ export interface ChatBotProps {
   skills?: IHostSkillItem[];
 
   /**
-   * 自定义 AI 消息反馈工具组（like/unlike/delete 一排）
-   * 合并规则同 messageTools
+   * 自定义 AI 消息反馈工具组，可传数组或按助手消息组返回数组的函数。
+   * 按 id 与内置项合并，更多菜单由小鲸根据当前消息组追加。
    */
-  updateTools?: IToolBtn[];
+  updateTools?: MessageToolsConfig;
 
   // === 基础配置 ===
   /**

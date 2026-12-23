@@ -24,6 +24,7 @@ describe('resolveChatFeatures', () => {
       messageMinimap: true,
       sessionFork: true,
       messageShare: true,
+      messageObservability: false,
     });
     first.messageDelete.user = false;
     first.messageFeedback.like = false;
@@ -65,5 +66,18 @@ describe('resolveChatFeatures', () => {
     expect(isMessageToolEnabled(features, 'assistant', { id: 'unlike' })).toBe(false);
     expect(isMessageToolEnabled(features, 'assistant', { id: 'share' })).toBe(false);
     expect(isMessageToolEnabled(features, 'assistant', { id: 'collect', triggerSelection: true })).toBe(true);
+  });
+
+  it('观测入口缺省关闭，开启后 more / copyRequestId / agentObservation 同时放开', () => {
+    const closed = resolveChatFeatures();
+    expect(closed.messageObservability).toBe(false);
+    expect(isMessageToolEnabled(closed, 'assistant', { id: 'more' })).toBe(false);
+    expect(isMessageToolEnabled(closed, 'assistant', { id: 'copyRequestId' })).toBe(false);
+    expect(isMessageToolEnabled(closed, 'assistant', { id: 'agentObservation' })).toBe(false);
+
+    const opened = resolveChatFeatures({ messageObservability: true });
+    expect(isMessageToolEnabled(opened, 'assistant', { id: 'more' })).toBe(true);
+    expect(isMessageToolEnabled(opened, 'assistant', { id: 'copyRequestId' })).toBe(true);
+    expect(isMessageToolEnabled(opened, 'assistant', { id: 'agentObservation' })).toBe(true);
   });
 });

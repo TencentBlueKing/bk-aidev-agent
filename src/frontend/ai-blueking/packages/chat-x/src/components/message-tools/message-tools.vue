@@ -23,6 +23,15 @@
           :tippy-options="tippyOptions"
           @confirm="handleDeleteConfirm(tool)"
         />
+        <MoreTool
+          v-else-if="tool.id === 'more'"
+          v-bind="buttonProps(tool)"
+          :disabled="isToolDisabled(tool)"
+          :loading="isToolLoading(tool)"
+          :menu-items="tool.menuItems"
+          :tippy-options="tippyOptions"
+          @action="handleAction"
+        />
         <ToolBtn
           v-else
           v-bind="buttonProps(tool)"
@@ -82,6 +91,15 @@
           :tippy-options="tippyOptions"
           @confirm="handleDeleteConfirm(tool)"
         />
+        <MoreTool
+          v-else-if="tool.id === 'more'"
+          v-bind="buttonProps(tool)"
+          :disabled="isToolDisabled(tool)"
+          :loading="isToolLoading(tool)"
+          :menu-items="tool.menuItems"
+          :tippy-options="tippyOptions"
+          @action="handleAction"
+        />
         <ToolBtn
           v-else
           v-bind="buttonProps(tool)"
@@ -111,6 +129,7 @@
   import { isPromiseLike } from '../../utils/utils';
   import ToolBtn from '../ai-buttons/tool-btn/tool-btn.vue';
   import DeleteTool from './delete-tool/delete-tool.vue';
+  import MoreTool from './more-tool/more-tool.vue';
   import UserFeedback from './user-feedback/user-feedback.vue';
 
   import type { UserMessage } from '../../ag-ui/types/messages';
@@ -149,7 +168,15 @@
   const buttonProps = ({ id, name, description, icon }: IToolBtn) => ({ id, name, description, icon });
 
   // 纯本地交互按钮不进入按钮级 loading（like/unlike 已有独立反馈弹窗 loading）
-  const LOCAL_ACTION_TOOL_IDS = new Set<string>(['copy', 'share', 'edit', 'cite']);
+  const LOCAL_ACTION_TOOL_IDS = new Set<string>([
+    'copy',
+    'share',
+    'edit',
+    'cite',
+    'more',
+    'copyRequestId',
+    'agentObservation',
+  ]);
 
   const feedbackTippyRef = useTemplateRef<InstanceType<typeof Tippy> & ReturnType<typeof useTippy>[]>(
     'feedbackTippyRef',

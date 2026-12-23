@@ -24,5 +24,6 @@
  * IN THE SOFTWARE.
  */
 
+export * from './trace-id';
 export * from './type';
 export * from './use-message';

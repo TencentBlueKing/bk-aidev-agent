@@ -10,6 +10,8 @@ import { ref, shallowRef } from 'vue';
 
 import { vi } from 'vitest';
 
+import { type AssistantMessage, MessageRole, MessageStatus } from '@blueking/chat-x';
+
 import { useErrorReporter } from '../components/composables/use-error-reporter';
 
 import type { ChatBusinessManager } from '../manager/business/chat-business-manager';
@@ -25,6 +27,17 @@ export function createMockAIMessage(overrides: Record<string, any> = {}) {
     role: 'assistant',
     content: 'Hi there!',
     ...overrides,
+  };
+}
+
+export function createTraceMessage(traceId?: string): AssistantMessage {
+  return {
+    id: traceId ?? 'assistant',
+    messageId: traceId ?? 'assistant',
+    role: MessageRole.Assistant,
+    status: MessageStatus.Complete,
+    content: 'ok',
+    property: { trace_id: traceId },
   };
 }
 
@@ -75,9 +88,23 @@ export function createMockChatHelper(): IChatHelper {
     agent: {
       chat: vi.fn().mockResolvedValue(undefined),
       getAgentInfo: vi.fn().mockResolvedValue({}),
+      getObservability: vi.fn().mockResolvedValue({
+        enabled: false,
+        bkmonitorUrl: '',
+        spaceUid: '',
+        appName: '',
+        traceUrlTemplate: '',
+      }),
       getLlms: vi.fn().mockResolvedValue([]),
       handleRole: vi.fn(),
       info: ref(null) as any,
+      observability: ref({
+        enabled: false,
+        bkmonitorUrl: '',
+        spaceUid: '',
+        appName: '',
+        traceUrlTemplate: '',
+      }),
       isChatting: ref(false),
       isModelsLoading: ref(false),
       models: ref([]),

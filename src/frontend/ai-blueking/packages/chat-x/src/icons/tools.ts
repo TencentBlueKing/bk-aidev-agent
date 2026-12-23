@@ -27,6 +27,7 @@
 import { h } from 'vue';
 
 import { commonSVGProps } from '../common';
+import { MoreIcon } from './shortcuts';
 export const CopyIcon = h(
   'svg',
   {
@@ -228,6 +229,95 @@ export const CollapsedAsideIcon = h(
     }),
   ],
 );
+/** 设计稿 复制请求ID，原稿 16×16 描边 */
+export const CopyRequestIdIcon = h(
+  'svg',
+  {
+    ...commonSVGProps,
+    class: {
+      [commonSVGProps.class]: true,
+      'ai-copy-request-id-icon': true,
+    },
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    style: {
+      ...commonSVGProps.style,
+      fill: 'none',
+    },
+  },
+  [
+    h('rect', {
+      x: '1.5',
+      y: '5',
+      width: '10',
+      height: '9',
+      rx: '1',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1',
+    }),
+    h('path', {
+      d: 'M4.5 5V3C4.5 2.44772 4.94772 2 5.5 2H13.5C14.0523 2 14.5 2.44772 14.5 3V10C14.5 10.5523 14.0523 11 13.5 11H11.5',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1',
+    }),
+    h('path', {
+      d: 'M4.25 7.5V11.5',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1',
+      'stroke-linecap': 'square',
+    }),
+    h('path', {
+      d: 'M6.5 7.5H7.6C8.65 7.5 9.5 8.35 9.5 9.4V9.6C9.5 10.65 8.65 11.5 7.6 11.5H6.5V7.5Z',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1',
+      'stroke-linejoin': 'round',
+    }),
+  ],
+);
+
+/** 设计稿 Agent观测，原稿 16×16 描边 + 角标实心星 */
+export const AgentObservationIcon = h(
+  'svg',
+  {
+    ...commonSVGProps,
+    class: {
+      [commonSVGProps.class]: true,
+      'ai-agent-observation-icon': true,
+    },
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    style: {
+      ...commonSVGProps.style,
+      fill: 'none',
+    },
+  },
+  [
+    h('path', {
+      d: 'M8.5 2.5H3C2.44772 2.5 2 2.94772 2 3.5V13C2 13.5523 2.44772 14 3 14H12.5C13.0523 14 13.5 13.5523 13.5 13V8',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1',
+      'stroke-linecap': 'round',
+    }),
+    h('path', {
+      d: 'M3.75 8.75H5.5L6.75 6.25L8.5 11L9.75 8.75H11.75',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }),
+    h('path', {
+      d: 'M12.25 1.25C12.35 2.75 13 3.4 14.5 3.5C13 3.6 12.35 4.25 12.25 5.75C12.15 4.25 11.5 3.6 10 3.5C11.5 3.4 12.15 2.75 12.25 1.25Z',
+      fill: 'currentColor',
+    }),
+  ],
+);
+
 export const ToolIconsMap = {
   copy: CopyIcon,
   cite: CiteIcon,
@@ -240,6 +330,9 @@ export const ToolIconsMap = {
   edit: EditIcon,
   activeLike: ActiveLikeIcon,
   activeUnLike: ActiveUnLikeIcon,
+  more: MoreIcon,
+  copyRequestId: CopyRequestIdIcon,
+  agentObservation: AgentObservationIcon,
 } as const;
 
 export type ToolIcons = keyof typeof ToolIconsMap;

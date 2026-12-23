@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { isAgentCapabilityEnabled, isSessionSteerEnabled } from './capabilities';
+import { isAgentCapabilityEnabled, isMsgObservabilityEnabled, isSessionSteerEnabled } from './capabilities';
 
 describe('isSessionSteerEnabled', () => {
   it('uses the explicit sessionSteer boolean when present', () => {
@@ -30,5 +30,18 @@ describe('isAgentCapabilityEnabled', () => {
     expect(isAgentCapabilityEnabled({ capabilities: {} }, 'messageDelete')).toBe(true);
     expect(isAgentCapabilityEnabled({ capabilities: { messageRebuild: false } }, 'messageRebuild')).toBe(false);
     expect(isAgentCapabilityEnabled({ capabilities: { sessionFork: true } }, 'sessionFork')).toBe(true);
+  });
+});
+
+describe('isMsgObservabilityEnabled', () => {
+  it('defaults missing or non-true values to disabled', () => {
+    expect(isMsgObservabilityEnabled(undefined)).toBe(false);
+    expect(isMsgObservabilityEnabled(null)).toBe(false);
+    expect(isMsgObservabilityEnabled({ capabilities: {} })).toBe(false);
+    expect(isMsgObservabilityEnabled({ capabilities: { msgObservability: false } })).toBe(false);
+  });
+
+  it('enables only when msgObservability is true', () => {
+    expect(isMsgObservabilityEnabled({ capabilities: { msgObservability: true } })).toBe(true);
   });
 });
