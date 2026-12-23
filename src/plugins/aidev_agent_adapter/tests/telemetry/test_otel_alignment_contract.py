@@ -953,8 +953,9 @@ async def test_sensitive_tool_description_filtered_by_default_and_redacted_when_
     assert "gen_ai.tool.description" not in relayed_tools[0]["attributes"]
 
 
+@pytest.mark.parametrize("session_header", [DEFAULT_SESSION_HEADER, "X-Opencode-Session-Id"])
 async def test_opencode_concurrent_ambiguous_request_exports_to_all_three_paths_without_guessing_session(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, session_header
 ):
     grpc_collector = _MemoryCollector()
     http_received: list[ExportTraceServiceRequest] = []
@@ -1046,16 +1047,36 @@ async def test_opencode_concurrent_ambiguous_request_exports_to_all_three_paths_
                             tok_b = trace.context_api.attach(attach_turn_telemetry(state_b))
                             try:
                                 with runtime.turn("sess-b"):
+                                    for invalid in (
+                                        {DEFAULT_SESSION_HEADER: "expired"},
+                                        {"X-Opencode-Session-Id": "sess-b", DEFAULT_SESSION_HEADER: "sess-a"},
+                                    ):
+                                        rejected = await caller.post(
+                                            f"{base_url}/chat/completions",
+                                            headers=invalid,
+                                            json={"model": "deepseek-v3", "messages": []},
+                                        )
+                                        assert rejected.status_code == 400
                                     # 1. 可验证 session header 精确归属到 sess-a
                                     r_exact = await caller.post(
                                         f"{base_url}/chat/completions",
-                                        headers={DEFAULT_SESSION_HEADER: "sess-a"},
+                                        headers={
+                                            session_header: "sess-a",
+                                            "X-Session-Id": "sess-b",
+                                            "traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01",
+                                        },
                                         json={"model": "deepseek-v3", "messages": [{"role": "user", "content": "a"}]},
                                     )
                                     assert r_exact.status_code == 200
+                                    assert state_a.resolve_tool_call("tc-ambig").id_source == "model_matched"
                                     # 2. 缺 session header 且无匹配 traceparent：继续转发，不猜会话，三路不丢报
                                     r_ambig = await caller.post(
                                         f"{base_url}/chat/completions",
+                                        headers=(
+                                            {"X-Opencode-Session-Id": "child"}
+                                            if session_header != DEFAULT_SESSION_HEADER
+                                            else {}
+                                        ),
                                         json={"model": "deepseek-v3", "messages": [{"role": "user", "content": "x"}]},
                                     )
                                     assert r_ambig.status_code == 200
@@ -1627,3 +1648,56 @@ def test_stream_id_collision_overflow_and_repeated_fragments():
             state.register_model_tool_calls(obs.build_model_tool_call_refs())
         for key in ("dup", "changed", "different", "cross-choice"):
             assert state.resolve_tool_call(key).id_source == "execution_only"
+
+
+async def test_opencode_native_late_request_never_inherits_remaining_session(tmp_path, monkeypatch):
+    runtime = OpenCodeACP()
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(MODEL_PROXY_SCOPE_NAME)
+    monkeypatch.setattr(proxy_mod, "_TRACER", tracer)
+    models = []
+
+    def upstream(request):
+        models.append(json.loads(request.content)["model"])
+        call = {"id": "late", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+        message = {"role": "assistant", "tool_calls": [call]}
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]})
+
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, base_url),
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        httpx.AsyncClient() as caller,
+    ):
+        proxy.client = client
+        proxy.route = ModelRoute(
+            settings=_engine_settings(tmp_path, EngineType.OPENCODE),
+            model="deepseek-v3",
+            trace_parent=runtime.trace_parent,
+            model_parent=runtime.model_parent,
+        )
+
+        async def late_request():
+            return await caller.post(
+                f"{base_url}/chat/completions",
+                headers={"X-Opencode-Session-Id": "a"},
+                json={"model": "deepseek-v3", "messages": [{"role": "user", "content": "test"}]},
+            )
+
+        with tracer.start_as_current_span("run-a"), runtime.turn("a"):
+            pass
+        with tracer.start_as_current_span("run-b") as run_b:
+            state = TurnTelemetryState(engine="opencode")
+            ctx = trace.context_api.set_value(proxy_mod.SESSION_MODEL, "only-b", attach_turn_telemetry(state))
+            token = trace.context_api.attach(ctx)
+            try:
+                with runtime.turn("b"):
+                    assert (await late_request()).status_code == 200
+                    assert state.resolve_tool_call("late").id_source == "execution_only"
+            finally:
+                trace.context_api.detach(token)
+        assert (await late_request()).status_code == 400
+        assert models == ["deepseek-v3"]
+        (chat,) = [s for s in exporter.get_finished_spans() if s.name == "chat_model.generate"]
+        assert chat.context.trace_id != run_b.get_span_context().trace_id

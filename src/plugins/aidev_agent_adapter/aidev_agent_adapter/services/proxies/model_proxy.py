@@ -178,13 +178,25 @@ class PlatformModelProxy:
             # 优先使用可验证的显式 session header 精确归属；否则以 traceparent 作关联提示，禁止直接采用外部 span ID。
             parent = None
             session_hint = request.headers.get(DEFAULT_SESSION_HEADER, "")
+            if settings.engine == EngineType.OPENCODE:
+                # OpenCode 使用自己的 traceparent。只认活跃 ACP 会话，不用可能共享的缓存亲和键。
+                hints = request.headers.getall("X-Opencode-Session-Id", []) + request.headers.getall(
+                    DEFAULT_SESSION_HEADER, []
+                )
+                if hints and (not hints[0] or len(set(hints)) != 1):
+                    raise web.HTTPBadRequest(text="Conflicting session hints")
+                if hints:
+                    session_hint = hints[0]
             if session_hint and route.trace_parent is not None:
                 candidate = route.trace_parent(session_hint)
                 if candidate is not None and trace.get_current_span(candidate).get_span_context().is_valid:
                     parent = candidate
             if session_hint and parent is None and settings.engine == EngineType.OPENCODE:
                 # 迟到的显式会话不能借用仅剩的另一轮上下文。
-                raise web.HTTPBadRequest(text="No matching active session")
+                if DEFAULT_SESSION_HEADER in request.headers or route.model_parent(0) is None:
+                    raise web.HTTPBadRequest(text="No matching active session")
+                # 原生子会话也可能不在 ACP 注册表。保留已有活跃期转发行为，但隔离归属。
+                parent = Context()
             if parent is None:
                 hint = _PROPAGATOR.extract({"traceparent": request.headers.get("traceparent", "")}, context=Context())
                 parent = route.model_parent(trace.get_current_span(hint).get_span_context().trace_id)
