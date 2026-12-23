@@ -208,6 +208,41 @@ async def test_dispatch_and_token_rotation(settings, monkeypatch, credential):
         assert body["action"] == "invoke" and body["arguments"] == args
 
 
+async def test_http_gateway_dispatch(settings, monkeypatch):
+    item = definition(name="apigw__job__lookup", credential="blueapps")
+    item["target"] = {"url": "http://gateway.example/query", "method": "GET", "allow_http": True}
+    runtime = ToolRuntime(BuiltinRoute(settings, 12), lambda: "test-token")
+    requests = []
+
+    async def listing(token, action, **kwargs):
+        assert action == "list"
+        return {"tools": [item]}
+
+    async def send(self, request, **kwargs):
+        requests.append(request)
+        return httpx.Response(200, text="done", request=request)
+
+    monkeypatch.setattr(runtime, "_request", listing)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    (tool,) = await runtime.discover()
+    assert "target" not in tool
+    assert await runtime.call(tool["name"], {"query__ip": "demo"}) == "done"
+    assert str(requests[0].url) == "http://gateway.example/query?ip=demo"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://localhost/x", "http://127.0.0.1/x", "ftp://gateway.example/x", "http://user@gateway.example/x"]
+)
+def test_http_gateway_preserves_origin_policy(url):
+    with pytest.raises(PlatformError):
+        _direct_parameters({"method": "GET", "url": url, "allow_http": True}, {"properties": {}}, {})
+
+
+def test_unmarked_http_target_rejected():
+    with pytest.raises(PlatformError):
+        _direct_parameters({"method": "GET", "url": "http://gateway.example/x"}, {"properties": {}}, {})
+
+
 async def test_catalog_expiry_and_revocation(settings, monkeypatch):
     item = definition(credential="blueapps")
     runtime = ToolRuntime(BuiltinRoute(settings, 3), lambda: "current")
