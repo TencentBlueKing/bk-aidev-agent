@@ -183,6 +183,7 @@ class AsyncBaseClient:
             trust_env=False,
         )
         self.allowed_origins = {origin(settings.endpoint), *(origin(url) for url in settings.download_origins)}
+        self.last_response_meta: tuple[int | None, str | None] = (None, None)
 
     async def close(self) -> None:
         await self.client.aclose()
@@ -204,12 +205,14 @@ class AsyncBaseClient:
         url = self.settings.endpoint.rstrip("/") + path
         headers: dict[str, str] = {}
         _PROPAGATOR.inject(headers)
+        self.last_response_meta = (None, None)
         try:
             payload_args = {"json": params} if operation.method == "POST" else {"params": params}
             response = await self.client.request(operation.method, url, headers=headers, **payload_args)
             request_id = sanitize_request_id(
                 response.headers.get("X-Bkapi-Request-Id") or response.headers.get("X-Request-Id")
             )
+            self.last_response_meta = (response.status_code, request_id)
             if span is not None:
                 attrs: dict[str, str | int] = {
                     "http.request.method": operation.method,

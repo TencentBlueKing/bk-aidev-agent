@@ -60,7 +60,6 @@ class OpenCodeACP(ACPRuntime):
             mcp_routes = getattr(snapshot, "mcp_routes", None)
             tracker = DiscoveryTracker(is_active=self.has_active_turn)
             self._discovery_tracker = tracker
-            stack.callback(setattr, self, "_discovery_tracker", None)
             urls = await stack.enter_async_context(
                 runtime_mcp_config(
                     mcp_routes,

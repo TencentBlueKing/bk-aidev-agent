@@ -3,7 +3,11 @@ import os
 
 import httpx
 import pytest
-from aidev_agent_adapter.exceptions import PlatformError
+from aidev_agent_adapter.exceptions import (
+    BuiltinMCPDiscoveryDiagnostic,
+    BuiltinMCPDiscoveryError,
+    PlatformError,
+)
 from aidev_agent_adapter.telemetry import otel, progress
 from aidev_agent_adapter.telemetry.startup import startup_span
 from opentelemetry.sdk.trace import TracerProvider
@@ -204,3 +208,143 @@ def test_same_origin_enforces_scheme_pairing_and_default_ports(left, right, sche
 )
 def test_parsed_origin_rejects_zero_port_empty_fragment_and_backslash(url, schemes):
     assert progress._parsed_origin(url, allowed_schemes=schemes) is None
+
+
+async def test_builtin_mcp_discovery_failure_emits_structured_diagnostic_and_trace_attributes(monkeypatch):
+    events, batches = [], []
+
+    async def send(self, event):
+        events.append(event)
+
+    async def send_spans(self, spans):
+        batches.append(spans)
+
+    relay = otel.RelaySpanProcessor()
+    provider = TracerProvider()
+    provider.add_span_processor(relay)
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(otel, "_relay", relay)
+    monkeypatch.setattr(progress.StartupReporter, "send", send)
+    monkeypatch.setattr(progress.StartupReporter, "send_spans", send_spans)
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
+    diag = BuiltinMCPDiscoveryDiagnostic(
+        reason="route_not_found",
+        http_status=404,
+        error_code="1640401",
+        request_id="req-404",
+    )
+    with pytest.raises(BuiltinMCPDiscoveryError):
+        async with progress.reporting():
+            with startup_span(tracer, "adapter.prepare"), progress.phase("runner.connect"):
+                raise BuiltinMCPDiscoveryError(diag, elapsed_ms=35)
+    failed = next(e for e in events if e["outcome"] == "failed")
+    assert failed["stage"] == "adapter.mcp.discover"
+    assert failed["detail"] == "mcp_discover_route_not_found"
+    assert failed["elapsed_ms"] == 35
+    assert failed["diagnostic"] == {
+        "kind": "builtin_mcp_discovery",
+        "reason": "route_not_found",
+        "method": "POST",
+        "path": "/openapi/aidev/agents/v1/runtime/tools/",
+        "http_status": 404,
+        "error_code": "1640401",
+        "request_id": "req-404",
+    }
+    spans = {span["name"]: span for batch in batches for span in batch}
+    prepare = spans["adapter.prepare"]
+    assert prepare["attributes"]["aidev.reason"] == "mcp_discover_route_not_found"
+    assert prepare["attributes"]["url.path"] == "/openapi/aidev/agents/v1/runtime/tools/"
+    assert prepare["attributes"]["http.response.status_code"] == 404
+    assert prepare["attributes"]["aidev.api.error_code"] == "1640401"
+    assert prepare["attributes"]["bk.apigw.request_id"] == "req-404"
+
+
+@pytest.mark.parametrize(("first_status", "expected_count"), [(204, 1), (400, 2)])
+async def test_builtin_mcp_discovery_failure_falls_back_once_on_legacy_channel_400(
+    monkeypatch, first_status, expected_count
+):
+    posted = []
+
+    async def post(client, url, *, json, headers):
+        posted.append(json)
+        if json.get("stage") == "adapter.mcp.discover":
+            return httpx.Response(first_status)
+        return httpx.Response(204)
+
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    diag = BuiltinMCPDiscoveryDiagnostic(
+        reason="route_not_found",
+        http_status=404,
+        error_code="1640401",
+        request_id="req-legacy",
+    )
+    with pytest.raises(BuiltinMCPDiscoveryError):
+        async with progress.reporting():
+            with progress.phase("runner.connect"):
+                raise BuiltinMCPDiscoveryError(diag, elapsed_ms=20)
+    failures = [item for item in posted if item["outcome"] == "failed"]
+    assert len(failures) == expected_count
+    assert failures[0]["stage"] == "adapter.mcp.discover"
+    if expected_count == 2:
+        assert failures[1] == {
+            "stage": "runner.connect",
+            "outcome": "failed",
+            "detail": "api_http_404",
+            "elapsed_ms": 20,
+        }
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_detail", "first_status", "expected_count"),
+    [
+        ("Pi process exited with status 2", "engine_exit_2", 204, 1),
+        ("Pi process exited with status 2", "engine_exit_2", 400, 2),
+        ("Engine process exited with status -9", "engine_exit_-9", 400, 2),
+    ],
+)
+async def test_engine_exit_progress_legacy_fallback_and_no_duplicate_on_204(
+    monkeypatch, message, expected_detail, first_status, expected_count
+):
+    posted = []
+
+    async def post(client, url, *, json, headers):
+        posted.append(json)
+        if json.get("detail") == expected_detail:
+            return httpx.Response(first_status)
+        return httpx.Response(204)
+
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    with pytest.raises(RuntimeError, match=message):
+        async with progress.reporting():
+            with progress.phase("runner.connect"):
+                raise RuntimeError(message)
+    failures = [item for item in posted if item["outcome"] == "failed"]
+    assert len(failures) == expected_count
+    assert failures[0]["stage"] == "runner.connect"
+    assert failures[0]["detail"] == expected_detail
+    if expected_count == 2:
+        assert failures[1]["stage"] == "runner.connect"
+        assert failures[1]["detail"] == "RuntimeError"
+
+
+async def test_startup_progress_delivery_failure_redacts_secrets_and_bodies(monkeypatch, caplog):
+    async def post(client, url, *, json, headers):
+        return httpx.Response(500, text="secret-upstream-body-leak")
+
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "secret-ticket-value")
+    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "secret-access-token")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    with caplog.at_level("WARNING"), pytest.raises(RuntimeError):
+        async with progress.reporting():
+            raise RuntimeError("secret-runtime-input")
+    logs = "\n".join(caplog.messages)
+    assert "secret-upstream-body-leak" not in logs
+    assert "secret-ticket-value" not in logs
+    assert "secret-access-token" not in logs
+    assert "secret-runtime-input" not in logs

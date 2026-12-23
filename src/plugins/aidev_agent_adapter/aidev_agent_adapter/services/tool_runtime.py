@@ -277,6 +277,7 @@ class ToolRuntime:
         self._registered: dict[str, str] | None = None
         self._expires_at = 0.0
         self._refresh_lock = asyncio.Lock()
+        self._last_discovery_meta: tuple[int | None, str | None] = (None, None)
         self.knowledge = bool(route.knowledge.get("knowledge_base_id"))
 
     async def _request(self, token, action, **payload):
@@ -303,6 +304,8 @@ class ToolRuntime:
                 span=active_span if action == "list" else None,
             )
         finally:
+            if action == "list":
+                self._last_discovery_meta = client.last_response_meta
             await client.close()
 
     def _discovery_span_context(self) -> otel_context.Context | None:
@@ -311,6 +314,17 @@ class ToolRuntime:
         if self.tracker is not None and self.tracker.trace_context is not None:
             return self.tracker.trace_context
         return None
+
+    def _enrich_diagnostic(self, diag: BuiltinMCPDiscoveryDiagnostic) -> BuiltinMCPDiscoveryDiagnostic:
+        status_code, request_id = self._last_discovery_meta
+        if (diag.http_status is not None or status_code is None) and (diag.request_id or not request_id):
+            return diag
+        return BuiltinMCPDiscoveryDiagnostic(
+            reason=diag.reason,
+            http_status=diag.http_status if diag.http_status is not None else status_code,
+            error_code=diag.error_code,
+            request_id=diag.request_id or request_id,
+        )
 
     async def discover(self):
         async with self._refresh_lock:
@@ -330,8 +344,10 @@ class ToolRuntime:
             ) as span:
                 try:
                     await self._refresh()
+                    registered = self._revisions()
+                    descriptors = self._descriptors()
                 except (PlatformTransportError, PlatformAPIError) as exc:
-                    diag = classify_discovery_error(exc)
+                    diag = self._enrich_diagnostic(classify_discovery_error(exc))
                     if diag.http_status is not None:
                         span.set_attribute("http.response.status_code", diag.http_status)
                     if diag.error_code:
@@ -358,7 +374,8 @@ class ToolRuntime:
                         self.tracker.record_failure(diag, elapsed_ms=elapsed_ms)
                     raise
                 except Exception as exc:
-                    diag = classify_discovery_error(exc)
+                    self.catalog = None
+                    diag = self._enrich_diagnostic(classify_discovery_error(exc))
                     if diag.http_status is not None:
                         span.set_attribute("http.response.status_code", diag.http_status)
                     if diag.error_code:
@@ -371,10 +388,10 @@ class ToolRuntime:
                         elapsed_ms = round((time.monotonic() - started) * 1000)
                         self.tracker.record_failure(diag, elapsed_ms=elapsed_ms)
                     raise
+                self._registered = registered
                 if self.tracker is not None:
                     self.tracker.record_success()
-                self._registered = self._revisions()
-                return self._descriptors()
+                return descriptors
 
     def _revisions(self):
         return {name: item["revision"] for name, item in self.catalog.items()}
@@ -382,22 +399,30 @@ class ToolRuntime:
     async def _refresh(self):
         # 清空可执行目录后再请求，任何刷新失败都不能复用旧目标。
         self.catalog = None
+        self._last_discovery_meta = (None, None)
         data = await self._request(self.token(), "list") if self.route.has_tools else {"tools": []}
+        status_code, request_id = self._last_discovery_meta
         if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
-            raise PlatformResponseFormatError("invalid tool catalog")
+            raise PlatformResponseFormatError("invalid tool catalog", status_code=status_code, request_id=request_id)
         catalog = {}
         for tool in data["tools"]:
             if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]:
-                raise PlatformResponseFormatError("invalid tool entry")
+                raise PlatformResponseFormatError("invalid tool entry", status_code=status_code, request_id=request_id)
+            if not isinstance(tool.get("description"), str) or not isinstance(tool.get("inputSchema"), dict):
+                raise PlatformResponseFormatError("invalid tool schema", status_code=status_code, request_id=request_id)
             if tool.get("credential_type") == "blueapps":
                 target = tool.get("target")
                 if not isinstance(target, dict) or not target.get("url") or not target.get("method"):
-                    raise PlatformResponseFormatError("missing gateway target")
+                    raise PlatformResponseFormatError(
+                        "missing gateway target", status_code=status_code, request_id=request_id
+                    )
             if not isinstance(tool.get("revision"), str) or not tool["revision"]:
-                raise PlatformResponseFormatError("missing tool revision")
+                raise PlatformResponseFormatError(
+                    "missing tool revision", status_code=status_code, request_id=request_id
+                )
             alias = _alias(tool["name"])
             if alias in catalog:
-                raise PlatformResponseFormatError("ambiguous tool")
+                raise PlatformResponseFormatError("ambiguous tool", status_code=status_code, request_id=request_id)
             catalog[alias] = tool
         self._expires_at = time.monotonic() + _CATALOG_TTL_SECONDS
         self.catalog = catalog

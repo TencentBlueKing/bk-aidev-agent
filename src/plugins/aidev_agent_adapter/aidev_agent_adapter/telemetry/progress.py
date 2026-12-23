@@ -171,7 +171,7 @@ class StartupReporter:
         if relay_enabled():
             # 告知 Channel 阶段 Span 由 Adapter 转交，不再按进度事件补记。
             event["relay"] = True
-        if legacy_fallback is not None and type(self).send is StartupReporter.send:
+        if legacy_fallback is not None and type(self).send is _DEFAULT_REPORTER_SEND:
             self.schedule(self._post_event(event, legacy_fallback=legacy_fallback))
         else:
             self.schedule(self.send(event))
@@ -240,6 +240,9 @@ class StartupReporter:
                 self.emit("failed", detail, legacy_fallback=legacy)
             self.done = True
             self.failed = True
+
+
+_DEFAULT_REPORTER_SEND = StartupReporter.send
 
 
 def is_bootstrapping() -> bool:

@@ -155,50 +155,57 @@ class Adapter:
     def runtime(self):
         return create_acp_runtime(self.settings.engine)
 
+    _SHUTDOWN_TIMEOUT: float = 2.0
+
     @asynccontextmanager
     async def _start_acp(self, environment):
         command = wrap_engine_command(self.settings.command or [self.settings.engine, "acp"])
-        async with spawn_isolated_stdio_transport(
-            *command,
-            env=environment,
-            cwd=self.working_directory,
-            stderr=asyncio.subprocess.PIPE,
-        ) as (reader, writer, process):
-            stderr_collector = BoundedStderrCollector(process.stderr)
-            connection = connect_to_agent(self, writer, reader)
-            try:
+        stderr_collector: BoundedStderrCollector | None = None
+        try:
+            async with spawn_isolated_stdio_transport(
+                *command,
+                env=environment,
+                cwd=self.working_directory,
+                stderr=asyncio.subprocess.PIPE,
+                shutdown_timeout=self._SHUTDOWN_TIMEOUT,
+            ) as (reader, writer, process):
+                stderr_collector = BoundedStderrCollector(process.stderr)
+                connection = connect_to_agent(self, writer, reader)
                 try:
-                    await connection.initialize(
-                        protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities()
-                    )
-                except Exception:
-                    if process.returncode is None:
-                        with suppress(TimeoutError):
-                            await asyncio.wait_for(process.wait(), timeout=0.2)
-                    await stderr_collector.close(drain_timeout=0.2)
-                    discovery_error = self.runtime.unrecovered_discovery_failure()
-                    if discovery_error is not None:
-                        logger.warning(
-                            "ACP startup failed due to builtin MCP discovery: engine=%s reason=%s status=%s code=%s request_id=%s",
-                            self.settings.engine,
-                            discovery_error.diagnostic.reason,
-                            discovery_error.diagnostic.http_status,
-                            discovery_error.diagnostic.error_code,
-                            discovery_error.diagnostic.request_id,
+                    try:
+                        await connection.initialize(
+                            protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities()
                         )
-                        raise discovery_error from None
-                    if process.returncode is not None:
-                        logger.warning(
-                            "ACP process exited during startup: engine=%s status=%s hint=%s",
-                            self.settings.engine,
-                            process.returncode,
-                            stderr_collector.sanitized_hint(),
-                        )
-                        raise RuntimeError(f"Engine process exited with status {process.returncode}") from None
-                    raise
-                yield connection, process
-            finally:
-                await connection.close()
+                    except Exception:
+                        if process.returncode is None:
+                            with suppress(TimeoutError):
+                                await asyncio.wait_for(process.wait(), timeout=0.2)
+                        discovery_error = self.runtime.unrecovered_discovery_failure()
+                        if discovery_error is not None:
+                            logger.warning(
+                                "ACP startup failed due to builtin MCP discovery: engine=%s reason=%s status=%s code=%s request_id=%s",
+                                self.settings.engine,
+                                discovery_error.diagnostic.reason,
+                                discovery_error.diagnostic.http_status,
+                                discovery_error.diagnostic.error_code,
+                                discovery_error.diagnostic.request_id,
+                            )
+                            raise discovery_error from None
+                        if process.returncode is not None:
+                            await stderr_collector.wait_drained(timeout=0.2)
+                            logger.warning(
+                                "ACP process exited during startup: engine=%s status=%s hint=%s",
+                                self.settings.engine,
+                                process.returncode,
+                                stderr_collector.sanitized_hint(),
+                            )
+                            raise RuntimeError(f"Engine process exited with status {process.returncode}") from None
+                        raise
+                    yield connection, process
+                finally:
+                    await connection.close()
+        finally:
+            if stderr_collector is not None:
                 await stderr_collector.close(drain_timeout=0.2)
 
     async def _connect(self) -> None:

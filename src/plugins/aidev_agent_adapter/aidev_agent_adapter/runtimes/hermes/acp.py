@@ -51,7 +51,6 @@ class HermesACP(ACPRuntime):
         async with AsyncExitStack() as stack:
             tracker = DiscoveryTracker(is_active=self.has_active_turn)
             self._discovery_tracker = tracker
-            stack.callback(setattr, self, "_discovery_tracker", None)
             urls = await stack.enter_async_context(
                 runtime_mcp_config(
                     snapshot.mcp_routes,
