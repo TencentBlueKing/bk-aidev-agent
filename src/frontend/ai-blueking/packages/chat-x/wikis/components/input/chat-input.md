@@ -205,8 +205,8 @@ ai-chat-input-container（padding: 0 16px 16px）
 - **去重**：已插入编辑器的标签按 `type:id` 从候选中剔除，不会重复出现。
 - **空面板不弹出**：初始化或搜索后没有任何匹配条目时，面板不会展示。空分组也不会被算进结果（见 [InputMenuPanel](/components/input/input-menu-panel)）。
 - **内置「文件」项**：`features.fileUpload` 为 `true` 时注入，**不要**写进 `menuSources`。选中后唤起隐藏文件选择器并走 `onUpload`；`accept` 与入队校验见 [文件上传](#file-upload)。
-- **内置「目标」项**由 `goalComposer` 控制。选择后保留输入、附件和快捷指令。`goalComposer.selected` 控制标签，`goalComposer.submit` 决定本次提交是否交给目标回调。已有目标时直接补充仍走 `onSendMessage`，详见[目标模式](/components/setup/goal-mode)。
-- **+ 号显隐**取决于文件上传、目标入口和可用的菜单项。三者中任意一项可用就显示。例如，未提供 `goalComposer` 且同时关闭 `features.fileUpload` 和 `features.promptMenu` 时，仅含 `prompt` 的列表会隐藏 + 号，含 `skill` 等其他资源的列表仍会显示 + 号。
+- 传入 `goalComposer` 后，+ 号菜单会显示「目标」。选择时保留当前输入、附件和快捷指令。详见[目标模式](/components/setup/goal-mode)。
+- 启用文件上传、提供目标入口或有可用菜单项时，输入框显示 + 号。
 - **选中动作**：`prompt` 整体替换输入框内容（取 `content`，缺省取 `name`）；`file` 唤起文件选择器；其余类型插入资源标签并补一个空格。
 
 ```vue
@@ -328,7 +328,7 @@ const menuSources: IInputMenuItem[] = [
 
 ## 发送状态（messageStatus）
 
-`messageStatus` 控制底部按钮渲染，但**输入框为空且没有附件时始终置灰禁用**（生成中的停止按钮除外），无论传入什么值。
+下表展示普通对话中发送按钮的默认状态。
 
 | `messageStatus`                      | 有内容或已有附件                                       | 空且无附件               |
 | ------------------------------------ | ------------------------------------------------------ | ------------------------ |
@@ -336,11 +336,9 @@ const menuSources: IInputMenuItem[] = [
 | `streaming` / `pending` / `fetching` | 蓝色停止按钮（Loading 图标），点击触发 `onStopSending` | 蓝色停止按钮（仍可点击） |
 | `disabled`                           | 灰色禁用，点击无效                                     | 灰色禁用                 |
 
-内部由 `messageState` 计算：`pending` / `streaming` / `fetching` / `stop-loading` 默认直接沿用传入状态；否则**已有上传附件即视为可发送**（纯附件消息无需文字）；再否则输入为空或仅空白字符时强制为 `disabled`。默认情况下，`fetching` 时按 Enter **不会**触发发送，避免请求中重复提交。
+开启 `features.sessionSteer` 后，用户可以在 `streaming`、`pending` 或 `fetching` 期间补充输入。有文字或附件时，点击发送或按 Enter 触发 `onSendMessage`。清空输入后恢复停止按钮。
 
-`features.stopGeneration` 默认为 `true`。关闭时隐藏停止按钮，包括运行中目标的暂停入口，不会自动允许发送。
-
-开启 `features.sessionSteer` 后，`streaming` / `pending` / `fetching` 且输入框有文字或附件时，`messageState` 会切成 `complete`，右下角变成发送按钮，点击或回车时，普通补充走 `onSendMessage`，待提交的目标操作走 `goalComposer.submit`。清空输入后，若允许停止则恢复停止按钮。`stop-loading` / `disabled` 即使有内容也保持停止，不发送。停止态与可改道态集合抽到 `send-status.ts`（`STOP_MESSAGE_STATUSES` / `STEERABLE_MESSAGE_STATUSES` / `isComposerSendBlocked`），与 [ChatContainer](/components/setup/chat-container) 失败改道重试按钮共用同一套门控。
+将 `features.stopGeneration` 设为 `false` 可隐藏停止按钮。`stop-loading` 和 `disabled` 期间禁止发送。
 
 <div class="demo">
   <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">messageStatus = "streaming"，显示停止按钮（无论输入框是否为空）</p>
@@ -732,9 +730,9 @@ const defaultFiles: UploadFile[] = [
 | features | `ChatInputFeatures` | `{}` | - | [输入区功能](../setup/chat-container#features)，独立输入框默认开启上传，默认关闭引导。 |
 | accept             | `string`                                             | `DEFAULT_UPLOAD_ACCEPT` | - | 「文件」项 / 拖拽 / 粘贴的过滤类型，同时用于入队后的扩展名校验；空字符串表示不限制 |
 | tippyOptions       | `AITippyProps`                                       | -        | -    | 透传给 AddMenuBtn、InputAttachment、ModelSelector 的 tooltip 配置    |
-| goalComposer | `GoalComposer` | — | — | 使用 `useGoalMode` 返回的 `composer`。通常由 `ChatContainer` 自动提供 |
+| goalComposer | `GoalComposer` | — | — | 控制目标入口、标签和提交。`ChatContainer` 自动传入，独立接入时可使用 `useGoalMode` 返回的 `composer` |
 | onSendMessage      | `(content: UserMessage['content'], docSchema: TagSchema, options?: { interrupt?: Interrupt; payload?: InterruptResume }) => Promise<void>` | - | - | 发送回调；无文件时 `content` 为字符串，有文件时为数组；第三参数由 [ChatContainer](/components/setup/chat-container) 在 UserQuestion 场景注入 |
-| onStopSending      | `() => Promise<void>`                                | -        | -    | 普通停止回调。通过 ChatContainer 接入[目标模式](/components/setup/goal-mode)后，运行中的目标由 `onGoalAction` 接收 `pause` 操作                                                         |
+| onStopSending      | `() => Promise<void>` | - | - | 普通对话中点击输入框的停止按钮时调用 |
 | onUpload           | `(files: File[]) => Promise<ChatInputUploadResult \| ChatInputUploadResult[]>` | -        | -    | 文件上传回调（一次选择批量传入）；上传中/失败附件会阻塞发送 |
 
 ### Events
@@ -790,7 +788,7 @@ const defaultFiles: UploadFile[] = [
 
 ## 类型定义
 
-> `MessageStatus` 完整取值见 [常量枚举](../../types/constants)。与输入区相关：`pending` / `streaming` / `fetching` / `stop-loading` → 停止按钮；`complete` / `completed` / `error` / `stop` → 发送；`disabled` → 置灰。开启 `features.sessionSteer` 且 `streaming` / `pending` / `fetching` 有内容时内部切为发送。
+> `MessageStatus` 完整取值见[常量枚举](../../types/constants)。
 
 ```typescript
 import type { Component } from 'vue';

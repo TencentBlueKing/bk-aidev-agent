@@ -58,7 +58,6 @@ function setup(active = true) {
   const props = reactive<GoalModeProps>({
     messages: active ? [card()] : [],
     onGoalAction: run,
-    features: { sessionSteer: true },
     messageStatus: active ? MessageStatus.Streaming : MessageStatus.Complete,
   });
   const ui = reactive({ readOnly: false, interrupted: false });
@@ -179,6 +178,25 @@ describe('目标展示与输入', () => {
     expect(mode.intent).toBe('normal');
     expect(await mode.requestDelete()).toBe(false);
     expect(run).not.toHaveBeenCalled();
+  });
+  it('生成中保留业务禁用和提交锁，解除后无需等待流结束即可编辑', async () => {
+    const { props, mode, run } = setup();
+    props.sendDisabledTip = '当前不可提交';
+    mode.beginEdit();
+    expect(mode.editing).toBe(false);
+    props.sendDisabledTip = undefined;
+    mode.beginEdit();
+    mode.editText = '更新周报';
+    const accepted = Promise.withResolvers<void>();
+    run.mockReturnValueOnce(accepted.promise);
+    const saved = mode.saveEdit();
+    expect(mode.canEdit).toBe(false);
+    expect(await mode.saveEdit()).toBe(false);
+    accepted.resolve();
+    expect(await saved).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(props.messageStatus).toBe(MessageStatus.Streaming);
+    expect(mode.canEdit).toBe(true);
   });
   it('中断提示由当前可见的问询或审批决定，消息状态保持不变', () => {
     const { props, mode, ui } = setup();

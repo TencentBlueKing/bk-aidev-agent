@@ -66,7 +66,7 @@ ChatContainer                          ← 一站式对话布局
 └── AiSelection                        ← 划词选择浮窗（独立于 ChatContainer）
 ```
 
-Assistant 消息组由内部 `MessageProcessList` / `MessageProcessHeader` 管理顶层过程折叠与状态展示。仅含有效 `GOAL` 活动或这些活动与中断的组不显示过程栏和助手工具栏。`ChatContainer` 和 `MessageContainer` 的 `features.messageCollapse` 默认开启，设为 `false` 时展开可见消息并隐藏过程栏，仍过滤显式目标。具体边界见 [MessageContainer 折叠规则](./components/setup/message-container.md)。
+`MessageProcessList` 和 `MessageProcessHeader` 管理助手组的折叠与状态展示。`ChatContainer` 和 `MessageContainer` 默认开启 `features.messageCollapse`，关闭后展开全部可见消息并隐藏过程栏。详见 [MessageContainer 折叠规则](./components/setup/message-container.md#助手过程状态栏)。
 
 ## 数据流
 
@@ -168,7 +168,7 @@ type Message = MessageMap[MessageType];
 | 遇到其他角色   | 累积到当前 Assistant 组缓冲区                                                                |
 | 末尾是 User    | 非分享模式且末条用户消息未设置 `loading: true` 时追加 Loading 组。等待确认时仅显示气泡内的等待图标 |
 
-`ChatContainer` 会根据[目标状态和历史消息](./composables/use-message-group.md#goal-消息与等待占位)过滤多余的自动占位。显示目标栏时，`pendingSteers` 在消息列表末尾展示，否则沿用输入区的待采纳列表。这些条目不加入 `messageGroups`，分享和多选时隐藏。
+[目标模式](/components/setup/goal-mode)下，`ChatContainer` 从 `messages` 读取当前目标，按[目标状态和历史消息](./composables/use-message-group.md#goal-消息与等待占位)过滤等待占位。
 
 ### ToolCall 关联
 
@@ -193,7 +193,7 @@ ToolMessage (id: 'tool_1', toolCallId: 'tc_1')
 | `user`      | UserMessage      | 支持编辑、删除、快捷指令回显                                                            |
 | `assistant` | AssistantMessage | **唯一支持默认 slot 覆盖**（自定义渲染入口）；内部遍历 toolCalls 渲染 ToolCallRender    |
 | `reasoning` | ReasoningMessage | 折叠/展开                                                                               |
-| `activity`  | ActivityMessage  | 按 activityType 分发至 FlowAgentContent、KnowledgeRagContent、ReferenceDocContent 等。普通任务快照由 GoalActivityContent 展示，显式目标由 ChatContainer 在输入区展示 |
+| `activity`  | ActivityMessage  | 按 [activityType](./components/message/activity-message.md#活动类型) 分发到对应的活动组件 |
 | `info`      | InfoMessage      | 系统提示                                                                                |
 | `tool`      | ToolMessage      | 匹配工具调用时被注入 AssistantMessage；未匹配时独立渲染 |
 | `interrupt` | InterruptMessageRender | 展示审批中断与已回答问题回显，交互通过 `onInterruptResume` 回传 |

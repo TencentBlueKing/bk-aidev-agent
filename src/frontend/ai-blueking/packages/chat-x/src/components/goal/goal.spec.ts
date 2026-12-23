@@ -390,9 +390,14 @@ describe('ChatContainer 目标模式', () => {
   });
   it('先选目标再打开表单时隐藏标签，取消恢复原选中态，提交保留目标和表单值', async () => {
     const form: Shortcut = { ...shortcut, components: [{ type: 'text', name: '渠道', key: 'channel' }] };
-    const { wrapper, chooseGoal, onGoalAction } = setup(false, { shortcuts: [form] });
+    const { wrapper, chooseGoal, onGoalAction } = setup(false, {
+      shortcuts: [form],
+      messageStatus: MessageStatus.Streaming,
+      features: { sessionSteer: false },
+    });
     await chooseGoal();
     await wrapper.setProps({ selectedShortcut: form });
+    expect(wrapper.getComponent(ShortcutRender).props('submitDisabled')).toBe(false);
     expect(wrapper.find('.ai-goal-tag').exists()).toBe(false);
     expect(wrapper.get('.ai-shortcut-render-header').text()).toBe(form.name);
     await wrapper.get('.shortcut-footer button:last-child').trigger('click');
@@ -436,7 +441,11 @@ describe('ChatContainer 目标模式', () => {
       ],
     });
     expect(wrapper.findAll('.ai-user-message-loading')).toHaveLength(2);
-    expect(wrapper.findAll('.ai-user-message-content').map(row => row.text())).toEqual(['整理周报', '补充要求', '补充要求']);
+    expect(wrapper.findAll('.ai-user-message-content').map(row => row.text())).toEqual([
+      '整理周报',
+      '补充要求',
+      '补充要求',
+    ]);
     expect(wrapper.findAll('.ai-message-turn')).toHaveLength(1);
     expect(wrapper.find('.ai-loading-message').exists()).toBe(false);
     expect(wrapper.find('.ai-steer-pending-list').exists()).toBe(false);
@@ -481,7 +490,7 @@ describe('ChatContainer 目标模式', () => {
     expect(wrapper.find('.ai-goal-bar').exists()).toBe(false);
   });
   it('确认切换只通知一次 switch，拒绝后不清稿也不走普通发送', async () => {
-    const { wrapper, chooseGoal, onGoalAction, onSendMessage } = setup();
+    const { wrapper, chooseGoal, onGoalAction, onSendMessage } = setup(true, { features: { sessionSteer: false } });
     onGoalAction.mockResolvedValueOnce(false);
     await chooseGoal();
     const sent = wrapper.getComponent(ChatInput).vm.triggerSendMessage();
@@ -496,12 +505,43 @@ describe('ChatContainer 目标模式', () => {
     expect(onSendMessage).not.toHaveBeenCalled();
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
   });
-  it('运行时引导与停止独立受控，关闭停止后不能触发目标暂停', async () => {
+  it.each([MessageStatus.Pending, MessageStatus.Streaming, MessageStatus.Fetching])(
+    '%s 时关闭 sessionSteer 仍可编辑并保存目标，普通补充保持禁用',
+    async messageStatus => {
+      const { wrapper, onGoalAction, onSendMessage } = setup(true, {
+        messageStatus,
+        features: { sessionSteer: false },
+      });
+      expect(wrapper.get('.ai-goal-edit').attributes('disabled')).toBeUndefined();
+      await wrapper.get('.ai-goal-edit').trigger('click');
+      await wrapper.get('.ai-goal-editor textarea').setValue('改为整理月报');
+      await wrapper.get('.ai-goal-editor .ai-goal-primary').trigger('click');
+      await flushPromises();
+      expect(onGoalAction).toHaveBeenCalledExactlyOnceWith({
+        kind: 'edit',
+        message: wrapper.props('messages')[1],
+        content: '改为整理月报',
+      });
+      expect(wrapper.find('.ai-goal-editor').exists()).toBe(false);
+      const input = wrapper.getComponent(ChatInput);
+      expect(input.props('modelValue')).toBe('新草稿');
+      expect(await input.vm.triggerSendMessage()).toBe(false);
+      expect(onSendMessage).not.toHaveBeenCalled();
+    },
+  );
+  it('关闭 sessionSteer 时可显式退出目标，退出请求不走普通发送', async () => {
+    const { wrapper, onGoalAction, onSendMessage } = setup(true, { features: { sessionSteer: false } });
+    await wrapper.get('.ai-goal-tag button').trigger('click');
+    expect(await wrapper.getComponent(ChatInput).vm.triggerSendMessage()).toBe(true);
+    expect(onGoalAction.mock.calls[0][0]).toMatchObject({ kind: 'exit', draft: { content: '新草稿' } });
+    expect(onSendMessage).not.toHaveBeenCalled();
+  });
+  it('关闭停止后不能触发目标暂停，仍可编辑目标', async () => {
     const { wrapper, onGoalAction } = setup(true, {
       modelValue: '',
       features: { sessionSteer: false, stopGeneration: false },
     });
-    expect(wrapper.get('.ai-goal-edit').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('.ai-goal-edit').attributes('disabled')).toBeUndefined();
     expect(wrapper.find('[aria-label="暂停目标"]').exists()).toBe(false);
     expect(wrapper.findAll('.ai-scroll-btn').some(btn => btn.isVisible() && btn.text() === '停止生成')).toBe(false);
     wrapper.getComponent({ name: 'MessageContainer' }).vm.$emit('stopStreaming');
@@ -761,7 +801,7 @@ describe('引导回显与中断边界', () => {
     expect(wrapper.get('.ai-message-container').text()).toMatch(/导出 PDF.*请求中/);
     await wrapper.setProps({ pendingSteers: pendingSteers.slice(0, 1) });
     expect(wrapper.findAll('.ai-user-message-loading')).toHaveLength(1);
-    expect(wrapper.findAll('.ai-user-message').at(-1)!.find('.ai-goal-badge').exists()).toBe(false);
+    expect(wrapper.findAll('.ai-user-message').at(-1)?.find('.ai-goal-badge').exists()).toBe(false);
     expect(wrapper.findAll('.ai-user-message .ai-goal-badge')).toHaveLength(2);
   });
   it('失败的目标编辑保留标记并显示重试，遵守输入框的禁用状态', async () => {
@@ -790,7 +830,15 @@ describe('引导回显与中断边界', () => {
   });
   it('目标执行中普通表单沿用指令事件，由使用方决定如何处理', async () => {
     const form = { ...shortcut, components: [{ type: 'input', name: '渠道', key: 'channel' }] };
-    const { wrapper, onGoalAction } = setup(true, { selectedShortcut: form, shortcuts: [form] });
+    const { wrapper, onGoalAction } = setup(true, {
+      selectedShortcut: form,
+      shortcuts: [form],
+      features: { sessionSteer: false },
+    });
+    expect(wrapper.getComponent(ShortcutRender).props('submitDisabled')).toBe(true);
+    wrapper.getComponent(ShortcutRender).vm.$emit('submit', { channel: '门户' });
+    expect(wrapper.emitted('shortcutSubmit')).toBeUndefined();
+    await wrapper.setProps({ features: { sessionSteer: true } });
     wrapper.getComponent(ShortcutRender).vm.$emit('submit', { channel: '门户' });
     await flushPromises();
     expect(wrapper.emitted('shortcutSubmit')).toEqual([[{ channel: '门户' }]]);
@@ -831,6 +879,8 @@ describe('输入快照与提交门控', () => {
   });
   it('直接提交由接入方调用，保留所选模型、引用和无关草稿', async () => {
     const { wrapper, chooseGoal, onGoalAction } = setup(false, {
+      messageStatus: MessageStatus.Streaming,
+      features: { sessionSteer: false },
       cite: '本周发版',
       selectedModel: 'hy3',
       reasoningEffort: 'low',

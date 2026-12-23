@@ -249,11 +249,9 @@ AG-UI 与 MCP、A2A 构成互补的三层 Agent 协议栈：
 
 ### 目标模式
 
-在 `ChatContainer` 的 `messages` 中传入 `role: MessageRole.Activity`、`activityType: MessageContentType.Goal` 的消息。目标消息统一使用 `GoalActivityMessage`，其中 `content.revision` 和 `content.tasks` 必填。有当前步骤时显示进度。`goal_content` 为空字符串时，消息区显示普通任务卡。
+在 `ChatContainer` 的 `messages` 中传入 `GoalActivityMessage`，输入框上方就会显示当前目标和步骤进度。绑定 `onGoalAction` 后，用户可以从「＋ → 目标」新建目标，也可以在执行过程中编辑或暂停目标。
 
-传入 `onGoalAction` 后，默认输入框提供「＋ → 目标」入口。普通补充仍走 `onSendMessage`。接入方处理操作后更新 `messages`，目标为 `completed` 或 `cancelled` 时目标栏收起。单条用户气泡的「目标」标记由 `property.goal_mode === true` 控制。
-
-仓库中的[目标模式接入指南](./wikis/components/setup/goal-mode.md)包含可运行示例、六种回调的参数和编辑、删除后的消息更新方法。
+[目标模式接入指南](./wikis/components/setup/goal-mode.md)提供 Vue 示例、六种操作的回调参数和会话恢复方法。
 
 ### 消息角色（MessageRole）
 

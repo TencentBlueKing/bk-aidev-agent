@@ -26,7 +26,6 @@
 import { computed, onScopeDispose, proxyRefs, shallowRef, watch } from 'vue';
 
 import { MessageStatus } from '../ag-ui/types';
-import { isComposerSendBlocked } from '../components/chat-input/send-status';
 import { t } from '../lang/lang';
 import { latestGoalActivity } from './goal/goal-message';
 import { selectGoalProgress } from './goal/goal-progress';
@@ -37,11 +36,11 @@ import type { ChatFeatures, GoalAction, GoalComposer, GoalDraft, OnGoalAction } 
 export type GoalMode = ReturnType<typeof useGoalMode>;
 
 export interface GoalModeProps {
+  features?: ChatFeatures;
   messages: Message[];
   messageStatus?: MessageStatus;
   onGoalAction?: OnGoalAction;
   sendDisabledTip?: string;
-  features?: Pick<ChatFeatures, 'sessionSteer' | 'stopGeneration'>;
 }
 
 type Confirmation = 'delete' | 'switch';
@@ -73,9 +72,8 @@ export function useGoalMode(
       props.messageStatus === MessageStatus.StopLoading,
   );
   const disabled = computed(() => locked.value || busy.value || interrupted.value);
-  const canSend = computed(
-    () => !locked.value && !interrupted.value && !props.sendDisabledTip && !isComposerSendBlocked({ messageStatus: props.messageStatus, sessionSteer: props.features?.sessionSteer }),
-  );
+  // 目标操作由 onGoalAction 独立处理，生成中也可以修改目标。切换确认后仍需复查提交条件。
+  const canSend = computed(() => !locked.value && !interrupted.value && !props.sendDisabledTip);
   const canSubmit = computed(() => !busy.value && canSend.value);
   const canEdit = computed(
     () => canSubmit.value && (latestGoalStatus.value === 'running' || latestGoalStatus.value === 'paused'),
@@ -147,7 +145,8 @@ export function useGoalMode(
 
   async function requestPause() {
     const message = card.value;
-    if (disabled.value || props.features?.stopGeneration === false || message?.content.goal_status !== 'running') return false;
+    if (disabled.value || props.features?.stopGeneration === false || message?.content.goal_status !== 'running')
+      return false;
     return dispatch({ kind: 'pause', message });
   }
 

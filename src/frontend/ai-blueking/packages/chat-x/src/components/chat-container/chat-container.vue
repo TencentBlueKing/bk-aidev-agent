@@ -251,7 +251,7 @@
               v-if="resolvedFeatures.shortcuts"
               v-bind="shortcutForm"
               :class="{ 'is-welcome-overlay': !messages?.length }"
-              :submit-disabled="steerRetryDisabled"
+              :submit-disabled="shortcutBlocked"
               @close="handleShortcutRenderClose"
               @submit="handleShortcutRenderSubmit"
             />
@@ -348,7 +348,7 @@
                     v-if="resolvedFeatures.shortcuts && !goalMode.editing"
                     ref="goalShortcutRef"
                     v-bind="shortcutForm"
-                    :submit-disabled="shortcutBlocked()"
+                    :submit-disabled="shortcutBlocked"
                     @close="handleShortcutRenderClose"
                     @submit="handleShortcutRenderSubmit"
                   />
@@ -507,7 +507,15 @@
     defineProps<
       ChatContainerProps &
         Omit<ChatInputProps, 'features' | 'goalComposer'> &
-        Omit<MessageContainerProps, 'enableSelection' | 'features' | 'messageGroups' | 'messageToolsTippyOptions' | 'pendingSteers' | 'steerRetryDisabled'>
+        Omit<
+          MessageContainerProps,
+          | 'enableSelection'
+          | 'features'
+          | 'messageGroups'
+          | 'messageToolsTippyOptions'
+          | 'pendingSteers'
+          | 'steerRetryDisabled'
+        >
     >(),
     {
       // 显式给 undefined，避免 Boolean 类型 prop 在未传时被 Vue 转成 false，从而无法区分「外部受控」与「内部自持」
@@ -579,7 +587,9 @@
   const selectedShortcut = defineModel<null | Shortcut>('selectedShortcut', {
     required: false,
   });
-  const shortcutForm = computed(() => selectedShortcut.value?.components?.length ? selectedShortcut.value : undefined);
+  const shortcutForm = computed(() =>
+    selectedShortcut.value?.components?.length ? selectedShortcut.value : undefined,
+  );
   const shortcutFormVisible = computed(() => resolvedFeatures.value.shortcuts && !!shortcutForm.value);
   const cite = defineModel<string>('cite', {
     required: false,
@@ -771,7 +781,9 @@
   };
 
   // 与消息列表共用同一过滤规则，不回读子组件派生状态
-  const minimapMessageGroups = computed(() => getVisibleMessageGroups(messageGroups.value, renderMode.value, props.messageStatus));
+  const minimapMessageGroups = computed(() =>
+    getVisibleMessageGroups(messageGroups.value, renderMode.value, props.messageStatus),
+  );
 
   // 输入框里上传成功但尚未发送的文件也可立即预览，移除附件后同步移出侧栏。
   const sessionArtifacts = computed(() => {
@@ -839,10 +851,16 @@
     reasoningEffort: reasoningEffort.value,
     cite: cite.value,
   });
-  const shortcutBlocked = () =>
-    !resolvedFeatures.value.shortcuts || steerRetryDisabled.value || goalMode.editing || Boolean(chatInputRef.value?.sendDisabledTip);
+  const shortcutBlocked = computed(() => {
+    if (!resolvedFeatures.value.shortcuts) return true;
+    const composer = goalMode.composer;
+    if (!composer) return steerRetryDisabled.value;
+    if (goalMode.editing || chatInputRef.value?.sendDisabledTip) return true;
+    // 目标表单和直发指令使用同一套目标操作权限，普通表单沿用消息发送限制。
+    return composer.submit ? composer.disabled : steerRetryDisabled.value;
+  });
   const submitShortcut = async (shortcut: Shortcut) => {
-    if (shortcutBlocked() || !goalMode.composer?.submit || selectedShortcut.value?.components?.length) return false;
+    if (shortcutBlocked.value || !goalMode.composer?.submit || selectedShortcut.value?.components?.length) return false;
     return goalMode.composer.submit({ entry: 'shortcut', shortcut: cloneDeep(shortcut), ...shortcutOptions() });
   };
   const handleShortcutRenderClose = () => {
@@ -850,11 +868,11 @@
     emits('shortcutClose');
   };
   const handleShortcutRenderSubmit = async (formModel: Record<string, unknown>) => {
-    if (!resolvedFeatures.value.shortcuts || steerRetryDisabled.value) return;
+    if (shortcutBlocked.value) return;
     const shortcut = selectedShortcut.value;
     const submit = goalMode.composer?.submit;
-    if (shortcut && submit) {
-      if (shortcutBlocked()) return;
+    if (submit) {
+      if (!shortcut) return;
       const snapshot = cloneDeep(formModel);
       const form = goalShortcutRef.value;
       const accepted = await submit({

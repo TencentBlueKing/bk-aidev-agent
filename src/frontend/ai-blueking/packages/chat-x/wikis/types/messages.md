@@ -68,7 +68,7 @@ interface BaseMessage<T extends MessageType, C = string> {
     // 发送时输入框的富文本文档；content 仍是纯文本（不改后端契约），
     // 有这份文档时用户消息会把 @ 选中的资源原样还原成标签，编辑回填也不会丢标签
     docSchema?: TagSchema;
-    // 新建或修改目标的用户气泡标记，独立于当前目标的执行状态
+    // 为这条用户消息显示「目标」标记
     goal_mode?: boolean;
     extra?: {
       // 引用内容
@@ -311,7 +311,7 @@ const toolMessage: ToolMessage = {
 
 ### ActivityMessage
 
-活动消息包括引用文档、知识检索、流程执行、单轮初始化进度和目标。接入[目标模式](/components/setup/goal-mode)时，使用 `isGoalActivity(message)` 将消息收窄为 `GoalActivityMessage` 后即可读取 `content.tasks`。用 `isGoalTaskGroup(message.content)` 可进一步判断是否为普通任务组。
+活动消息用 `activityType` 标识内容类型。读取目标步骤前，先用 `isGoalActivity(message)` 将消息收窄为 `GoalActivityMessage`，再访问 `message.content.tasks`。可用 `isGoalTaskGroup(message.content)` 识别普通任务组。
 
 ```typescript
 import { MessageContentType, MessageRole, MessageStatus, type ActivityMessage } from '@blueking/chat-x'
@@ -366,7 +366,7 @@ const knowledgeRagMessage: ActivityMessage = {
 | `'reference_document'` | `ReferenceDocumentContent[]` | 引用文档列表                             |
 | `'flow_agent'` | `BkFlowMessageContent` | 流程执行记录 |
 | `'knowledge_rag'` | `KnowledgeRagMessageContent`        | 知识检索结果，包含检索过程内容和引用文档 |
-| `'GOAL'` | `GoalContent` | 完整快照，必须包含 `revision` 和 `tasks`。正文非空时更新目标栏和进度，空字符串时在消息区展示普通任务步骤 |
+| `'GOAL'` | `GoalContent` | [目标或普通任务组](/components/setup/goal-mode)的完整快照，必填字段包括 `revision` 和 `tasks` |
 | `'run.initialization'` | `RunInitializationMessageContent` | [单轮初始化进度](../components/message/activity-message.md#单轮初始化进度)，加载行展示 `message` |
 
 **ReferenceDocumentContent 字段说明：**

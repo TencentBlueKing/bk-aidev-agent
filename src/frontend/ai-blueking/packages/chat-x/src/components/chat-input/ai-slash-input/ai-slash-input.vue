@@ -347,6 +347,8 @@
     }
 
     [contenteditable='true']:empty::before {
+      // 在 Chromium 中，清空内容后行内占位符会使光标上移。块级占位符保留首行对齐和多行高度。
+      display: block;
       color: #c4c6cc;
       pointer-events: none;
       content: attr(aria-placeholder) / '';

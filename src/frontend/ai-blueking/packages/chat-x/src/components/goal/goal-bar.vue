@@ -207,8 +207,12 @@
       border-radius: 2px;
 
       &.is-waiting {
-        color: #af6100;
-        background: #fff1dc;
+        font-family: 'Microsoft YaHei', sans-serif;
+        font-size: 10px;
+        font-weight: 400;
+        color: #e38b02;
+        white-space: nowrap;
+        background: #fdeed8;
       }
     }
 

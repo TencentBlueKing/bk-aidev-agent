@@ -5,7 +5,7 @@ kind: component
 domain: message
 description: 按 activityType 展示单轮初始化进度、流程、知识召回、引用文档和普通任务步骤。
 aiSummary: >
-  run.initialization 通过 LoadingMessage 展示 content.message。GOAL 中只有 goal_content 为空字符串的完整任务快照在消息列表中渲染。
+  run.initialization 通过 LoadingMessage 展示 content.message。GOAL 快照的 goal_content 为空字符串时展示任务步骤卡。
   源码位置：src/components/chat-message/activity-message/activity-message.vue。
 relatedComponents:
   - slug: message-render
@@ -69,7 +69,7 @@ exportStatus: internal
 
 > **导出说明**：`ActivityMessage` **未**从 `@blueking/chat-x` 包入口导出（入口同名导出是 TS interface）。消费方请通过 `MessageRender` / `MessageContainer` 渲染 `role: 'activity'`。下文带 `*Comp` 的 demo 为文档站内部相对路径示例。
 
-`ActivityMessage` 按 `activityType` 选择子组件。初始化进度显示在加载行中。知识检索、引用文档与 FlowAgent 使用可折叠的活动面板。普通任务组在消息区显示，显式目标由 `ChatContainer` 在输入框上方展示。
+初始化进度显示在加载行中。知识检索、引用文档、FlowAgent 和普通任务组使用可折叠的活动面板。
 
 组件会将父级传入消息上的 **`uid`** 以 **`message-uid`** 形式透传给各活动子组件（`FlowAgentContent` / `KnowledgeRagContent` / `ReferenceDocContent`），用于侧栏自定义 Tab、`addCustomTab` 的 `data.messageUid` 与主对话区「在对话中定位」联动（详见 [ChatContainer](/components/setup/chat-container)）。
 
@@ -85,10 +85,8 @@ exportStatus: internal
 | `'flow_agent'`          | FlowAgent 模式 | 执行情况: 成功 N / 失败 N / 执行中 N | Loading / 箭头   | 任务节点树 + 节点详情（自定义 Tab） |
 | `'reference_document'`  | 引用文档模式   | 引用 N 篇资料作为参考                | 文档图标（固定） | 引用文档列表                        |
 | `'run.initialization'` | 单轮初始化 | 无折叠标题 | Loading | `content.message` 纯文本 |
-| `'GOAL'` | [目标和任务](/components/setup/goal-mode) | 普通任务步骤及当前状态 | 目标图标 | 有序任务列表 |
+| `'GOAL'` | [普通任务组](#goal-目标与任务) | 任务步骤 · 当前状态 | 目标图标 | 有序任务列表 |
 | 其他未映射值            | —              | —                                    | —                | **不渲染**（`activityComponent` 为 falsy） |
-
-> `GOAL` 还会校验 `content`。单独使用 `MessageRender` 时，只有通过 `isGoalTaskGroup(content)` 校验的普通任务组会显示步骤卡片。
 
 ## 单轮初始化进度
 
@@ -404,7 +402,9 @@ FlowAgentContent（activityType = 'flow_agent'）
 
 ## GOAL 目标与任务
 
-`GoalActivityMessage` 的 `activityType` 为 `MessageContentType.Goal`，`content` 必须是包含 `revision` 和 `tasks` 的完整快照 `GoalContent`。显式目标只更新 `ChatContainer` 输入框上方的目标栏和步骤浮层。仅普通任务组（`goal_content === ''`）在消息列表中展示卡片，默认展开。整体状态取自 `goal_status`，任务按 `tasks` 顺序渲染。会话恢复和步骤更新详见[接入指南](/components/setup/goal-mode)。
+`isGoalTaskGroup(content)` 校验完整的 `GoalContent` 快照并判断 `goal_content === ''`。符合条件时，`MessageRender` 展示默认展开的任务卡，标题显示 `goal_status` 对应的状态，步骤按 `tasks` 顺序排列。
+
+`goal_content` 包含目标正文时，由 `ChatContainer` 按[目标状态](/components/setup/goal-mode)控制输入框上方的目标栏。
 
 ## 未知 activityType（不渲染）
 
@@ -531,7 +531,7 @@ enum MessageContentType {
 
 ## 在 MessageContainer 中使用
 
-独立使用 `MessageContainer` 时，通过 `useMessageGroup` 生成 `messageGroups`。下面的普通任务组会在消息区展示两步任务。将正文改为非空字符串后，需要使用 `ChatContainer` 才能看到输入区目标栏。
+用 `useMessageGroup` 将两步任务的快照转成 `MessageContainer` 所需的 `messageGroups`。
 
 ```vue
 <template>
@@ -588,8 +588,6 @@ enum MessageContentType {
 
 ## 类型定义
 
-从包入口引入活动消息的类型。读取目标步骤时用 `isGoalActivity` 确认是完整快照，再用 `isGoalTaskGroup` 区分普通任务组和显式目标。
-
 ```typescript
 import {
   MessageContentType, isGoalActivity, isGoalTaskGroup,
@@ -599,8 +597,6 @@ import {
 ```
 
 ## 使用场景
-
-- **展示目标和任务**时，由 `ChatContainer` 展示当前目标，普通任务组在消息列表中展示步骤。
 
 - **知识检索过程**：以 `knowledge_rag` 模式展示 RAG 检索全过程，从"检索中"到"检索完成"的状态流转
 - **参考资料引用**：以 `reference_document` 模式展示 AI 回复所引用的参考文档列表

@@ -214,7 +214,7 @@
   import InputAttachment from './input-attachment/input-attachment.vue';
   import { DEFAULT_GROUP_ITEM_LIMIT, InputMenu, useInputMenu } from './input-menu';
   import { ModelSelector } from './model-selector';
-  import { STEERABLE_MESSAGE_STATUSES, STOP_MESSAGE_STATUSES } from './send-status';
+  import { GENERATING_MESSAGE_STATUSES, STOP_MESSAGE_STATUSES } from './send-status';
 
   import type { AIFileInfo } from '../../ag-ui/types/file';
   import type { MenuGroupKey } from './input-menu';
@@ -432,9 +432,10 @@
   const hasSendableContent = computed(() => uploadFiles.value.length > 0 || Boolean(inputText.value.trim()));
   const messageState = computed(() => {
     if (props.messageStatus && STOP_MESSAGE_STATUSES.includes(props.messageStatus)) {
+      // 只有显式新建、切换或退出才有 submit。已有目标时直接输入仍是普通补充。
       if (
-        resolvedFeatures.value.sessionSteer &&
-        STEERABLE_MESSAGE_STATUSES.includes(props.messageStatus) &&
+        (props.goalComposer?.submit || resolvedFeatures.value.sessionSteer) &&
+        GENERATING_MESSAGE_STATUSES.includes(props.messageStatus) &&
         hasSendableContent.value
       ) {
         return MessageStatus.Complete;
@@ -488,7 +489,7 @@
       if (slots.panel || effectiveSendDisabledTip.value || messageState.value === MessageStatus.Disabled) {
         return false;
       }
-      // 停止态禁止发送（开启 sessionSteer 且有输入内容时，messageState 已切为 Complete）
+      // 键盘和外部调用也遵守发送按钮的状态。
       if (messageState.value && STOP_MESSAGE_STATUSES.includes(messageState.value)) {
         return false;
       }

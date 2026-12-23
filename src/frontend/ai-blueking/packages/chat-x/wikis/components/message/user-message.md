@@ -139,8 +139,6 @@ exportStatus: internal
   <UserMessageComp content="附上灰度数据和用户反馈" loading />
 </div>
 
-有当前目标时，`ChatContainer` 用 `pendingSteers` 展示待采纳输入。未设置 `retry` 的条目自动显示等待图标。收到正式消息后，接入方更新 `messages` 并移除对应条目，详见[目标模式](/components/setup/goal-mode#待采纳的用户消息)。
-
 ## 组件结构
 
 **正常模式**
@@ -194,7 +192,9 @@ exportStatus: internal
 
 ## 目标标记
 
-`property.goal_mode === true` 时，在非编辑态的用户消息上方显示「目标」。待采纳输入和正式消息各自读取这个布尔值。目标完成或删除后，历史气泡的标记可以保留。编辑历史气泡走 `onInputConfirm` 或 `onShortcutConfirm`，编辑目标栏才走 `onGoalAction` 的 `edit`，详见[目标模式](/components/setup/goal-mode)。
+`property.goal_mode === true` 时，用户气泡上方显示「目标」，编辑时暂时隐藏。目标完成或删除后，标记仍随历史消息保留。
+
+编辑用户气泡会触发 `onInputConfirm` 或 `onShortcutConfirm`。修改当前目标请使用[目标栏](/components/setup/goal-mode)的编辑按钮。
 
 ## 资源标签回显与正文折叠
 

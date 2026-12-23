@@ -74,14 +74,14 @@ role=user  role=tool     其他 role
 
 ### Goal 消息与等待占位
 
-`GOAL` 活动按原顺序归入助手组。默认消息列表只展示 `goal_content === ''` 的有效任务快照，显式目标由 `ChatContainer` 用于输入区的[目标栏](/components/setup/goal-mode)。接入方通过 `pendingSteers` 单独传入待采纳的补充，这些条目不参与分组。
+`useMessageGroup` 将 `GOAL` 活动按原顺序归入助手组。`ChatContainer` 从 `messages` 读取[当前目标](/components/setup/goal-mode)。
 
-`useMessageGroup` 自动追加的 Loading 消息使用固定 id `'__loading__'`。当容器仍在生成或当前显式目标为 `running` 时，`ChatContainer` 保留这个占位。其余情况下，符合以下任一条件时会移除末尾的自动占位。
+`useMessageGroup` 自动追加的 Loading 消息使用固定 ID `'__loading__'`。生成期间或目标为 `running` 时，`ChatContainer` 保留占位。生成结束后，以下两种情况会移除末尾占位。
 
-- 当前显式目标已暂停、完成、失败或取消。
-- 没有当前显式目标，`messageStatus === MessageStatus.Complete`，且末尾连续的用户消息中有一条带 `property.goal_mode === true`。
+- 最新显式目标已暂停、完成、失败或取消。
+- 当前缺少显式目标快照，`messageStatus === MessageStatus.Complete`，且末尾连续的用户消息中有一条带 `property.goal_mode === true`。
 
-保留占位时，`ChatContainer` 向 `ChatInput` 和 `MessageContainer` 下传 `MessageStatus.Fetching`，停止请求期间优先使用 `MessageStatus.StopLoading`。单独使用 `useMessageGroup` 时，接入方自行处理上述目标状态。
+保留占位时，`ChatContainer` 向 `ChatInput` 和 `MessageContainer` 传入 `MessageStatus.Fetching`，停止请求期间优先使用 `MessageStatus.StopLoading`。独立使用 `useMessageGroup` 时由接入方控制占位。
 
 ### 单轮初始化进度
 

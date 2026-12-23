@@ -3,14 +3,14 @@ name: SteerPendingList 改道待插入列表
 slug: steer-pending-list
 kind: component
 domain: input
-description: 运行中已提交、尚未被后端吸收的 Agent Steering 指令列表，挂在输入框上方。
+description: 在输入框上方展示已提交、待采纳的补充输入，支持重试和移除。
 aiSummary: >
-  展示 pendingSteers：每行方向图标 + 可选附件图标 + 单行截断文本，失败条目可选提供重试与移除。
+  通过 items 传入待采纳输入，支持文本和附件。条目可提供 retry 和 dismiss 回调。
   最多同时露出 5 行，超出滚动。空列表不渲染。
   源码位置：src/components/chat-input/steer-pending-list/steer-pending-list.vue。
 relatedComponents:
   - slug: chat-container
-    relation: 普通对话在输入框上方展示待采纳输入。目标模式使用消息末尾的气泡。
+    relation: 根据 pendingSteers 在输入框上方展示待采纳输入
   - slug: chat-input
     relation: 列表贴在输入框上方，与输入区同宽
   - slug: file-icon
@@ -39,16 +39,11 @@ sinceVersion: 3.2.0
 
 > **能力域**：输入交互 ｜ **源码**：`src/components/chat-input/steer-pending-list/steer-pending-list.vue`
 
-[ChatContainer](/components/setup/chat-container) 根据是否有当前目标决定 `pendingSteers` 的展示位置。没有当前目标时，默认输入区用 `SteerPendingList` 展示待采纳输入。仅选中新建标签时仍使用此列表。有当前目标时，默认消息区改为展示[待采纳的用户气泡](/components/setup/goal-mode#待采纳的用户消息)，支持 `retry`，不显示 `dismiss` 按钮。
+将待采纳的补充输入传给 `items`。
 
-接入方负责提交输入和移除已采纳条目。在 `SteerPendingList` 中，提供 `retry` 时显示「发送失败」和「重试」，提供 `dismiss` 时显示「移除」。`retryDisabled` 只禁用重试。
+条目提供 `retry` 时显示「发送失败」和「重试」，提供 `dismiss` 时显示「移除」。
 
-## 核心能力
-
-- **只读行**：方向图标 + 可选附件图标 + 单行文本（过长省略，`title` 展示全文）
-- **附件回退**：`content` 为多段时拼文本；纯附件则展示文件名，图片用 `FileIcon` 的 png 类型
-- **高度上限**：最多露出 5 行（`5 × 36px`），超出在列表内滚动
-- **空态**：`items` 为空时不渲染任何 DOM
+每条输入显示一行文本，只有附件时显示文件名。列表超过 5 行时可滚动，空列表自动隐藏。
 
 ## 基础用法
 
@@ -68,14 +63,13 @@ sinceVersion: 3.2.0
   <SteerPendingListComp :items="demoItems" />
 </div>
 
-配合 [ChatContainer](/components/setup/chat-container) 时只需传入 `pendingSteers`，不必再手写本组件：
+使用 [ChatContainer](/components/setup/chat-container) 时，将列表传给 `pendingSteers`。收到正式消息后，将其写入 `messages` 并移除对应的待采纳项。
 
 ```vue
 <ChatContainer
   v-model="input"
   :messages="messages"
   :pending-steers="pendingSteers"
-  :features="{ sessionSteer: true }"
 />
 ```
 
@@ -85,8 +79,8 @@ sinceVersion: 3.2.0
 
 | 属性名 | 类型                 | 默认值 | 说明                                                                 |
 | ------ | -------------------- | ------ | -------------------------------------------------------------------- |
-| items  | `SteerPendingItem[]` | `[]`   | 待插入指令；`messageId` 作行 key，`content` 与用户消息 `content` 同形 |
-| retryDisabled | `boolean` | `false` | 禁用失败条目的重试，不影响移除 |
+| items  | `SteerPendingItem[]` | `[]` | 待采纳的补充输入。每条使用唯一的 `messageId`，`content` 与用户消息同形 |
+| retryDisabled | `boolean` | `false` | 禁用失败条目的重试按钮 |
 
 ### 类型
 
@@ -94,7 +88,7 @@ sinceVersion: 3.2.0
 interface SteerPendingItem {
   content: UserMessage['content']; // string 或 Text / Binary 内容段数组
   messageId: string;
-  property?: Pick<NonNullable<UserMessage['property']>, 'goal_mode'>; // 目标模式下待采纳气泡的展示标记
+  property?: Pick<NonNullable<UserMessage['property']>, 'goal_mode'>;
   retry?: () => void | Promise<void>;
   dismiss?: () => void;
 }

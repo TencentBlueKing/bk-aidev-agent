@@ -7,7 +7,7 @@
 | 类型      | 说明     | 文档                   |
 | --------- | -------- | ---------------------- |
 | Message   | 消息类型 | [查看](./messages.md)  |
-| Goal | 目标快照、草稿和操作回调 | [目标模式](/components/setup/goal-mode) |
+| `GoalActivityMessage`、`GoalDraft`、`OnGoalAction` | 目标快照、草稿和操作回调 | [目标模式](/components/setup/goal-mode) |
 | Constants | 常量枚举 | [查看](./constants.md) |
 | Interrupt | 中断类型 | [查看](./interrupt.md) |
 | Schema    | 用户问题 Schema | [查看](./schema.md) |

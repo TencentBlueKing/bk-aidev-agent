@@ -113,7 +113,7 @@ exportStatus: internal
 | `activity` 且 `activityType` 为 `run.initialization` | [单轮初始化进度](./activity-message.md#单轮初始化进度)原地更新文案，保留用户的滚动位置 |
 | 其他消息 | 移除加载行 |
 
-`ChatContainer` 还会按[目标状态和历史消息](/composables/use-message-group#goal-消息与等待占位)过滤多余的自动占位。`pendingSteers` 中的待采纳输入单独展示，不会触发分组。
+`ChatContainer` 还会按[目标状态和历史消息](/composables/use-message-group#goal-消息与等待占位)过滤多余的自动占位。
 
 **触发示例**：
 

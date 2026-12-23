@@ -2,49 +2,24 @@
 
 ## 2026-12-23 11:16:04
 
-**Goal 目标模式（待发布）**
+### Goal 目标模式（待发布）
 
-`ChatContainer` 支持在输入框上方展示目标和步骤进度，并通过 `onGoalAction` 交给接入方处理目标操作。普通对话无需新增目标配置，原有功能开关的迁移见下方 `features` 升级说明。完整示例见[目标模式接入指南](./wikis/components/setup/goal-mode.md)。
+`ChatContainer` 新增目标栏和步骤进度。用户可从「＋ → 目标」新建或切换目标，执行期间可编辑、暂停、删除或退出。示例和回调参数见[目标模式接入指南](./wikis/components/setup/goal-mode.md)。
 
-### Added
+#### 展示与交互
 
-| 需要的能力 | 如何接入 |
-| --- | --- |
-| 显示目标栏 | 在 `messages` 中传入 `GoalActivityMessage` 完整快照，设置 `role: MessageRole.Activity`、`activityType: MessageContentType.Goal`（`'GOAL'`）。目标正文非空且有当前步骤时同时显示进度 |
-| 开放目标操作 | 给 `ChatContainer` 传入 `onGoalAction`。默认输入框会提供「＋ → 目标」，无需配置 `menuSources`。省略回调仍能查看已有目标 |
-| 标记用户气泡 | 仅对需要标记的消息设置 `property.goal_mode: true`。气泡标记独立于当前目标，目标结束后可保留 |
-| 生成中补充或编辑 | 开启 `features.sessionSteer`。直接补充仍走 `onSendMessage`，修改目标全文走 `onGoalAction` 的 `edit` |
-| 展示待采纳输入 | 将 `SteerPendingItem[]` 传给 `pendingSteers`。有当前目标时在消息末尾展示气泡，普通对话沿用输入框上方的 `SteerPendingList` |
+- 将 `GoalActivityMessage` 加入 `messages` 后，目标栏根据 `content.goal_status` 更新。运行中、暂停或失败时保留目标栏，完成或取消时收起。暂停且有待答问询或待处理审批时显示「待确认」。
+- 用户消息设置 `property.goal_mode: true` 后，气泡上方显示「目标」。目标结束后，历史消息仍保留标记。
 
-**目标栏按消息顺序和 `content.goal_status` 更新。** `running`、`paused`、`failed` 保留目标栏。暂停且有待答问询或待处理审批时显示「待确认」。`completed` 或 `cancelled` 收起目标栏和当前目标标签。完整快照的 `goal_content === ''` 表示普通任务组，只在消息区展示步骤卡片。
+#### 接入与升级
 
-**目标操作通过一个回调分发。** `OnGoalAction` 接收以下六种 `GoalAction`，支持同步或异步返回。
+- **会话恢复** · 每次提供完整快照，包含正安全整数 `goal_version`、`revision` 和数组 `tasks`。尚无步骤时传 `tasks: []`。
+- **操作回调** · 绑定 `onGoalAction`，按 `kind` 处理 `create`、`switch`、`edit`、`pause`、`delete` 和 `exit`。服务端受理后即可结束回调，后续通过 `messages` 更新目标。返回 `false` 或抛错时保留草稿。
+- **自定义菜单和消息区** · 如果按 `MenuItemType` 枚举菜单项，补上 `'goal'` 分支。用 `isGoalActivity` 判断活动类型，用 `isMessageListItem` 过滤组内消息。从 `ChatContainer` 的 `#default` 读取当前目标 `goalCard`。
 
-| `kind` | 携带字段 | 触发时机 |
-| --- | --- | --- |
-| `create` | `draft` | 选择新建并提交 |
-| `switch` | `message`、`draft` | 已有目标时再次新建，提交并确认，只回调一次 |
-| `edit` | `message`、`content` | 保存目标栏中的完整正文 |
-| `pause` | `message` | 运行中的目标通过任一默认停止按钮暂停，受 `features.stopGeneration` 控制 |
-| `delete` | `message` | 确认删除当前目标 |
-| `exit` | `message`、`draft` | 关闭当前目标标签后提交下一条输入，提交前可撤销 |
+### 快捷指令类型变更
 
-返回 `false` 或抛错时保留草稿，正常返回 `true` 或 `void` 表示接受本次提交。接入方负责处理请求并回填 `messages` 和 `messageStatus`。编辑生效后替换当前目标，删除生效后移除当前目标或标为 `cancelled`，保留原有对话。组件不会根据回调返回值生成或删除目标消息。
-
-### Changed
-
-- `UserMessage` 新增顶层 `loading?: boolean`。开启后显示原有蓝色等待圆环、隐藏该条工具栏，末条用户消息不会再触发额外的助手加载占位。用 `pendingSteers` 展示时，传入 `retry` 会改为显示「发送失败」和「重试」。收到正式消息后由接入方移除待采纳项。
-- 默认消息列表和定位器跳过仅含显式目标的分组。普通任务步骤卡在过程折叠后仍可见。助手过程栏支持「已暂停」「待确认」「失败」，仅有目标活动时不额外显示过程栏。
-- `ChatContainer` 的 `#default` 新增 `goalCard` 和 `pendingSteers`。独立使用 `MessageContainer` 可传 `pendingSteers` 和 `steerRetryDisabled`。独立使用 `ChatInput` 可传 `goalComposer`，用 `#panel` 展示临时编辑区。
-
-### 升级检查
-
-- **恢复会话和处理目标操作**时统一使用 `GoalActivityMessage`。每条快照都需要正安全整数 `revision` 和数组 `tasks`。缺少任一字段时无法恢复目标栏。已有快照且 `tasks: []` 时可以显示目标栏，步数隐藏。
-- **自定义菜单和渲染**时，补齐 `MenuItemType` 的 `'goal'` 与 `MessageContentType.Goal`。`ActivityMessage.content` 新增 `GoalContent`。读取 `tasks` 前用 `isGoalActivity` 判断，自定义分组可用 `isMessageListItem` 过滤显式目标。独立组装输入区时可复用 `useGoalMode` 和 `GoalBar`。
-- **使用快捷指令**时，确保 `features.shortcuts` 已开启，按 `GoalDraft.entry` 区分 `input`、`form`、`shortcut`。普通表单仍走 `shortcutSubmit`。已选择新建、切换或准备退出时，可调用实例方法 `submitShortcut(shortcut)` 直接提交指令。`property.extra.context[]` 新增 `checkboxGroup`，动态字段值为 `unknown`，请先判断类型。
-- **试用过早期 Goal 分支的项目**可移除对 `#pending` 和 `GoalPlanning` 的依赖，待采纳输入改用 `pendingSteers`。没有当前步骤时只显示目标栏。`GoalContent.reason` 仅保留 `removed`、`mode_cancelled`、`revised`。
-
-在 `packages/chat-x` 运行 `pnpm dev`，用 [`/?demo=goal-stream`](./playground/goal/goal-stream.vue) 查看周报对话，用 [`/?demo=goal`](./playground/goal-demo.vue) 验证编辑、删除和消息回显。两个示例均使用本地数据。
+`property.extra.context[]` 的 `context_type` 新增 `checkboxGroup`。动态字段值类型由 `string` 改为 `unknown`，读取前请先判断类型。
 
 ## 2026-12-21 17:38:22
 
