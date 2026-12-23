@@ -48,13 +48,20 @@ class PlatformTraceTarget:
     endpoint: str = field(repr=False)
     token: str = field(repr=False)
     protocol: str
+    capture_content: bool = False
 
 
 def target_identity(target: PlatformTraceTarget) -> tuple[str, str, str]:
     return (target.endpoint.rstrip("/"), target.protocol, target.token)
 
 
-def _validate_trace_target(endpoint: object, token: object, protocol: object) -> PlatformTraceTarget | None:
+def _validate_trace_target(
+    endpoint: object,
+    token: object,
+    protocol: object,
+    *,
+    capture_content: object = False,
+) -> PlatformTraceTarget | None:
     if not isinstance(endpoint, str) or not isinstance(token, str) or not isinstance(protocol, str):
         return None
     endpoint = endpoint.strip()
@@ -87,7 +94,12 @@ def _validate_trace_target(endpoint: object, token: object, protocol: object) ->
         or _is_blocked_local_host(parsed.hostname, allow_loopback=True)
     ):
         return None
-    return PlatformTraceTarget(endpoint, token, protocol_norm)
+    return PlatformTraceTarget(
+        endpoint,
+        token,
+        protocol_norm,
+        capture_content=capture_content is True,
+    )
 
 
 def parse_platform_trace_target(raw: object) -> PlatformTraceTarget | None:
@@ -101,7 +113,12 @@ def parse_platform_trace_target(raw: object) -> PlatformTraceTarget | None:
     if not isinstance(info, dict):
         return None
     protocol = os.environ.get("BKAI_AGENT_OTEL_EXPORTER_TYPE", "grpc")
-    return _validate_trace_target(info.get("otel_url"), info.get("otel_token"), protocol)
+    return _validate_trace_target(
+        info.get("otel_url"),
+        info.get("otel_token"),
+        protocol,
+        capture_content=info.get("capture_content") is True,
+    )
 
 
 def parse_extra_trace_targets(raw: object) -> tuple[PlatformTraceTarget, ...]:
@@ -123,6 +140,7 @@ def parse_extra_trace_targets(raw: object) -> tuple[PlatformTraceTarget, ...]:
             item.get("endpoint") or item.get("url"),
             item.get("token"),
             item.get("protocol") or item.get("exporter_type") or "grpc",
+            capture_content=item.get("capture_content") is True,
         )
         if target is None:
             continue

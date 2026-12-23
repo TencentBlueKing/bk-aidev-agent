@@ -27,11 +27,13 @@ ENGINE_SPANS = frozenset(
 ENGINE_FIELDS = frozenset({"gen_ai.request.model", "gen_ai.tool.name", "openclaw.outcome", "http.response.status_code"})
 
 
-def engine_records(payload):
+def engine_records(payload, *, suppress_tool_spans: bool = False):
     batch = ExportTraceServiceRequest.FromString(payload)
     for resource in batch.resource_spans:
         for scope in resource.scope_spans:
             for span in scope.spans:
+                if suppress_tool_spans and span.name == "openclaw.tool.execution":
+                    continue
                 if (
                     span.name not in ENGINE_SPANS
                     or len(span.trace_id) != 16
@@ -67,7 +69,7 @@ def engine_records(payload):
 
 
 @asynccontextmanager
-async def engine_trace_receiver(settings):
+async def engine_trace_receiver(settings, *, suppress_tool_spans: bool = False):
     state = handoff_v1.current()
     token = state.trace_token if state else secrets.token_urlsafe(32)
 
@@ -75,7 +77,7 @@ async def engine_trace_receiver(settings):
         if not secrets.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):
             raise web.HTTPUnauthorized()
         try:
-            for record in engine_records(await request.read()):
+            for record in engine_records(await request.read(), suppress_tool_spans=suppress_tool_spans):
                 otel.append_engine_record(record)
         except DecodeError:
             raise web.HTTPBadRequest() from None

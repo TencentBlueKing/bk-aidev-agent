@@ -1,22 +1,10 @@
-import json
-import os
 from contextlib import contextmanager
 
 from opentelemetry import trace
 
+from .genai_contract import runtime_attributes
 from .progress import failure_reason
 from ..exceptions import PlatformAPIError
-
-
-def runtime_attributes():
-    try:
-        identity = json.loads(os.environ.get("AIDEV_TRACE_IDENTITY", "{}"))
-    except ValueError:
-        return {}
-    if not isinstance(identity, dict):
-        return {}
-    keys = ("aidev.agent.code", "aidev.username", "aidev.engine.code", "aidev.engine.version", "aidev.sandbox.id")
-    return {key: identity[key] for key in keys if type(identity.get(key)) in (str, int)}
 
 
 @contextmanager

@@ -256,10 +256,12 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
     finally:
         pi_adapter_mod.tracer = previous_tracer
 
-    tool_spans = [s for s in exporter.get_finished_spans() if s.name == "pi.tool.execution"]
+    tool_spans = [s for s in exporter.get_finished_spans() if s.name == "tool.execution"]
     assert len(tool_spans) == 5
-    assert tool_spans[0].attributes["aidev.engine"] == "pi"
+    assert tool_spans[0].attributes["aidev.engine.code"] == "pi"
+    assert tool_spans[0].attributes["gen_ai.operation.name"] == "execute_tool"
     assert tool_spans[0].attributes["gen_ai.tool.name"] == "read"
+    assert tool_spans[0].attributes["gen_ai.tool.type"] == "function"
 
 
 async def test_pi_model_proxy_emits_span_and_rotates_token(tmp_path):

@@ -274,12 +274,18 @@ async def test_hermes_tool_span_reuses_turn_context_and_excludes_payload(adapter
     assert events[-1]["event"]["type"] == "RUN_FINISHED"
     spans = exporter.get_finished_spans()
     (run_span,) = [span for span in spans if span.name == "agent.run"]
-    (tool_span,) = [span for span in spans if span.name == "hermes.tool.execution"]
+    (tool_span,) = [span for span in spans if span.name == "tool.execution"]
     assert tool_span.context.trace_id == run_span.context.trace_id == parent.get_span_context().trace_id
     assert tool_span.parent.span_id == run_span.context.span_id
-    assert dict(tool_span.attributes) == {"aidev.engine": "hermes", "gen_ai.tool.type": "execute"}
+    assert tool_span.kind == trace.SpanKind.INTERNAL
+    assert tool_span.attributes["aidev.engine.code"] == "hermes"
+    assert tool_span.attributes["gen_ai.operation.name"] == "execute_tool"
+    assert tool_span.attributes["gen_ai.tool.type"] == "function"
+    assert tool_span.attributes["aidev.tool.kind"] == "execute"
+    assert "gen_ai.tool.call.arguments" not in tool_span.attributes
+    assert "gen_ai.tool.call.result" not in tool_span.attributes
     assert not tool_span.events
-    assert tool_span.status.status_code == (trace.StatusCode.UNSET if text == "hello" else trace.StatusCode.ERROR)
+    assert tool_span.status.status_code == (trace.StatusCode.OK if text == "hello" else trace.StatusCode.ERROR)
 
 
 @pytest.mark.parametrize("text", ["hello", "hermes-tool-failure", "hermes-tool-interrupted"])
@@ -295,12 +301,18 @@ async def test_openclaw_tool_span_reuses_turn_context_and_excludes_payload(adapt
     assert events[-1]["event"]["type"] == "RUN_FINISHED"
     spans = exporter.get_finished_spans()
     (run_span,) = [span for span in spans if span.name == "agent.run"]
-    (tool_span,) = [span for span in spans if span.name == "openclaw.tool.execution"]
+    (tool_span,) = [span for span in spans if span.name == "tool.execution"]
     assert tool_span.context.trace_id == run_span.context.trace_id == parent.get_span_context().trace_id
     assert tool_span.parent.span_id == run_span.context.span_id
-    assert dict(tool_span.attributes) == {"aidev.engine": "openclaw", "gen_ai.tool.type": "execute"}
+    assert tool_span.kind == trace.SpanKind.INTERNAL
+    assert tool_span.attributes["aidev.engine.code"] == "openclaw"
+    assert tool_span.attributes["gen_ai.operation.name"] == "execute_tool"
+    assert tool_span.attributes["gen_ai.tool.type"] == "function"
+    assert tool_span.attributes["aidev.tool.kind"] == "execute"
+    assert "gen_ai.tool.call.arguments" not in tool_span.attributes
+    assert "gen_ai.tool.call.result" not in tool_span.attributes
     assert not tool_span.events
-    assert tool_span.status.status_code == (trace.StatusCode.UNSET if text == "hello" else trace.StatusCode.ERROR)
+    assert tool_span.status.status_code == (trace.StatusCode.OK if text == "hello" else trace.StatusCode.ERROR)
 
 
 def test_openclaw_tool_span_starts_on_pending_and_uses_openclaw_service(monkeypatch):
@@ -319,8 +331,12 @@ def test_openclaw_tool_span_starts_on_pending_and_uses_openclaw_service(monkeypa
         tools.close()
 
     records = relay.drain(10)
-    (tool_record,) = [item for item in records if item["name"] == "openclaw.tool.execution"]
-    assert tool_record["attributes"] == {"aidev.engine": "openclaw", "gen_ai.tool.type": "execute"}
+    (tool_record,) = [item for item in records if item["name"] == "tool.execution"]
+    assert tool_record["attributes"]["aidev.engine.code"] == "openclaw"
+    assert tool_record["attributes"]["gen_ai.operation.name"] == "execute_tool"
+    assert tool_record["attributes"]["gen_ai.tool.type"] == "function"
+    assert tool_record["attributes"]["aidev.tool.kind"] == "execute"
+    assert tool_record["attributes"]["gen_ai.tool.call.id"] == "c1"
     assert _engine_span(tool_record).resource.attributes["service.name"] == "openclaw-gateway"
 
 

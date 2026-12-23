@@ -178,10 +178,12 @@ async def test_opencode_acp_connect_rewrites_mcp_to_loopback_and_emits_tool_span
     finally:
         tool_spans_mod.trace.get_tracer = previous_get_tracer
 
-    tool_spans = [s for s in exporter.get_finished_spans() if s.name == "opencode.tool.execution"]
+    tool_spans = [s for s in exporter.get_finished_spans() if s.name == "tool.execution"]
     assert len(tool_spans) == 1
-    assert tool_spans[0].attributes["aidev.engine"] == "opencode"
-    assert tool_spans[0].attributes["gen_ai.tool.type"] == "read"
+    assert tool_spans[0].attributes["aidev.engine.code"] == "opencode"
+    assert tool_spans[0].attributes["gen_ai.operation.name"] == "execute_tool"
+    assert tool_spans[0].attributes["gen_ai.tool.type"] == "function"
+    assert tool_spans[0].attributes["aidev.tool.kind"] == "read"
     assert "gen_ai.tool.name" not in tool_spans[0].attributes
 
 
