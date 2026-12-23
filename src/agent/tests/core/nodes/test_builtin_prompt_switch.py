@@ -184,3 +184,34 @@ class TestBuiltinPromptSettings:
             + react_prompts.ATOM_IMAGE_RENDERING
         )
         assert react_prompts.ATOM_CLARIFYING_NOTES == expect_clarifying
+
+
+class TestBuiltinPromptPreview:
+    """preview 组装函数：清单/顺序/分隔符单点定义的锚定测试。"""
+
+    def test_preview_matches_atom_join(self):
+        """preview 与四个 atom 按 "\n\n" 拼接逐字节一致，且清单顺序即注入顺序。"""
+        from aidev_agent.core.graphs.react import (
+            ATOM_BEIJING_NOW,
+            ATOM_IMAGE_RENDERING,
+            ATOM_NO_SYSTEM_IN_THINKING,
+            ATOM_ROLE_DEFINITION,
+            BUILTIN_PROMPT_ATOMS,
+            get_builtin_prompt_preview,
+        )
+
+        assert BUILTIN_PROMPT_ATOMS == [
+            ATOM_ROLE_DEFINITION,
+            ATOM_BEIJING_NOW,
+            ATOM_IMAGE_RENDERING,
+            ATOM_NO_SYSTEM_IN_THINKING,
+        ]
+        assert get_builtin_prompt_preview() == "\n\n".join(BUILTIN_PROMPT_ATOMS)
+
+    def test_preview_contains_all_four_atoms(self):
+        """preview 完整包含四段内置文案。"""
+        from aidev_agent.core.graphs.react import BUILTIN_PROMPT_ATOMS, get_builtin_prompt_preview
+
+        preview = get_builtin_prompt_preview()
+        for atom in BUILTIN_PROMPT_ATOMS:
+            assert atom in preview
