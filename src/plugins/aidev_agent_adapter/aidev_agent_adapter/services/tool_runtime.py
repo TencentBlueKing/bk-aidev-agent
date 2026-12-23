@@ -73,7 +73,9 @@ def _project(name, tool):
 
 def _direct_parameters(target, schema, arguments):
     url, method = target["url"], target["method"]
-    base = origin(url, allow_local=False)
+    # 仅平台下发的网关目标可以显式启用 HTTP，模型参数不能修改此策略。
+    allow_http = target.get("allow_http") is True
+    base = origin(url, allow_http=allow_http, allow_local=False)
     parsed = urlsplit(url)
     if (
         parsed.query
@@ -100,7 +102,7 @@ def _direct_parameters(target, schema, arguments):
             url = url.replace("{" + name + "}", quote(segment, safe=""))
         else:
             params[name] = value
-    if "{" in url or "}" in url or origin(url) != base:
+    if "{" in url or "}" in url or origin(url, allow_http=allow_http, allow_local=False) != base:
         raise ValueError("unresolved URL")
     return method, url, {"params" if part == "query" else "json": params}
 
