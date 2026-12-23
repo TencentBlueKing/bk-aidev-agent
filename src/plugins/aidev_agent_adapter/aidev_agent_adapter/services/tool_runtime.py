@@ -19,6 +19,7 @@ from ..exceptions import PlatformAPIError, PlatformError, PlatformTransportError
 from ..protocols.models import Settings
 
 _CATALOG_TTL_SECONDS = 60
+_DISCOVERY = Operation("POST", "/openapi/aidev/agents/v1/runtime/tools/")
 _PROXY = Operation("POST", "/bkaidev/scene/tool_proxy/tool_proxy/runtime/tools/")
 _QUERY = Operation("POST", "/openapi/aidev/resource/v1/knowledgebase/query/")
 _DIRECT_LIMIT = 20
@@ -173,7 +174,7 @@ class ToolRuntime:
                 data = await client.request(_QUERY, {**options, "query": payload["arguments"]["query"]})
                 return {"result": knowledge_result(data, options)}
             return await client.request(
-                _PROXY,
+                _DISCOVERY if action == "list" else _PROXY,
                 {
                     "action": action,
                     "version": settings.version,
