@@ -1,16 +1,20 @@
 """无 OpenClaw 常驻进程的三种引擎继续按代次重新建连，覆盖配置和凭据交接。"""
 
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aidev_agent_adapter.api.bk_aidev import PlatformClient
+from aidev_agent_adapter.exceptions import PlatformAPIError
 from aidev_agent_adapter.protocols.models import Bundle
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.opencode.runner import OpenCodeLauncher
 from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
+from aidev_agent_adapter.services.builtin_mcp import BuiltinMCP
 from aidev_agent_adapter.services.proxies import CredentialStore
+from aidev_agent_adapter.services.tool_runtime import BuiltinRoute
 
 
 @pytest.mark.parametrize("launcher_type", [HermesLauncher, OpenCodeLauncher, PiLauncher])
@@ -63,3 +67,95 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
     await launcher.supervise_standard(settings, None, proxy, None, credential_store=CredentialStore("initial"))
     assert transitions == [("start", 1), ("stop", 1), ("start", 2), ("stop", 2)]
     assert proxy.route is None
+
+
+async def test_rollback_failure_logs_stage_and_generations_before_exiting(settings, monkeypatch, caplog):
+    launcher = PiLauncher()
+    settings.engine = launcher.engine
+    settings.source_revision = "a" * 64
+    settings.generation = 1
+    settings.platform_model = True
+    launcher.configure_proxy_profile(settings, "http://localhost/v1")
+    first = Bundle(agent_code="app", version="draft", prompt="before", model_code="one")
+    monkeypatch.setattr(
+        PlatformClient,
+        "fetch",
+        AsyncMock(
+            side_effect=[
+                first,
+                PlatformAPIError("AIDev request failed: HTTP 409", {"code": "ABORTED"}, status_code=409),
+            ]
+        ),
+    )
+    proxy = SimpleNamespace(route=None)
+    ready_calls = 0
+
+    @asynccontextmanager
+    async def connect(profile, snapshot):
+        async def ready():
+            nonlocal ready_calls
+            ready_calls += 1
+            if ready_calls == 2:
+                raise PlatformAPIError("AIDev request failed: HTTP 409", {"code": "ABORTED"}, status_code=409)
+
+        yield SimpleNamespace(ready=ready, snapshot=snapshot, runtime=Mock())
+
+    async def register(adapter, **kwargs):
+        return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}
+
+    monkeypatch.setattr(launcher, "create_adapter", connect)
+    monkeypatch.setattr(launcher, "serve_resident", register)
+
+    with caplog.at_level("WARNING"), pytest.raises(PlatformAPIError) as exc_info:
+        await launcher.supervise_standard(settings, None, proxy, None, credential_store=CredentialStore("initial"))
+    assert exc_info.value.status_code == 409
+    assert ready_calls == 2
+    assert (
+        "Configuration reload failed; restoring previous snapshot: PlatformAPIError "
+        "(stage=config_sync, status=409, api_code=ABORTED, requested_generation=2, applied_generation=1)" in caplog.text
+    )
+    assert (
+        "Configuration rollback failed; exiting adapter: "
+        "stage=adapter_ready error=PlatformAPIError status=409 api_code=ABORTED "
+        "requested_generation=2 applied_generation=1" in caplog.text
+    )
+
+
+async def test_builtin_mcp_logs_sanitized_warning_on_discovery_409(settings, caplog):
+    mcp = BuiltinMCP(BuiltinRoute(settings, generation=123), lambda: "secret-token")
+
+    def fake_request(body, headers):
+        return SimpleNamespace(
+            query_string="",
+            headers=headers,
+            host="127.0.0.1:18000",
+            method="POST",
+            content_type="application/json",
+            read=AsyncMock(return_value=json.dumps(body).encode()),
+        )
+
+    init_resp = await mcp.handle(
+        fake_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {"MCP-Protocol-Version": "2025-11-25"},
+        )
+    )
+    session_id = init_resp.headers["Mcp-Session-Id"]
+    runtime = mcp._sessions[session_id]
+    runtime.discover = AsyncMock(
+        side_effect=PlatformAPIError("AIDev request failed: HTTP 409", {"code": "ABORTED"}, status_code=409)
+    )
+
+    with caplog.at_level("WARNING"):
+        resp = await mcp.handle(
+            fake_request(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                {"MCP-Protocol-Version": "2025-11-25", "Mcp-Session-Id": session_id},
+            )
+        )
+    assert resp.status == 200
+    assert (
+        "Builtin MCP tool discovery failed: error=PlatformAPIError status=409 api_code=ABORTED generation=123"
+        in caplog.text
+    )
+    assert "secret-token" not in caplog.text

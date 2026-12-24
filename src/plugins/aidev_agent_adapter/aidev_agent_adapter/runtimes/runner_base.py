@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import uuid
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,24 @@ logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 _PROPAGATOR = TraceContextTextMapPropagator()
 _TLS_CA_ENV_VARS = ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+_CURRENT_STAGE: ContextVar[list[str] | None] = ContextVar("adapter_reload_stage", default=None)
+
+
+def _set_stage(name: str) -> None:
+    holder = _CURRENT_STAGE.get()
+    if holder is not None:
+        holder[0] = name
+
+
+def _error_http_status(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if type(status) is int:
+        return status
+    diagnostic_status = getattr(getattr(exc, "diagnostic", None), "http_status", None)
+    if type(diagnostic_status) is int:
+        return diagnostic_status
+    response_status = getattr(getattr(exc, "response", None), "status_code", None)
+    return response_status if type(response_status) is int else None
 
 
 @dataclass(frozen=True)
@@ -124,6 +143,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         checkpoint: Path | None = None,
         restore: Prepared | None = None,
     ) -> Prepared:
+        _set_stage("config_restore" if restore is not None else "config_sync")
         with progress.phase("adapter.config.sync"), startup_span(self.get_tracer(), "adapter.config.sync") as span:
             self.before_config_sync(settings, span)
             client = self.create_platform_client(settings)
@@ -194,6 +214,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         settings: Settings,
         daemon_ready_ms: int | None,
     ) -> int:
+        _set_stage("adapter_ready")
         if daemon_ready_ms is not None:
             return daemon_ready_ms
         started = asyncio.get_running_loop().time()
@@ -220,6 +241,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         startup_trace: dict[str, str],
         on_credential_refresh,
     ) -> dict | None:
+        _set_stage("runner_connect")
         ticket: Path | SecretStr = load_runner_ticket() or Path(os.environ["CHANNEL_RUNNER_TICKET_FILE"])
         return await serve_runner(
             adapter,
@@ -361,6 +383,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         receipt: dict = {}
         previous: tuple[Settings, dict | None] | None = None
         applied: Prepared | None = None
+        failed_requested_generation: int | None = None
         carrier = {
             field: os.environ[name]
             for field, name in (
@@ -382,6 +405,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                     extra_kwargs["model_proxy"] = model_proxy
                 if credential_store is not None:
                     extra_kwargs["credential_store"] = store
+                stage_holder = ["unknown"]
+                stage_token = _CURRENT_STAGE.set(stage_holder)
                 try:
                     change, applied = await generation_fn(
                         settings,
@@ -403,14 +428,39 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         or not receipt.get("reload_proof")
                         or receipt.get("reload_failed")
                     ):
+                        if receipt.get("reload_failed"):
+                            logger.warning(
+                                "Configuration rollback failed; exiting adapter: "
+                                "stage=%s error=%s status=%s api_code=%s "
+                                "requested_generation=%s applied_generation=%s",
+                                stage_holder[0],
+                                type(exc).__name__,
+                                _error_http_status(exc),
+                                getattr(exc, "api_code", None),
+                                failed_requested_generation,
+                                settings.generation,
+                            )
                         raise
-                    logger.warning("Configuration reload failed; restoring previous snapshot: %s", type(exc).__name__)
+                    failed_requested_generation = settings.generation
+                    logger.warning(
+                        "Configuration reload failed; restoring previous snapshot: %s "
+                        "(stage=%s, status=%s, api_code=%s, requested_generation=%s, applied_generation=%s)",
+                        type(exc).__name__,
+                        stage_holder[0],
+                        _error_http_status(exc),
+                        getattr(exc, "api_code", None),
+                        settings.generation,
+                        previous[0].generation,
+                    )
                     settings, preview = previous
                     if store.token:
                         settings = settings.model_copy(update={"access_token": SecretStr(store.token)})
                     previous = None
                     receipt["reload_failed"] = True
                     continue
+                finally:
+                    _CURRENT_STAGE.reset(stage_token)
+                failed_requested_generation = None
                 if change is None:
                     return
                 carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}

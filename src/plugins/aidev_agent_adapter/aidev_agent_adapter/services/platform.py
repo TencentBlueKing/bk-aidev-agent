@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -12,7 +13,7 @@ from opentelemetry import trace
 
 from ..api.base import origin
 from ..enums import EngineType
-from ..exceptions import PlatformError
+from ..exceptions import PlatformAPIError, PlatformError
 from ..packages.turn_model import SAFE_MODEL_CODE
 from ..protocols.models import Bundle, GenerationOptions, published_revision
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_target
@@ -90,6 +91,7 @@ def knowledge_options(data: dict) -> tuple[dict, str]:
 
 logger = logging.getLogger(__name__)
 _STANDARD_PLATFORM_MODEL_ENGINES = frozenset({EngineType.HERMES, EngineType.OPENCODE, EngineType.PI})
+_DRAFT_CONFLICT_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
 
 
 class PlatformConfigService:
@@ -177,9 +179,30 @@ class PlatformConfigService:
             servers[code] = server
         return servers
 
-    async def _authorized_agent_info(self) -> dict:
+    async def _fetch_agent_info_with_retry(self, *, retry_draft_conflict: bool) -> dict:
         settings = self.settings
-        data = await self.api.agent_info(settings.agent_app_code, settings.version)
+        delays = _DRAFT_CONFLICT_RETRY_DELAYS if (retry_draft_conflict and settings.version == "draft") else ()
+        attempt = 0
+        while True:
+            try:
+                return await self.api.agent_info(settings.agent_app_code, settings.version)
+            except PlatformAPIError as exc:
+                if exc.status_code != 409 or exc.api_code not in (None, "ABORTED") or attempt >= len(delays):
+                    raise
+                delay = delays[attempt]
+                attempt += 1
+                logger.warning(
+                    "Agent Info draft conflict (HTTP 409); retrying in %.1fs (attempt=%d/%d, requested_generation=%s)",
+                    delay,
+                    attempt,
+                    len(delays),
+                    settings.generation,
+                )
+                await asyncio.sleep(delay)
+
+    async def _authorized_agent_info(self, *, retry_draft_conflict: bool = False) -> dict:
+        settings = self.settings
+        data = await self._fetch_agent_info_with_retry(retry_draft_conflict=retry_draft_conflict)
         if data.get("allowed_access") is not True:
             raise PlatformError("agent access is not authorized")
         if data.get("code") not in {settings.agent_code, settings.agent_app_code} or (
@@ -189,6 +212,11 @@ class PlatformConfigService:
         if settings.version == "draft" and settings.generation:
             actual_generation = data.get("config_generation")
             if type(actual_generation) is not int or actual_generation != settings.generation:
+                logger.warning(
+                    "Agent Info draft generation mismatch: requested_generation=%s current_generation=%s",
+                    settings.generation,
+                    actual_generation if type(actual_generation) is int else None,
+                )
                 raise PlatformError("Agent Info draft generation does not match the requested configuration")
         elif settings.generation and settings.source_revision == published_revision(
             settings.version, settings.generation
@@ -218,7 +246,7 @@ class PlatformConfigService:
     async def fetch_agent_info(self) -> Bundle:
         settings = self.settings
         self.trace_target = None
-        data = await self._authorized_agent_info()
+        data = await self._authorized_agent_info(retry_draft_conflict=True)
         prompt = self._parse_agent_info_prompt(data.get("prompt")) if settings.include_prompt else None
         servers = self._parse_agent_info_mcps(data.get("mcps"))
         names = list(servers) if settings.mcp_names is None else settings.mcp_names
