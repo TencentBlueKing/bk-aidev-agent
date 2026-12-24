@@ -24,6 +24,8 @@
  * IN THE SOFTWARE.
  */
 
+export { isGoalActivity, isGoalContent, isGoalTaskGroup, isMessageListItem } from './goal/goal-message';
+export * from './goal/goal-progress';
 export * from './use-animation-text';
 export * from './use-artifact-preview';
 export * from './use-clipboard';
@@ -32,9 +34,10 @@ export * from './use-container-scroll';
 export * from './use-custom-tab';
 export * from './use-full-screen';
 export * from './use-global-config';
+export * from './use-goal-mode';
 export * from './use-input-mention';
 export * from './use-menu-keydown';
-export * from './use-message-group';
+export { type MessageGroup, useMessageGroup } from './use-message-group';
 export * from './use-message-minimap';
 export * from './use-observer-visible-list';
 export * from './use-parent-scrolling';

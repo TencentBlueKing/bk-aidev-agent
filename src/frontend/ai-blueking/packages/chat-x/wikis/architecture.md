@@ -45,6 +45,7 @@ ChatContainer                          ← 一站式对话布局
 │       │   │   ├── ReasoningMessage   ← 推理过程（折叠/展开）
 │       │   │   ├── ActivityMessage    ← 活动消息（按 activityType 分发）
 │       │   │   │   ├── FlowAgentContent      ← BkFlow 流程
+│       │   │   │   ├── GoalActivityContent   ← 普通对话的任务步骤卡
 │       │   │   │   ├── KnowledgeRagContent   ← 知识库检索
 │       │   │   │   └── ReferenceDocContent   ← 引用文档列表
 │       │   │   ├── InfoMessage        ← 系统提示
@@ -56,6 +57,7 @@ ChatContainer                          ← 一站式对话布局
 │       ├── ShortcutBtns               ← 空对话时的快捷指令按钮
 │       ├── ShortcutRender             ← 快捷指令表单
 │       ├── ChatInput                  ← 输入区
+│       │   ├── GoalBar                ← ChatContainer 通过 interrupt 插槽展示显式目标
 │       │   ├── InputMenu              ← 统一菜单浮层（vue-tippy，/ @ \ 与 + 号共用）
 │       │   ├── AiSlashInput           ← 富文本编辑区（触发符识别 + 标签插入）
 │       │   │   └── MentionTag × N     ← 已选资源标签
@@ -64,7 +66,7 @@ ChatContainer                          ← 一站式对话布局
 └── AiSelection                        ← 划词选择浮窗（独立于 ChatContainer）
 ```
 
-Assistant 消息组由内部 `MessageProcessList` / `MessageProcessHeader` 管理顶层过程折叠与状态展示。`ChatContainer` 和 `MessageContainer` 的 `features.messageCollapse` 默认开启；设为 `false` 时展示全部组内消息，同时隐藏“已完成 / 处理中 / 耗时”等过程头部。具体边界见 [MessageContainer 折叠规则](./components/setup/message-container.md)。
+`MessageProcessList` 和 `MessageProcessHeader` 管理助手组的折叠与状态展示。`ChatContainer` 和 `MessageContainer` 默认开启 `features.messageCollapse`，关闭后展开全部可见消息并隐藏过程栏。详见 [MessageContainer 折叠规则](./components/setup/message-container.md#助手过程状态栏)。
 
 ## 数据流
 
@@ -147,7 +149,7 @@ interface ToolMessage extends BaseMessage<'tool', string> {
   error?: boolean | string;
 }
 interface ActivityMessage extends BaseMessage<'activity', ...> {
-  activityType: string;       // FlowAgent / KnowledgeRag / ReferenceDocument
+  activityType: string;       // flow_agent / goal / knowledge_rag / reference_document / run.initialization
 }
 
 // 总联合类型
@@ -162,8 +164,11 @@ type Message = MessageMap[MessageType];
 | -------------- | -------------------------------------------------------------------------------------------- |
 | 遇到 User 消息 | 将之前累积的非 User 消息打包为一个 Assistant 组，User 消息单独成组                           |
 | 遇到 Tool 消息 | 匹配到 AssistantMessage.toolCalls 时注入 `toolCall.toolMessage`，不独立入组；未匹配时保留在 Assistant 组中 |
+| `run.initialization` | 跳过助手分组，仅在末尾且非分享时将原活动放入 Loading 组，展示[单轮初始化进度](./components/message/activity-message.md#单轮初始化进度) |
 | 遇到其他角色   | 累积到当前 Assistant 组缓冲区                                                                |
-| 末尾是 User    | 非 `RenderMode.Share` 时自动追加一个 Loading 组（显示等待动画） |
+| 末尾是 User    | 非分享模式且末条用户消息未设置 `loading: true` 时追加 Loading 组。等待确认时仅显示气泡内的等待图标 |
+
+[目标模式](/components/setup/goal-mode)下，`ChatContainer` 从 `messages` 读取当前目标，按[目标状态和历史消息](./composables/use-message-group.md#goal-消息与等待占位)过滤等待占位。
 
 ### ToolCall 关联
 
@@ -188,11 +193,11 @@ ToolMessage (id: 'tool_1', toolCallId: 'tc_1')
 | `user`      | UserMessage      | 支持编辑、删除、快捷指令回显                                                            |
 | `assistant` | AssistantMessage | **唯一支持默认 slot 覆盖**（自定义渲染入口）；内部遍历 toolCalls 渲染 ToolCallRender    |
 | `reasoning` | ReasoningMessage | 折叠/展开                                                                               |
-| `activity`  | ActivityMessage  | 按 activityType 二次分发到 FlowAgentContent / KnowledgeRagContent / ReferenceDocContent |
+| `activity`  | ActivityMessage  | 按 [activityType](./components/message/activity-message.md#活动类型) 分发到对应的活动组件 |
 | `info`      | InfoMessage      | 系统提示                                                                                |
 | `tool`      | ToolMessage      | 匹配工具调用时被注入 AssistantMessage；未匹配时独立渲染 |
 | `interrupt` | InterruptMessageRender | 展示审批中断与已回答问题回显，交互通过 `onInterruptResume` 回传 |
-| `loading`   | LoadingMessage   | CSS 骨架屏动画                                                                          |
+| `loading`   | LoadingMessage   | AiLoading 动画与「请求中...」文案 |
 | 其他        | `null`           | 不渲染                                                                                  |
 
 ### ContentRender：内容类型分发

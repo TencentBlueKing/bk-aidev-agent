@@ -41,7 +41,7 @@ interface BaseMessage<T extends MessageType, C = string> {
   // 消息唯一 ID（客户端生成）
   id: number | string;
 
-  // 消息 ID（服务端返回）
+  // 消息 ID
   messageId: number | string;
 
   // 消息角色
@@ -68,6 +68,8 @@ interface BaseMessage<T extends MessageType, C = string> {
     // 发送时输入框的富文本文档；content 仍是纯文本（不改后端契约），
     // 有这份文档时用户消息会把 @ 选中的资源原样还原成标签，编辑回填也不会丢标签
     docSchema?: TagSchema;
+    // 为这条用户消息显示「目标」标记
+    goal_mode?: boolean;
     extra?: {
       // 引用内容
       cite:
@@ -79,8 +81,8 @@ interface BaseMessage<T extends MessageType, C = string> {
           };
       // 快捷指令名称
       command: string;
-      // 上下文信息
-      context: Record<string, any>[];
+      // 上下文支持 checkboxGroup 等表单值，读取动态字段前请先判断类型
+      context: Record<string, unknown>[];
       // 快捷指令配置
       shortcut?: Shortcut;
       // 暂停标记：为 true 时该消息所在消息组不显示 MessageTools 工具栏
@@ -194,7 +196,10 @@ enum MessageStatus {
 用户消息：
 
 ```typescript
-type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string>;
+type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string> & {
+  // 单条输入等待确认时设为 true，正式回显后清除
+  loading?: boolean;
+};
 
 // 示例
 const userMessage: UserMessage = {
@@ -306,32 +311,22 @@ const toolMessage: ToolMessage = {
 
 ### ActivityMessage
 
-活动消息（如引用文档、知识检索）：
+活动消息用 `activityType` 标识内容类型。读取目标步骤前，先用 `isGoalActivity(message)` 将消息收窄为 `GoalActivityMessage`，再访问 `message.content.tasks`。可用 `isGoalTaskGroup(message.content)` 识别普通任务组。
 
 ```typescript
-// 引用文档内容类型
-type ReferenceDocumentContent = {
-  name: string;
-  originFile: string;
-  url: string;
-};
+import { MessageContentType, MessageRole, MessageStatus, type ActivityMessage } from '@blueking/chat-x'
 
-// 知识检索内容类型
-type KnowledgeRagContent = {
-  content: string;
-  referenceDocument: ReferenceDocumentContent[];
-};
-
-type RunInitializationMessageContent = {
-  threadId: string;
-  runId: string;
-  operation: 'cold_start' | 'adapter_upgrade' | 'config_reload';
-  status: 'started' | 'succeeded' | 'failed';
-  message: string;
-};
-
-interface ActivityMessage extends BaseMessage<MessageRole.Activity, KnowledgeRagContent | ReferenceDocumentContent[] | BkFlowMessageContent | RunInitializationMessageContent> {
-  activityType: MessageContentType.KnowledgeRag | MessageContentType.ReferenceDocument | MessageContentType.FlowAgent | MessageContentType.RunInitialization | string;
+// 单轮初始化进度
+const initialization: ActivityMessage = {
+  id: 'init-1',
+  messageId: 'init-1',
+  role: MessageRole.Activity,
+  activityType: MessageContentType.RunInitialization,
+  status: MessageStatus.Streaming,
+  content: {
+    threadId: 's1', runId: 'r1',
+    operation: 'cold_start', status: 'started', message: '正在启动沙箱…',
+  },
 }
 
 // 示例 1：引用文档
@@ -344,7 +339,7 @@ const referenceMessage: ActivityMessage = {
     { name: '参考文档 2', url: 'https://example.com/2', originFile: 'https://example.com/origin/2' },
   ],
   status: MessageStatus.Complete,
-  activityType: 'reference',
+  activityType: MessageContentType.ReferenceDocument,
 };
 
 // 示例 2：知识检索（knowledge_rag）
@@ -360,7 +355,7 @@ const knowledgeRagMessage: ActivityMessage = {
     ],
   },
   status: MessageStatus.Complete,
-  activityType: 'knowledge_rag',
+  activityType: MessageContentType.KnowledgeRag,
 };
 ```
 
@@ -368,8 +363,10 @@ const knowledgeRagMessage: ActivityMessage = {
 
 | activityType      | content 类型                 | 说明                                     |
 | ----------------- | ---------------------------- | ---------------------------------------- |
-| `'reference'`     | `ReferenceDocumentContent[]` | 引用文档列表                             |
-| `'knowledge_rag'` | `KnowledgeRagContent`        | 知识检索结果，包含检索过程内容和引用文档 |
+| `'reference_document'` | `ReferenceDocumentContent[]` | 引用文档列表                             |
+| `'flow_agent'` | `BkFlowMessageContent` | 流程执行记录 |
+| `'knowledge_rag'` | `KnowledgeRagMessageContent`        | 知识检索结果，包含检索过程内容和引用文档 |
+| `'goal'` | `GoalContent` | [目标或普通任务组](/components/setup/goal-mode)的完整快照，必填字段包括 `revision` 和 `tasks` |
 | `'run.initialization'` | `RunInitializationMessageContent` | [单轮初始化进度](../components/message/activity-message.md#单轮初始化进度)，加载行展示 `message` |
 
 **ReferenceDocumentContent 字段说明：**
@@ -503,6 +500,9 @@ enum MessageContentType {
   // 函数调用
   Function = 'function',
 
+  // 目标和普通任务组的完整快照
+  Goal = 'goal',
+
   // 键值对
   KeyValue = 'key_value',
 
@@ -546,6 +546,7 @@ interface CustomMessage extends BaseMessage<'custom-role'> {
 <template>
   <MessageContainer
     :messages="messages"
+    :message-groups="messageGroups"
     :message-status="messageStatus"
     :on-agent-action="handleAgentAction"
     :on-user-action="handleUserAction"
@@ -553,8 +554,8 @@ interface CustomMessage extends BaseMessage<'custom-role'> {
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
-  import { MessageContainer, MessageRole, MessageStatus, type Message } from '@blueking/chat-x';
+  import { computed, ref, shallowRef } from 'vue';
+  import { MessageContainer, MessageRole, MessageStatus, useMessageGroup, type Message } from '@blueking/chat-x';
 
   const messageStatus = ref<MessageStatus>(MessageStatus.Complete);
 
@@ -583,11 +584,16 @@ interface CustomMessage extends BaseMessage<'custom-role'> {
     },
   ]);
 
-  const handleAgentAction = async tool => {
+  const { messageGroups } = useMessageGroup({
+    messages: computed(() => messages.value),
+    selectedUserMessages: shallowRef<Message[]>(),
+  });
+
+  const handleAgentAction = async (tool: unknown) => {
     console.log('Agent action:', tool);
   };
 
-  const handleUserAction = async tool => {
+  const handleUserAction = async (tool: unknown) => {
     console.log('User action:', tool);
   };
 </script>

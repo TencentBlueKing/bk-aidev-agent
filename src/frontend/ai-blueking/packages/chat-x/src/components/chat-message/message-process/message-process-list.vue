@@ -27,7 +27,10 @@
 <script setup lang="ts">
   import { computed, shallowRef, watch } from 'vue';
 
+  import { isGoalActivity, isMessageListItem, latestGoalActivity } from '../../../composables/goal/goal-message';
+  import { hasPendingMessageInterrupt } from '../../../composables/use-message-group';
   import { t } from '../../../lang/lang';
+  import { goalStatusLabel } from '../../goal/goal-display';
   import MessageProcessHeader from './message-process-header.vue';
   import { resolveProcessCollapseIndex, resolveProcessLabelKey } from './message-process-status';
   import { resolveLatestCreatedAt, toTimestamp } from './resolve-process-elapsed';
@@ -55,9 +58,23 @@
   }>();
 
   const expanded = shallowRef(false);
-  const collapseIndex = computed(() => resolveProcessCollapseIndex(props.messages, props.generating));
+  // 目标快照可和助手回复交错到达。只过滤渲染列表，保留原始消息供输入区读取。
+  const listMessages = computed(() => props.messages.filter(isMessageListItem));
+  const collapseIndex = computed(() => resolveProcessCollapseIndex(listMessages.value, props.generating));
   const collapsible = computed(() => props.features?.messageCollapse !== false && collapseIndex.value > 0);
-  const label = computed(() => t(resolveProcessLabelKey(props.messages, props.generating)));
+  const label = computed(() => {
+    const replies = listMessages.value.filter(m => !isGoalActivity(m));
+    const key = resolveProcessLabelKey(replies, props.generating);
+    // 仅补充本轮显式目标的状态。问询消息已完整送达、助手停止输出都不代表目标已结束。
+    if (key === '已完成' || key === '已停止') {
+      const goal = latestGoalActivity(props.messages);
+      if (goal?.content.goal_status === 'paused') {
+        return goalStatusLabel(hasPendingMessageInterrupt(replies) ? 'waiting' : 'paused');
+      }
+      if (goal?.content.goal_status === 'failed') return goalStatusLabel('failed');
+    }
+    return t(key);
+  });
   // 生成中不算耗时；终态从用户提问算到组内最晚的 createdAt，缺任一端则不显示
   const bounds = computed(() => {
     if (props.generating) {
@@ -65,16 +82,16 @@
     }
     return {
       startAt: toTimestamp(props.requestCreatedAt),
-      endAt: resolveLatestCreatedAt(props.messages),
+      endAt: resolveLatestCreatedAt(listMessages.value),
     };
   });
 
   // 从最后一条 assistant 或更早的流程 / 第三方审批开始保留，只折叠此前的过程
   const visibleMessages = computed(() => {
     if (!props.enabled || !collapsible.value || expanded.value) {
-      return props.messages;
+      return listMessages.value;
     }
-    return props.messages.slice(collapseIndex.value);
+    return listMessages.value.slice(collapseIndex.value);
   });
 
   // 再次进入可折叠状态时收回过程，例如本轮中途展开后又继续生成

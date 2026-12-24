@@ -24,7 +24,7 @@
 <script setup lang="ts">
   import { computed, shallowRef, toRaw, watch } from 'vue';
 
-  import { FileUploadIcon, KnowledgeBaseIcon, McpIcon, ModuleIcon, PromptIcon, ToolIcon } from '../../icons';
+  import { FileUploadIcon, GoalIcon, KnowledgeBaseIcon, McpIcon, ModuleIcon, PromptIcon, ToolIcon } from '../../icons';
   import FileIcon from '../file-icon/file-icon.vue';
 
   defineOptions({ name: 'ResourceIcon' });
@@ -38,6 +38,7 @@
    */
   const TYPE_FALLBACK_ICONS: Record<string, Component> = {
     file: FileUploadIcon,
+    goal: GoalIcon,
     mcp: McpIcon,
     tool: ToolIcon,
     knowledgebase: KnowledgeBaseIcon,

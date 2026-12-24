@@ -293,6 +293,7 @@ function sidebarComponents() {
       collapsed: false,
       items: [
         { text: 'ChatContainer 完整容器', link: 'setup/chat-container' },
+        { text: '目标模式', link: 'setup/goal-mode' },
         { text: 'MessageContainer 消息列表', link: 'setup/message-container' },
       ],
     },

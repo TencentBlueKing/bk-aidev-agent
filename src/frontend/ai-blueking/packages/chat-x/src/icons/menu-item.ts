@@ -43,6 +43,28 @@ const brandSVGProps = {
   xmlns: 'http://www.w3.org/2000/svg',
 };
 
+export const GoalIcon = defineComponent({
+  name: 'GoalIcon',
+  setup: () => () =>
+    h(
+      'svg',
+      {
+        ...brandSVGProps,
+        class: 'ai-common-icon ai-goal-icon',
+        stroke: 'currentColor',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        'aria-hidden': true,
+      },
+      [
+        h('path', {
+          fill: 'none',
+          d: 'M13.9 6.2A6.4 6.4 0 1 1 9.8 2.1M10.9 7a3.4 3.4 0 1 1-1.9-1.9M8 8l3.8-3.8m0 0V2.6l2-2v1.7h1.7l-2 2z',
+        }),
+      ],
+    ),
+});
+
 /** 工具。设计稿为 40×40 多色图标，viewBox 保持原尺寸，外层 1em 缩放到菜单图标大小 */
 export const ToolIcon = defineComponent({
   name: 'ToolIcon',

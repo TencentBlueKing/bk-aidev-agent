@@ -72,6 +72,8 @@
   export interface SteerPendingItem {
     content: UserMessage['content'];
     messageId: string;
+    /** 恢复待采纳的目标编辑时沿用用户气泡的布尔标记。 */
+    property?: Pick<NonNullable<UserMessage['property']>, 'goal_mode'>;
     dismiss?: () => void;
     retry?: () => Promise<void> | void;
   }

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 import type { ComputedRef, MaybeRef, Ref } from 'vue';
-import { computed, ref as deepRef, shallowRef, toValue, watch, watchEffect } from 'vue';
+import { computed, ref as deepRef, isReadonly, shallowRef, toValue, watch, watchEffect } from 'vue';
 
 import {
   type AssistantMessage,
@@ -91,6 +91,10 @@ const countPendingApprovalInterrupts = (messages: Message[]): number =>
     return count + pendingCount;
   }, 0);
 
+/** 过程栏与输入区使用同一套中断判断，已通过或驳回的审批不再等待用户操作。 */
+export const hasPendingMessageInterrupt = (messages: Message[]) =>
+  Boolean(findActiveUserQuestion(messages) || countPendingApprovalInterrupts(messages));
+
 export const useMessageGroup = (options: {
   messages: ComputedRef<Message[]>;
   renderMode?: MaybeRef<RenderMode>;
@@ -106,7 +110,8 @@ export const useMessageGroup = (options: {
     let assistantMessages: Message[] = [];
     const list: MessageGroup[] = [];
     for (const message of options.messages.value) {
-      if (!message?.uid) {
+      // 使用方可直接传入只读快照。此时消息列表沿用已有的 id 作为渲染键。
+      if (!message?.uid && !isReadonly(message) && Object.isExtensible(message)) {
         message.uid = generateUUID();
       }
       // 初始化进度可能在正文到达后仍留在原列表里，不参与回答的折叠、复制和分享。
@@ -164,7 +169,9 @@ export const useMessageGroup = (options: {
       });
     }
     const last = options.messages.value.at(-1);
-    if (last && (last.role === MessageRole.User || isRunInitialization(last)) && toValue(options.renderMode) !== RenderMode.Share) {
+    // 待采纳输入已有气泡内的等待图标，只有确认后的用户消息才追加助手占位。
+    const waitingForReply = last?.role === MessageRole.User && !last.loading;
+    if (last && (waitingForReply || isRunInitialization(last)) && toValue(options.renderMode) !== RenderMode.Share) {
       // 只有等待首条响应的占位才使用 LOADING_MESSAGE_ID。初始化事件沿用原对象，接收 helper 的原地更新。
       const loadingMessage: Message = last.role === MessageRole.User
         ? {

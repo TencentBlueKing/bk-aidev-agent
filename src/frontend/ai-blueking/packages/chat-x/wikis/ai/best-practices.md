@@ -242,7 +242,7 @@ async function streamChat(userContent: string) {
 
 - 流式结束后 **必须** 将 `status` 设为 `Complete`，否则工具栏和引用行为不一致
 - 切换会话时 **重置** `messages` 数组，`useMessageGroup` 会自动重新计算分组
-- 末尾消息为 `User` 时，`useMessageGroup` 自动追加 `Loading` 组（显示等待动画）
+- 非分享模式下，末条为用户消息且未设置 `loading: true` 时，`useMessageGroup` 自动追加 `Loading` 组。等待确认时设置 `loading: true`，只在用户气泡内显示等待图标
 
 ### useCustomTab 侧栏扩展
 

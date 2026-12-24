@@ -33,12 +33,14 @@ import type { InterruptMessage } from './interrupt';
 export interface ActivityMessage extends BaseMessage<
   MessageRole.Activity,
   | ContentMap[MessageContentType.FlowAgent]
+  | ContentMap[MessageContentType.Goal]
   | ContentMap[MessageContentType.KnowledgeRag]
   | ContentMap[MessageContentType.ReferenceDocument]
   | ContentMap[MessageContentType.RunInitialization]
 > {
   activityType:
     | MessageContentType.FlowAgent
+    | MessageContentType.Goal
     | MessageContentType.KnowledgeRag
     | MessageContentType.ReferenceDocument
     | MessageContentType.RunInitialization
@@ -96,16 +98,27 @@ export interface BaseMessage<T extends MessageType, C = string> {
       command: string; // 代表快捷指令名称
       context: Partial<
         {
-          [key: string]: string;
+          [key: string]: unknown;
           __key: string;
           __label: string; // 对应 cite_data 的 key
           __value: string; // 对应 cite_data 的 value
-          context_type: 'checkbox' | 'input' | 'number' | 'radioGroup' | 'select' | 'switcher' | 'text' | 'textarea'; // 快捷指令 components type 类型
+          context_type:
+            | 'checkbox'
+            | 'checkboxGroup'
+            | 'input'
+            | 'number'
+            | 'radioGroup'
+            | 'select'
+            | 'switcher'
+            | 'text'
+            | 'textarea'; // 快捷指令 components type 类型
         } & Partial<OldShortcut>
       >[];
       pause?: boolean; // 用于判断是否显示 message tools
       shortcut?: Partial<Shortcut>; // 用于 UserMessage 的快捷指令
     };
+    /** 仅控制目标用户气泡标记，执行指令单独传递。 */
+    goal_mode?: boolean;
   };
 }
 
@@ -137,10 +150,10 @@ export type HiddenSystemMessage = BaseMessage<MessageRole.HiddenSystem, string>;
 export type HiddenUserMessage = BaseMessage<MessageRole.HiddenUser, string>;
 
 export interface InfoMessage extends BaseMessage<MessageRole.Info, string> {
-  property?: BaseMessage<MessageRole.Info, string>['property'] & {
+  property?: {
     /** 分支会话的分叉点提示；存在时渲染为「从其他会话中继续」分隔线 */
     fork_info?: MessageForkInfo;
-  };
+  } & BaseMessage<MessageRole.Info, string>['property'];
 }
 
 export type LoadingMessage = BaseMessage<MessageRole.Loading, string>;
@@ -218,4 +231,7 @@ export interface ToolMessage extends BaseMessage<MessageRole.Tool, string> {
   toolCallId: string;
 }
 
-export type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string>;
+export type UserMessage = BaseMessage<MessageRole.User, InputContent[] | string> & {
+  /** 这条输入正在等待确认。由前端控制，收到正式回显后清除。 */
+  loading?: boolean;
+};

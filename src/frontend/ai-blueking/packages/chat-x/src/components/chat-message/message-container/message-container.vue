@@ -43,6 +43,11 @@
               width: hasSelectionCheckbox(group) ? 'calc(100% - 16px)' : '100%',
             }"
           >
+            <GoalPendingMessages
+              v-if="showSteers && group.type === MessageRole.Loading && groupIndex === visibleMessageGroups.length - 1"
+              :disabled="steerRetryDisabled"
+              :items="pendingSteers"
+            />
             <MessageProcessList
               :enabled="shouldShowMessageProcess(group)"
               :features="resolvedFeatures"
@@ -88,6 +93,7 @@
                 renderMode !== RenderMode.Share &&
                 !(enableSelection && group.type !== MessageRole.Loading) &&
                 !group.pause &&
+                !onlyGoalCards(group.messages) &&
                 group.type === MessageRole.Assistant &&
                 messageToolsStatus !== MessageToolsStatus.Hidden
               "
@@ -112,6 +118,11 @@
         </slot>
       </div>
     </div>
+    <GoalPendingMessages
+      v-if="showSteers && visibleMessageGroups.at(-1)?.type !== MessageRole.Loading"
+      :disabled="steerRetryDisabled"
+      :items="pendingSteers"
+    />
     <div
       ref="messageContainerBottomRef"
       class="message-container-bottom"
@@ -155,6 +166,7 @@
   } from '../../../ag-ui/types';
   import { CONST_MESSAGE_TOOLS, CONST_UPDATE_TOOLS, RenderMode } from '../../../common';
   import { type MessageGroup, useClipboard, useContainerScrollProvider } from '../../../composables';
+  import { isGoalActivity, isMessageListItem } from '../../../composables/goal/goal-message';
   import { findMessageGroupElement } from '../../../composables/use-message-minimap';
   import { ArrowDownIcon, CloseCircleIcon } from '../../../icons';
   import { t } from '../../../lang/lang';
@@ -163,16 +175,23 @@
   import { mergeToolsById } from '../../../utils';
   import { isMessageToolEnabled, resolveChatFeatures } from '../../../utils/chat-features';
   import ScrollBtn from '../../ai-buttons/scroll-btn/scroll-btn.vue';
+  import { goalSummary } from '../../goal/goal-display';
+  import GoalPendingMessages from '../../goal/goal-pending-messages.vue';
   import MessageTime from '../../message-tools/message-time/message-time.vue';
   import MessageTools, { type MessageToolsProps } from '../../message-tools/message-tools.vue';
   import MessageProcessList from '../message-process/message-process-list.vue';
-  import { isMessageGenerating, shouldShowMessageProcess } from '../message-process/message-process-status';
+  import {
+    isMessageGenerating,
+    onlyGoalCards,
+    shouldShowMessageProcess,
+  } from '../message-process/message-process-status';
   import MessageRender from '../message-render/message-render.vue';
   import { getVisibleMessageGroups } from './get-visible-message-groups';
   import { guardMessageActions } from './message-actions';
 
   import type { OnInterruptResume } from '../../../ag-ui/types/interrupt';
   import type { IToolBtn, MessageContainerFeatures, MessageSlotProps, TagSchema } from '../../../types';
+  import type { SteerPendingItem } from '../../chat-input/steer-pending-list';
   import type { UserQuestionAnsweredCardSlots } from '../interrupt-message/user-question/user-question-answered-card.vue';
 
   export type MessageContainerEmits = {
@@ -196,7 +215,10 @@
     onForkSourceClick?: (forkInfo: MessageForkInfo, message: Message) => Promise<void> | void;
     onInterruptResume?: OnInterruptResume; // ag-ui human-in-the-loop 中断响应回调
     onUserAction?: UserActionCallback;
+    /** 尚未采纳的输入单独显示，避免打断当前助手回复的分组、耗时和吸顶。 */
+    pendingSteers?: SteerPendingItem[];
     renderMode?: RenderMode;
+    steerRetryDisabled?: boolean;
     /** 反馈工具组：可传静态数组或按助手消息组解析，均按 id 合并内置工具。 */
     updateTools?: MessageToolsConfig;
     // 自定义用户消息工具组（copy/cite/edit/delete）；以内置列表为基底，按 id 覆盖同名项、追加新项
@@ -303,6 +325,7 @@
   };
 
   const visibleMessageGroups = computed(() => getVisibleMessageGroups(props.messageGroups, props.renderMode, props.messageStatus));
+  const showSteers = computed(() => props.pendingSteers?.length && !props.enableSelection && props.renderMode !== RenderMode.Share);
 
   /** 按问答轮次切分：每个用户消息组开启新一轮，保留全局下标供生成态 / 请求时间等按序号判断 */
   const messageTurns = computed(() =>
@@ -461,8 +484,14 @@
     if (!allowAgentTool(tool)) return;
     if (tool.id === 'copy') {
       const markdownContent = messages
-        .filter(message => message.role !== MessageRole.Reasoning)
-        .map(message => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '')))
+        .filter(message => message.role !== MessageRole.Reasoning && isMessageListItem(message))
+        .map(message =>
+          isGoalActivity(message)
+            ? goalSummary(message.content)
+            : typeof message.content === 'string'
+              ? message.content
+              : JSON.stringify(message.content || ''),
+        )
         .join('\n');
       copy(markdownContent);
     }

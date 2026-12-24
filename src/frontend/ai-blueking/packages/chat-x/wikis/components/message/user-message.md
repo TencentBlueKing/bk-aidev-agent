@@ -127,6 +127,18 @@ exportStatus: internal
 
 用户消息展示组件，右对齐。支持纯文本、多媒体（图片/文件）、文本引用、结构化引用、快捷指令，以及内联编辑。
 
+## 单条消息等待确认
+
+在 `UserMessage` 顶层设置 `loading: true`，该气泡会显示等待图标并暂时隐藏工具栏。收到确认后，将同一条消息的 `loading` 改为 `false` 或用正式消息替换。此字段仅用于前端展示，无需写入历史消息。
+
+```vue
+<MessageRender :message="{ ...userMessage, loading: true }" />
+```
+
+<div class="demo">
+  <UserMessageComp content="附上灰度数据和用户反馈" loading />
+</div>
+
 ## 组件结构
 
 **正常模式**
@@ -143,13 +155,14 @@ exportStatus: internal
 │     .ai-user-message-binary-files → FileContent（readonly=true，每个文件独立渲染）
 │
 ├── .ai-user-message-content（气泡：bg #e1ecff，padding 8×12，border-radius 4px）
+│   ├── 蓝色旋转圆环（loading 为 true 时显示）
 │   └── CollapsibleContent（maxHeight = CONST_USER_MESSAGE_MAX_HEIGHT，200px）
 │         v-if: cite 为数组   → KeyValueContent（title + key/value 列表）
 │         v-else-if: 文档含标签 → MentionText（还原 @ 选中的资源）
 │         v-else-if: content   → TextContent × N（textParts 中每个文本片段一个实例）
 │
 └── MessageTools（.ai-user-message-tools）
-      v-if: messageToolsStatus !== 'hidden'
+      v-if: !loading && messageToolsStatus !== 'hidden'
       visibility: hidden（默认）→ visible（:hover 时）
       tools: [copy, edit, delete]，updateTools: []
       #prepend slot → MessageTime（createdAt，工具图标左侧）
@@ -176,6 +189,12 @@ exportStatus: internal
             Button primary "发送" → 有 sendDisabledTip 时禁用并提示；否则 triggerSendMessage()，仅真正发出时 isEdit=false
             onUpload / @delete-file 来自 injectGlobalConfig()（与主输入框同源）
 ```
+
+## 目标标记
+
+`property.goal_mode === true` 时，用户气泡上方显示「目标」，编辑时暂时隐藏。目标完成或删除后，标记仍随历史消息保留。
+
+编辑用户气泡会触发 `onInputConfirm` 或 `onShortcutConfirm`。修改当前目标请使用[目标栏](/components/setup/goal-mode)的编辑按钮。
 
 ## 资源标签回显与正文折叠
 
@@ -223,7 +242,7 @@ exportStatus: internal
   <UserMessageComp :content="textContent" :on-action="handleAction" />
 </div>
 
-> **工具栏**：悬停时显示「复制」「编辑」「删除」（CSS `visibility`，始终占位）。
+> 默认悬停时显示「复制」「编辑」「删除」。等待确认的气泡隐藏工具栏。
 
 ## 多媒体消息
 
@@ -457,7 +476,7 @@ binaryFiles 有值   → 进入编辑模式（editContent 可为空）
 
 ## 工具按钮
 
-工具栏使用 CSS `visibility` 控制可见性（非 `display`），始终占位，hover 时显示：
+默认工具栏通过 CSS `visibility` 控制悬停显示。`loading: true` 或 `messageToolsStatus: MessageToolsStatus.Hidden` 时不挂载工具栏。
 
 **内置工具列表（`CONST_USER_MESSAGE_TOOLS`）**
 
@@ -518,8 +537,9 @@ binaryFiles 有值   → 进入编辑模式（editContent 可为空）
 | 属性名             | 类型                                                                                       | 说明                                                                      |
 | ------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | content            | `string \| InputContent[]`                                                                 | 消息内容，字符串或含 text/binary 的数组                                   |
+| loading | `boolean` | 默认关闭。开启后在气泡内显示等待图标并隐藏本条消息的工具栏 |
 | createdAt          | `number \| string`                                                                         | 消息创建时间，经 `MessageTools` 的 `#prepend` 插槽交给 `MessageTime` 渲染在工具图标左侧；无值时不展示 |
-| property           | `{ docSchema?: TagSchema; extra?: MessageExtra; artifacts?: AIFileInfo[] }`                                       | 附加属性；本组件消费 `docSchema` 与 `extra.cite` / `extra.shortcut` / `extra.context`  |
+| property | `UserMessage['property']` | `goal_mode` 控制目标标记，`docSchema` 恢复资源标签，`extra` 提供引用、快捷指令和上下文内容 |
 | features | `MessageContainerFeatures` | 消息操作和历史编辑开关。 |
 | messageTools       | `IToolBtn[]`                                                                               | 自定义用户消息工具组；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，内置项显隐由 `features` 控制 |
 | messageToolsStatus | `MessageToolsStatus`                                                                       | 工具按钮状态，`disabled` 禁用、`hidden` 从 DOM 移除                       |

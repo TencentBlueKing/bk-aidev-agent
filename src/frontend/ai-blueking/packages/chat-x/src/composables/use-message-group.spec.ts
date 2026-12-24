@@ -159,6 +159,15 @@ describe('useMessageGroup', () => {
       expect(messageGroups.value[1]?.type).toBe(MessageRole.Loading);
     });
 
+    it('用户消息自身等待时不追加助手占位，确认后恢复普通等待行为', async () => {
+      const message = deepRef({ ...createUserMessage('u1'), loading: true });
+      const { messageGroups } = setupMessageGroup([message.value]);
+      expect(messageGroups.value.map(group => group.type)).toEqual([MessageRole.User]);
+      message.value.loading = false;
+      await nextTick();
+      expect(messageGroups.value.map(group => group.type)).toEqual([MessageRole.User, MessageRole.Loading]);
+    });
+
     it('Loading 组占位消息 id 应为 LOADING_MESSAGE_ID', async () => {
       const { messageGroups } = setupMessageGroup([createUserMessage('1')]);
       await nextTick();

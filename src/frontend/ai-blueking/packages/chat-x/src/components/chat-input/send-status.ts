@@ -9,25 +9,20 @@
 
 import { MessageStatus } from '../../ag-ui/types';
 
-/** 输入框保持停止态（不可直接普通发送）的消息状态集合 */
-export const STOP_MESSAGE_STATUSES: readonly MessageStatus[] = [
+/** 生成期间，普通补充和目标操作各自判断是否允许提交。 */
+export const GENERATING_MESSAGE_STATUSES: readonly MessageStatus[] = [
   MessageStatus.Pending,
   MessageStatus.Streaming,
   MessageStatus.Fetching,
+];
+
+/** 请求停止期间始终禁止提交。 */
+export const STOP_MESSAGE_STATUSES: readonly MessageStatus[] = [
+  ...GENERATING_MESSAGE_STATUSES,
   MessageStatus.StopLoading,
 ];
 
-/** sessionSteer 开启时允许输入内容后提交改道（Steer）的生成中状态集合 */
-export const STEERABLE_MESSAGE_STATUSES: readonly MessageStatus[] = [
-  MessageStatus.Pending,
-  MessageStatus.Streaming,
-  MessageStatus.Fetching,
-];
-
-/**
- * 判断非空输入或失败改道条目在当前消息状态与 sessionSteer 开关下是否被禁止提交。
- * ChatInput 与 ChatContainer（SteerPendingList 重试按钮）共用此门控规则。
- */
+/** 普通表单和失败引导的重试遵守普通消息的发送限制。 */
 export const isComposerSendBlocked = ({
   messageStatus,
   sessionSteer = false,
@@ -38,7 +33,7 @@ export const isComposerSendBlocked = ({
   if (messageStatus === MessageStatus.Disabled || messageStatus === MessageStatus.StopLoading) {
     return true;
   }
-  if (messageStatus && STEERABLE_MESSAGE_STATUSES.includes(messageStatus)) {
+  if (messageStatus && GENERATING_MESSAGE_STATUSES.includes(messageStatus)) {
     return !sessionSteer;
   }
   return false;

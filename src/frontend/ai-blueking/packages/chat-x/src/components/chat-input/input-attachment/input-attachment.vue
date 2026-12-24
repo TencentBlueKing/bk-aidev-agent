@@ -11,16 +11,22 @@
       name="send-icon"
     >
       <div
+        :aria-disabled="sendDisabled"
+        :aria-label="isStopState ? stopText : t('发送')"
         class="send-message-icon"
         :class="[
           messageState && `send-message-icon__${messageState}`,
           { 'send-message-icon__disabled': sendDisabledTip },
         ]"
+        role="button"
+        :tabindex="sendDisabled ? -1 : 0"
         @click="handleButtonClick"
+        @keydown.enter.stop.prevent="handleButtonClick"
+        @keydown.space.stop.prevent="handleButtonClick"
       >
         <LoadingMessageIcon
           v-if="isStopState"
-          v-tippy="{ ...tippyOptions, content: t('停止'), theme: 'ai-chat-box', offset: [0, 16] }"
+          v-tippy="{ ...tippyOptions, content: stopText, theme: 'ai-chat-box', offset: [0, 16] }"
         />
         <SendMessageIcon
           v-else
@@ -55,6 +61,7 @@
       canStop?: boolean;
       messageState?: MessageStatus;
       sendDisabledTip?: string;
+      stopLabel?: string;
       tippyOptions?: AITippyProps;
     }>(),
     { canStop: true },
@@ -67,12 +74,16 @@
   const isStopState = computed(
     () => props.messageState !== undefined && STOP_MESSAGE_STATUSES.includes(props.messageState),
   );
+  const stopText = computed(() => props.stopLabel || t('停止'));
+  const sendDisabled = computed(
+    () => !isStopState.value && Boolean(props.sendDisabledTip || props.messageState === MessageStatus.Disabled),
+  );
   const handleButtonClick = () => {
     if (isStopState.value) {
       if (props.canStop !== false) emit('stopSending');
       return;
     }
-    if (props.sendDisabledTip || props.messageState === MessageStatus.Disabled) {
+    if (sendDisabled.value) {
       return;
     }
     emit('sendMessage');

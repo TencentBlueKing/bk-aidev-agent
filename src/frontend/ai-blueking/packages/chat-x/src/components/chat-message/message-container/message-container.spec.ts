@@ -1321,6 +1321,34 @@ describe('MessageContainer', () => {
   });
 
   describe('Loading 消息组测试', () => {
+    it('显式目标不占消息位置，初始化进度随本轮结束收起，分享时仅保留原提问', () => {
+      const user = { uid: 'u1', type: MessageRole.User, messages: [createUserMessage('1', '整理周报')], checked: false, isHover: false };
+      const goal: Message = {
+        id: 'g1',
+        messageId: 'g1',
+        role: MessageRole.Activity,
+        activityType: MessageContentType.Goal,
+        status: MessageStatus.Complete,
+        content: {
+          goal_id: 'g1', goal_version: 1, revision: 1, source_message_id: '1',
+          goal_content: '整理周报', goal_status: 'running', tasks: [],
+        },
+      };
+      const progress: Message = {
+        id: 'init',
+        messageId: 'init',
+        role: MessageRole.Activity,
+        activityType: MessageContentType.RunInitialization,
+        status: MessageStatus.Pending,
+        content: { threadId: 's1', runId: 'r1', operation: 'cold_start', status: 'started', message: '正在启动…' },
+      };
+      const init = { ...user, uid: 'init', type: MessageRole.Loading, messages: [progress] };
+      const groups = [user, { ...user, uid: 'g1', type: MessageRole.Assistant, messages: [goal] }, init];
+      expect(getVisibleMessageGroups(groups, RenderMode.Chat, MessageStatus.Streaming)).toEqual([user, init]);
+      expect(getVisibleMessageGroups(groups, RenderMode.Chat, MessageStatus.Complete)).toEqual([user]);
+      expect(getVisibleMessageGroups(groups, RenderMode.Share, MessageStatus.Streaming)).toEqual([user]);
+    });
+
     it('连接结束未收到 RUN_FINISHED 时移除悬空的初始化进度，保留已经返回的失败文案', () => {
       const progress = {
         id: '',

@@ -7,6 +7,7 @@
 | 类型      | 说明     | 文档                   |
 | --------- | -------- | ---------------------- |
 | Message   | 消息类型 | [查看](./messages.md)  |
+| `GoalActivityMessage`、`GoalDraft`、`OnGoalAction` | 目标快照、草稿和操作回调 | [目标模式](/components/setup/goal-mode) |
 | Constants | 常量枚举 | [查看](./constants.md) |
 | Interrupt | 中断类型 | [查看](./interrupt.md) |
 | Schema    | 用户问题 Schema | [查看](./schema.md) |
@@ -16,6 +17,7 @@
 | 源文件 | 职责 | 文档 |
 | --- | --- | --- |
 | `src/ag-ui/types/*` | 消息 / 内容 / 常量 | [messages](./messages.md)、[constants](./constants.md) |
+| `src/ag-ui/types/goal.ts`、`src/types/goal.ts` | 目标消息与操作 | [目标模式](/components/setup/goal-mode) |
 | interrupt 相关 | HITL | [interrupt](./interrupt.md) |
 | schema | 用户问题 schema | [schema](./schema.md) |
 | `src/types/input-menu.ts` | `IInputMenuItem` 等 | 本页引入示例 + [ChatInput](/components/input/chat-input) |
@@ -42,6 +44,17 @@ import type {
   BaseMessage,
   MessageMap,
   MessageType,
+
+  // 目标模式
+  GoalActivityMessage,
+  GoalContent,
+  GoalStatus,
+  GoalTask,
+  GoalStepStatus,
+  GoalAction,
+  GoalDraft,
+  GoalComposer,
+  OnGoalAction,
 
   // 工具调用
   ToolCall,

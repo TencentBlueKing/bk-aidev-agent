@@ -25,16 +25,20 @@
  */
 import { MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types';
 import { RenderMode } from '../../../common';
+import { isMessageListItem } from '../../../composables/goal/goal-message';
 import { isMessageGenerating } from '../message-process/message-process-status';
 
 import type { MessageGroup } from '../../../composables';
 
-/** 消息列表和定位器共用同一套加载提示可见性规则。 */
+/** 消息列表和定位器共用过滤规则。混合组保留原消息，供过程栏读取目标状态。 */
 export const getVisibleMessageGroups = (groups: MessageGroup[], renderMode?: RenderMode, status?: MessageStatus) => {
-  if (renderMode === RenderMode.Share) return groups.filter(group => group.type !== MessageRole.Loading);
+  const visible = groups.filter(group => {
+    if (renderMode === RenderMode.Share && group.type === MessageRole.Loading) return false;
+    return !group.messages.length || group.messages.some(isMessageListItem);
+  });
 
   // 断线后宿主可能已确认本轮结束，但没有收到 RUN_FINISHED，末条进度仍是流式状态。
-  const last = groups.at(-1);
+  const last = visible.at(-1);
   const progress = last?.type === MessageRole.Loading ? last.messages[0] : undefined;
   if (
     progress?.role === MessageRole.Activity &&
@@ -42,7 +46,7 @@ export const getVisibleMessageGroups = (groups: MessageGroup[], renderMode?: Ren
     (progress.status === MessageStatus.Streaming || progress.status === MessageStatus.Pending) &&
     status !== undefined && !isMessageGenerating(status)
   ) {
-    return groups.slice(0, -1);
+    return visible.slice(0, -1);
   }
-  return groups;
+  return visible;
 };

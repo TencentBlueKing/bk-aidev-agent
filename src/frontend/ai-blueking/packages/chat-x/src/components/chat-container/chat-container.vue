@@ -144,6 +144,8 @@
           v-bind="{
             messages,
             features: resolvedFeatures,
+            goalCard: goalMode.card,
+            pendingSteers: directSteers,
             messageStatus,
             messageGroups,
             selectedUserMessages,
@@ -178,10 +180,12 @@
             :on-user-action="onUserAction"
             :on-user-input-confirm="onUserInputConfirm"
             :on-user-shortcut-confirm="onUserShortcutConfirm"
+            :pending-steers="directSteers"
             :render-mode="renderMode"
+            :steer-retry-disabled="steerRetryDisabled"
             :update-tools="updateTools"
             :user-message-tools="userMessageTools"
-            @stop-streaming="resolvedFeatures.stopGeneration && emits('stopStreaming')"
+            @stop-streaming="handleStopStreaming"
           >
             <template #group="{ group }">
               <slot
@@ -240,25 +244,28 @@
           </template>
           <!-- 临时禁用时移出表单并保留草稿。关闭或更换指令时销毁缓存，避免带入下一次填写。 -->
           <KeepAlive
-            v-else-if="selectedShortcut?.components?.length"
-            :key="selectedShortcut.id"
+            v-else-if="shortcutForm && !goalMode.composer"
+            :key="shortcutForm.id"
           >
             <ShortcutRender
               v-if="resolvedFeatures.shortcuts"
-              v-bind="selectedShortcut"
+              v-bind="shortcutForm"
               :class="{ 'is-welcome-overlay': !messages?.length }"
-              :submit-disabled="steerRetryDisabled"
+              :submit-disabled="shortcutBlocked"
               @close="handleShortcutRenderClose"
               @submit="handleShortcutRenderSubmit"
             />
           </KeepAlive>
-          <template v-if="!isShareMode && !(resolvedFeatures.shortcuts && selectedShortcut?.components?.length)">
+          <template v-if="!isShareMode && (goalMode.composer || !shortcutFormVisible)">
             <ChatInput
               ref="chatInputRef"
               v-model:cite="cite"
               v-model:reasoning-effort="reasoningEffort"
               v-model:selected-model="selectedModel"
+              :default-upload-files="defaultUploadFiles"
               :features="resolvedFeatures"
+              :goal-composer="goalMode.composer"
+              :input-max-height="inputMaxHeight"
               :menu-sources="resolvedMenuSources"
               :message-status="inputStatus"
               :model-value="modelValue"
@@ -267,7 +274,10 @@
               :on-stop-sending="onStopSending"
               :on-upload="onUpload"
               :placeholder="placeholder"
-              :send-disabled-tip="pendingApprovalTipText"
+              :send-disabled-tip="
+                pendingApprovalTipText ||
+                (activeUserQuestionInterrupt && goalMode.composer?.submit ? t('当前不可操作') : sendDisabledTip)
+              "
               :shortcut-id="resolvedFeatures.shortcuts ? selectedShortcut?.id : undefined"
               :shortcuts="shortcuts"
               :tippy-options="commonTippyOptions"
@@ -288,6 +298,20 @@
                   v-bind="scope"
                 />
               </template>
+              <template
+                v-if="goalMode.editing || (goalMode.composer && shortcutFormVisible)"
+                #panel
+              >
+                <GoalEditor
+                  v-if="goalMode.editing"
+                  v-model="goalMode.editText"
+                  :busy="goalMode.busy"
+                  :disabled="!goalMode.canEdit"
+                  :max-height="inputMaxHeight"
+                  @cancel="goalMode.cancelEdit"
+                  @save="goalMode.saveEdit"
+                />
+              </template>
               <template #interrupt>
                 <UserQuestionCard
                   v-if="activeUserQuestionInterrupt"
@@ -306,10 +330,29 @@
                   :content="pendingApprovalTipText"
                 />
                 <SteerPendingList
-                  v-if="pendingSteers?.length"
+                  v-if="pendingSteers?.length && !directSteers"
                   :items="pendingSteers"
                   :retry-disabled="steerRetryDisabled"
                 />
+                <GoalBar
+                  v-if="goalMode.card || goalMode.error"
+                  :mode="goalMode"
+                  :tippy-options="commonTippyOptions"
+                />
+                <!-- 表单缓存随指令切换而重建。功能临时关闭时释放 panel，让用户继续输入。 -->
+                <KeepAlive
+                  v-if="goalMode.composer && shortcutForm"
+                  :key="shortcutForm.id"
+                >
+                  <ShortcutRender
+                    v-if="resolvedFeatures.shortcuts && !goalMode.editing"
+                    ref="goalShortcutRef"
+                    v-bind="shortcutForm"
+                    :submit-disabled="shortcutBlocked"
+                    @close="handleShortcutRenderClose"
+                    @submit="handleShortcutRenderSubmit"
+                  />
+                </KeepAlive>
               </template>
             </ChatInput>
           </template>
@@ -334,6 +377,7 @@
   } from 'vue';
 
   import { Button, ResizeLayout, Tab } from 'bkui-vue';
+  import cloneDeep from 'lodash/cloneDeep';
 
   import { type Message, type UserMessage, MessageRole, MessageStatus } from '../../ag-ui/types';
   import { LOADING_MESSAGE_ID, RenderMode } from '../../common';
@@ -343,6 +387,7 @@
   import { useCustomTabProvider } from '../../composables/use-custom-tab';
   import { useFullScreen } from '../../composables/use-full-screen';
   import { type AiSizeMode, useGlobalConfig } from '../../composables/use-global-config';
+  import { useGoalMode } from '../../composables/use-goal-mode';
   import { useInputMentionProvider } from '../../composables/use-input-mention';
   import { useToastContainerInject, useToastContainerProvider } from '../../composables/use-toast';
   import { OverflowTips as vOverflowTips } from '../../directives';
@@ -368,12 +413,16 @@
     type MessageContainerProps,
   } from '../chat-message/message-container/message-container.vue';
   import MessageMinimap from '../chat-message/message-minimap/message-minimap.vue';
+  import { isMessageGenerating } from '../chat-message/message-process/message-process-status';
+  import GoalBar from '../goal/goal-bar.vue';
+  import GoalEditor from '../goal/goal-editor.vue';
   import MessageLoading from '../message-loading/message-loading.vue';
   import SelectionFooter from '../selection-footer/selection-footer.vue';
   import { scrollLocateTarget } from './locate-message-scroll';
   import { type ChatContainerResizeProps, useAsideResizeProps } from './use-aside-resize-props';
 
   import type { OnArtifactClick } from '../../ag-ui/types/file';
+  import type { GoalActivityMessage } from '../../ag-ui/types/goal';
   import type {
     AITippyProps,
     ChatFeatures,
@@ -385,6 +434,7 @@
     Shortcut,
     TagSchema,
   } from '../../types';
+  import type { OnGoalAction } from '../../types/goal';
   import type { IModelOption, ReasoningEffort } from '../chat-input/model-selector';
   import type { UserQuestionCardSlots } from '../chat-message/interrupt-message/user-question/user-question-card.vue';
   import type { Token } from 'markdown-it/index.js';
@@ -410,6 +460,8 @@
     onArtifactClick?: OnArtifactClick;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onCustomTabChange?: (tab: CustomTab<CustomBkFlowTabData>) => Promise<any>;
+    /** 提供回调时开放目标入口，已有目标和进度直接从 messages 渲染。 */
+    onGoalAction?: OnGoalAction;
     openingRemark?: string;
     /** 运行中已提交、尚未被后端吸收的 Agent Steering 指令列表 */
     pendingSteers?: SteerPendingItem[];
@@ -426,6 +478,7 @@
     default: (props: {
       commonTippyOptions?: AITippyProps;
       features: ResolvedChatFeatures;
+      goalCard?: GoalActivityMessage;
       handleAgentAction: typeof handleAgentAction;
       isShareMode: boolean;
       messageGroups: MessageContainerProps['messageGroups'];
@@ -438,6 +491,7 @@
       onUserAction?: MessageContainerProps['onUserAction'];
       onUserInputConfirm?: (message: Message, content: UserMessage['content'], docSchema: TagSchema) => Promise<void>;
       onUserShortcutConfirm?: (message: Message, formModel: Record<string, unknown>) => Promise<void>;
+      pendingSteers?: SteerPendingItem[];
       selectedUserMessages: Message[];
     }) => null | undefined | VNode;
     group: (props: { group: MessageGroup }) => unknown;
@@ -452,8 +506,16 @@
   const props = withDefaults(
     defineProps<
       ChatContainerProps &
-        Omit<ChatInputProps, 'features'> &
-        Omit<MessageContainerProps, 'enableSelection' | 'features' | 'messageGroups' | 'messageToolsTippyOptions'>
+        Omit<ChatInputProps, 'features' | 'goalComposer'> &
+        Omit<
+          MessageContainerProps,
+          | 'enableSelection'
+          | 'features'
+          | 'messageGroups'
+          | 'messageToolsTippyOptions'
+          | 'pendingSteers'
+          | 'steerRetryDisabled'
+        >
     >(),
     {
       // 显式给 undefined，避免 Boolean 类型 prop 在未传时被 Vue 转成 false，从而无法区分「外部受控」与「内部自持」
@@ -525,6 +587,10 @@
   const selectedShortcut = defineModel<null | Shortcut>('selectedShortcut', {
     required: false,
   });
+  const shortcutForm = computed(() =>
+    selectedShortcut.value?.components?.length ? selectedShortcut.value : undefined,
+  );
+  const shortcutFormVisible = computed(() => resolvedFeatures.value.shortcuts && !!shortcutForm.value);
   const cite = defineModel<string>('cite', {
     required: false,
     default: '',
@@ -641,7 +707,7 @@
   const resizeAsideWidthVar = computed(() => `${lastExpandedAsideWidth.value}px`);
 
   const {
-    messageGroups,
+    messageGroups: groupedMessages,
     sessionArtifacts: messageArtifacts,
     isShareMode,
     isAllSelected,
@@ -656,6 +722,48 @@
     selectedUserMessages,
   });
 
+  const readOnly = computed(() => isShareMode.value || renderMode.value === RenderMode.Share);
+  const goalMode = useGoalMode(props, {
+    readOnly: () => readOnly.value,
+    interrupted: () => Boolean(pendingApprovalTipText.value || activeUserQuestionInterrupt.value),
+  });
+  const messageGroups = computed(() => {
+    const groups = groupedMessages.value;
+    const tail = groups.at(-1);
+    // 暂停或删除时可能只剩目标原文和用户补充。只过滤自动占位，不用历史气泡恢复目标模式。
+    if (
+      tail?.type !== MessageRole.Loading ||
+      tail.messages[0]?.id !== LOADING_MESSAGE_ID ||
+      goalMode.latestGoalStatus === 'running' ||
+      isMessageGenerating(props.messageStatus)
+    )
+      return groups;
+    if (goalMode.latestGoalStatus) return groups.slice(0, -1);
+    if (props.messageStatus === MessageStatus.Complete) {
+      // 只检查末尾连续的用户输入。更早一轮的目标不应影响后续普通提问的等待提示。
+      for (let index = props.messages.length - 1; index >= 0; index--) {
+        const message = props.messages[index];
+        if (message.role !== MessageRole.User) break;
+        if (message.property?.goal_mode === true) return groups.slice(0, -1);
+      }
+    }
+    return groups;
+  });
+  // 与输入区共用当前目标的暂停回调和提交锁。暂停被拒绝时不再触发普通停止。
+  function handleStopStreaming() {
+    if (!resolvedFeatures.value.stopGeneration) return;
+    const pause = goalMode.composer?.pause;
+    if (pause) return pause();
+    emits('stopStreaming');
+  }
+  const directSteers = computed(() => (goalMode.card && !readOnly.value ? props.pendingSteers : undefined));
+
+  watch(
+    () => goalMode.editing,
+    editing => {
+      if (!editing) nextTick(() => chatInputRef.value?.focus?.());
+    },
+  );
   const messageContainerRef = useTemplateRef<InstanceType<typeof MessageContainer>>('messageContainerRef');
   const messageScrollElement = shallowRef<HTMLElement | null>(null);
 
@@ -673,7 +781,9 @@
   };
 
   // 与消息列表共用同一过滤规则，不回读子组件派生状态
-  const minimapMessageGroups = computed(() => getVisibleMessageGroups(messageGroups.value, renderMode.value, props.messageStatus));
+  const minimapMessageGroups = computed(() =>
+    getVisibleMessageGroups(messageGroups.value, renderMode.value, props.messageStatus),
+  );
 
   // 输入框里上传成功但尚未发送的文件也可立即预览，移除附件后同步移出侧栏。
   const sessionArtifacts = computed(() => {
@@ -735,12 +845,53 @@
         sessionSteer: resolvedFeatures.value.sessionSteer,
       }),
   );
+  const goalShortcutRef = useTemplateRef<InstanceType<typeof ShortcutRender>>('goalShortcutRef');
+  const shortcutOptions = () => ({
+    model: selectedModel.value,
+    reasoningEffort: reasoningEffort.value,
+    cite: cite.value,
+  });
+  const shortcutBlocked = computed(() => {
+    if (!resolvedFeatures.value.shortcuts) return true;
+    const composer = goalMode.composer;
+    if (!composer) return steerRetryDisabled.value;
+    if (goalMode.editing || chatInputRef.value?.sendDisabledTip) return true;
+    // 目标表单和直发指令使用同一套目标操作权限，普通表单沿用消息发送限制。
+    return composer.submit ? composer.disabled : steerRetryDisabled.value;
+  });
+  const submitShortcut = async (shortcut: Shortcut) => {
+    if (shortcutBlocked.value || !goalMode.composer?.submit || selectedShortcut.value?.components?.length) return false;
+    return goalMode.composer.submit({ entry: 'shortcut', shortcut: cloneDeep(shortcut), ...shortcutOptions() });
+  };
   const handleShortcutRenderClose = () => {
     selectedShortcut.value = null;
     emits('shortcutClose');
   };
-  const handleShortcutRenderSubmit = (formModel: Record<string, unknown>) => {
-    if (resolvedFeatures.value.shortcuts && !steerRetryDisabled.value) emits('shortcutSubmit', formModel);
+  const handleShortcutRenderSubmit = async (formModel: Record<string, unknown>) => {
+    if (shortcutBlocked.value) return;
+    const shortcut = selectedShortcut.value;
+    const submit = goalMode.composer?.submit;
+    if (submit) {
+      if (!shortcut) return;
+      const snapshot = cloneDeep(formModel);
+      const form = goalShortcutRef.value;
+      const accepted = await submit({
+        entry: 'form',
+        shortcut: cloneDeep(shortcut),
+        formModel: snapshot,
+        ...shortcutOptions(),
+      });
+      if (
+        accepted &&
+        selectedShortcut.value === shortcut &&
+        goalShortcutRef.value === form &&
+        form?.matchesForm(snapshot)
+      ) {
+        selectedShortcut.value = null;
+      }
+      return;
+    }
+    emits('shortcutSubmit', formModel);
   };
   const handleCloseShortcut = () => {
     emits('deleteShortcut');
@@ -890,6 +1041,7 @@
   });
 
   defineExpose({
+    submitShortcut,
     selectedTab,
     addCustomTab,
     removeCustomTab,

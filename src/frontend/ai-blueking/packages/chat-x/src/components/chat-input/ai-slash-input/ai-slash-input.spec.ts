@@ -106,6 +106,7 @@ const { stubIcon } = vi.hoisted(() => {
 });
 
 vi.mock('../../../icons', () => ({
+  GoalIcon: stubIcon('GoalIcon', 'mock-goal-icon'),
   FileUploadIcon: stubIcon('FileUploadIcon', 'mock-file-upload-icon'),
   ImageUploadIcon: stubIcon('ImageUploadIcon', 'mock-image-upload-icon'),
   KnowledgeBaseIcon: stubIcon('KnowledgeBaseIcon', 'mock-knowledge-base-icon'),
@@ -161,6 +162,13 @@ describe('AiSlashInput', () => {
     wrapper?.unmount();
   });
 
+  it('切换会话卸载时仅释放编辑器，不执行会回写空草稿的清空命令', () => {
+    const input = mount(AiSlashInput, { props: { modelValue: '切换前草稿' } });
+    editorCommand.mockClear();
+    input.unmount();
+    expect(editorCommand).not.toHaveBeenCalledWith('ReplaceAll', '');
+  });
+
   describe('渲染', () => {
     it('渲染编辑器容器与 placeholder', () => {
       wrapper = mount(AiSlashInput, { props: { modelValue: '', placeholder: '请输入' } });
@@ -186,11 +194,21 @@ describe('AiSlashInput', () => {
 
     it('草稿按类型和 ID 取当前菜单源的组件图标，数据源移除后保留文档中的 URL', async () => {
       const url = 'https://example.com/saved.png';
-      const item: IInputMenuItem = { type: 'knowledgebase', id: 'k1', name: '知识库01', icon: stubIcon('KbIcon', 'kb-icon') };
+      const item: IInputMenuItem = {
+        type: 'knowledgebase',
+        id: 'k1',
+        name: '知识库01',
+        icon: stubIcon('KbIcon', 'kb-icon'),
+      };
       const tool: IInputMenuItem = { ...item, type: 'tool', icon: stubIcon('OtherIcon', 'other-icon') };
       wrapper = mount(AiSlashInput, { props: { modelValue: buildDoc(url) } });
 
-      await wrapper.setProps({ menuSourceMap: new Map([['knowledgebase:k1', item], ['tool:k1', tool]]) });
+      await wrapper.setProps({
+        menuSourceMap: new Map([
+          ['knowledgebase:k1', item],
+          ['tool:k1', tool],
+        ]),
+      });
       const tag = wrapper.get('.ai-mention-tag');
       expect(tag.find('.kb-icon').exists()).toBe(true);
       expect(tag.find('.other-icon').exists()).toBe(false);

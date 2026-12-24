@@ -879,6 +879,15 @@ describe('UserMessage', () => {
       mimeType: 'application/pdf',
     };
 
+    it('只有附件的待发送消息也能显示等待状态，确认后不残留空气泡', async () => {
+      wrapper = mount(UserMessage, { props: { content: [attachment], loading: true } as never });
+      expect(wrapper.find('.ai-user-message-loading').exists()).toBe(true);
+      expect(wrapper.text()).toContain('report.pdf');
+      await wrapper.setProps({ loading: false });
+      expect(wrapper.find('.ai-user-message-loading').exists()).toBe(false);
+      expect(wrapper.find('.ai-user-message-content').exists()).toBe(false);
+    });
+
     it('标签命中附件时剥掉标签，只保留文件卡片与纯文本', () => {
       wrapper = mount(UserMessage, {
         props: {

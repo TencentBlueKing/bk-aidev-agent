@@ -6,7 +6,7 @@ description: >-
   核心消息分组逻辑，将原始 `Message[]` 数组转换为结构化的 `MessageGroup[]`。处理 Tool 消息合并、Loading
   自动注入、会话产物收集和消息多选/分享等逻辑。
 aiSummary: >
-  useMessageGroup 接收 messages、selectedUserMessages，通过 watchEffect 产出 messageGroups（User/Assistant/Tool 合并、末尾 Loading 注入且占位 id 为 LOADING_MESSAGE_ID、pause 与分享勾选等）。
+  useMessageGroup 接收 messages、selectedUserMessages，通过 watchEffect 产出 messageGroups（User/Assistant/Tool 合并、普通占位使用 LOADING_MESSAGE_ID、末尾 run.initialization 保留原活动、pause 与分享勾选等）。
   并暴露 sessionArtifacts、isShareMode、全选与 onConfirmShare。
   ChatContainer 组装后传给 MessageContainer。
 relatedComponents:
@@ -48,7 +48,7 @@ function useMessageGroup(options: {
 
 `watchEffect` 遍历 `messages` 数组，按以下规则分组：
 
-**消息 `uid`：** 若某条消息缺少 `uid`，分组前会自动为其生成并写入 `uid`（与 `MessageGroup.uid` 及 DOM 定位约定配合）。
+缺少 `uid` 时，分组逻辑只给可扩展且非只读的消息补写 `uid`。只读快照沿用已有的 `id` 作为渲染键。
 
 ```
 messages 原始数组（按顺序处理）
@@ -66,12 +66,22 @@ role=user  role=tool     其他 role
  成组           后 continue
 
 ④ 遍历结束后将剩余 assistantMessages 推入 list
-⑤ 末尾为 user 消息 → 追加 Loading 消息组（`renderMode` 为 `Share` 时不追加）
+⑤ 非分享模式下，末条为 user 且未设置 loading: true 时追加普通 Loading 组
+   run.initialization 不进入助手组，仅在末尾且非分享时单独归入 Loading 组
 ```
 
 **分支会话分叉点：** 带 `property.fork_info` 的 `info` 消息按 ① 处理——先把累积的 assistant 消息推入 list，再单独成组，组 `type` 为 `MessageRole.Info`。这样「从其他会话中继续」分隔线排在上一轮回复的工具栏之后，也不进入该轮的复制 / 删除 / 反馈范围。普通 `info` 消息仍按 ③ 并入 assistant 组。
 
-注入的占位 Loading 消息使用固定 id：`LOADING_MESSAGE_ID`（`'__loading__'`，定义于 `common/constants`）。`ChatContainer` 据此判断是否在「请求中」阶段，并向 `ChatInput` / `MessageContainer` 下传 `MessageStatus.Fetching`，与流式中的停止、防重复发送行为对齐。
+### Goal 消息与等待占位
+
+`useMessageGroup` 将 `goal` 活动按原顺序归入助手组。`ChatContainer` 从 `messages` 读取[当前目标](/components/setup/goal-mode)。
+
+`useMessageGroup` 自动追加的 Loading 消息使用固定 ID `'__loading__'`。生成期间或目标为 `running` 时，`ChatContainer` 保留占位。生成结束后，以下两种情况会移除末尾占位。
+
+- 最新显式目标已暂停、完成、失败或取消。
+- 当前缺少显式目标快照，`messageStatus === MessageStatus.Complete`，且末尾连续的用户消息中有一条带 `property.goal_mode === true`。
+
+保留占位时，`ChatContainer` 向 `ChatInput` 和 `MessageContainer` 传入 `MessageStatus.Fetching`，停止请求期间优先使用 `MessageStatus.StopLoading`。独立使用 `useMessageGroup` 时由接入方控制占位。
 
 ### 单轮初始化进度
 

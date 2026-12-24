@@ -457,6 +457,7 @@ h(ContentRender, { content: message.content || '', status: message.status }, /* 
 | 属性名             | 类型                                                                       | 默认值 | 说明                                              |
 | ------------------ | -------------------------------------------------------------------------- | ------ | ------------------------------------------------- |
 | message            | `Partial<Message>`                                                         | —      | **必填**，消息对象，`role` 字段决定渲染哪个子组件 |
+| features | `MessageContainerFeatures` | — | 转发给 `UserMessage`，控制用户消息操作与历史编辑 |
 | messageTools       | `IToolBtn[]`                                                               | —      | 自定义用户消息工具组；**仅转发给 `UserMessage`**  |
 | messageToolsStatus | `MessageToolsStatus`                                                       | —      | 工具按钮状态；**仅转发给 `UserMessage`**          |
 | onAction           | `(tool: IToolBtn) => Promise<string[] \| void> \| string[] \| void`        | —      | 工具操作回调；**仅转发给 `UserMessage`**          |
@@ -483,7 +484,7 @@ h(ContentRender, { content: message.content || '', status: message.status }, /* 
 | `info`        | `InfoMessage`      | `message` + `onForkSourceClick`                                                                         | 系统信息 / 会话分隔符 / 分支会话分叉点 |
 | `reasoning`   | `ReasoningMessage` | `message`                                                                                               | AI 思考过程（可折叠） |
 | `tool`        | `ToolMessage`      | `message`                                                                                               | 工具调用返回结果      |
-| `activity`    | `ActivityMessage`  | `message` + `onInterruptResume` | [单轮初始化进度](./activity-message.md#单轮初始化进度) / 知识检索 / 引用文档 / FlowAgent 执行（节点重试 / 跳过） |
+| `activity` | `ActivityMessage` | `message` + `onInterruptResume` | [单轮初始化进度](./activity-message.md#单轮初始化进度)、知识检索、引用文档、FlowAgent 执行（节点重试 / 跳过）和[普通任务步骤](./activity-message.md#goal-目标与任务) |
 | `loading`     | `LoadingMessage`   | `message` | 等待响应的加载占位 |
 | `interrupt`   | `InterruptMessageRender` | `message` + `onInterruptResume`                                                                         | human-in-the-loop 中断 |
 | 其他 / 未知   | —                  | —                                                                                                       | 返回 `null`，不渲染   |

@@ -9,7 +9,7 @@ aiSummary: >
   源码位置：src/components/chat-content/reference-doc-content/reference-doc-content.vue。
 relatedComponents:
   - slug: activity-message
-    relation: 非 knowledge_rag / flow_agent 活动默认可分发为引用文档活动
+    relation: 仅在 activityType 为 reference_document 时分发到引用文档组件
   - slug: activity-layout
     relation: 提供可折叠的活动容器外壳
   - slug: reference-content

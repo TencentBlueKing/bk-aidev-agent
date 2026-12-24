@@ -12,6 +12,7 @@
 - **20+ 消息角色** — 覆盖 User、Assistant、Tool、Reasoning、Activity、Info、Loading 等全部 AI 对话场景，支持 `declare global` 零侵入扩展自定义角色
 - **多级内容管线** — `ContentRender → MarkdownContent → CodeContent / LatexContent / MermaidContent`，按 token 类型自动分发，支持 180+ 语言代码高亮
 - **渐进式组合** — 最小组合 `ChatInput + MessageContainer`，完整方案 `ChatContainer` 一行搞定，原子 / 分子分层设计，按需引入
+- **目标模式** — 通过 `messages` 展示目标和任务步骤，通过 `onGoalAction` 接收新建、切换、编辑、暂停、删除和退出操作
 - **快捷指令与斜杠命令** — 内置 `/` 和 `@` 触发的命令系统，支持文本、数字、下拉、复选等表单组件
 - **划词选择** — `AiSelection` 监听页面文本选中，弹出快捷操作浮窗
 - **图片与文件** — 文件上传、图片展示、全屏预览、多图管理，内置下载与错误重试
@@ -246,6 +247,12 @@ AG-UI 与 MCP、A2A 构成互补的三层 Agent 协议栈：
 
 ## 核心概念
 
+### 目标模式
+
+在 `ChatContainer` 的 `messages` 中传入 `GoalActivityMessage`，输入框上方就会显示当前目标和步骤进度。绑定 `onGoalAction` 后，用户可以从「＋ → 目标」新建目标，也可以在执行过程中编辑或暂停目标。
+
+[目标模式接入指南](./wikis/components/setup/goal-mode.md)提供 Vue 示例、六种操作的回调参数和会话恢复方法。
+
 ### 消息角色（MessageRole）
 
 | 类别     | 角色                                 | 说明                                                 |
@@ -350,6 +357,7 @@ const message: Message = {
 | Composable               | 说明                                                                  |
 | ------------------------ | --------------------------------------------------------------------- |
 | `useMessageGroup`        | 将 `Message[]` 转为 `MessageGroup[]`（分组、Tool 注入、Loading 追加） |
+| `useGoalMode` | 从消息读取当前目标，管理目标输入选择、编辑和确认状态 |
 | `useContainerScroll`     | 消息容器自动滚动管理                                                  |
 | `useClipboard`           | 剪贴板操作                                                            |
 | `useAnimationText`       | 文本流式动画                                                          |
@@ -421,6 +429,7 @@ ChatContainer                          ← 一站式对话布局
 ├── ShortcutBtns                       ← 快捷指令引导
 ├── ShortcutRender                     ← 快捷指令表单
 ├── ChatInput                          ← 输入区
+│   ├── GoalBar                        ← 当前目标与步骤进度
 │   ├── InputMenuPanel                 ← 统一菜单（/ @ \ 与 + 号共用）
 │   ├── AiSlashInput                   ← 富文本编辑区（触发符识别 + 资源标签）
 │   └── InputAttachment                ← 底部工具栏（+ 号 / 快捷指令 / 模型 / 发送）

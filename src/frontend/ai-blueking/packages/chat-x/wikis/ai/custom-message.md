@@ -283,11 +283,16 @@ h(AssistantMessage, props.message, {
 ### 消息结构
 
 ```typescript
-interface ActivityMessage extends BaseMessage<MessageRole.Activity, Flow | KnowledgeRag | ReferenceDocument> {
+interface ActivityMessage extends BaseMessage<
+  MessageRole.Activity,
+  BkFlowMessageContent | GoalContent | KnowledgeRagMessageContent | ReferenceDocumentContent[] | RunInitializationMessageContent
+> {
   activityType:
     | MessageContentType.FlowAgent
+    | MessageContentType.Goal
     | MessageContentType.KnowledgeRag
     | MessageContentType.ReferenceDocument
+    | MessageContentType.RunInitialization
     | string;
 }
 ```
@@ -301,17 +306,23 @@ interface ActivityMessage extends BaseMessage<MessageRole.Activity, Flow | Knowl
 | `activityType`（`MessageContentType`） | 组件 | 用途 |
 | -------------------------------------- | ---- | ---- |
 | `flow_agent` | `FlowAgentContent` | BkFlow 任务/节点、侧栏详情 Tab |
+| `goal` | `GoalActivityContent` | `isGoalTaskGroup(content)` 为真时展示普通任务步骤 |
 | `knowledge_rag` | `KnowledgeRagContent` | 检索摘要 + 引用 |
 | `reference_document` | `ReferenceDocContent` | 引用文档列表 |
+| `run.initialization` | `RunInitialization` | 在加载行展示单轮初始化进度 |
 
 ```typescript
 const activityComponentMap: Record<string, Component> = {
   [MessageContentType.FlowAgent]: FlowAgentContent,
+  [MessageContentType.Goal]: GoalActivityContent,
   [MessageContentType.KnowledgeRag]: KnowledgeRagContent,
   [MessageContentType.ReferenceDocument]: ReferenceDocContent,
+  [MessageContentType.RunInitialization]: RunInitialization,
 };
 // activityType 不在 map 中 → 不渲染（v-if="activityComponent"）
 ```
+
+自定义 `#group` 时，用 `group.messages.filter(isMessageListItem)` 保留普通任务组，显式目标交给 [ChatContainer 的目标栏](/components/setup/goal-mode) 展示。
 
 新增 Activity 子类型需要 **修改 chat-x 源码**（增加组件并写入 `activityComponentMap`），或改用 **自定义 `message.role` + `#message` 插槽** 完全自绘。
 

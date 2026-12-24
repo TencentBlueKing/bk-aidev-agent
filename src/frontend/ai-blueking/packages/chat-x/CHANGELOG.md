@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-23 11:16:04
+
+### Goal 目标模式（待发布）
+
+`ChatContainer` 新增目标栏和步骤进度。用户可从「＋ → 目标」新建或切换目标，执行期间可编辑、暂停、删除或退出。示例和回调参数见[目标模式接入指南](./wikis/components/setup/goal-mode.md)。
+
+#### 展示与交互
+
+- 将 `GoalActivityMessage` 加入 `messages` 后，目标栏根据 `content.goal_status` 更新。运行中、暂停或失败时保留目标栏，完成或取消时收起。暂停且有待答问询或待处理审批时显示「待确认」。
+- 用户消息设置 `property.goal_mode: true` 后，气泡上方显示「目标」。目标结束后，历史消息仍保留标记。
+
+#### 接入与升级
+
+- **会话恢复** · 每次提供完整快照，包含正安全整数 `goal_version`、`revision` 和数组 `tasks`。尚无步骤时传 `tasks: []`。
+- **操作回调** · 绑定 `onGoalAction`，按 `kind` 处理 `create`、`switch`、`edit`、`pause`、`delete` 和 `exit`。服务端受理后即可结束回调，后续通过 `messages` 更新目标。返回 `false` 或抛错时保留草稿。
+- **自定义菜单和消息区** · 如果按 `MenuItemType` 枚举菜单项，补上 `'goal'` 分支。用 `isGoalActivity` 判断活动类型，用 `isMessageListItem` 过滤组内消息。从 `ChatContainer` 的 `#default` 读取当前目标 `goalCard`。
+
+### 快捷指令类型变更
+
+`property.extra.context[]` 的 `context_type` 新增 `checkboxGroup`。动态字段值类型由 `string` 改为 `unknown`，读取前请先判断类型。
+
 ## 2026-12-21 17:38:22
 
 ### Breaking Changes · ChatContainer 统一使用 features
