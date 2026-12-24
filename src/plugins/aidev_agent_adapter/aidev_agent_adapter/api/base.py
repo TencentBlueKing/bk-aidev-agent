@@ -284,8 +284,6 @@ class AsyncBaseClient:
                 response.raise_for_status()  # redirects are rejected, never followed
                 async for chunk in response.aiter_bytes():
                     chunks.extend(chunk)
-                    if len(chunks) > self.settings.max_download_bytes:
-                        raise PlatformError("Skill download exceeds size limit")
         except httpx.HTTPError:
             raise PlatformError("Skill download failed") from None
         return bytes(chunks)

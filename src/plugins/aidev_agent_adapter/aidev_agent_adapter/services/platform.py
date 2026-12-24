@@ -413,15 +413,12 @@ class PlatformConfigService:
         if any(detail.get(key) != skill[key] for key in ("id", "skill_code", "version")):
             raise PlatformError("Skill download identity mismatch")
         encoded = detail.get("archive_base64")
-        limit = self.settings.max_download_bytes
-        if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3):
-            raise PlatformError("Skill archive missing or exceeds size limit")
+        if not isinstance(encoded, str) or not encoded:
+            raise PlatformError("Skill archive missing")
         try:
             content = base64.b64decode(encoded, validate=True)
         except ValueError:
             raise PlatformError("Invalid Skill archive encoding") from None
-        if len(content) > limit:
-            raise PlatformError("Skill download exceeds size limit")
         return self._verified_content(detail, content)
 
     async def download(self, skill: dict) -> bytes:

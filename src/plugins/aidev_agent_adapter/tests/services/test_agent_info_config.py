@@ -776,3 +776,56 @@ async def test_pi_routes_generation_options_from_snapshot_without_persisting(tmp
             assert all(key not in content for key in ("temperature", "max_tokens", "backup"))
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("bad_archive", [None, "", "not-valid-base64!"])
+async def test_download_bound_skill_rejects_missing_or_invalid_archive(tmp_path, bad_archive):
+    def handler(_request):
+        data = {
+            "id": 10,
+            "skill_code": "abc_skill",
+            "version": "0.0.1",
+            "file_md5": "0" * 32,
+            "archive_base64": bad_archive,
+        }
+        return httpx.Response(200, json={"data": data})
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(PlatformError, match="archive"):
+            await client.download_bound_skill(
+                {"id": 10, "skill_code": "abc_skill", "version": "0.0.1"}, trace.INVALID_SPAN
+            )
+    finally:
+        await client.close()
+
+
+async def test_download_bound_skill_and_bytes_allow_over_32mib(tmp_path):
+    payload = b"x" * (33 * 1024 * 1024)
+    digest = hashlib.md5(payload, usedforsecurity=False).hexdigest()
+    encoded = base64.b64encode(payload).decode("ascii")
+
+    def handler(request):
+        if request.url.path.endswith("/archive.zip"):
+            return httpx.Response(200, content=payload)
+        data = {
+            "id": 10,
+            "skill_code": "abc_skill",
+            "version": "0.0.1",
+            "file_md5": digest,
+            "archive_base64": encoded,
+        }
+        return httpx.Response(200, json={"data": data})
+
+    settings = _build_settings(tmp_path).model_copy(update={"max_download_bytes": 1024})
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        bound = await client.download_bound_skill(
+            {"id": 10, "skill_code": "abc_skill", "version": "0.0.1"}, trace.INVALID_SPAN
+        )
+        direct = await client.api.download_bytes("https://aidev.example/archive.zip")
+        assert len(bound) == len(payload) and len(direct) == len(payload)
+        with pytest.raises(PlatformError, match="origin is not allowed"):
+            await client.api.download_bytes("https://evil.example/archive.zip")
+    finally:
+        await client.close()
