@@ -48,8 +48,8 @@ export const lang = {
   '确认切换目标？': 'Switch goals?',
   '清除后将立即停止任务并删除目标，已完成内容和会话记录会保留。':
     'This stops the task and deletes the goal. Completed work and chat history will be kept.',
-  '当前有目标正在执行，新建目标会中断当前正在进行中的目标，请谨慎操作！':
-    'Creating a new goal stops the active goal. Do you want to continue?',
+  '切换目标会中断当前任务。': 'Switching goals will interrupt the current task.',
+  '新目标将替换当前目标。': 'The new goal will replace the current one.',
   确认删除: 'Delete',
   确认切换: 'Switch',
   下次发送将退出目标模式: 'Your next message will exit goal mode',

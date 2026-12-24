@@ -10,7 +10,7 @@ aiSummary: >
   源码位置：src/components/chat-input/steer-pending-list/steer-pending-list.vue。
 relatedComponents:
   - slug: chat-container
-    relation: 根据 pendingSteers 在输入框上方展示待采纳输入
+    relation: 普通对话在输入框上方展示待采纳列表，有当前目标时改在消息区末尾展示气泡
   - slug: chat-input
     relation: 列表贴在输入框上方，与输入区同宽
   - slug: file-icon
@@ -63,7 +63,7 @@ sinceVersion: 3.2.0
   <SteerPendingListComp :items="demoItems" />
 </div>
 
-使用 [ChatContainer](/components/setup/chat-container) 时，将列表传给 `pendingSteers`。收到正式消息后，将其写入 `messages` 并移除对应的待采纳项。
+使用 [ChatContainer](/components/setup/chat-container) 时，将列表传给 `pendingSteers`。普通对话在输入框上方显示 `SteerPendingList`。有当前目标时，待采纳输入改为消息区末尾的用户气泡，同样支持重试和移除。收到正式消息后，将其写入 `messages` 并移除对应的待采纳项。
 
 ```vue
 <ChatContainer

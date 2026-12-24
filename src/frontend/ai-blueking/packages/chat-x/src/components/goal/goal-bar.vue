@@ -60,6 +60,7 @@
         </div>
         <GoalConfirm
           v-if="mode.confirm"
+          :running="mode.card.content.goal_status === 'running'"
           :switching="mode.confirm === 'switch'"
           @cancel="mode.cancelConfirm"
           @confirm="mode.confirmAction"

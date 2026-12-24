@@ -336,9 +336,12 @@ const menuSources: IInputMenuItem[] = [
 | `streaming` / `pending` / `fetching` | 蓝色停止按钮（Loading 图标），点击触发 `onStopSending` | 蓝色停止按钮（仍可点击） |
 | `disabled`                           | 灰色禁用，点击无效                                     | 灰色禁用                 |
 
-开启 `features.sessionSteer` 后，用户可以在 `streaming`、`pending` 或 `fetching` 期间补充输入。有文字或附件时，点击发送或按 Enter 触发 `onSendMessage`。清空输入后恢复停止按钮。
+在 `streaming`、`pending` 或 `fetching` 期间，有文字或附件时，以下两种情况会显示发送按钮。点击发送或按 Enter 时，组件按以下顺序选择回调。
 
-将 `features.stopGeneration` 设为 `false` 可隐藏停止按钮。`stop-loading` 和 `disabled` 期间禁止发送。
+1. 提供了 `goalComposer.submit` 时，调用该回调提交新建、切换或退出目标的草稿。即使未开启 `features.sessionSteer`，也可以提交。
+2. 没有 `goalComposer.submit` 且开启了 `features.sessionSteer` 时，调用 `onSendMessage` 发送普通补充内容。
+
+清空文字并移除附件后恢复停止按钮。将 `features.stopGeneration` 设为 `false` 可隐藏停止按钮。`stop-loading` 和 `disabled` 期间禁止发送。
 
 <div class="demo">
   <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">messageStatus = "streaming"，显示停止按钮（无论输入框是否为空）</p>

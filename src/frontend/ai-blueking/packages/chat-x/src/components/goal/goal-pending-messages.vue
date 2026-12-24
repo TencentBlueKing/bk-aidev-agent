@@ -15,16 +15,25 @@
         :property="item.property"
       />
       <div
-        v-if="item.retry"
-        class="ai-goal-pending-failed"
+        v-if="item.retry || item.dismiss"
+        class="ai-goal-pending-actions"
       >
-        {{ t('发送失败') }}
+        <template v-if="item.retry">
+          <span class="ai-goal-pending-failed">{{ t('发送失败') }}</span>
+          <button
+            :disabled="disabled"
+            type="button"
+            @click="!disabled && item.retry()"
+          >
+            {{ t('重试') }}
+          </button>
+        </template>
         <button
-          :disabled="disabled"
+          v-if="item.dismiss"
           type="button"
-          @click="item.retry()"
+          @click="item.dismiss()"
         >
-          {{ t('重试') }}
+          {{ t('移除') }}
         </button>
       </div>
     </div>
@@ -47,11 +56,14 @@
     width: 100%;
     padding: 8px 0;
 
-    &-failed {
+    &-actions {
       margin-top: 4px;
       font-size: var(--ai-font-size, 12px);
-      color: #ea3636;
       text-align: right;
+    }
+
+    &-failed {
+      color: #ea3636;
     }
 
     button {

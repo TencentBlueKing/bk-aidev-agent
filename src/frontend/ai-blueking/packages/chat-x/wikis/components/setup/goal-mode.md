@@ -95,6 +95,8 @@ const messages = shallowRef<Message[]>([user, goal])
 | **删除** · 点击删除并确认 | `{ kind: 'delete', message }` | 将目标标为 `cancelled`，保留历史对话 |
 | **退出** · 关闭当前目标标签，再发送下一条输入 | `{ kind: 'exit', message, draft }` | 将目标标为 `cancelled`，并处理这次提交的 `draft` |
 
+已有目标时，直接发送补充内容仍调用 `onSendMessage`，提交普通快捷指令表单仍触发 `shortcutSubmit`。只有用户主动选择新建、切换或准备退出目标时，下一次输入或表单提交才交给 `onGoalAction`。切换目标还需用户确认。
+
 关闭尚未提交的新建标签只会取消本次选择。关闭当前目标标签后，在下一次发送前可以撤销退出。
 
 **回调返回值**决定是否接受本次提交。返回 `true` 或 `void` 时，组件收起编辑器或清除本次提交的草稿。返回 `false` 或抛错时保留草稿。等待确认或异步回调完成期间，组件会禁用重复操作。

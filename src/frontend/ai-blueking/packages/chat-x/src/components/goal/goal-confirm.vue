@@ -14,13 +14,10 @@
     >
       {{ switching ? t('确认切换目标？') : t('确认删除目标？') }}
     </div>
-    <div>
-      {{
-        switching
-          ? t('当前有目标正在执行，新建目标会中断当前正在进行中的目标，请谨慎操作！')
-          : t('清除后将立即停止任务并删除目标，已完成内容和会话记录会保留。')
-      }}
+    <div v-if="switching">
+      {{ running ? t('切换目标会中断当前任务。') : t('新目标将替换当前目标。') }}
     </div>
+    <div v-else>{{ t('清除后将立即停止任务并删除目标，已完成内容和会话记录会保留。') }}</div>
     <div class="ai-goal-confirm-actions">
       <Button
         ref="primary"
@@ -48,7 +45,7 @@
 
   import { t } from '../../lang/lang';
 
-  defineProps<{ switching: boolean }>();
+  defineProps<{ running: boolean; switching: boolean }>();
   const emit = defineEmits<{ cancel: []; confirm: [] }>();
   const titleId = useId();
   const dialog = useTemplateRef<HTMLDivElement>('dialog');

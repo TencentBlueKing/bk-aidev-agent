@@ -420,7 +420,7 @@ const CONST_UPDATE_TOOLS = [
 ```vue
 <template>
   <MessageContainer
-    :messages="messages"
+    :messages="props.messages"
     :message-groups="messageGroups"
     :message-status="messageStatus"
     :message-tools-status="messageToolsStatus"

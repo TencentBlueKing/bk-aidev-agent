@@ -357,7 +357,7 @@ node node_modules/@blueking/chat-x/scripts/check-features-migration.mjs src
 - **消息分组**：内置 `useMessageGroup`，自动分组、Tool 合并、Loading 注入
 - **输入区状态推导**优先保留 `MessageStatus.StopLoading`。其余情况下，分组中有普通占位 `LOADING_MESSAGE_ID`（`'__loading__'`）时使用 `MessageStatus.Fetching`，否则沿用外部 `messageStatus`。用户气泡的 `loading` 和[单轮初始化进度](/components/message/activity-message#单轮初始化进度)都不会触发该占位。
 - **待审批发送阻塞**：存在 `AIDevToolApproval` 且为 `pending` / `draft` 时，输入区上方提示，并通过 `ChatInput.sendDisabledTip` 禁止发送
-- **待采纳输入**由接入方通过 `pendingSteers` 传入，采纳后移除对应条目。待审批、待答问询、`Disabled` 或 `StopLoading` 期间禁用重试。
+- **待采纳输入**由接入方通过 `pendingSteers` 传入，采纳后移除对应条目。待审批、待答问询或输入区处于 `Disabled`、`StopLoading` 时禁用重试。生成中（`Pending`、`Streaming`、`Fetching`）还需开启 `features.sessionSteer` 才能重试。条目提供 `dismiss` 时，即使重试被禁用，用户仍可点击「移除」。
 - **附件草稿同步**：内部 `ChatInput` 的 `@upload-files-change` 原样转发为 `uploadFilesChange`，业务可跟踪待发送附件列表（加入、删除都会发出快照）
 - **用户问题中断**：待回答 `UserQuestion` 时挂载 `UserQuestionCard`；结构化作答走 `onInterruptResume`，输入框直接发送走 `onSendMessage`（第三参数带 skip `payload` 与 `interrupt`），且不自动清空输入框
 - **文件产物 / 侧栏全屏 / 自定义 Tab**：默认侧栏聚合文件列表与预览；节点详情可通过动态 Tab 打开并定位到对话，Tab 栏支持全屏
@@ -1280,7 +1280,9 @@ ai-chat-container（:data-ai-size="size"）
 
 ## 快捷指令
 
-通过 `v-model:selected-shortcut` 管理选中的快捷指令，响应选择和移除事件。提交普通表单时，通过 `shortcutSubmit` 事件接收表单数据。
+通过 `v-model:selected-shortcut` 管理选中的快捷指令，响应选择和移除事件。普通表单提交时，监听 `shortcutSubmit` 事件接收表单数据。
+
+用户准备新建、切换或退出目标时，提交表单会调用 [`onGoalAction`](/components/setup/goal-mode#输入草稿与快捷指令)，不触发 `shortcutSubmit`。此时 `action.draft.entry` 为 `'form'`，表单数据在 `action.draft.formModel` 中。
 
 ```vue
 <template>
@@ -1362,7 +1364,7 @@ ai-chat-container（:data-ai-size="size"）
 | -------------- | -------------------------------------- | ------------------------------------ |
 | stopStreaming  | —                                      | 普通对话中点击消息区的「停止生成」时触发 |
 | shortcutClose  | —                                      | 关闭快捷指令表单                     |
-| shortcutSubmit | `(formModel: Record<string, unknown>)` | 提交快捷指令表单                     |
+| shortcutSubmit | `(formModel: Record<string, unknown>)` | 提交普通快捷指令表单时触发。新建、切换或退出目标时由 `onGoalAction` 接收表单数据 |
 | confirmShare   | `(messages: Message[], source?: IToolBtn)` | 确认分享/多选，携带选中的消息与触发按钮对象（`source`，用于区分 share/save 等场景） |
 | collapseChange | `(isCollapse: boolean, width: number)` | 侧边栏折叠/展开，以及拖拽分隔条时抛出。`width` 为当前侧栏宽度，便于外层容器按真实宽度抬高下限 |
 | update:asideCollapsed | `(collapsed: boolean)`          | 折叠态变更请求（`v-model:asideCollapsed`）；受控时是否真的展开取决于外部是否更新该值 |

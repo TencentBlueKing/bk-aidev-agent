@@ -687,12 +687,30 @@ describe('ChatContainer 目标模式', () => {
     const sent = wrapper.getComponent(ChatInput).vm.triggerSendMessage();
     await nextTick();
     expect(wrapper.text()).toContain('确认切换目标');
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain('中断');
     expect(wrapper.get('.ai-goal-confirm .ai-goal-primary').classes()).toContain('bk-button-primary');
     await wrapper.get('.ai-goal-confirm-cancel').trigger('click');
     expect(await sent).toBe(false);
     expect(onGoalAction).not.toHaveBeenCalled();
     expect(onSendMessage).not.toHaveBeenCalled();
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+  });
+  it.each(['paused', 'failed'] as const)('切换 %s 目标时提示替换，不提示中断执行', async status => {
+    const card = makeCard(true);
+    card.content.goal_status = status;
+    const { wrapper, chooseGoal, onGoalAction } = setup(true, {
+      messages: [user, card],
+      messageStatus: MessageStatus.Complete,
+    });
+    await chooseGoal();
+    const sent = wrapper.getComponent(ChatInput).vm.triggerSendMessage();
+    await nextTick();
+    const dialog = wrapper.get('[role="alertdialog"]');
+    expect(dialog.text()).toContain('替换');
+    expect(dialog.text()).not.toMatch(/正在执行|中断/);
+    await dialog.get('.ai-goal-primary').trigger('click');
+    expect(await sent).toBe(true);
+    expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'switch', message: card }));
   });
   it('暂停只在当前展示问询时显示待确认，保留第 2 步并禁用修改', async () => {
     const messages: Message[] = [{ ...user }, makeCard(true)];
@@ -827,6 +845,36 @@ describe('引导回显与中断边界', () => {
     await wrapper.setProps({ messageStatus: MessageStatus.Complete });
     await button().trigger('click');
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+  it('目标气泡禁用重试时仍可单独移除失败条目', async () => {
+    const retry = vi.fn();
+    const dismiss = vi.fn();
+    const { wrapper } = setup(true, {
+      features: { sessionSteer: false },
+      pendingSteers: [{ messageId: 'failed', content: '改成周报', retry, dismiss }],
+    });
+    const actions = wrapper.findAll('.ai-goal-pending button');
+    expect(actions.map(button => button.text())).toEqual(['重试', '移除']);
+    expect(actions[0].attributes('disabled')).toBeDefined();
+    await actions[1].trigger('click');
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+  it('只提供 dismiss 时目标气泡保持等待状态，仅可移除对应条目', async () => {
+    const dismiss = vi.fn();
+    const { wrapper } = setup(true, {
+      pendingSteers: [
+        { messageId: 'first', content: '第一条' },
+        { messageId: 'second', content: '第二条', dismiss },
+      ],
+    });
+    const pending = wrapper.get('.ai-goal-pending');
+    expect(pending.findAll('.ai-user-message-loading')).toHaveLength(2);
+    expect(pending.text()).not.toContain('发送失败');
+    const actions = pending.findAll('button');
+    expect(actions.map(button => button.text())).toEqual(['移除']);
+    await actions[0].trigger('click');
+    expect(dismiss).toHaveBeenCalledOnce();
   });
   it('目标执行中普通表单沿用指令事件，由使用方决定如何处理', async () => {
     const form = { ...shortcut, components: [{ type: 'input', name: '渠道', key: 'channel' }] };
