@@ -10,7 +10,7 @@ from aidev_bkplugin.services.execution_preview import (
     get_turn_reasoning_messages,
     iter_output_stream,
 )
-from django.db import OperationalError
+from django.db import OperationalError, connections
 from django.utils import timezone
 
 
@@ -350,3 +350,26 @@ def test_transient_cursor_failure_still_resumes(mocker):
         ("ready", {"output_key": "output", "resumed": True}),
         ("end", {"reason": "completed"}),
     ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_stream_reuses_connection_until_disconnect(monkeypatch, mocker):
+    db = connections["default"]
+    monkeypatch.setitem(db.settings_dict, "CONN_MAX_AGE", 0)
+    db.close()
+    connect = mocker.spy(db, "connect")
+    clock = 0
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def is_finished():
+        return OutputStreamEvent.objects.filter(trace_id="idle").exists()
+
+    events = stream("idle", is_finished, clock=lambda: clock, sleep=sleep)
+    assert next(events)[0] == "ready"
+    assert next(events) == ": ping\n\n"
+    events.close()
+    assert connect.call_count == 1
+    assert db.connection is None
