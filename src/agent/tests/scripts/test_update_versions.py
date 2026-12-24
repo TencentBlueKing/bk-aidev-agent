@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 from textwrap import dedent
@@ -437,35 +438,119 @@ def test_check_and_sync_adapter_version_consistency(tmp_path, monkeypatch, capsy
     assert "Adapter version consistent: 0.2.90" in capsys.readouterr().out
 
 
-def test_adapter_version_update_rejected_when_remote_template_excluded(tmp_path, monkeypatch, capsys):
+def test_main_updates_bulk_version_and_adapter_version_with_builtin_only(tmp_path, monkeypatch, capsys):
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
     create_repo_fixture(repo_root)
     _add_adapter_fixture(repo_root, "0.2.89", "0.2.89")
-
-    with pytest.raises(ValueError, match="requires 'remote'"):
-        module.update_repo_versions(repo_root, {"adapter": "0.2.90"}, templates="builtin")
 
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "update_versions.py",
-            "--aidev-agent-version",
-            "3.2.0",
-            "--aidev-agent-adapter-version",
-            "0.2.90",
+            "3.2.0rc305",
             "--templates",
             "builtin",
+            "--aidev-agent-adapter-version",
+            "0.2.90",
+            "--repo-root",
+            str(repo_root),
+        ],
+    )
+    assert module.main() == 0
+    assert "Error:" not in capsys.readouterr().out
+    assert (repo_root / "template/builtin/{{cookiecutter.project_name}}/VERSION").read_text(
+        encoding="utf-8"
+    ) == "3.2.0rc305"
+    # 仅选 builtin 时，remote 的 SDK 版本保持原样，但 adapter 源包与 remote ADAPTER_VERSION 同步更新保持一致
+    assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
+        encoding="utf-8"
+    ) == "2.0.0rc12"
+    assert '"aidev-bkplugin==1.1.0b9"' in (
+        repo_root / "template/remote/{{cookiecutter.project_name}}/pyproject.toml"
+    ).read_text(encoding="utf-8")
+    assert module.check_adapter_version_consistency(repo_root) == "0.2.90"
+
+
+def test_main_bulk_version_with_invalid_adapter_version_modifies_no_files(tmp_path, monkeypatch, capsys):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.89", "0.2.89")
+    before = {path: path.read_bytes() for path in repo_root.rglob("*") if path.is_file()}
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "update_versions.py",
+            "3.2.0rc305",
+            "--templates",
+            "builtin,remote",
+            "--aidev-agent-adapter-version",
+            "0.2.90rc1",
             "--repo-root",
             str(repo_root),
         ],
     )
     assert module.main() == 1
     assert "Error:" in capsys.readouterr().out
-    # 写前拒绝：源包、模板与附带组件均未被部分修改
-    assert module.check_adapter_version_consistency(repo_root) == "0.2.89"
-    assert 'version = "1.1.0b13"' in (repo_root / "src/agent/pyproject.toml").read_text(encoding="utf-8")
+    assert {path: path.read_bytes() for path in repo_root.rglob("*") if path.is_file()} == before
+
+
+def test_makefile_release_versions_supports_adapter_version_args():
+    repo_root = Path(__file__).resolve().parents[4]
+
+    dry_combo = subprocess.run(
+        ["make", "-n", "release_versions", "VERSION=3.2.0rc305", "TEMPLATES=builtin", "ADAPTER_VERSION=0.2.90"],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert '--aidev-agent-adapter-version "0.2.90"' in dry_combo.stdout
+
+    dry_alias = subprocess.run(
+        [
+            "make",
+            "-n",
+            "release_versions",
+            "VERSION=3.2.0rc305",
+            "TEMPLATES=builtin",
+            "aidev_agent_adapter_version=0.2.90",
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert '--aidev-agent-adapter-version "0.2.90"' in dry_alias.stdout
+
+    dry_empty = subprocess.run(
+        ["make", "-n", "release_versions", "VERSION=3.2.0rc305", "TEMPLATES=builtin", "ADAPTER_VERSION="],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "--aidev-agent-adapter-version" not in dry_empty.stdout
+
+    conflict = subprocess.run(
+        [
+            "make",
+            "release_versions",
+            "VERSION=3.2.0rc305",
+            "TEMPLATES=builtin",
+            "ADAPTER_VERSION=0.2.89",
+            "aidev_agent_adapter_version=0.2.90",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert conflict.returncode != 0
+    assert "conflict" in conflict.stdout
 
 
 @pytest.mark.parametrize("scenario", ["missing_file", "mismatch"])

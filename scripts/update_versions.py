@@ -24,6 +24,7 @@ SOURCE_VERSION_RULES: list[tuple[str, str, str]] = [
     ("src/plugins/aidev_wxbot/aidev_wxbot/__init__.py", r'^__version__ = "[^"]*"$', "wxbot"),
     ("src/plugins/aidev_ai_blueking/pyproject.toml", r'^version = "[^"]*"$', "ai_blueking"),
     ("src/plugins/aidev_agent_adapter/pyproject.toml", r'^version = "[^"]*"$', "adapter"),
+    ("template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION", r"^.+$", "adapter"),
 ]
 
 TEMPLATE_VERSION_RULES: dict[str, list[tuple[str, str, str]]] = {
@@ -111,11 +112,6 @@ TEMPLATE_VERSION_RULES: dict[str, list[tuple[str, str, str]]] = {
             "template/remote/{{cookiecutter.project_name}}/VERSION",
             r"^.+$",
             "template",
-        ),
-        (
-            "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION",
-            r"^.+$",
-            "adapter",
         ),
     ],
 }
@@ -260,12 +256,6 @@ def build_file_rules(
 ) -> dict[Path, list[tuple[str, str]]]:
     selected_templates = parse_templates(templates)
     resolved_versions = normalize_versions(versions)
-    if "adapter" in resolved_versions and "remote" not in selected_templates:
-        raise ValueError(
-            "Updating adapter version requires 'remote' in templates so "
-            f"{ADAPTER_PYPROJECT_REL_PATH.as_posix()} and {ADAPTER_TEMPLATE_VERSION_REL_PATH.as_posix()} stay in sync "
-            f"(got templates: {', '.join(selected_templates)})"
-        )
     file_rules: dict[Path, list[tuple[str, str]]] = {}
     for relative_path, pattern, component in rules_for_templates(selected_templates):
         if component not in resolved_versions:
@@ -448,25 +438,28 @@ def main() -> int:
             print(f"Example: make release_versions VERSION=2.0.0b1 TEMPLATES={','.join(AVAILABLE_TEMPLATES)}")
             return 1
 
+        partial_versions = {
+            "agent": args.aidev_agent_version,
+            "bkplugin": args.aidev_bkplugin_version,
+            "wxbot": args.aidev_wxbot_version,
+            "ai_blueking": args.aidev_ai_blueking_version,
+            "adapter": args.aidev_agent_adapter_version,
+            "template": args.aidev_template_version,
+        }
+        explicit_versions = {component: version for component, version in partial_versions.items() if version}
+
         if args.version:
-            versions: str | dict[str, str] = args.version
             try:
-                resolved_versions = normalize_versions(versions)
-                updated_files = update_repo_versions(args.repo_root, versions, templates=selected_templates)
+                merged_versions = normalize_versions(args.version)
+                if explicit_versions:
+                    merged_versions.update(normalize_versions(explicit_versions))
+                resolved_versions = merged_versions
+                updated_files = update_repo_versions(args.repo_root, merged_versions, templates=selected_templates)
             except ValueError as err:
                 print(f"Error: {err}")
                 return 1
         else:
-            partial_versions = {
-                "agent": args.aidev_agent_version,
-                "bkplugin": args.aidev_bkplugin_version,
-                "wxbot": args.aidev_wxbot_version,
-                "ai_blueking": args.aidev_ai_blueking_version,
-                "adapter": args.aidev_agent_adapter_version,
-                "template": args.aidev_template_version,
-            }
-            versions = {component: version for component, version in partial_versions.items() if version}
-            if not versions:
+            if not explicit_versions:
                 print("Error: set VERSION=2.0.0b1 or pass at least one per-component version")
                 print(
                     f"Example: make release_versions aidev_ai_blueking_version=2.0.0rc1 TEMPLATES={','.join(AVAILABLE_TEMPLATES)} "
@@ -475,8 +468,8 @@ def main() -> int:
                 return 1
 
             try:
-                resolved_versions = normalize_versions(versions)
-                updated_files = update_repo_versions(args.repo_root, versions, templates=selected_templates)
+                resolved_versions = normalize_versions(explicit_versions)
+                updated_files = update_repo_versions(args.repo_root, explicit_versions, templates=selected_templates)
             except ValueError as err:
                 print(f"Error: {err}")
                 return 1
