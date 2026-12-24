@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 from unittest.mock import ANY, Mock
 
@@ -252,7 +253,10 @@ def test_stream_attaches_only_after_actual_run_receipt(spec, handler, monkeypatc
 @pytest.mark.parametrize("task_id", ["task-id", None])
 def test_waiting_heartbeat_until_first_chunk(spec, handler, monkeypatch, task_id):
     clock = 0.0
-    monkeypatch.setattr(time, "monotonic", lambda: clock)
+    test_thread = threading.get_ident()
+    real_monotonic = time.monotonic
+    real_sleep = time.sleep
+    monkeypatch.setattr(time, "monotonic", lambda: clock if threading.get_ident() == test_thread else real_monotonic())
     handler.is_stopped.return_value = False
     handler.acquire_consumer.return_value = "consumer"
     handler.CONSUMER_HEARTBEAT_TIMEOUT = 60
@@ -271,7 +275,13 @@ def test_waiting_heartbeat_until_first_chunk(spec, handler, monkeypatch, task_id
             return [f"chunk-{offset}"], offset + 1
         raise TimeoutError
 
-    monkeypatch.setattr(time, "sleep", advance)
+    def sleep_on_test_thread(seconds):
+        if threading.get_ident() == test_thread:
+            advance(seconds)
+        else:
+            real_sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", sleep_on_test_thread)
     handler.get_messages_since.side_effect = poll
     stream = ChatDispatcher(spec)._consume(spec, handler, task_id)
     if task_id:

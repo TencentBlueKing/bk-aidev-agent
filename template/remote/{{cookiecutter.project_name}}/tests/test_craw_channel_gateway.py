@@ -562,6 +562,7 @@ def test_collect_caller_otel_targets_from_apm_and_endpoints_env(monkeypatch):
         "BKAI_AGENT_OTEL_ENDPOINTS",
         json.dumps(
             [
+                {"url": "http://[invalid", "token": "tok"},
                 {"url": "https://extra-otel.example:4318", "token": "extra-tok", "exporter_type": "http"},
                 {"url": "http://apm-collector.example:4317/", "token": "apm-tok-1", "exporter_type": "grpc"},
                 {"url": "https://bad:secret@invalid.example", "token": "tok"},
@@ -577,6 +578,18 @@ def test_collect_caller_otel_targets_from_apm_and_endpoints_env(monkeypatch):
 
     monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "false")
     assert collect_caller_otel_targets() == []
+
+
+@pytest.mark.parametrize("raw", ["[", "[" * 10000 + "]" * 10000])
+def test_invalid_endpoints_preserve_apm_target(monkeypatch, raw):
+    monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "true")
+    monkeypatch.setenv("BKAI_AGENT_OTEL_ENDPOINTS", raw)
+    monkeypatch.setenv("BKAI_AGENT_APM_OTEL_ENABLED", "true")
+    monkeypatch.setenv("OTEL_GRPC_URL", "http://apm.example:4317")
+    monkeypatch.setenv("OTEL_BK_DATA_TOKEN", "test-apm")
+    assert collect_caller_otel_targets() == [
+        {"endpoint": "http://apm.example:4317", "token": "test-apm", "protocol": "grpc"}
+    ]
 
 
 def test_serving_client_forwards_caller_otel_targets(monkeypatch):
