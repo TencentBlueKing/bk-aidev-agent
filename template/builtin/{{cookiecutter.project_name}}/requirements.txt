@@ -15,7 +15,7 @@ attrs==25.4.0
 bashlex==0.18
 billiard==4.2.2
 bk-crypto-python-sdk==4.1.1
-bk-plugin-framework==2.3.15
+bk-plugin-framework==2.3.16rc0
 bk-plugin-runtime==2.1.9
 bkapi-bk-apigateway==1.0.12
 bkapi-client-core==1.2.0
