@@ -50,7 +50,7 @@ def test_put_retries_transient_database_lock_error(mocker, saver, checkpoint_arg
         (mocker.Mock(), True),
     ]
     close_old_connections = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.close_old_connections")
-    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time.sleep")
+    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time").sleep
 
     saver.put(*checkpoint_args)
 
@@ -62,7 +62,7 @@ def test_put_retries_transient_database_lock_error(mocker, saver, checkpoint_arg
 def test_put_does_not_retry_other_database_error(mocker, saver, checkpoint_args):
     error = OperationalError(1146, "table doesn't exist")
     saver.checkpoint_model.objects.update_or_create.side_effect = error
-    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time.sleep")
+    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time").sleep
 
     with pytest.raises(OperationalError) as exc_info:
         saver.put(*checkpoint_args)
@@ -84,7 +84,7 @@ def test_put_retries_lost_database_connection(mocker, saver, checkpoint_args, er
     saver.checkpoint_model.objects.update_or_create.side_effect = [error, (mocker.Mock(), True)]
     connections = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.connections")
     close_old_connections = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.close_old_connections")
-    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time.sleep")
+    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time").sleep
 
     saver.put(*checkpoint_args)
 
@@ -99,7 +99,7 @@ def test_put_gives_up_when_database_connection_stays_unavailable(mocker, saver, 
     saver.checkpoint_model.objects.update_or_create.side_effect = OperationalError(2013, "lost connection")
     mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.connections")
     mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.close_old_connections")
-    mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time.sleep")
+    mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time")
     logger = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.logger")
 
     saved = saver.put(*checkpoint_args)
@@ -115,7 +115,7 @@ def test_put_raises_lost_connection_when_best_effort_disabled(mocker, saver, che
     saver.checkpoint_model.objects.update_or_create.side_effect = error
     mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.connections")
     mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.close_old_connections")
-    mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time.sleep")
+    mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time")
 
     with pytest.raises(OperationalError) as exc_info:
         saver.put(*checkpoint_args)
@@ -128,7 +128,7 @@ def test_put_raises_after_database_lock_retries_exhausted(mocker, saver, checkpo
     error = OperationalError(1213, "deadlock")
     saver.checkpoint_model.objects.update_or_create.side_effect = error
     mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.close_old_connections")
-    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time.sleep")
+    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time").sleep
 
     with pytest.raises(OperationalError) as exc_info:
         saver.put(*checkpoint_args)
@@ -146,7 +146,7 @@ def test_put_retries_sqlite_database_locked_error(mocker, saver, checkpoint_args
     mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.router.db_for_write", return_value="default")
     connections = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.connections")
     connections.__getitem__.return_value.vendor = "sqlite"
-    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time.sleep")
+    sleep = mocker.patch("aidev_bkplugin.packages.checkpoint.bk_django_saver.time").sleep
 
     saver.put(*checkpoint_args)
 

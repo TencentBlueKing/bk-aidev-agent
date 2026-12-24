@@ -10,7 +10,7 @@ import pytest
 from aidev_agent.config import settings as sdk
 from aidev_agent.pydantic_models import ExecuteKwargs, SecuritySettings
 from aidev_agent.services.agent.chat import ChatCompletionAgent
-from aidev_agent.services.messages_handler import InMemoryQueueMessageHandler
+from aidev_agent.services.messages_handler import GeneratorStreamingHelper, InMemoryQueueMessageHandler
 from aidev_bkplugin.models import Checkpoint, Write
 from aidev_bkplugin.packages.checkpoint.bk_django_saver import BKDjangoSaver
 from aidev_bkplugin.services import chat_tasks
@@ -84,6 +84,7 @@ def enabled(monkeypatch):
         "_fetch_platform_pv",
     ]:
         monkeypatch.setattr(ChatCompletionAgent, method, lambda *args: None)
+    monkeypatch.setattr(GeneratorStreamingHelper, "_schedule_session_cleanup", Mock())
 
 
 @pytest.fixture
