@@ -56,7 +56,7 @@ const content = (statuses: GoalStepStatus[], changes: Partial<GoalContent> = {})
 });
 const snapshot = (changes: Partial<GoalContent> = {}, messageId = 'm1'): GoalActivitySnapshot => ({
   type: 'ACTIVITY_SNAPSHOT',
-  activityType: 'GOAL',
+  activityType: MessageContentType.Goal,
   messageId,
   replace: true,
   content: content(['running'], changes),
@@ -112,6 +112,12 @@ describe('示例会话中断', () => {
 
 describe('完整目标快照与会话恢复', () => {
   const first = () => goal.reduceGoalSnapshot(empty, snapshot(), { ...live, sourceMessageId: 'u1' });
+  it('目标快照生成的活动消息使用小写 goal，历史消息可直接恢复目标', () => {
+    const card = goal.resolveGoalCard(first().messages);
+    expect(card).toMatchObject({ activityType: 'goal' });
+    const history: Message[] = [user, { ...activity(), activityType: 'goal' }];
+    expect(goal.resolveGoalCard(goal.restoreGoalSession('s1', history).messages)).toEqual(card);
+  });
   it('只通过可信实时来源新建当前目标，普通任务与旧流回放均不能重新开启目标', () => {
     expect(first().messages).toEqual([activity()]);
     expect(first().runId).toBe('r1');

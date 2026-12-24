@@ -366,7 +366,7 @@ const knowledgeRagMessage: ActivityMessage = {
 | `'reference_document'` | `ReferenceDocumentContent[]` | 引用文档列表                             |
 | `'flow_agent'` | `BkFlowMessageContent` | 流程执行记录 |
 | `'knowledge_rag'` | `KnowledgeRagMessageContent`        | 知识检索结果，包含检索过程内容和引用文档 |
-| `'GOAL'` | `GoalContent` | [目标或普通任务组](/components/setup/goal-mode)的完整快照，必填字段包括 `revision` 和 `tasks` |
+| `'goal'` | `GoalContent` | [目标或普通任务组](/components/setup/goal-mode)的完整快照，必填字段包括 `revision` 和 `tasks` |
 | `'run.initialization'` | `RunInitializationMessageContent` | [单轮初始化进度](../components/message/activity-message.md#单轮初始化进度)，加载行展示 `message` |
 
 **ReferenceDocumentContent 字段说明：**
@@ -501,7 +501,7 @@ enum MessageContentType {
   Function = 'function',
 
   // 目标和普通任务组的完整快照
-  Goal = 'GOAL',
+  Goal = 'goal',
 
   // 键值对
   KeyValue = 'key_value',

@@ -149,7 +149,7 @@ interface ToolMessage extends BaseMessage<'tool', string> {
   error?: boolean | string;
 }
 interface ActivityMessage extends BaseMessage<'activity', ...> {
-  activityType: string;       // FlowAgent / KnowledgeRag / ReferenceDocument / GOAL / RunInitialization
+  activityType: string;       // flow_agent / goal / knowledge_rag / reference_document / run.initialization
 }
 
 // 总联合类型

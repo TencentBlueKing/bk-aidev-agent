@@ -5,7 +5,7 @@ kind: component
 domain: message
 description: 按 activityType 展示单轮初始化进度、流程、知识召回、引用文档和普通任务步骤。
 aiSummary: >
-  run.initialization 通过 LoadingMessage 展示 content.message。GOAL 快照的 goal_content 为空字符串时展示任务步骤卡。
+  run.initialization 通过 LoadingMessage 展示 content.message。goal 快照的 goal_content 为空字符串时展示任务步骤卡。
   源码位置：src/components/chat-message/activity-message/activity-message.vue。
 relatedComponents:
   - slug: message-render
@@ -85,7 +85,7 @@ exportStatus: internal
 | `'flow_agent'`          | FlowAgent 模式 | 执行情况: 成功 N / 失败 N / 执行中 N | Loading / 箭头   | 任务节点树 + 节点详情（自定义 Tab） |
 | `'reference_document'`  | 引用文档模式   | 引用 N 篇资料作为参考                | 文档图标（固定） | 引用文档列表                        |
 | `'run.initialization'` | 单轮初始化 | 无折叠标题 | Loading | `content.message` 纯文本 |
-| `'GOAL'` | [普通任务组](#goal-目标与任务) | 任务步骤 · 当前状态 | 目标图标 | 有序任务列表 |
+| `'goal'` | [普通任务组](#goal-目标与任务) | 任务步骤 · 当前状态 | 目标图标 | 有序任务列表 |
 | 其他未映射值            | —              | —                                    | —                | **不渲染**（`activityComponent` 为 falsy） |
 
 ## 单轮初始化进度
@@ -400,7 +400,7 @@ FlowAgentContent（activityType = 'flow_agent'）
 </script>
 ```
 
-## GOAL 目标与任务
+## `goal` 目标与任务
 
 `isGoalTaskGroup(content)` 校验完整的 `GoalContent` 快照并判断 `goal_content === ''`。符合条件时，`MessageRender` 展示默认展开的任务卡，标题显示 `goal_status` 对应的状态，步骤按 `tasks` 顺序排列。
 
@@ -522,9 +522,10 @@ type BkFlowNode = {
 
 enum MessageContentType {
   FlowAgent = 'flow_agent',
-  Goal = 'GOAL',
+  Goal = 'goal',
   KnowledgeRag = 'knowledge_rag',
   ReferenceDocument = 'reference_document',
+  RunInitialization = 'run.initialization',
   // ...
 }
 ```
@@ -568,7 +569,7 @@ enum MessageContentType {
 
 | 属性名            | 类型                                                                        | 默认值 | 说明                                                                                         |
 | ----------------- | --------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------- |
-| content | `ActivityMessage['content']` | - | `GOAL` 对应 `GoalContent`，`run.initialization` 对应 `RunInitializationMessageContent` |
+| content | `ActivityMessage['content']` | - | `goal` 对应 `GoalContent`，`run.initialization` 对应 `RunInitializationMessageContent` |
 | activityType | `ActivityMessage['activityType']` | - | 见上方活动类型表。缺失或未知时不渲染 |
 | status            | `MessageStatus`                                                             | -      | `knowledge_rag` 影响标题和图标，`flow_agent` 影响标题 Loading，`run.initialization` 用于判断是否继续播放加载动画                                 |
 | id                | `string \| number`                                                          | -      | 消息 ID                                                                                      |

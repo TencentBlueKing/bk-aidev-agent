@@ -66,7 +66,7 @@ const messages = shallowRef<Message[]>([user, goal])
 
 ## 目标栏与步骤的判断规则
 
-组件从 `messages` 末尾向前查找 `GOAL` 活动，跳过 `goal_content === ''` 的普通任务组。遇到不完整的快照或已经结束的目标时停止查找，避免重新显示旧目标。
+组件从 `messages` 末尾向前查找 `goal` 活动，跳过 `goal_content === ''` 的普通任务组。遇到不完整的快照或已经结束的目标时停止查找，避免重新显示旧目标。
 
 | `content.goal_status` | 目标栏 | 可用操作（已绑定 `onGoalAction`） |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ const messages = shallowRef<Message[]>([user, goal])
 
 ## 消息结构与更新
 
-每次更新都提供完整的 `GoalActivityMessage`。消息的 `role` 为 `MessageRole.Activity`，`activityType` 为 `MessageContentType.Goal`（`'GOAL'`）。`content` 的类型为 `GoalContent`。
+每次更新都提供完整的 `GoalActivityMessage`。消息的 `role` 为 `MessageRole.Activity`，`activityType` 为 `MessageContentType.Goal`（`'goal'`）。`content` 的类型为 `GoalContent`。
 
 | 字段 | 约定 |
 | --- | --- |

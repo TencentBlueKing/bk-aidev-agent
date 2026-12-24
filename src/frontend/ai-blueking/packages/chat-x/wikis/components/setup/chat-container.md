@@ -6,7 +6,7 @@ domain: setup
 description: 完整对话容器，组合消息列表、输入区、模型选择、快捷指令、文件产物预览、分享选择和自定义 Tab。
 aiSummary: >
   完整对话容器，组合消息列表、输入区、模型选择、快捷指令、文件产物预览、分享选择和自定义 Tab。
-  从 messages 中的 GOAL 活动读取当前目标，通过 onGoalAction 接收目标操作。
+  从 messages 中的 goal 活动读取当前目标，通过 onGoalAction 接收目标操作。
   通过 features 控制引导、停止、消息工具、输入、折叠和定位器。透传 models / selectedModel；支持 welcomeTitle 与 #welcome。
   侧栏展开/折叠由外部 v-model:asideCollapsed 严格受控（传入后以外部值为准，内部展开动作仅发 update 事件），不再依赖执行数据或文件产物有无；无数据时侧栏照常展开并展示空态。
   侧栏固定从右侧展开（无 placement prop），且不再内置折叠按钮。
@@ -23,7 +23,7 @@ relatedComponents:
   - slug: steer-pending-list
     relation: 普通对话在输入框上方展示待采纳输入
   - slug: goal-mode
-    relation: 渲染 GOAL 活动并通过 onGoalAction 传递用户操作
+    relation: 渲染 goal 活动并通过 onGoalAction 传递用户操作
   - slug: model-selector
     relation: 透传 models / selectedModel，在输入区展示模型选择器
   - slug: shortcut-render

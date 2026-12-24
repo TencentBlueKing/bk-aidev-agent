@@ -109,7 +109,7 @@ export function createGoalDemo(sessionCode: string) {
     state.messages = mergeGoalHistory(state.messages, history);
   }
   function frame(content: GoalContent, messageId = id('m')): GoalActivitySnapshot {
-    return { type: 'ACTIVITY_SNAPSHOT', activityType: 'GOAL', messageId, replace: true, content };
+    return { type: 'ACTIVITY_SNAPSHOT', activityType: MessageContentType.Goal, messageId, replace: true, content };
   }
   function user(content: UserMessage['content'], property?: UserMessage['property'], input_id?: string) {
     const messageId = id('u');

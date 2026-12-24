@@ -32,7 +32,7 @@ export type GoalActivityMessage = ActivityMessage & {
   content: GoalContent;
 };
 
-/** GOAL 每次下发完整快照，同一正文版本内仅 revision 递增。 */
+/** 目标活动每次下发完整快照，同一正文版本内仅 revision 递增。 */
 export interface GoalContent {
   /** 空字符串表示普通对话拆出的任务组，不能开启目标模式。 */
   goal_content: string;

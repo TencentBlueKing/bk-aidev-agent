@@ -74,7 +74,7 @@ role=user  role=tool     其他 role
 
 ### Goal 消息与等待占位
 
-`useMessageGroup` 将 `GOAL` 活动按原顺序归入助手组。`ChatContainer` 从 `messages` 读取[当前目标](/components/setup/goal-mode)。
+`useMessageGroup` 将 `goal` 活动按原顺序归入助手组。`ChatContainer` 从 `messages` 读取[当前目标](/components/setup/goal-mode)。
 
 `useMessageGroup` 自动追加的 Loading 消息使用固定 ID `'__loading__'`。生成期间或目标为 `running` 时，`ChatContainer` 保留占位。生成结束后，以下两种情况会移除末尾占位。
 

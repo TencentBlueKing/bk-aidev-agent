@@ -285,13 +285,14 @@ h(AssistantMessage, props.message, {
 ```typescript
 interface ActivityMessage extends BaseMessage<
   MessageRole.Activity,
-  BkFlowMessageContent | GoalContent | KnowledgeRagMessageContent | ReferenceDocumentContent[]
+  BkFlowMessageContent | GoalContent | KnowledgeRagMessageContent | ReferenceDocumentContent[] | RunInitializationMessageContent
 > {
   activityType:
     | MessageContentType.FlowAgent
     | MessageContentType.Goal
     | MessageContentType.KnowledgeRag
     | MessageContentType.ReferenceDocument
+    | MessageContentType.RunInitialization
     | string;
 }
 ```
@@ -305,9 +306,10 @@ interface ActivityMessage extends BaseMessage<
 | `activityType`（`MessageContentType`） | 组件 | 用途 |
 | -------------------------------------- | ---- | ---- |
 | `flow_agent` | `FlowAgentContent` | BkFlow 任务/节点、侧栏详情 Tab |
-| `GOAL` | `GoalActivityContent` | `isGoalTaskGroup(content)` 为真时展示普通任务步骤 |
+| `goal` | `GoalActivityContent` | `isGoalTaskGroup(content)` 为真时展示普通任务步骤 |
 | `knowledge_rag` | `KnowledgeRagContent` | 检索摘要 + 引用 |
 | `reference_document` | `ReferenceDocContent` | 引用文档列表 |
+| `run.initialization` | `RunInitialization` | 在加载行展示单轮初始化进度 |
 
 ```typescript
 const activityComponentMap: Record<string, Component> = {
@@ -315,6 +317,7 @@ const activityComponentMap: Record<string, Component> = {
   [MessageContentType.Goal]: GoalActivityContent,
   [MessageContentType.KnowledgeRag]: KnowledgeRagContent,
   [MessageContentType.ReferenceDocument]: ReferenceDocContent,
+  [MessageContentType.RunInitialization]: RunInitialization,
 };
 // activityType 不在 map 中 → 不渲染（v-if="activityComponent"）
 ```

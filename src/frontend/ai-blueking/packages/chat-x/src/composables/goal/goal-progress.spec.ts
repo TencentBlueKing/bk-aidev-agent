@@ -45,7 +45,7 @@ const content = (statuses: GoalStepStatus[], changes: Partial<GoalContent> = {})
   ...changes,
 });
 
-describe('GOAL 进度与串行确认', () => {
+describe('目标进度与串行确认', () => {
   it.each<[GoalStepStatus[], GoalContent['goal_status'], boolean, null | number, boolean]>([
     [[], 'running', false, null, false],
     [['pending', 'pending'], 'running', false, null, false],

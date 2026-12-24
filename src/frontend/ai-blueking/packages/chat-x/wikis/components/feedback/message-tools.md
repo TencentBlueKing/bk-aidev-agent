@@ -460,7 +460,7 @@ const CONST_UPDATE_TOOLS = [
 
 ## 在 MessageContainer 中的使用
 
-`MessageContainer` 默认在符合条件的助手组底部渲染 `MessageTools`。仅有 `GOAL` 活动，或只有这些活动和中断的组，不显示助手工具栏。完整规则见 [MessageContainer](/components/setup/message-container)。
+`MessageContainer` 默认在符合条件的助手组底部渲染 `MessageTools`。仅有 `goal` 活动，或只有这些活动和中断的组，不显示助手工具栏。完整规则见 [MessageContainer](/components/setup/message-container)。
 
 ```vue
 <template>

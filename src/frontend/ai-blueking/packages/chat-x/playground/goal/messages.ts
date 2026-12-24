@@ -189,7 +189,7 @@ export function reduceGoalSnapshot(
   const conflict = { ...state, conflict: true } as const;
   if (
     frame.type !== 'ACTIVITY_SNAPSHOT' ||
-    frame.activityType !== 'GOAL' ||
+    frame.activityType !== MessageContentType.Goal ||
     frame.replace !== true ||
     !validText(messageId) ||
     !validSnapshot(content)

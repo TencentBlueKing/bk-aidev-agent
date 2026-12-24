@@ -24,11 +24,11 @@
  * IN THE SOFTWARE.
  */
 /** 仅供 Playground 演示使用方如何处理 v3.3，组件只接收归并后的 Message。 */
-import type { GoalContent } from '../../src/ag-ui/types';
+import type { GoalContent, MessageContentType } from '../../src/ag-ui/types';
 import type { GoalDraft } from '../../src/types';
 
 export interface GoalActivitySnapshot {
-  activityType: 'GOAL';
+  activityType: MessageContentType.Goal;
   content: GoalContent;
   messageId: string;
   replace: true;

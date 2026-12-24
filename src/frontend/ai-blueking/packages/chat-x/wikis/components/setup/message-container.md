@@ -439,7 +439,7 @@ sinceVersion: 1.0.0
 - 若 `toolMessage.error` 存在，AssistantMessage 的 `status` 会被强制设为 `MessageStatus.Error`
 - 当消息组**最后一条**消息的 `role === 'interrupt'` 时，`mouseenter` **不会**设置 `isHover`，避免 AI 工具栏在审批卡片上误显
 - 助手组底部的 `MessageTools` 在悬停或工具操作加载中显示。分享、多选、组内 `pause` 为真或工具栏设为 `Hidden` 时隐藏。
-- 对于 `GOAL` 活动，消息列表展示[普通任务组](/components/message/activity-message#goal-目标与任务)，`ChatContainer` 在输入区展示当前目标。
+- 对于 `goal` 活动，消息列表展示[普通任务组](/components/message/activity-message#goal-目标与任务)，`ChatContainer` 在输入区展示当前目标。
 - AI 消息组的时间通过 `MessageTools` 的 `#append` 插槽渲染在工具图标右侧，取值为组内**最后一条**带 `createdAt` 的消息（即本轮回答完成时间）；组内 `reasoning` / `activity` 等子消息不单独展示时间，全组都没有 `createdAt` 时不展示
 - `renderMode === RenderMode.Test` 时，工具栏会过滤掉「分享」和「创建分支」按钮
 - `renderMode === RenderMode.Share` 时，`message-group-messages` 自动添加 `message-group-enabled-selection` 类名（与 `enableSelection: true` 一致的多选视觉效果）
@@ -642,7 +642,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 `features.messageCollapse` 默认为 `true`，由 `MessageProcessList` 和 `MessageProcessHeader` 在助手组上方展示过程状态栏。设为 `false` 时隐藏过程栏、展开全部可见消息，保留原有的消息过滤、工具栏和单条消息折叠规则。
 
-助手组仅包含有效 `GOAL` 快照及可选的中断消息时，隐藏过程栏、耗时和助手工具栏。其他组计算终态时跳过 `GOAL` 快照，取最后一条可见消息的 `status`。
+助手组仅包含有效 `goal` 快照及可选的中断消息时，隐藏过程栏、耗时和助手工具栏。其他组计算终态时跳过 `goal` 快照，取最后一条可见消息的 `status`。
 
 | 条件 | 文案 | 消息是否折叠 |
 | ---- | ---- | ------------ |
@@ -1206,7 +1206,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 
 ## copy 操作内置处理
 
-助手侧开启 `features.messageCopy` 时，`copy` 按组内顺序复制内容，包含折叠的消息，跳过 `reasoning` 和已过滤的 `GOAL` 活动。普通任务组按步骤生成摘要，例如 `1. 检查发布单 (已完成)`。
+助手侧开启 `features.messageCopy` 时，`copy` 按组内顺序复制内容，包含折叠的消息，跳过 `reasoning` 和已过滤的 `goal` 活动。普通任务组按步骤生成摘要，例如 `1. 检查发布单 (已完成)`。
 
 复制后仍会调用 `onAgentAction` 并传入原始组内消息，接入方无需重复写入剪贴板。
 
@@ -1267,7 +1267,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | ------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | getScrollElement     | `() => HTMLElement \| null`   | 消息列表的滚动容器。`ChatContainer` 把它交给消息定位器，作为可视区判断的 root                                                       |
 | locate               | `(uid: string) => void`       | 在滚动容器内按 `data-message-group-id` 找到目标（吸附中的提问组取所在轮次 wrapper 的位置），只滚动消息列表（不用 `scrollIntoView`，避免带动 window），并暂停自动贴底。找不到目标时不滚动 |
-| visibleMessageGroups | `MessageGroup[]`              | 与定位器使用相同的分组过滤规则。排除仅含显式目标或无效 `GOAL` 内容的组，分享时还会排除 Loading 组。混合组保留原始消息 |
+| visibleMessageGroups | `MessageGroup[]`              | 与定位器使用相同的分组过滤规则。排除仅含显式目标或无效 `goal` 内容的组，分享时还会排除 Loading 组。混合组保留原始消息 |
 
 ### Slots
 
