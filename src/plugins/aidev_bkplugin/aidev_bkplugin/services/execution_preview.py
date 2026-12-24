@@ -16,6 +16,7 @@ from threading import Lock, Thread
 from typing import TYPE_CHECKING
 
 from aidev_agent.enums import AgentType
+from aidev_agent.utils.local import request_local
 from django.db import DatabaseError, InterfaceError, OperationalError, connections
 from django.utils import timezone
 
@@ -62,10 +63,32 @@ PREVIEW_ERROR_MESSAGES = {
 }
 
 
-def get_preview_execution_error(execution: Execution, node_execution_id: str | None) -> str | None:
+def preview_tenant(request) -> dict[str, str]:
+    from aidev_bkplugin.views.base import resolve_tenant_id
+
+    tenant = resolve_tenant_id(request)
+    if tenant:
+        return {"id": tenant, "source": "identity"}
+    # Some app-only gateways forward the tenant only in the header. Keep
+    # this scope distinct so it cannot replace an authenticated tenant.
+    if getattr(getattr(request, "app", None), "verified", False):
+        header = request.META.get("HTTP_X_BK_TENANT_ID", "")
+        if header:
+            return {"id": header, "source": "header"}
+    return {}
+
+
+def current_preview_tenant() -> dict[str, str]:
+    return preview_tenant(getattr(request_local, "request", None))
+
+
+def get_preview_execution_error(execution: Execution, request) -> str | None:
     storage = execution.storage
     if not storage.get("output_stream_enabled") or storage.get("agent_type") != AgentType.CHAT.value:
         return "unsupported"
+    if storage.get("preview_tenant", {}) != preview_tenant(request):
+        return "not_found"
+    node_execution_id = request.GET.get("node_execution_id")
     if not node_execution_id or storage.get("node_execution_id") != node_execution_id:
         return "execution_mismatch"
     return None
@@ -171,6 +194,21 @@ def parse_frame(chunk: object) -> dict | None:
     return frame if isinstance(frame, dict) else None
 
 
+def _display_frame(frame: dict) -> dict:
+    """Keep only scalar AG-UI display fields, including when replaying older rows."""
+    event_type = frame["type"]
+    result = {"type": event_type}
+    if isinstance(frame.get("messageId"), str):
+        result["messageId"] = frame["messageId"]
+    if event_type in {"TEXT_MESSAGE_START", "TEXT_MESSAGE_CHUNK"} and isinstance(frame.get("role"), str):
+        result["role"] = frame["role"]
+    if (event_type in COALESCABLE_EVENT_TYPES or event_type == "TEXT_MESSAGE_CHUNK") and isinstance(
+        frame.get("delta"), str
+    ):
+        result["delta"] = frame["delta"]
+    return result
+
+
 def parse_after_sequence(value: object) -> int:
     if value is None:
         return 0
@@ -178,7 +216,7 @@ def parse_after_sequence(value: object) -> int:
         sequence = int(str(value).strip())
     except (TypeError, ValueError):
         return 0
-    return sequence if sequence > 0 else 0
+    return sequence if 0 < sequence <= 2**32 - 1 else 0
 
 
 def _can_coalesce_delta(previous: dict, current: dict) -> bool:
@@ -290,7 +328,7 @@ class OutputStreamObserver:
             self.failed = True
         elif isinstance(event_type, str) and event_type in EVENT_TYPES:
             self._started = True
-            self._enqueue(frame)
+            self._enqueue(_display_frame(frame))
         elif isinstance(event_type, str) and not self._started:
             # Record a lightweight start marker so long tool-call phases before the first
             # thinking/text chunk do not trigger the 30s not_ready timeout on readers.
@@ -314,13 +352,34 @@ def iter_output_stream(
     expires_at = None
     resumed = False
     finish_deadline = None
-    db_errors = 0
+
+    def read_with_retry(read):
+        # Cursor, event page and execution status each have their own budget.
+        for attempt in range(PREVIEW_DB_ERROR_RETRIES + 1):
+            try:
+                _close_idle_connections()
+                return read()
+            except (OperationalError, InterfaceError):
+                connections.close_all()
+                if attempt == PREVIEW_DB_ERROR_RETRIES:
+                    raise
+                logger.warning("Retrying plugin preview read (trace_id=%s, retry=%s)", trace_id, attempt + 1)
+                sleep(PREVIEW_POLL_SECONDS)
+
+    def read_page():
+        events = OutputStreamEvent.objects.filter(
+            trace_id=trace_id, sequence__gt=sequence, expires_at__gt=timezone.now()
+        )
+        if expires_at is not None:
+            events = events.filter(expires_at=expires_at)
+        return list(events.order_by("sequence").values_list("sequence", "payload", "expires_at")[:PREVIEW_PAGE_SIZE])
 
     try:
         if sequence > 0:
-            _close_idle_connections()
-            cursor_expires_at = (
-                OutputStreamEvent.objects.filter(trace_id=trace_id, sequence=sequence, expires_at__gt=timezone.now())
+            cursor_expires_at = read_with_retry(
+                lambda: OutputStreamEvent.objects.filter(
+                    trace_id=trace_id, sequence=sequence, expires_at__gt=timezone.now()
+                )
                 .values_list("expires_at", flat=True)
                 .first()
             )
@@ -340,29 +399,7 @@ def iter_output_stream(
             if expires_at is not None and now >= expires_at:
                 yield encode("end", {"reason": "timeout"})
                 return
-            try:
-                _close_idle_connections()
-                events = OutputStreamEvent.objects.filter(trace_id=trace_id, sequence__gt=sequence, expires_at__gt=now)
-                if expires_at is not None:
-                    events = events.filter(expires_at=expires_at)
-                page = list(
-                    events.order_by("sequence").values_list("sequence", "payload", "expires_at")[:PREVIEW_PAGE_SIZE]
-                )
-                db_errors = 0
-            except (OperationalError, InterfaceError):
-                connections.close_all()
-                db_errors += 1
-                if db_errors > PREVIEW_DB_ERROR_RETRIES:
-                    raise
-                logger.warning(
-                    "Transient DB error while polling plugin output stream (trace_id=%s, attempt=%s)",
-                    trace_id,
-                    db_errors,
-                    exc_info=True,
-                )
-                sleep(PREVIEW_POLL_SECONDS)
-                continue
-
+            page = read_with_retry(read_page)
             for sequence, frame, expires_at in page:
                 frame_type = frame.get("type")
                 if frame_type == START_EVENT:
@@ -370,30 +407,15 @@ def iter_output_stream(
                 if frame_type == END_EVENT:
                     yield encode("end", {"reason": frame["reason"]})
                     return
-                yield _encode_event(encode, "agui", frame, event_id=sequence)
+                if frame_type in EVENT_TYPES:
+                    yield _encode_event(encode, "agui", _display_frame(frame), event_id=sequence)
 
             if not page:
                 now_mono = clock()
                 if finish_deadline is None and now_mono >= next_state_check:
                     next_state_check = now_mono + EXECUTION_STATE_POLL_SECONDS
-                    try:
-                        _close_idle_connections()
-                        finished = is_finished()
-                        db_errors = 0
-                    except (OperationalError, InterfaceError):
-                        connections.close_all()
-                        db_errors += 1
-                        if db_errors > PREVIEW_DB_ERROR_RETRIES:
-                            raise
-                        logger.warning(
-                            "Transient DB error while checking execution state (trace_id=%s, attempt=%s)",
-                            trace_id,
-                            db_errors,
-                            exc_info=True,
-                        )
-                        finished = False
-                    if finished:
-                        finish_deadline = now_mono + FINISHED_DRAIN_SECONDS
+                    if read_with_retry(is_finished):
+                        finish_deadline = clock() + FINISHED_DRAIN_SECONDS
                 if finish_deadline is not None and now_mono >= finish_deadline:
                     yield encode("end", {"reason": "finished"})
                     return

@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 
 from logging import getLogger
+from threading import Lock
 
 from aidev_agent.enums import ChannelType
 from blueapps.account.decorators import login_exempt
+from cachetools import TTLCache
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
@@ -23,7 +25,7 @@ from aidev_bkplugin.services.execution_preview import (
     output_stream_capability,
 )
 from aidev_bkplugin.views.agent import AgentInfoViewSet
-from aidev_bkplugin.views.base import PluginResourceManager, PluginViewSet, resolve_tenant_id
+from aidev_bkplugin.views.base import PluginResourceManager, PluginViewSet
 from aidev_bkplugin.views.chat import ChatCompletionViewSet
 from aidev_bkplugin.views.llm import LLMViewSet
 from aidev_bkplugin.views.session import ChatSessionContentViewSet, ChatSessionViewSet
@@ -32,6 +34,10 @@ from aidev_bkplugin.views.user_operation import UserOperationViewSet
 USER_MODEL = get_user_model()
 
 logger = getLogger(__name__)
+
+# Cache only the filtered turn in this process, never the full conversation.
+_reasoning_cache = TTLCache(maxsize=64, ttl=30)
+_reasoning_lock = Lock()
 
 
 class OpenapiPluginViewSet(PluginViewSet):
@@ -147,9 +153,9 @@ class OpenapiPluginExecutionViewSet(PluginViewSet):
         except InvalidExecutionRecord:
             return self._error("unsupported", status.HTTP_409_CONFLICT)
 
-        reason = get_preview_execution_error(execution, request.query_params.get("node_execution_id"))
+        reason = get_preview_execution_error(execution, request)
         if reason is not None:
-            return self._error(reason, status.HTTP_409_CONFLICT)
+            return self._error(reason, status.HTTP_404_NOT_FOUND if reason == "not_found" else status.HTTP_409_CONFLICT)
         if execution.state not in {State.SUCCESS, State.FAIL}:
             return self._error("not_ready", status.HTTP_409_CONFLICT)
 
@@ -159,12 +165,20 @@ class OpenapiPluginExecutionViewSet(PluginViewSet):
         session_code, turn_id = storage.get("session_code"), storage.get("turn_id")
         if not session_code or not turn_id:
             return self._error("unsupported", status.HTTP_409_CONFLICT)
-        tenant_id = resolve_tenant_id(request) or request.META.get("HTTP_X_BK_TENANT_ID", "")
-        resource_manager = PluginResourceManager(username="", tenant_id=tenant_id) if tenant_id else None
-        contents = SessionManager(
-            storage.get("plugin_username") or "", resource_manager=resource_manager
-        ).list_session_contents(session_code)
-        return Response(data={"messages": get_turn_reasoning_messages(contents, turn_id)})
+        tenant_id = storage.get("preview_tenant", {}).get("id", "")
+        username = storage.get("plugin_username") or ""
+        key = (tenant_id, trace_id, session_code, turn_id, username)
+        with _reasoning_lock:
+            messages = _reasoning_cache.get(key)
+        if messages is None:
+            resource_manager = PluginResourceManager(username="", tenant_id=tenant_id) if tenant_id else None
+            contents = SessionManager(username, resource_manager=resource_manager).list_session_contents(session_code)
+            messages = get_turn_reasoning_messages(contents, turn_id)
+            # A terminal execution can precede the final history write.
+            if messages and sum(len(text) for m in messages for text in m["content"]) <= 65536:
+                with _reasoning_lock:
+                    _reasoning_cache[key] = messages
+        return Response(data={"messages": messages})
 
 
 class OpenapiAgentInfoViewSet(OpenapiPluginViewSet, AgentInfoViewSet):

@@ -34,9 +34,11 @@ POLL_INTERVAL_SECONDS = 5
 def _output_stream_capability():
     if find_spec("aidev_bkplugin.services.execution_preview") is None:
         return None
-    from aidev_bkplugin.services.execution_preview import output_stream_capability
+    from aidev_bkplugin.services import execution_preview
 
-    return output_stream_capability()
+    if not hasattr(execution_preview, "current_preview_tenant"):
+        return None
+    return execution_preview.output_stream_capability()
 
 
 class CommonInputsFormMixin:
@@ -189,11 +191,18 @@ class CommonAgentSSE(Plugin):
 
     def _start_stream(self, inputs: Inputs, context: Context):
         """EMPTY：先分流 chat/flow，再写入轮询上下文。"""
+        preview = self.Meta.output_stream and context.data.node_execution_id
+        if preview:
+            # Building the runner replaces request.user with the plugin executor.
+            from aidev_bkplugin.services.execution_preview import current_preview_tenant
+
+            tenant = current_preview_tenant()
         runner = build_bkplugin_runner_from_plugin(inputs, context)
-        if self.Meta.output_stream and context.data.node_execution_id:
+        if preview:
             storage = runner.dispatch_async(preview_trace_id=context.trace_id)
             if storage.get("output_stream_enabled"):
                 storage["node_execution_id"] = context.data.node_execution_id
+                storage["preview_tenant"] = tenant
         else:
             storage = runner.dispatch_async()
         context.storage.update(storage)
