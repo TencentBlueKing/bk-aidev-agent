@@ -127,6 +127,7 @@ export const transferMessageApi2Message = (data: IMessageApi): IMessage => {
         }
         case ActivityType.FlowAgent:
         case ActivityType.ArtifactsGenerated:
+        case ActivityType.Goal:
         case ActivityType.RunInitialization:
         default:
           content = activityData.content as IActivityMessage['content'];
@@ -434,6 +435,7 @@ export const transferMessage2MessageApi = (data: IMessage): IMessageApi => {
         }
         case ActivityType.FlowAgent:
         case ActivityType.ArtifactsGenerated:
+        case ActivityType.Goal:
         case ActivityType.RunInitialization:
         default:
           content = activityData.content as IActivityMessageApi['content'];

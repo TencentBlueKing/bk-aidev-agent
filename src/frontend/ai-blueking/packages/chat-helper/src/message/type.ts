@@ -27,6 +27,7 @@
 import type {
   IArtifactsGeneratedCustomValue,
   IFlowAgentResultCustomValue,
+  IGoalContent,
   IRunFinishedEvent,
   IRunInitializationCustomValue,
 } from '../event/type';
@@ -34,6 +35,7 @@ import type {
 export enum ActivityType {
   ArtifactsGenerated = 'artifacts_generated',
   FlowAgent = 'flow_agent',
+  Goal = 'goal',
   KnowledgeRag = 'knowledge_rag',
   ReferenceDocument = 'reference_document',
   RunInitialization = 'run.initialization',
@@ -107,6 +109,7 @@ export interface IActivityMessage extends IBaseMessage {
   content:
     | IArtifactsGeneratedCustomValue
     | IFlowAgentResultCustomValue
+    | IGoalContent
     | IKnowledgeRag
     | IReferenceDocument
     | IRunInitializationCustomValue;
@@ -119,6 +122,7 @@ export interface IActivityMessageApi extends IBaseMessageApi {
   content:
     | IArtifactsGeneratedCustomValue
     | IFlowAgentResultCustomValue
+    | IGoalContent
     | IKnowledgeRagApi
     | IReferenceDocumentApi
     | IRunInitializationCustomValue;

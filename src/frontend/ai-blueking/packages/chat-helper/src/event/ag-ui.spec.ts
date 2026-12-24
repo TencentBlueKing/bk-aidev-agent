@@ -17,8 +17,12 @@ import { AGUIProtocol } from './ag-ui';
 import {
   CustomEventName,
   EventType,
+  GoalReason,
+  GoalStatus,
+  GoalStepStatus,
   RunInitializationOperation,
   RunInitializationStatus,
+  type IGoalContent,
   type IRunErrorEvent,
   type IRunFinishedEvent,
 } from './type';
@@ -876,6 +880,204 @@ describe('AGUIProtocol RUN_STARTED traceId', () => {
     });
 
     expect(messageModule.list.value[0].property?.trace_id).toBe('T-history');
+  });
+});
+
+describe('AGUIProtocol goal mode (CUSTOM + ACTIVITY_SNAPSHOT)', () => {
+  const createProtocol = () => {
+    const mediator = {} as IMediatorModule;
+    const messageModule = useMessage(mediator);
+    const protocol = new AGUIProtocol();
+    protocol.injectMessageModule(messageModule);
+    return { protocol, messageModule };
+  };
+
+  const makeGoalContent = (overrides: Partial<IGoalContent> = {}): IGoalContent => ({
+    goal_content: '完成 Goal 模式前端接入',
+    goal_id: 'goal-1',
+    goal_status: GoalStatus.Running,
+    goal_version: 1,
+    revision: 1,
+    source_message_id: 'user-1',
+    tasks: [
+      {
+        task_id: 'task-1',
+        subject: '扩展协议类型',
+        description: '补充 ActivityType.Goal 与 IGoalContent',
+        status: GoalStepStatus.Running,
+        active_form: '正在扩展协议类型',
+      },
+      {
+        task_id: 'task-2',
+        subject: '补齐单测',
+        description: '覆盖 CUSTOM 与 ACTIVITY_SNAPSHOT',
+        status: GoalStepStatus.Pending,
+        blocked_by: ['task-1'],
+      },
+    ],
+    ...overrides,
+  });
+
+  const goalCustomEvent = (messageId: string, content: IGoalContent) => ({
+    type: EventType.Custom,
+    name: CustomEventName.Goal,
+    value: { messageId, content },
+  });
+
+  const goalSnapshotEvent = (messageId: string, content: IGoalContent | undefined) => ({
+    type: EventType.ActivitySnapshot,
+    activityType: ActivityType.Goal,
+    messageId,
+    content,
+  });
+
+  it('CUSTOM(goal) 新增活动消息，后续 ACTIVITY_SNAPSHOT(goal) 按 messageId 原地更新 content', () => {
+    const { protocol, messageModule } = createProtocol();
+    const initial = makeGoalContent({ revision: 1 });
+    protocol.onMessage(goalCustomEvent('goal-msg-1', initial));
+
+    expect(messageModule.list.value).toHaveLength(1);
+    const messageRef = messageModule.list.value[0];
+    expect(messageRef).toEqual({
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-1',
+      content: initial,
+      status: MessageStatus.Complete,
+    });
+
+    const updated = makeGoalContent({
+      revision: 2,
+      goal_status: GoalStatus.Completed,
+      tasks: [
+        {
+          task_id: 'task-1',
+          subject: '扩展协议类型',
+          description: '补充 ActivityType.Goal 与 IGoalContent',
+          status: GoalStepStatus.Completed,
+        },
+        {
+          task_id: 'task-2',
+          subject: '补齐单测',
+          description: '覆盖 CUSTOM 与 ACTIVITY_SNAPSHOT',
+          status: GoalStepStatus.Completed,
+          blocked_by: ['task-1'],
+        },
+      ],
+    });
+    protocol.onMessage(goalSnapshotEvent('goal-msg-1', updated));
+
+    expect(messageModule.list.value).toHaveLength(1);
+    expect(messageModule.list.value[0]).toBe(messageRef);
+    expect(messageModule.list.value[0]).toEqual({
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-1',
+      content: updated,
+      status: MessageStatus.Complete,
+    });
+  });
+
+  it('CUSTOM(goal) 每次均新增消息，支持同会话中多个 Goal 消息', () => {
+    const { protocol, messageModule } = createProtocol();
+    const first = makeGoalContent({ goal_id: 'goal-1', goal_version: 1 });
+    const second = makeGoalContent({ goal_id: 'goal-1', goal_version: 2, reason: GoalReason.Revised });
+
+    protocol.onMessage(goalCustomEvent('goal-msg-1', first));
+    protocol.onMessage(goalCustomEvent('goal-msg-2', second));
+
+    expect(messageModule.list.value).toHaveLength(2);
+    expect(messageModule.list.value[0]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-1',
+      content: first,
+    });
+    expect(messageModule.list.value[1]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-2',
+      content: second,
+    });
+  });
+
+  it('ACTIVITY_SNAPSHOT(goal) 找不到对应消息、类型不匹配或 content 为空时忽略', () => {
+    const { protocol, messageModule } = createProtocol();
+    const initial = makeGoalContent({ revision: 1 });
+    protocol.onMessage(goalCustomEvent('goal-msg-1', initial));
+    messageModule.plusMessage({
+      role: MessageRole.Assistant,
+      messageId: 'assistant-msg-1',
+      content: '已有助手消息',
+      status: MessageStatus.Complete,
+    });
+    messageModule.plusMessage({
+      role: MessageRole.Activity,
+      activityType: ActivityType.ReferenceDocument,
+      messageId: 'ref-msg-1',
+      content: [],
+      status: MessageStatus.Complete,
+    });
+
+    // 找不到 messageId：不新增
+    protocol.onMessage(goalSnapshotEvent('missing-id', makeGoalContent({ revision: 2 })));
+    // 命中非 Activity 或非 Goal 活动消息：不覆盖
+    protocol.onMessage(goalSnapshotEvent('assistant-msg-1', makeGoalContent({ revision: 2 })));
+    protocol.onMessage(goalSnapshotEvent('ref-msg-1', makeGoalContent({ revision: 2 })));
+    // content 为空：不覆盖原有内容
+    protocol.onMessage(goalSnapshotEvent('goal-msg-1', undefined));
+
+    expect(messageModule.list.value).toHaveLength(3);
+    expect(messageModule.list.value[0].content).toEqual(initial);
+    expect(messageModule.list.value[1].content).toBe('已有助手消息');
+    expect(messageModule.list.value[2].content).toEqual([]);
+  });
+
+  it('MESSAGES_SNAPSHOT 恢复的历史 Goal 消息可被后续 ACTIVITY_SNAPSHOT 更新，且不影响流式助手消息和 getCurrentLoadingMessage', () => {
+    const { protocol, messageModule } = createProtocol();
+    const restored = makeGoalContent({ revision: 1, goal_status: GoalStatus.Running });
+
+    protocol.onMessage({
+      type: EventType.MessagesSnapshot,
+      messages: [
+        {
+          id: '10',
+          message_id: 'goal-hist-1',
+          role: MessageRole.Activity,
+          activity_type: ActivityType.Goal,
+          content: restored,
+          status: MessageStatus.Complete,
+        },
+      ],
+    });
+    expect(messageModule.getCurrentLoadingMessage()).toBeUndefined();
+
+    // 后续流式助手输出不会被 Goal 消息干扰
+    protocol.onMessage({
+      type: EventType.TextMessageChunk,
+      messageId: 'assistant-1',
+      role: MessageRole.Assistant,
+      delta: '开始执行第一步',
+    });
+
+    const latest = makeGoalContent({ revision: 2, goal_status: GoalStatus.Cancelled, reason: GoalReason.ModeCancelled });
+    protocol.onMessage(goalSnapshotEvent('goal-hist-1', latest));
+
+    expect(messageModule.list.value).toHaveLength(2);
+    expect(messageModule.list.value[0]).toMatchObject({
+      id: '10',
+      messageId: 'goal-hist-1',
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      content: latest,
+      status: MessageStatus.Complete,
+    });
+    expect(messageModule.list.value[1]).toMatchObject({
+      role: MessageRole.Assistant,
+      messageId: 'assistant-1',
+      content: '开始执行第一步',
+      status: MessageStatus.Complete,
+    });
   });
 });
 

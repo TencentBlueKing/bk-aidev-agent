@@ -45,6 +45,8 @@ import {
   type IFlowAgentEndCustomValue,
   type IFlowAgentResultCustomValue,
   type IFlowAgentStartCustomValue,
+  type IGoalContent,
+  type IGoalCustomValue,
   type IInfoCustomValue,
   type IKnowledgeRagResultCustomValue,
   type IKnowledgeRagTextContentCustomValue,
@@ -128,6 +130,14 @@ export class AGUIProtocol implements ISSEProtocol {
    * 记录活动的完整状态
    */
   handleActivitySnapshotEvent(event: IActivitySnapshotEvent) {
+    if (event.activityType === ActivityType.Goal) {
+      const message = this.messageModule.getMessageByMessageId(event.messageId);
+      if (message?.role === MessageRole.Activity && message.activityType === ActivityType.Goal) {
+        message.content = event.content as IGoalContent;
+      }
+      return;
+    }
+
     if (event.activityType === ActivityType.Info) {
       const message = this.messageModule.getMessageByMessageId(event.messageId);
       if (message?.role === MessageRole.Info) {
@@ -197,6 +207,9 @@ export class AGUIProtocol implements ISSEProtocol {
         break;
       case CustomEventName.FlowAgentUpdate:
         this.handleFlowAgentUpdateCustomEvent(event);
+        break;
+      case CustomEventName.Goal:
+        this.handleGoalCustomEvent(event);
         break;
       case CustomEventName.Info:
         this.handleInfoCustomEvent(event);
@@ -288,6 +301,17 @@ export class AGUIProtocol implements ISSEProtocol {
           item.content = value;
         }
       }
+    });
+  }
+
+  handleGoalCustomEvent(event: ICustomEvent) {
+    const value = event.value as IGoalCustomValue;
+    this.messageModule.plusMessage({
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      messageId: value.messageId,
+      content: value.content,
+      status: MessageStatus.Complete,
     });
   }
 
