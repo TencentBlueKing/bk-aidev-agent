@@ -55,7 +55,7 @@ requires-dist = [
     { name = "aidev-ai-blueking", specifier = "==3.2.0b11" },
     { name = "aidev-bkplugin", specifier = "==3.2.0rc304" },
     { name = "aidev-wxbot", specifier = "==3.2.0rc304" },
-    { name = "bk-plugin-framework", specifier = "==2.3.16rc0" },
+    { name = "bk-plugin-framework", specifier = "==2.3.16" },
     { name = "bkapi-bk-apigateway", specifier = "==1.0.12" },
     { name = "blueapps", extras = ["opentelemetry"], specifier = "==4.16rc8" },
     { name = "celery", specifier = "==5.4.0" },
@@ -360,7 +360,7 @@ gm = [
 
 [[package]]
 name = "bk-plugin-framework"
-version = "2.3.16rc0"
+version = "2.3.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "apigw-manager" },
@@ -370,9 +370,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "werkzeug" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/97/e8/38b4eb29580127b5ef28ec45522cb3ff9cfe3ade8990affd04bcea8eca03/bk_plugin_framework-2.3.16rc0.tar.gz", hash = "sha256:536144618d589807c18184e9c4040740bee67c5201b0703168951de67b603c1f", size = 31613, upload-time = "2026-12-07T14:16:31.249Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/ea/7c5d05a8b55435ae3a510461fe00e716ce19da6f1cf600a0270d3e4bb40b/bk_plugin_framework-2.3.16.tar.gz", hash = "sha256:c65911c8ec8b66b4dad9b7a11f72aac3089123c516d7dfdd4f3bd6bc5e7a54e7", size = 31606, upload-time = "2026-12-24T07:30:38.034Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/55/da/d7c51f03a20339ca5af3ad6a0f662bdd68a3b13e51fbbada06327f3cdced/bk_plugin_framework-2.3.16rc0-py3-none-any.whl", hash = "sha256:5f4bba781b711bc4b5e94c33cd5a2d41a15924942b862aeac442a9b87765ab81", size = 87445, upload-time = "2026-12-07T14:16:29.882Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/f9/456656c9555c5f545bb3dee795e71e270c38d7197f7c6aaf2e3fe9efd5e8/bk_plugin_framework-2.3.16-py3-none-any.whl", hash = "sha256:bd1467e134332744f638415e962e044937e2298930d128329c5aeff2ff7304be", size = 87426, upload-time = "2026-12-24T07:30:36.929Z" },
 ]
 
 [[package]]
