@@ -10,10 +10,10 @@ import socket as socket_mod
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, suppress
-from contextvars import copy_context
+from contextvars import Context, copy_context
 from threading import Event as ThreadEvent
 from threading import Lock
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 import requests
@@ -32,6 +32,23 @@ _MAX_OTEL_FIELD_LENGTH = 512
 _OTEL_PROTOCOLS = frozenset({"grpc", "http"})
 _GRPC_OTEL_SCHEMES = frozenset({"", "http", "https", "grpc", "grpcs"})
 _HTTP_OTEL_SCHEMES = frozenset({"http", "https"})
+_T = TypeVar("_T")
+
+
+def iter_in_context(
+    generator: Generator[_T, None, None],
+    ctx: Context,
+) -> Generator[_T, None, None]:
+    """逐步在指定 Context 中推进生成器，每次 yield 或关闭后严格恢复调用方线程上下文。"""
+    try:
+        while True:
+            try:
+                item = ctx.run(next, generator)
+            except StopIteration:
+                return
+            yield item
+    finally:
+        ctx.run(generator.close)
 
 
 def _iter_ndjson(response: requests.Response):
@@ -254,7 +271,17 @@ class HeartbeatStreamBridge:
         self,
         events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
     ) -> Iterator[dict[str, Any]]:
-        with_context = copy_context()
+        # 在同步调用阶段立即捕获调用方上下文，避免 StreamingHttpResponse 返回后 Span 已 detach。
+        # 工作线程与消费线程分别持有独立拷贝，避免并发进入同一 Context 实例触发 RuntimeError。
+        worker_context = copy_context()
+        consumer_context = worker_context.copy()
+        return iter_in_context(self._stream_events(events, worker_context), consumer_context)
+
+    def _stream_events(
+        self,
+        events: Iterator[dict[str, Any]] | Callable[[], Iterator[dict[str, Any]]],
+        worker_context: Context,
+    ) -> Generator[dict[str, Any], None, None]:
         cancelled = ThreadEvent()
         stream_lock = Lock()
         opened_stream: list[Iterator[dict[str, Any]]] = []
@@ -291,7 +318,7 @@ class HeartbeatStreamBridge:
                 _close_in_owner(stream)
                 raise
 
-        first = self._executor.submit(with_context.run, _read_first)
+        first = self._executor.submit(worker_context.run, _read_first)
         try:
             # 进流立即发送首个心跳包，确保 HTTP SSE 响应头即时刷出。
             yield _heartbeat_event()

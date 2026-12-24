@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import suppress
+from contextvars import copy_context
 from typing import Any
 
 from ag_ui.core import Event, RunErrorEvent
@@ -14,7 +16,7 @@ from aidev_agent.core.ag_ui.events import ExtendToolCallResultEvent
 from aidev_agent.core.ag_ui.utils import TOOL_CALLING_PLACEHOLDER
 from pydantic import TypeAdapter, ValidationError
 
-from bk_plugin.services.channel_gateway import ChannelGatewayError
+from bk_plugin.services.channel_gateway import ChannelGatewayError, iter_in_context
 
 logger = logging.getLogger(__name__)
 _EVENT_DECODER = TypeAdapter(Event)
@@ -187,6 +189,28 @@ def encode_agui_sse(
     writer: Any = None,
     on_complete=None,
 ) -> Iterator[bytes]:
+    # 在同步调用阶段立即捕获调用方上下文，确保流式消费与 finally 收口均继承原请求 Trace。
+    captured_context = copy_context()
+    return iter_in_context(
+        _encode_agui_sse_events(
+            events,
+            run_id=run_id,
+            session_code=session_code,
+            writer=writer,
+            on_complete=on_complete,
+        ),
+        captured_context,
+    )
+
+
+def _encode_agui_sse_events(
+    events: Iterator[dict[str, Any]],
+    *,
+    run_id: str = "",
+    session_code: str = "",
+    writer: Any = None,
+    on_complete=None,
+) -> Generator[bytes, None, None]:
     chunks: list[str] = []
     chunks_len = 0
     collect_fallback_chunks = writer is None and on_complete is not None
@@ -253,4 +277,8 @@ def encode_agui_sse(
         persist_run_error(writer, error_message)
         yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n".encode("utf-8")
     finally:
+        close_events = getattr(events, "close", None)
+        if callable(close_events):
+            with suppress(Exception):
+                close_events()
         finish_writer(writer)
