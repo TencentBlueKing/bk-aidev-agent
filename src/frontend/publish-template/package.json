@@ -13,8 +13,9 @@
   "license": "ISC",
   "dependencies": {
     "@blueking/ai-blueking": "workspace:*",
-    "@blueking/chat-x": "workspace:*",
+    "@blueking/bk-user-display-name": "1.0.3-beta.7",
     "@blueking/chat-helper": "workspace:*",
+    "@blueking/chat-x": "workspace:*",
     "@blueking/cli-service": "0.1.1",
     "bkui-vue": "^2.0.2-beta.112",
     "dayjs": "^1.11.12",
