@@ -15,7 +15,7 @@
     <AgentAccessCard v-if="viewMode === 'confirm'">
       <h1 class="access-title access-title-confirm">智能体申请确认</h1>
       <p class="access-summary">
-        以 <strong>{{ userName || "—" }}</strong> 身份申请使用智能体 <strong>{{ agentName || "—" }}</strong> 及其关联的所有资源
+        以 <strong><bk-user-display-name :user-id="userName"></bk-user-display-name></strong> 身份申请使用智能体 <strong>{{ agentName || "—" }}</strong> 及其关联的所有资源
       </p>
       <AgentAccessIdentity />
       <template #actions>
