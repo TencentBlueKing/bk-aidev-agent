@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { RunInitializationOperation, RunInitializationStatus } from '../../event/type';
+import { GoalReason, GoalStatus, GoalStepStatus, RunInitializationOperation, RunInitializationStatus } from '../../event/type';
 import { ActivityType, MessageRole, MessageStatus, MessageType } from '../../message/type';
 import { transferMessage2MessageApi, transferMessageApi2Message } from './message';
 
+import type { IGoalContent } from '../../event/type';
 import type {
   IActivityMessage,
   IActivityMessageApi,
@@ -148,5 +149,82 @@ describe('run.initialization activity message transform', () => {
     const backToApi = transferMessage2MessageApi(local) as IActivityMessageApi;
     expect(backToApi.activity_type).toBe(ActivityType.RunInitialization);
     expect(backToApi.content).toEqual(initContent);
+  });
+});
+
+describe('goal activity message transform', () => {
+  const goalContent: IGoalContent = {
+    goal_content: '排查线上 502 并完成修复验证',
+    goal_id: 'goal-1',
+    goal_status: GoalStatus.Running,
+    goal_version: 2,
+    reason: GoalReason.Revised,
+    revision: 3,
+    source_message_id: 'user-msg-1',
+    tasks: [
+      {
+        task_id: 't1',
+        subject: '拉取最近错误日志',
+        description: '检索网关与上游错误栈',
+        status: GoalStepStatus.Completed,
+        owner: 'ops-agent',
+      },
+      {
+        task_id: 't2',
+        subject: '修复并回归测试',
+        description: '提交修复补丁并跑通单测',
+        status: GoalStepStatus.Running,
+        active_form: '正在执行回归测试',
+        blocked_by: ['t1'],
+      },
+    ],
+  };
+
+  const goalApi: IActivityMessageApi = {
+    id: 'goal-row-1',
+    message_id: 'goal-msg-1',
+    role: MessageRole.Activity,
+    activity_type: ActivityType.Goal,
+    content: goalContent,
+    status: MessageStatus.Complete,
+  };
+
+  it('survives an API → local → API round trip with full goal fields', () => {
+    const local = transferMessageApi2Message(goalApi) as IActivityMessage;
+    expect(local.activityType).toBe(ActivityType.Goal);
+    expect(local.messageId).toBe('goal-msg-1');
+    expect(local.content).toEqual(goalContent);
+
+    const backToApi = transferMessage2MessageApi(local) as IActivityMessageApi;
+    expect(backToApi.activity_type).toBe(ActivityType.Goal);
+    expect(backToApi.message_id).toBe('goal-msg-1');
+    expect(backToApi.content).toEqual(goalContent);
+  });
+
+  it('keeps empty goal_content for plain task groups', () => {
+    const taskGroupContent: IGoalContent = {
+      goal_content: '',
+      goal_id: 'goal-plain-1',
+      goal_status: GoalStatus.Running,
+      goal_version: 1,
+      revision: 1,
+      source_message_id: 'user-msg-2',
+      tasks: [
+        {
+          task_id: 't1',
+          subject: '整理步骤',
+          description: '拆分普通任务清单',
+          status: GoalStepStatus.Pending,
+        },
+      ],
+    };
+
+    const local = transferMessageApi2Message({
+      ...goalApi,
+      message_id: 'goal-plain-msg-1',
+      content: taskGroupContent,
+    }) as IActivityMessage;
+    expect((local.content as IGoalContent).goal_content).toBe('');
+    expect(local.content).toEqual(taskGroupContent);
   });
 });

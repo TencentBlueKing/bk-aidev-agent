@@ -14,6 +14,8 @@ import {
   AGUIProtocol,
   CustomEventName,
   EventType,
+  GoalStatus,
+  GoalStepStatus,
   InterruptReason,
   RunFinishedOutcomeType,
   RunInitializationOperation,
@@ -1871,6 +1873,132 @@ describe('useAgent run.initialization with AGUIProtocol', () => {
         operation: RunInitializationOperation.ConfigReload,
         status: RunInitializationStatus.Succeeded,
         message: '智能体配置已更新',
+      },
+    });
+  });
+});
+
+describe('useAgent goal mode with AGUIProtocol', () => {
+  it('消费本轮 CUSTOM(goal) 与 ACTIVITY_SNAPSHOT(goal) 并忽略旧连接迟到的目标快照', async () => {
+    const streamRequest = vi.fn().mockResolvedValue(undefined);
+    const protocol = new AGUIProtocol();
+    const mediator = {
+      agent: null,
+      http: {
+        fetchClient: { streamRequest },
+        message: {
+          stopChat: vi.fn().mockResolvedValue(undefined),
+          getMessages: vi.fn().mockResolvedValue([]),
+          plusMessage: vi.fn().mockImplementation(async (msg: IMessage) => ({ ...msg, id: 'saved-user-id' })),
+        },
+        session: { isResumeSession: vi.fn().mockResolvedValue(false) },
+        agent: { getLlms: vi.fn(), getAgentInfo: vi.fn(), getObservability: vi.fn(), steer: vi.fn() },
+      },
+      session: {
+        current: ref({ sessionCode: 's1', status: SessionStatus.Running }),
+        getSession: vi.fn().mockResolvedValue(undefined),
+      },
+      message: null,
+    } as unknown as IMediatorModule;
+    (mediator as { message: unknown }).message = useMessage(mediator);
+    const agent = useAgent(mediator, protocol);
+
+    await agent.chat('帮我拆分并执行目标', 's1');
+    const firstStream = streamRequest.mock.calls[0][0];
+    firstStream.onStart();
+    firstStream.onMessage({ type: EventType.RunStarted, threadId: 's1', runId: 'run-1' });
+    firstStream.onMessage({
+      type: EventType.Custom,
+      name: CustomEventName.Goal,
+      value: {
+        messageId: 'goal-msg-1',
+        content: {
+          goal_content: '完成部署巡检',
+          goal_id: 'g1',
+          goal_status: GoalStatus.Running,
+          goal_version: 1,
+          revision: 1,
+          source_message_id: 'saved-user-id',
+          tasks: [
+            {
+              task_id: 't1',
+              subject: '检查 Pod 状态',
+              description: '确认所有副本已就绪',
+              status: GoalStepStatus.Running,
+            },
+          ],
+        },
+      },
+    });
+    expect(mediator.message!.list.value).toHaveLength(2);
+    expect(mediator.message!.list.value[1]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-1',
+      status: MessageStatus.Complete,
+      content: {
+        goal_id: 'g1',
+        goal_status: GoalStatus.Running,
+        revision: 1,
+      },
+    });
+
+    // 开启新连接取代旧连接后，旧连接迟到的 ACTIVITY_SNAPSHOT(goal) 应被忽略
+    await agent.streamRequest({ sessionCode: 's1' });
+    const secondStream = streamRequest.mock.calls[1][0];
+    secondStream.onStart();
+
+    firstStream.onMessage({
+      type: EventType.ActivitySnapshot,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-1',
+      content: {
+        goal_content: '完成部署巡检',
+        goal_id: 'g1',
+        goal_status: GoalStatus.Failed,
+        goal_version: 1,
+        revision: 2,
+        source_message_id: 'saved-user-id',
+        tasks: [],
+      },
+    });
+    expect(mediator.message!.list.value[1]).toMatchObject({
+      content: { goal_status: GoalStatus.Running, revision: 1 },
+    });
+
+    // 新连接推送最新 ACTIVITY_SNAPSHOT(goal) 原地更新
+    secondStream.onMessage({ type: EventType.RunStarted, threadId: 's1', runId: 'run-2' });
+    secondStream.onMessage({
+      type: EventType.ActivitySnapshot,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-1',
+      content: {
+        goal_content: '完成部署巡检',
+        goal_id: 'g1',
+        goal_status: GoalStatus.Completed,
+        goal_version: 1,
+        revision: 2,
+        source_message_id: 'saved-user-id',
+        tasks: [
+          {
+            task_id: 't1',
+            subject: '检查 Pod 状态',
+            description: '确认所有副本已就绪',
+            status: GoalStepStatus.Completed,
+          },
+        ],
+      },
+    });
+    expect(mediator.message!.list.value).toHaveLength(2);
+    expect(mediator.message!.list.value[1]).toMatchObject({
+      role: MessageRole.Activity,
+      activityType: ActivityType.Goal,
+      messageId: 'goal-msg-1',
+      status: MessageStatus.Complete,
+      content: {
+        goal_id: 'g1',
+        goal_status: GoalStatus.Completed,
+        revision: 2,
       },
     });
   });

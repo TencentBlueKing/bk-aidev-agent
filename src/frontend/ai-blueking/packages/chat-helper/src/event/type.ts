@@ -41,6 +41,7 @@ export enum CustomEventName {
   FlowAgentStart = 'flow_agent_start',
   FlowAgentUpdate = 'flow_agent_update',
   FlowAgentRestart = 'flow_agent_restart',
+  Goal = 'goal',
   Info = 'info',
   KnowledgeRagEnd = 'knowledge_rag_end',
   KnowledgeRagResult = 'knowledge_rag_result',
@@ -105,6 +106,33 @@ export enum FlowTaskState {
   RollingBack = 'ROLLING_BACK',
   Running = 'RUNNING',
   Suspended = 'SUSPENDED',
+}
+
+/** 目标变更原因 */
+export enum GoalReason {
+  ModeCancelled = 'mode_cancelled',
+  Removed = 'removed',
+  Revised = 'revised',
+}
+
+/** 目标状态 */
+export enum GoalStatus {
+  Cancelled = 'cancelled',
+  Completed = 'completed',
+  Failed = 'failed',
+  Paused = 'paused',
+  Running = 'running',
+}
+
+/** 目标子任务状态 */
+export enum GoalStepStatus {
+  Cancelled = 'cancelled',
+  Completed = 'completed',
+  Failed = 'failed',
+  Paused = 'paused',
+  Pending = 'pending',
+  Running = 'running',
+  Skipped = 'skipped',
 }
 
 /** 本轮执行前初始化操作标识 */
@@ -204,6 +232,7 @@ export interface ICustomEvent extends IBaseEvent {
     | IFlowAgentResultCustomValue
     | IFlowAgentStartCustomValue
     | IFlowAgentRestartCustomValue
+    | IGoalCustomValue
     | IInfoCustomValue
     | IKnowledgeRagResultCustomValue
     | IKnowledgeRagTextContentCustomValue
@@ -311,6 +340,30 @@ export type IFlowAgentStartCustomValue = {
 }[];
 
 export type IFlowAgentRestartCustomValue = IFlowAgentStartCustomValue;
+
+export interface IGoalContent {
+  goal_content: string;
+  goal_id: string;
+  goal_status: GoalStatus;
+  goal_version: number;
+  reason?: GoalReason;
+  revision: number;
+  source_message_id: string;
+  tasks: {
+    active_form?: string;
+    blocked_by?: string[];
+    description: string;
+    owner?: string;
+    status: GoalStepStatus;
+    subject: string;
+    task_id: string;
+  }[];
+}
+
+export interface IGoalCustomValue {
+  content: IGoalContent;
+  messageId: string;
+}
 
 export interface IInfoCustomValue {
   content: string;
