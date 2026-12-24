@@ -1,6 +1,6 @@
 {
   "name": "ai-blueking-docs",
-  "version": "3.2.1-beta.5",
+  "version": "3.2.1-beta.6",
   "description": "AI 小鲸智能对话组件文档",
   "repository": {
     "type": "git",
@@ -48,9 +48,9 @@
     "express-rate-limit": "^7.5.1"
   },
   "devDependencies": {
-    "@blueking/ai-blueking": "3.2.0-beta.10",
-    "@blueking/chat-helper": "3.2.0-beta.10",
-    "@blueking/chat-x": "3.2.0-beta.10",
+    "@blueking/ai-blueking": "3.2.0-beta.11",
+    "@blueking/chat-helper": "3.2.0-beta.11",
+    "@blueking/chat-x": "3.2.0-beta.11",
     "@koa/router": "^12.0.0",
     "@types/koa": "^3.0.2",
     "@types/koa-send": "^4.1.6",
