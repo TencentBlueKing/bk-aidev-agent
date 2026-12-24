@@ -146,10 +146,10 @@ class TestBkpluginExecution:
                 execute_kwargs={"session_code": "thread-1"},
                 input_text="hi",
                 username="alice",
+                preview_trace_id=preview_trace_id,
             )
             with patch("aidev_bkplugin.services.agent_bkplugin.run_bkplugin_background_agent_task", task):
-                options = {"preview_trace_id": preview_trace_id} if preview_trace_id else {}
-                storage = agent.dispatch_async(**options)
+                storage = agent.dispatch_async()
 
         mock_sm.prepare_session_turn.assert_called_once_with(
             "thread-1",

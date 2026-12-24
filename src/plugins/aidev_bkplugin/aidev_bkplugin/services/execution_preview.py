@@ -10,7 +10,6 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import timedelta
-from importlib.util import find_spec
 from queue import Empty, Full, Queue
 from threading import Lock, Thread
 from typing import TYPE_CHECKING
@@ -170,16 +169,9 @@ def _get_publisher() -> _PreviewPublisher:
 
 def output_stream_capability() -> dict | None:
     from aidev_agent.services.messages_handler.producer import ProducerOnlyRunner
+    from bk_plugin_framework.kit import Plugin
 
-    if not hasattr(ProducerOnlyRunner, "observer"):
-        return None
-    try:
-        from bk_plugin_framework.kit import Plugin
-
-        installed = find_spec("bk_plugin_framework.kit.execution") and find_spec("bk_plugin_framework.kit.sse")
-    except ImportError:
-        return None
-    if not installed or not hasattr(Plugin, "stream_output"):
+    if not hasattr(ProducerOnlyRunner, "observer") or not hasattr(Plugin, "stream_output"):
         return None
     return {"protocol": PROTOCOL, "output_key": OUTPUT_KEY}
 
@@ -225,11 +217,7 @@ def _can_coalesce_delta(previous: dict, current: dict) -> bool:
         return False
     if not isinstance(previous.get("delta"), str) or not isinstance(current.get("delta"), str):
         return False
-    if previous.get("messageId") != current.get("messageId"):
-        return False
-    prev_meta = {k: v for k, v in previous.items() if k != "delta"}
-    curr_meta = {k: v for k, v in current.items() if k != "delta"}
-    return prev_meta == curr_meta
+    return previous.get("messageId") == current.get("messageId")
 
 
 def _coalesce_frames(frames: list[dict]) -> list[dict]:
@@ -445,13 +433,16 @@ def get_turn_reasoning_messages(contents: list[dict], turn_id: str) -> list[dict
                 content = json.loads(content)
         if isinstance(content, str):
             content = [content]
-        if not isinstance(content, list) or not any(isinstance(text, str) and text for text in content):
+        if not isinstance(content, list):
+            continue
+        texts = [text for text in content if isinstance(text, str) and text]
+        if not texts:
             continue
         messages.append(
             {
                 "id": item.get("id"),
                 "role": "reasoning",
-                "content": [text for text in content if isinstance(text, str) and text],
+                "content": texts,
                 "duration": item.get("duration") or 0,
                 "status": "complete",
             }

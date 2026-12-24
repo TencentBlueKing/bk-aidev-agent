@@ -4,12 +4,10 @@ from logging import getLogger
 from threading import Lock
 
 from aidev_agent.enums import ChannelType
-from blueapps.account.decorators import login_exempt
 from cachetools import TTLCache
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
-from django.utils.decorators import method_decorator
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -22,7 +20,6 @@ from aidev_bkplugin.services.execution_preview import (
     PREVIEW_ERROR_MESSAGES,
     get_preview_execution_error,
     get_turn_reasoning_messages,
-    output_stream_capability,
 )
 from aidev_bkplugin.views.agent import AgentInfoViewSet
 from aidev_bkplugin.views.base import PluginResourceManager, PluginViewSet
@@ -98,7 +95,6 @@ class OpenapiChatSessionContentViewSet(OpenapiPluginViewSet, ChatSessionContentV
     pass
 
 
-@method_decorator(login_exempt, name="dispatch")
 class OpenapiPluginExecutionViewSet(PluginViewSet):
     """标准插件执行的查询接口。"""
 
@@ -129,28 +125,24 @@ class OpenapiPluginExecutionViewSet(PluginViewSet):
     @action(["GET"], url_path="reasoning", detail=True)
     def reasoning(self, request, trace_id: str, **kwargs):
         """读取本次插件执行所属会话轮次的思考消息。"""
-        if not output_stream_capability():
+        # 终态思考只需读取执行记录，不依赖实时事件生产者。
+        from bk_plugin_framework.constants import State
+
+        try:
+            from bk_plugin_framework.kit import execution as execution_api
+        except ImportError:
             return self._error("unsupported", status.HTTP_404_NOT_FOUND)
 
-        # 旧版框架仍可启动，其执行查询接口只在启用预览后加载。
-        from bk_plugin_framework.constants import State
-        from bk_plugin_framework.kit.execution import (
-            InvalidExecutionRecord,
-            get_execution,
-            require_execution_caller,
-            verified_caller_app_code,
-        )
-
-        if not verified_caller_app_code(request):
+        if not execution_api.verified_caller_app_code(request):
             return self._error("not_found", status.HTTP_404_NOT_FOUND)
         try:
-            execution = get_execution(trace_id)
+            execution = execution_api.get_execution(trace_id)
             if execution is None:
                 return self._error("not_found", status.HTTP_404_NOT_FOUND)
-            require_execution_caller(request, execution)
+            execution_api.require_execution_caller(request, execution)
         except PermissionDenied:
             return self._error("not_found", status.HTTP_404_NOT_FOUND)
-        except InvalidExecutionRecord:
+        except execution_api.InvalidExecutionRecord:
             return self._error("unsupported", status.HTTP_409_CONFLICT)
 
         reason = get_preview_execution_error(execution, request)
