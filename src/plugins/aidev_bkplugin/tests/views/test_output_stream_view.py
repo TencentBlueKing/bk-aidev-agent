@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from pathlib import Path
 from threading import BoundedSemaphore
 from types import SimpleNamespace
 
@@ -13,7 +14,6 @@ execution_sdk = pytest.importorskip("bk_plugin_framework.kit.execution")
 from aidev_bkplugin.services.execution_preview import (  # noqa: E402
     END_EVENT,
     OutputStreamObserver,
-    output_stream_capability,
 )
 from aidev_bkplugin.views import output_stream as views  # noqa: E402
 
@@ -38,16 +38,26 @@ def record(mocker):
     return execution
 
 
-def test_output_stream_capability_without_redis(monkeypatch):
+def test_only_async_assistant_declares_preview_without_redis(monkeypatch):
     monkeypatch.setenv("MESSAGE_HANDLER_TYPE", "rabbitmq")
     monkeypatch.delenv("MESSAGE_REDIS_URL", raising=False)
-    assert output_stream_capability() == {"protocol": "agui-sse-v1", "output_key": "output"}
+    template = Path(__file__).resolve().parents[5] / "template/builtin/{{cookiecutter.project_name}}"
+    monkeypatch.syspath_prepend(str(template))
+    from bk_plugin.versions.assistant import CommonAgent, CommonAgentSSE
+
+    sync, asynchronous = CommonAgent.dict(), CommonAgentSSE.dict()
+    assert "output_stream" not in sync
+    assert "node_execution_id" not in sync["context_inputs"]["properties"]
+    assert "contentMediaType" not in sync["outputs"]["properties"]["output"]
+    assert asynchronous["output_stream"] == {"protocol": "agui-sse-v1", "output_key": "output"}
+    assert "node_execution_id" not in asynchronous["context_inputs"]["required"]
+    assert "node_execution_id" in asynchronous["context_inputs"]["properties"]
+    assert asynchronous["outputs"]["properties"]["output"]["contentMediaType"] == "text/markdown"
 
 
 @pytest.fixture
-def reasoning_route(monkeypatch, mocker):
+def reasoning_route(monkeypatch):
     monkeypatch.setenv("BK_APP_CONFIG_PATH", "tests.settings")
-    mocker.patch("aidev_bkplugin.openapi.views.output_stream_capability", return_value=True)
     return resolve(REASONING_PATH, urlconf=OPENAPI_URLCONF)
 
 
@@ -104,7 +114,8 @@ def test_reasoning_waits_for_terminal_state(record, reasoning_route):
     assert payload["trace_id"] == "request-trace"
 
 
-def test_reasoning_uses_standard_success_response(record, reasoning_route, mocker):
+def test_reasoning_uses_standard_success_response_without_stream_producer(record, reasoning_route, mocker):
+    mocker.patch("aidev_agent.services.messages_handler.producer.ProducerOnlyRunner", object)
     execution_sdk.get_execution.return_value = replace(
         record,
         state=execution_sdk.State.SUCCESS,

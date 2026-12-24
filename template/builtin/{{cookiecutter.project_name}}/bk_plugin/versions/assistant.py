@@ -34,11 +34,9 @@ POLL_INTERVAL_SECONDS = 5
 def _output_stream_capability():
     if find_spec("aidev_bkplugin.services.execution_preview") is None:
         return None
-    from aidev_bkplugin.services import execution_preview
+    from aidev_bkplugin.services.execution_preview import output_stream_capability
 
-    if not hasattr(execution_preview, "current_preview_tenant"):
-        return None
-    return execution_preview.output_stream_capability()
+    return output_stream_capability()
 
 
 class CommonInputsFormMixin:
@@ -118,14 +116,13 @@ class AssistantInputs(InputsModel):
 class AssistantOutputs(OutputsModel):
     intermediate_steps: list[Any] = Field(default_factory=list, title="intermediate_steps")
     chat_history: list[Any] = Field(default_factory=list, title="chat_history")
-    output: str = Field(default="", title="output", contentMediaType="text/markdown")
+    output: str = Field(default="", title="output")
     input: str = Field(default="", title="input")
     session_code: str = Field(default="", title="session_code")
 
 
 class AssistantContextInputs(ContextRequire):
     executor: str = Field(title="任务执行人")
-    node_execution_id: str | None = Field(default=None, max_length=180)
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +160,14 @@ class CommonAgent(Plugin):
 # ---------------------------------------------------------------------------
 
 
+class AssistantSSEOutputs(AssistantOutputs):
+    output: str = Field(default="", title="output", contentMediaType="text/markdown")
+
+
+class AssistantSSEContextInputs(AssistantContextInputs):
+    node_execution_id: str | None = Field(default=None, max_length=180)
+
+
 class CommonAgentSSE(Plugin):
     class Meta:
         version = "2.0.0sse"
@@ -170,8 +175,8 @@ class CommonAgentSSE(Plugin):
         output_stream = _output_stream_capability()
 
     Inputs = AssistantInputs
-    Outputs = AssistantOutputs
-    ContextInputs = AssistantContextInputs
+    Outputs = AssistantSSEOutputs if Meta.output_stream else AssistantOutputs
+    ContextInputs = AssistantSSEContextInputs if Meta.output_stream else AssistantContextInputs
 
     class InputsForm(CommonInputsFormMixin, FormModel):
         pass
@@ -191,20 +196,18 @@ class CommonAgentSSE(Plugin):
 
     def _start_stream(self, inputs: Inputs, context: Context):
         """EMPTY：先分流 chat/flow，再写入轮询上下文。"""
-        preview = self.Meta.output_stream and context.data.node_execution_id
-        if preview:
-            # Building the runner replaces request.user with the plugin executor.
+        if self.Meta.output_stream and context.data.node_execution_id:
+            # 构造 runner 会切换为插件执行人，先记录调用方租户。
             from aidev_bkplugin.services.execution_preview import current_preview_tenant
 
             tenant = current_preview_tenant()
-        runner = build_bkplugin_runner_from_plugin(inputs, context)
-        if preview:
-            storage = runner.dispatch_async(preview_trace_id=context.trace_id)
+            runner = build_bkplugin_runner_from_plugin(inputs, context, preview_trace_id=context.trace_id)
+            storage = runner.dispatch_async()
             if storage.get("output_stream_enabled"):
                 storage["node_execution_id"] = context.data.node_execution_id
                 storage["preview_tenant"] = tenant
         else:
-            storage = runner.dispatch_async()
+            storage = build_bkplugin_runner_from_plugin(inputs, context).dispatch_async()
         context.storage.update(storage)
         self.wait_poll(interval=POLL_INTERVAL_SECONDS)
 
