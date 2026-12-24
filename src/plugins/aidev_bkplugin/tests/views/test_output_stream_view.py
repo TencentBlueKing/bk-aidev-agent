@@ -173,7 +173,13 @@ def test_reasoning_propagates_tenant_id_to_session_manager(record, reasoning_rou
     execution_sdk.get_execution.return_value = replace(
         record,
         state=execution_sdk.State.SUCCESS,
-        storage={**record.storage, "session_code": "session", "turn_id": "turn", "plugin_username": "alice"},
+        storage={
+            **record.storage,
+            "session_code": "session",
+            "turn_id": "turn",
+            "plugin_username": "alice",
+            "preview_tenant": {"id": "tenant-a", "source": "header"},
+        },
     )
     rm_cls = mocker.patch("aidev_bkplugin.openapi.views.PluginResourceManager")
     manager = mocker.patch("aidev_bkplugin.services.agent_session.SessionManager")
@@ -184,3 +190,59 @@ def test_reasoning_propagates_tenant_id_to_session_manager(record, reasoning_rou
     assert response.status_code == 200
     rm_cls.assert_called_once_with(username="", tenant_id="tenant-a")
     manager.assert_called_once_with("alice", resource_manager=rm_cls.return_value)
+
+
+@pytest.mark.parametrize("other_tenant", ["", "tenant-b"])
+def test_both_preview_endpoints_check_original_tenant(record, reasoning_route, mocker, other_tenant):
+    from aidev_agent.utils.local import request_local_injection
+    from aidev_bkplugin.services.execution_preview import current_preview_tenant
+
+    original = _request()
+    original.app.tenant_id = "tenant-a"
+    with request_local_injection({"request": original}):
+        tenant = current_preview_tenant()
+    assert tenant == {"id": "tenant-a", "source": "identity"}
+    bound = replace(
+        record,
+        state=execution_sdk.State.SUCCESS,
+        storage={
+            **record.storage,
+            "session_code": "session",
+            "turn_id": "turn",
+            "preview_tenant": tenant,
+        },
+    )
+    execution_sdk.get_execution.return_value = bound
+    manager = mocker.patch("aidev_bkplugin.services.agent_session.SessionManager")
+    req = _request(headers={"HTTP_X_BK_TENANT_ID": "tenant-a"})
+    req.app.tenant_id = other_tenant
+    assert views.output_stream(req, bound).status_code == 404
+    assert reasoning_route.func(req, **reasoning_route.kwargs).status_code == 404
+    manager.assert_not_called()
+
+
+def test_reasoning_cache_is_scoped_by_tenant_and_excludes_empty_results(record, reasoning_route, mocker):
+    manager = mocker.patch("aidev_bkplugin.services.agent_session.SessionManager")
+    mocker.patch("aidev_bkplugin.openapi.views.PluginResourceManager")
+    history = manager.return_value.list_session_contents
+    history.side_effect = [
+        [],
+        *[[{"property": {"turn_id": "cached"}, "role": "reasoning", "content": [text]}] for text in ["a", "b"]],
+    ]
+    for tenant, text in [("a", ""), ("a", "a"), ("a", "a"), ("b", "b")]:
+        execution_sdk.get_execution.return_value = replace(
+            record,
+            state=execution_sdk.State.SUCCESS,
+            storage={
+                **record.storage,
+                "session_code": "session",
+                "turn_id": "cached",
+                "preview_tenant": {"id": tenant, "source": "identity"},
+            },
+        )
+        req = _request()
+        req.app.tenant_id = tenant
+        response = reasoning_route.func(req, **reasoning_route.kwargs).render()
+        messages = json.loads(response.content)["data"]["messages"]
+        assert (messages[0]["content"][0] if messages else "") == text
+    assert history.call_count == 3

@@ -21,7 +21,7 @@ def output_stream(request, execution):
     from bk_plugin_framework.kit.execution import get_execution_state
     from bk_plugin_framework.kit.sse import encode_sse, sse_response
 
-    error = get_preview_execution_error(execution, request.GET.get("node_execution_id"))
+    error = get_preview_execution_error(execution, request)
     if execution.state not in {State.POLL, State.SUCCESS, State.FAIL}:
         error = error or "unsupported"
     if error is not None:
@@ -33,7 +33,7 @@ def output_stream(request, execution):
                 "trace_id": getattr(request, "trace_id", ""),
                 "reason": error,
             },
-            status=status.HTTP_409_CONFLICT,
+            status=status.HTTP_404_NOT_FOUND if error == "not_found" else status.HTTP_409_CONFLICT,
         )
 
     trace_id = execution.trace_id

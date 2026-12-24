@@ -284,3 +284,69 @@ def test_reasoning_is_limited_to_current_turn_and_display_fields():
     assert get_turn_reasoning_messages(items, "current") == [
         {"id": None, "role": "reasoning", "content": ["thinking"], "duration": 8, "status": "complete"}
     ]
+
+
+@pytest.mark.django_db
+def test_preview_filters_raw_events_before_coalescing_and_on_replay(mocker):
+    from ag_ui.core import TextMessageContentEvent
+    from ag_ui.encoder import EventEncoder
+
+    observer = OutputStreamObserver("display")
+    frames = []
+    mocker.patch.object(observer, "_enqueue", side_effect=frames.append)
+    for text in ["第一", "段"]:
+        event = TextMessageContentEvent(message_id="m1", delta=text, raw_event={"data": {"chunk": text}})
+        observer.on_chunk(EventEncoder().encode(event))
+    observer.on_chunk('data: {"type":"TEXT_MESSAGE_END","messageId":"m1","rawEvent":{"data":"private"}}')
+    observer.on_complete(None)
+    assert all("rawEvent" not in frame for frame in frames)
+    observer._publish(frames)
+    rows = OutputStreamEvent.objects.filter(trace_id="display")
+    assert rows.count() == 3
+    first = rows.get(sequence=1)
+    assert first.payload == {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "第一段"}
+    # Old rows can still contain full model events until they expire.
+    first.payload.update(rawEvent={"data": "private"}, extra={"note": "private"})
+    first.save()
+    assert list(stream("display"))[1] == (
+        "agui",
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "第一段"},
+    )
+
+
+@pytest.mark.django_db
+def test_persistent_state_error_has_its_own_retry_limit(mocker):
+    OutputStreamObserver("state")._publish([{"type": execution_preview.START_EVENT}])
+    check = mocker.Mock(side_effect=OperationalError("state unavailable"))
+    mocker.patch.object(execution_preview.connections, "close_all")
+    sleep = mocker.Mock()
+    with pytest.raises(OperationalError):
+        list(stream("state", is_finished=check, sleep=sleep))
+    assert check.call_count == execution_preview.PREVIEW_DB_ERROR_RETRIES + 1
+    assert sleep.call_count == execution_preview.PREVIEW_DB_ERROR_RETRIES
+
+
+@pytest.mark.django_db
+def test_transient_cursor_failure_still_resumes(mocker):
+    observer = OutputStreamObserver("cursor")
+    observer._publish(
+        [
+            {"type": "TEXT_MESSAGE_CONTENT", "delta": "first"},
+            {"type": execution_preview.END_EVENT, "reason": "completed"},
+        ]
+    )
+    original = OutputStreamEvent.objects.filter
+    mocker.patch.object(execution_preview.connections, "close_all")
+    mocker.patch.object(
+        OutputStreamEvent.objects,
+        "filter",
+        side_effect=[
+            OperationalError("unavailable"),
+            original(sequence=1),
+            original(sequence__gt=1),
+        ],
+    )
+    assert list(stream("cursor", after_sequence=1, sleep=mocker.Mock())) == [
+        ("ready", {"output_key": "output", "resumed": True}),
+        ("end", {"reason": "completed"}),
+    ]
