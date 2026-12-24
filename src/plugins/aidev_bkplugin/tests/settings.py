@@ -7,6 +7,7 @@
 
 import os
 import tempfile
+from importlib.util import find_spec
 
 SECRET_KEY = "aidev-bkplugin-test-secret"
 DEBUG = False
@@ -40,10 +41,14 @@ INSTALLED_APPS = [
     "tests.apps.AidevBkpluginTestConfig",
 ]
 
+if find_spec("bk_plugin_framework") is not None:
+    INSTALLED_APPS.append("tests.apps.PluginScheduleTestConfig")
+
 MIDDLEWARE: list = []
 ROOT_URLCONF = "aidev_bkplugin.urls"
 
 # Blueapps login_exempt 导入时需要站点配置；均为不访问网络的测试占位值。
+BASE_DIR = os.path.dirname(__file__)
 RUN_VER = "open"
 BK_LOGIN_URL = "http://login.test"
 BK_LOGIN_INNER_URL = "http://login.test"

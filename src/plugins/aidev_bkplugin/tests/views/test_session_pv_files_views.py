@@ -10,8 +10,6 @@
 - path/max_bytes/expires_in 缺失或默认值回退
 """
 
-import sys
-import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -38,23 +36,9 @@ else:
     setattr(settings, "BKAUTH_BACKEND_TYPE", getattr(settings, "BKAUTH_BACKEND_TYPE", "bk_ticket"))
 
 
-base_mod = types.ModuleType("aidev_bkplugin.views.base")
-base_mod.IgnoreClientContentNegotiation = object
-base_mod.PluginResourceManager = MagicMock()
-base_mod.PluginResourceManager.return_value.resolve_access_token.return_value = None
-base_mod.PluginViewSet = object
-base_mod.logger = MagicMock()
-# session.py 从 base 导入 resolve_tenant_id；此处 stub 返回空串（不改变既有 executor_info 断言）
-base_mod.resolve_tenant_id = lambda request: ""
-sys.modules["aidev_bkplugin.views.base"] = base_mod
-
 # view 层已改为按请求取 ``self.client``，不再有模块级 client 可 patch；
 # 这里保留一个跨用例共享的 fake client，由 view fixture 注入到实例上。
 fake_client = SimpleNamespace(api=MagicMock())
-
-agent_config_mod = types.ModuleType("aidev_bkplugin.services.agent_config")
-agent_config_mod.AgentConfigFetcher = MagicMock()
-sys.modules["aidev_bkplugin.services.agent_config"] = agent_config_mod
 
 from aidev_agent.services.sandbox_pv_files import (  # noqa: E402
     SandboxFileError,
@@ -90,8 +74,7 @@ def _request(
 @pytest.fixture
 def view():
     instance = session_mod.ChatSessionViewSet()
-    # PluginViewSet 是假基类（object），client 非 property，可直接实例赋值
-    instance.client = fake_client
+    instance.request = SimpleNamespace(_plugin_client=fake_client)
     # 对齐真实基类的默认实现：按请求用户构造 PluginResourceManager
     instance.get_resource_manager = lambda: session_mod.PluginResourceManager(username="alice", tenant_id="")
     return instance
@@ -122,13 +105,13 @@ def _sub_agent_rm(access_token="sub-agent-token"):
 
 
 @pytest.fixture(autouse=True)
-def _reset_retrieve_chat_session_mock():
+def _reset_retrieve_chat_session_mock(monkeypatch):
     """fake_client 是 module 级 mock，跨测试共享；每个用例前重置 retrieve_chat_session
     的 side_effect / return_value / call_history，避免 TestCheckSessionOwner 里配的
     side_effect 泄露到后续 TestPvFiles* 用例（那些用例默认应"归属校验通过"）。
     """
     fake_client.api.retrieve_chat_session.reset_mock(side_effect=True, return_value=True)
-    session_mod.PluginResourceManager.reset_mock()
+    monkeypatch.setattr(session_mod, "PluginResourceManager", MagicMock())
     # 标准插件部署下 SaaS 即 Agent，默认 rm 的应用凭证与 settings 一致
     session_mod.PluginResourceManager.return_value.app_code = settings.BK_APP_CODE
     session_mod.PluginResourceManager.return_value.app_secret = settings.BK_APP_SECRET
@@ -151,7 +134,7 @@ class TestMakePvFileService:
         instance, svc_cls = mock_svc
         result = view._make_pv_file_service(_request())
         assert result is instance
-        # PluginResourceManager 应以 username + tenant_id 构造（tenant_id 由 resolve_tenant_id 解析，此处 stub 返回空串）
+        # 请求未携带租户信息，PluginResourceManager 应收到空 tenant_id。
         session_mod.PluginResourceManager.assert_called_with(username="alice", tenant_id="")
         # 沙箱文件 Service 构造参数验证
         call_kwargs = svc_cls.call_args.kwargs
