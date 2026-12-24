@@ -1,17 +1,20 @@
 """Pi Coding Agent JSONL RPC 适配器：桥接 `pi --mode rpc` 到标准 AG-UI 事件与可续传 Journal。"""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
 import os
 import re
+import secrets
 import signal
 import stat
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import AsyncExitStack, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,7 @@ from ag_ui.core import (
     ToolCallResultEvent,
     ToolCallStartEvent,
 )
+from aiohttp import web
 from opentelemetry import context as otel_context
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Status, StatusCode
@@ -56,9 +60,9 @@ from ...telemetry.genai_contract import (
 )
 from ...telemetry.startup import runtime_attributes
 from ...telemetry.turn_context import (
+    TrustedToolMeta,
     TurnTelemetryState,
     attach_turn_telemetry,
-    build_trusted_tools_from_snapshot,
     current_trace_id_hex,
     get_turn_telemetry,
 )
@@ -66,9 +70,13 @@ from ...telemetry.turn_context import (
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 _SAFE_MODEL_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
-_SAFE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_SAFE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _CONTEXT_HOOK = "aidev-context.js"
+_MCP_HOOK = "aidev-mcp.js"
 _MAX_TRACED_TOOLS = 256
+_MAX_TOOL_NAME_LENGTH = 128
+_MAX_REGISTERED_TOOLS = 2048
+_PI_RESERVED_TOOL_NAMES = frozenset({"read", "bash", "edit", "write", "grep", "find", "ls"})
 _MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024
 _MAX_PROMPT_BYTES = 1024 * 1024
 _METER = metrics.get_meter(__name__)
@@ -82,6 +90,196 @@ _PI_RUN_DURATION = _METER.create_histogram(
     unit="s",
     description="Pi RPC run execution duration in seconds",
 )
+
+
+@dataclass(frozen=True)
+class _PiRegisteredTools:
+    """Pi 启动握手期回报的实际注册工具名归属，用于校验后构造精确的 OTel 归因表。"""
+
+    builtin_names: frozenset[str]
+    external_tools: tuple[tuple[str, str, str], ...]
+
+
+def _external_mcp_alias(server_code: str, tool_name: str) -> str:
+    """与 aidev-mcp.js::buildDisambiguatedToolName 保持一致的确定性去重别名。"""
+    digest = hashlib.sha256(f"{server_code}\x00{tool_name}".encode()).hexdigest()[:8]
+    candidate = f"mcp_{digest}__{tool_name}"
+    return candidate if len(candidate) <= _MAX_TOOL_NAME_LENGTH else f"mcp_{digest}"
+
+
+def _is_valid_allocated_mcp_name(exposed_name: str, server_code: str, tool_name: str) -> bool:
+    """校验回报的外部工具名是否属于该 (server_code, tool_name) 的合法分配命名空间。"""
+    if not _SAFE_TOOL_NAME_RE.fullmatch(exposed_name):
+        return False
+    if exposed_name == f"{server_code}__{tool_name}":
+        return True
+    alias = _external_mcp_alias(server_code, tool_name)
+    if exposed_name == alias:
+        return True
+    # 与 aidev-mcp.js::allocateToolName 的 `_<suffix>` 截断规则保持一致。
+    head, sep, tail = exposed_name.rpartition("_")
+    if not sep or not tail.isdigit() or int(tail) < 1:
+        return False
+    expected_prefix = alias[: _MAX_TOOL_NAME_LENGTH - len(tail) - 1]
+    return head == expected_prefix
+
+
+def _parse_registered_tools_report(payload: Any) -> _PiRegisteredTools | None:
+    if not isinstance(payload, dict):
+        return None
+    raw_builtins = payload.get("builtinTools")
+    raw_externals = payload.get("externalTools")
+    if not isinstance(raw_builtins, list) or not isinstance(raw_externals, list):
+        return None
+    if len(raw_builtins) > _MAX_REGISTERED_TOOLS or len(raw_externals) > _MAX_REGISTERED_TOOLS:
+        return None
+    builtin_names: set[str] = set()
+    for item in raw_builtins:
+        if not isinstance(item, str) or not item or len(item) > _MAX_TOOL_NAME_LENGTH:
+            return None
+        builtin_names.add(item)
+    external_tools: list[tuple[str, str, str]] = []
+    for item in raw_externals:
+        if not isinstance(item, dict):
+            return None
+        exposed = item.get("exposedName")
+        server = item.get("server")
+        tool = item.get("tool")
+        if (
+            not isinstance(exposed, str)
+            or not exposed
+            or not isinstance(server, str)
+            or not server
+            or not isinstance(tool, str)
+            or not tool
+        ):
+            return None
+        external_tools.append((exposed, server, tool))
+    return _PiRegisteredTools(builtin_names=frozenset(builtin_names), external_tools=tuple(external_tools))
+
+
+class _PiToolRegistryServer:
+    """按 Pi 运行时实例生命周期受控开关的本地回环注册回报服务。
+
+    Pi 0.73.1 会在进程启动、new_session 与 switch_session 时重建运行时并重新加载扩展。
+    仅在对应窗口期内接受一次有效回报，窗口外一律拒绝（409），并在提交前原子复核防止并发覆盖。
+    """
+
+    def __init__(self) -> None:
+        self._token = secrets.token_urlsafe(24)
+        self._window_id = 0
+        self._accepting = False
+        self._received_for_window = False
+        self._report: _PiRegisteredTools | None = None
+        self._runner: web.AppRunner | None = None
+        self.url: str = ""
+
+    def begin_window(self) -> int:
+        """开启新一轮运行时实例注册窗口，清空旧运行时注册表。"""
+        self._window_id += 1
+        self._accepting = True
+        self._received_for_window = False
+        self._report = None
+        return self._window_id
+
+    def end_window(self) -> _PiRegisteredTools | None:
+        """关闭当前注册窗口并一次性取出本运行时实例已接受的有效注册表（缺报/被拒时为 None）。"""
+        self._accepting = False
+        report, self._report = self._report, None
+        return report
+
+    async def _handle(self, request: web.Request) -> web.Response:
+        if request.match_info["key"] != self._token or request.query_string or "Origin" in request.headers:
+            raise web.HTTPForbidden()
+        if request.method != "POST":
+            raise web.HTTPMethodNotAllowed(request.method, ("POST",))
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        window_id = self._window_id
+        if not self._accepting or self._received_for_window:
+            return web.json_response({"error": "registration_closed"}, status=409)
+        raw = await request.read()
+        try:
+            payload = json.loads(raw)
+        except (UnicodeDecodeError, ValueError):
+            return web.json_response({"error": "invalid_json"}, status=400)
+        report = _parse_registered_tools_report(payload)
+        if report is None:
+            return web.json_response({"error": "invalid_payload"}, status=400)
+        # 在 await request.read() 完成后原子复核窗口与占用状态，防止并发请求覆盖或跨窗口写入；无效请求不占用窗口。
+        if not self._accepting or self._received_for_window or self._window_id != window_id:
+            return web.json_response({"error": "already_registered"}, status=409)
+        self._received_for_window = True
+        self._report = report
+        return web.json_response({"ok": True})
+
+    async def start(self) -> str:
+        app = web.Application(client_max_size=256 * 1024)
+        app.router.add_route("*", "/{key}", self._handle)
+        runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)
+        await runner.setup()
+        try:
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+        except Exception:
+            await runner.cleanup()
+            raise
+        self._runner = runner
+        host, port = runner.addresses[0]
+        self.url = f"http://{host}:{port}/{self._token}"
+        return self.url
+
+    async def close(self) -> None:
+        self._accepting = False
+        runner, self._runner = self._runner, None
+        if runner is not None:
+            await runner.cleanup()
+
+
+@asynccontextmanager
+async def _serve_tool_registry():
+    server = _PiToolRegistryServer()
+    await server.start()
+    try:
+        yield server
+    finally:
+        await server.close()
+
+
+def _build_pi_trusted_tools(
+    snapshot: Snapshot,
+    registered_tools: _PiRegisteredTools | None = None,
+) -> dict[str, TrustedToolMeta]:
+    """仅依据当前运行时实例的实际注册证据与可信平台绑定构造 MCP 归因表；无有效证据时保守停止推断。"""
+    if registered_tools is None:
+        return {}
+    bindings = getattr(snapshot, "mcp_tool_bindings", None)
+    if not isinstance(bindings, dict) or not bindings:
+        return {}
+    forbidden = _PI_RESERVED_TOOL_NAMES | registered_tools.builtin_names
+    resolved: dict[str, tuple[str, str, TrustedToolMeta]] = {}
+    ambiguous: set[str] = set()
+    for exposed_name, server_code, tool_name in registered_tools.external_tools:
+        if exposed_name in forbidden or exposed_name in ambiguous:
+            continue
+        info = bindings.get(server_code)
+        if not isinstance(info, dict):
+            continue
+        selected = info.get("selected_tools")
+        if not isinstance(selected, (list, tuple)) or tool_name not in selected:
+            continue
+        if not _is_valid_allocated_mcp_name(exposed_name, server_code, tool_name):
+            continue
+        transport = info.get("transport")
+        transport_str = transport if isinstance(transport, str) and transport else "unknown"
+        meta = TrustedToolMeta(tool_type="mcp", mcp_server_name=server_code, mcp_transport=transport_str)
+        existing = resolved.get(exposed_name)
+        if existing is None:
+            resolved[exposed_name] = (server_code, tool_name, meta)
+        elif (existing[0], existing[1]) != (server_code, tool_name) or existing[2] != meta:
+            ambiguous.add(exposed_name)
+            resolved.pop(exposed_name, None)
+    return {name: meta for name, (_server, _tool, meta) in resolved.items()}
 
 
 def _is_safe_regular_file(path: Path) -> bool:
@@ -121,18 +319,25 @@ def _has_nonempty_regular_file(path: Path, *, max_bytes: int = _MAX_PROMPT_BYTES
 def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str] | None = None) -> Path:
     """只替换受管配置，保留 PI_CODING_AGENT_DIR 中的 sessions。"""
     home = engine_writable_directory(root / "pi-runtime", boundary=root, recursive=False)
-    with runtime_files(home, snapshot_path, [*PiSpec().managed_files(), _CONTEXT_HOOK]) as stage:
+    with runtime_files(home, snapshot_path, [*PiSpec().managed_files(), _CONTEXT_HOOK, _MCP_HOOK]) as stage:
         atomic_write_private(stage / _CONTEXT_HOOK, Path(__file__).with_name(_CONTEXT_HOOK).read_bytes())
+        atomic_write_private(stage / _MCP_HOOK, Path(__file__).with_name(_MCP_HOOK).read_bytes())
         mcp = stage / "mcp.json"
-        if mcp_urls and mcp.is_file():
+        if mcp.is_file():
             data = json.loads(mcp.read_text(encoding="utf-8"))
-            servers = data.get("mcpServers", {})
-            for name, proxy_url in mcp_urls.items():
-                entry = servers.get(name)
-                if isinstance(entry, dict):
-                    entry["url"] = proxy_url
-                    entry.pop("headers", None)
-            mcp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            servers = data.get("mcpServers")
+            if isinstance(servers, dict):
+                changed = servers.pop(BUILTIN_NAME, None) is not None
+                for name, proxy_url in (mcp_urls or {}).items():
+                    if name == BUILTIN_NAME:
+                        continue
+                    entry = servers.get(name)
+                    if isinstance(entry, dict):
+                        entry["url"] = proxy_url
+                        entry.pop("headers", None)
+                        changed = True
+                if changed:
+                    mcp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return home
 
 
@@ -501,6 +706,8 @@ class PiAdapter:
         self._active_run_id: str | None = None
         self._current_thread_id: str | None = None
         self._pi_home: Path | None = None
+        self._tool_registry: _PiToolRegistryServer | None = None
+        self._registered_tools: _PiRegisteredTools | None = None
         self._connect_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task] = {}
@@ -573,54 +780,70 @@ class PiAdapter:
                 "PI_CODING_AGENT_DIR": str(pi_home),
             }
             environment.pop("AIDEV_PI_BUILTIN_MCP", None)
+            environment.pop("AIDEV_PI_MCP_CONFIG", None)
+            environment.pop("AIDEV_PI_TOOL_REGISTRY_URL", None)
+            if _is_safe_regular_file(pi_home / "mcp.json") and _is_safe_regular_file(pi_home / _MCP_HOOK):
+                environment["AIDEV_PI_MCP_CONFIG"] = str(pi_home / "mcp.json")
+            if "AIDEV_PI_MCP_PLUGIN_DIR" not in environment:
+                plugin_dir = os.environ.get("AIDEV_PI_MCP_PLUGIN_DIR")
+                if plugin_dir:
+                    environment["AIDEV_PI_MCP_PLUGIN_DIR"] = plugin_dir
             if isinstance((mcp_routes or {}).get(BUILTIN_NAME), BuiltinRoute):
                 environment["AIDEV_PI_BUILTIN_MCP"] = mcp_urls[BUILTIN_NAME]
             cwd = self.working_directory
             cwd.mkdir(parents=True, exist_ok=True)
             if not self.settings.mounted_storage:
                 engine_writable_directory(cwd, boundary=self.settings.root)
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(cwd),
-                env=environment,
-                start_new_session=True,
-            )
-            self._process = process
-            stderr_collector = BoundedStderrCollector(process.stderr)
-            self._stderr_collector = stderr_collector
-            self._reader_task = asyncio.create_task(self._read_stdout(process))
-            # 通过 get_state 握手确认 Pi RPC 进程已就绪
+            registry = await self._stack.enter_async_context(_serve_tool_registry())
+            self._tool_registry = registry
+            environment["AIDEV_PI_TOOL_REGISTRY_URL"] = registry.url
+            registry.begin_window()
             try:
-                state = await self._send_command("get_state")
-                if not state.get("success", False):
-                    raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
-            except asyncio.CancelledError:
-                await self._reset_process(clear_tracker=False)
-                raise
-            except Exception:
-                if process.returncode is None:
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(process.wait(), timeout=0.2)
-                returncode = process.returncode
-                await self._reset_process(clear_tracker=False)
-                discovery_error = tracker.unrecovered_failure()
-                hint = stderr_collector.sanitized_hint()
-                if discovery_error is not None:
-                    logger.warning(
-                        "Pi startup failed due to builtin MCP discovery: reason=%s status=%s code=%s request_id=%s",
-                        discovery_error.diagnostic.reason,
-                        discovery_error.diagnostic.http_status,
-                        discovery_error.diagnostic.error_code,
-                        discovery_error.diagnostic.request_id,
-                    )
-                    raise discovery_error from None
-                if returncode is not None:
-                    logger.warning("Pi process exited during startup: status=%s hint=%s", returncode, hint)
-                    raise RuntimeError(f"Pi process exited with status {returncode}") from None
-                raise
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(cwd),
+                    env=environment,
+                    start_new_session=True,
+                )
+                self._process = process
+                stderr_collector = BoundedStderrCollector(process.stderr)
+                self._stderr_collector = stderr_collector
+                self._reader_task = asyncio.create_task(self._read_stdout(process))
+                # 通过 get_state 握手确认 Pi RPC 进程已就绪
+                try:
+                    state = await self._send_command("get_state")
+                    if not state.get("success", False):
+                        raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+                except asyncio.CancelledError:
+                    await self._reset_process(clear_tracker=False)
+                    raise
+                except Exception:
+                    if process.returncode is None:
+                        with suppress(TimeoutError):
+                            await asyncio.wait_for(process.wait(), timeout=0.2)
+                    returncode = process.returncode
+                    await self._reset_process(clear_tracker=False)
+                    discovery_error = tracker.unrecovered_failure()
+                    hint = stderr_collector.sanitized_hint()
+                    if discovery_error is not None:
+                        logger.warning(
+                            "Pi startup failed due to builtin MCP discovery: reason=%s status=%s code=%s request_id=%s",
+                            discovery_error.diagnostic.reason,
+                            discovery_error.diagnostic.http_status,
+                            discovery_error.diagnostic.error_code,
+                            discovery_error.diagnostic.request_id,
+                        )
+                        raise discovery_error from None
+                    if returncode is not None:
+                        logger.warning("Pi process exited during startup: status=%s hint=%s", returncode, hint)
+                        raise RuntimeError(f"Pi process exited with status {returncode}") from None
+                    raise
+                self._registered_tools = registry.end_window()
+            finally:
+                registry.end_window()
             tracker.mark_ready()
             return process
 
@@ -633,22 +856,27 @@ class PiAdapter:
                 raise ValueError("invalid Pi model code")
             cmd.extend(["--provider", "bkaidev", "--model", self.snapshot.model_code])
         if "--extension" not in cmd:
+            if "--no-extensions" not in cmd:
+                cmd.append("--no-extensions")
             cmd.extend(["--extension", str(pi_home / _CONTEXT_HOOK)])
         # 禁止 root 直接读取引擎可写目录中的文件内容；仅从 Adapter 私有只读快照判定非空，并核验目标为常规文件。
         source_agents = self.snapshot.path / "AGENTS.md"
         agents_md = pi_home / "AGENTS.md"
         if _has_nonempty_regular_file(source_agents) and _is_safe_regular_file(agents_md):
             cmd.extend(["--append-system-prompt", str(agents_md)])
-        source_skills = self.snapshot.path / "skills"
-        skills_dir = pi_home / "skills"
-        if (
-            not source_skills.is_symlink()
-            and source_skills.is_dir()
-            and any(source_skills.iterdir())
-            and not skills_dir.is_symlink()
-            and skills_dir.is_dir()
-        ):
-            cmd.extend(["--skill", str(skills_dir)])
+        if "--skill" not in cmd and "--no-skills" not in cmd:
+            # 始终禁用隐式自动扫描，避免 PI_CODING_AGENT_DIR/skills 与 --skill 重复扫描，并阻断工作区 .pi/skills。
+            cmd.append("--no-skills")
+            source_skills = self.snapshot.path / "skills"
+            skills_dir = pi_home / "skills"
+            if (
+                not source_skills.is_symlink()
+                and source_skills.is_dir()
+                and any(source_skills.iterdir())
+                and not skills_dir.is_symlink()
+                and skills_dir.is_dir()
+            ):
+                cmd.extend(["--skill", str(skills_dir)])
         sessions_dir = engine_writable_directory(pi_home / "sessions", boundary=pi_home, recursive=False)
         cmd.extend(["--session-dir", str(sessions_dir)])
         return cmd
@@ -688,6 +916,10 @@ class PiAdapter:
         stderr_collector, self._stderr_collector = self._stderr_collector, None
         proc, self._process = self._process, None
         self._current_thread_id = None
+        if self._tool_registry is not None:
+            self._tool_registry.end_window()
+        self._tool_registry = None
+        self._registered_tools = None
         if clear_tracker:
             self._discovery_tracker = None
         for fut in self._pending_responses.values():
@@ -861,6 +1093,25 @@ class PiAdapter:
             current = current.parent
         return str(resolved)
 
+    async def _run_session_rebuild(
+        self,
+        cmd_type: str,
+        **payload: Any,
+    ) -> tuple[dict[str, Any], _PiRegisteredTools | None]:
+        """在受控注册窗口内执行会话重建命令；收到响应前被取消或异常导致结果不明时，关闭窗口并重置旧进程隔离迟到回报。"""
+        registry = self._tool_registry
+        if registry is not None:
+            registry.begin_window()
+        try:
+            resp = await self._send_command(cmd_type, **payload)
+        except BaseException:
+            if registry is not None:
+                registry.end_window()
+            await self._reset_process(clear_tracker=False)
+            raise
+        report = registry.end_window() if registry is not None else None
+        return resp, report
+
     async def _select_session(self, run_id: str, thread_id: str, *, require_existing: bool = False) -> None:
         if thread_id in self._unrecoverable:
             raise _SessionUnrecoverableError("Pi session context cannot be recovered")
@@ -872,14 +1123,31 @@ class PiAdapter:
             saved = self._validate_session_file(raw_saved)
             if not saved or not Path(saved).is_file():
                 raise _SessionUnrecoverableError("The persisted Pi session file is missing or invalid")
-            resp = await self._send_command("switch_session", sessionPath=saved)
+            resp, report = await self._run_session_rebuild("switch_session", sessionPath=saved)
             if not resp.get("success") or (resp.get("data") or {}).get("cancelled"):
+                if report is not None or not resp.get("success"):
+                    self._current_thread_id = None
+                    self._registered_tools = None
                 raise _SessionUnrecoverableError("Failed to switch to the persisted Pi session")
+            self._registered_tools = report
             self.journal.mark_dispatched(run_id)
             self._current_thread_id = thread_id
             return
-        await self._send_command("new_session")
-        state = await self._send_command("get_state")
+        resp, report = await self._run_session_rebuild("new_session")
+        if not resp.get("success") or (resp.get("data") or {}).get("cancelled"):
+            if report is not None or not resp.get("success"):
+                self._current_thread_id = None
+                self._registered_tools = None
+            raise RuntimeError("Failed to create Pi session")
+        try:
+            state = await self._send_command("get_state")
+        except BaseException:
+            await self._reset_process(clear_tracker=False)
+            raise
+        if not state.get("success"):
+            await self._reset_process(clear_tracker=False)
+            raise RuntimeError("Failed to inspect Pi session state")
+        self._registered_tools = report
         session_file = self._validate_session_file((state.get("data") or {}).get("sessionFile"))
         new_session = (thread_id, session_file) if session_file else None
         self.journal.mark_dispatched(run_id, new_session=new_session)
@@ -928,7 +1196,7 @@ class PiAdapter:
                             agent_name=self.snapshot.agent_name,
                             conversation_id=thread_id,
                         ),
-                        trusted_tools=build_trusted_tools_from_snapshot(self.snapshot),
+                        trusted_tools=_build_pi_trusted_tools(self.snapshot, self._registered_tools),
                     )
                     turn_ctx = attach_turn_telemetry(turn_telemetry)
                     translator = _PiEventTranslator(

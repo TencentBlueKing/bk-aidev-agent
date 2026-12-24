@@ -172,7 +172,7 @@ async def serve_mcp_routes(
             raise ValueError("invalid MCP selected_tools")
         destinations[key] = (
             server["url"],
-            server["headers"],
+            server.get("headers") or {},
             server.get("transport") == "sse",
             allowed_tools,
             False,
@@ -286,7 +286,7 @@ async def runtime_mcp_config(
         if isinstance(server, BuiltinRoute):
             authorized[name] = server
             continue
-        headers = dict(server["headers"])
+        headers = dict(server.get("headers") or {})
         for key in headers:
             if key.lower() == "x-bkapi-authorization":
                 headers[key] = json.dumps({"access_token": initial_token})
