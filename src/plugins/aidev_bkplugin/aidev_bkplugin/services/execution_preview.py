@@ -357,7 +357,8 @@ def iter_output_stream(
         # Cursor, event page and execution status each have their own budget.
         for attempt in range(PREVIEW_DB_ERROR_RETRIES + 1):
             try:
-                _close_idle_connections()
+                # A stream is one request. Checking max age on every poll would
+                # reconnect for every query when CONN_MAX_AGE is zero.
                 return read()
             except (OperationalError, InterfaceError):
                 connections.close_all()
