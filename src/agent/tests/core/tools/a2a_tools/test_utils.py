@@ -24,6 +24,51 @@ from aidev_agent.core.tools.a2a_tools.utils import (
 from aidev_agent.pydantic_models import ExecuteKwargs
 
 
+class TestChildExecuteKwargs:
+    def test_parent_turn_and_execution_settings_stay_local(self) -> None:
+        parent = ExecuteKwargs(
+            session_code="parent",
+            thread_id="parent-thread",
+            turn_id="parent-turn",
+            agent_code="parent-agent",
+            input="父会话输入",
+            resume=[{"interruptId": "ask-1"}],
+            version="parent-version",
+            stream_mode="attach",
+            stream_timeout=1,
+            legacy_streaming=True,
+            background_only=True,
+            passthrough_input=True,
+            run_agent=True,
+            sandbox_pv_id="stale-volume",
+        )
+        child = extract_child_execute_kwargs({"configurable": {"execute_kwargs": parent}}, session_code="child")
+
+        assert child == ExecuteKwargs(
+            session_code="child", stream=True, persist_input=True, spawn_depth=1, spawned_by="parent"
+        )
+
+    def test_inherited_context_is_independent(self) -> None:
+        parent = ExecuteKwargs(
+            caller_executor="caller",
+            caller_order_type="test",
+            caller_trace_context={"headers": {"traceparent": "original"}},
+            tool_allow=["search"],
+            tool_deny=["write"],
+        )
+        child = extract_child_execute_kwargs({"configurable": {"execute_kwargs": parent}})
+
+        assert child.to_caller_context() == parent.to_caller_context()
+        assert child.caller_trace_context == parent.caller_trace_context
+        assert child.caller_trace_context is not None
+        child.caller_trace_context["headers"]["traceparent"] = "child"
+        child.tool_allow.clear()
+        child.tool_deny.append("search")
+        assert parent.caller_trace_context == {"headers": {"traceparent": "original"}}
+        assert parent.tool_allow == ["search"]
+        assert parent.tool_deny == ["write"]
+
+
 class TestBuildEnrichedResult:
     """build_enriched_result() 返回 AgentResult 验证（D-02 / D-07）。"""
 
@@ -181,8 +226,7 @@ class TestSanitizeErrorMessage:
 class TestChildExecuteKwargsModeInheritance:
     """REQ-6 / AC-11：A2A 子 Agent 的 ``mode`` 与父一致，不回落也不升级。
 
-    子对象由 ``ek.model_copy()`` 全量继承；BKAI 远端以 ``execute_kwargs.model_dump()``
-    构造 HTTP payload（``bkai_backend.py``），故此处直接断言复制与序列化两条路径。
+    验证子 Agent 通过白名单继承 mode，且 BKAI 的 HTTP 请求体序列化后保留该值。
     """
 
     @pytest.mark.parametrize("mode", ["dontInterrupt", "dontAsk"])
