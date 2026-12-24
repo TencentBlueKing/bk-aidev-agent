@@ -303,11 +303,10 @@ class TestGetAgentToolsWithMemberMode:
         send_msg_tool = next(t for t in tools if t.name == "sendMessages")
 
         ek = ExecuteKwargs(spawn_depth=1, max_spawn_depth=1)
-        result_str = send_msg_tool.func(
-            member_name="member",
-            message="hello",
+        state = {"bk_agent_team": {"member": {"session_code": "s1", "agent_name": "agent"}}}
+        result_str = send_msg_tool.invoke(
+            {"member_name": "member", "message": "hello", "state": state},
             config={"configurable": {"execute_kwargs": ek}},
-            state={"bk_agent_team": {"member": {"session_code": "s1", "agent_name": "agent"}}},
         )
         parsed = json.loads(result_str)
         assert parsed["status"] == "failed"
@@ -904,10 +903,15 @@ class TestProviderForwardsStateToBackend:
             "bk_agent_team": {"my_member": {"session_code": "sess_123", "agent_name": "member_agent"}},
             "runtime_paas_sbx_pv": [],
         }
-        send_msg_tool.func(member_name="my_member", message="hello", config=None, state=state)
+        parent = ExecuteKwargs(session_code="parent", executor="admin")
+        send_msg_tool.invoke(
+            {"member_name": "my_member", "message": "hello", "state": state},
+            config={"configurable": {"execute_kwargs": parent}},
+        )
 
         assert len(spy.execute_calls) == 1
         assert spy.execute_calls[0]["state"] == state
+        assert spy.execute_calls[0]["config"]["configurable"]["execute_kwargs"] == parent
 
     def test_agent_call_forwards_empty_state_too(self) -> None:
         """即使 state 为空 dict，也转发给 backend.execute(state=...)（后端自行守护）。"""

@@ -27,6 +27,18 @@ from aidev_agent.pydantic_models import ExecuteKwargs
 
 logger = getLogger("aidev-agent")
 
+# 仅继承调用方上下文和跨层生效的执行约束。新增的请求字段默认留在父 Agent。
+_CHILD_INHERITED_FIELDS = frozenset(
+    {
+        *ExecuteKwargs.CALLER_CONTEXT_FIELDS,
+        "caller_trace_context",
+        "max_spawn_depth",
+        "tool_allow",
+        "tool_deny",
+        "invoke_timeout",
+    }
+)
+
 
 def extract_session_pv_volume_id(state: Any | None) -> str | None:
     """从 LangGraph state 中提取第一条 session 级 paas-sbx-pv 的 volume_id。
@@ -89,8 +101,7 @@ def extract_child_execute_kwargs(
 
     LocalBackend / BkAiBackend 共用的子 Agent execute_kwargs 构造逻辑：
     - D-08: 返回类型为 ExecuteKwargs 对象；调用方在构造远程 payload 时再 model_dump()。
-    - D-04: 显式重置 thread_id 避免父子串扰（APIGW 会话字段，非身份字段）。
-    - D-03: 身份字段（executor/caller_*）由 model_copy() 全量继承，不重置。
+    - 仅继承白名单字段，即使复用 member 会话也不继承父轮次的输入和恢复指令。
     - D-09/D-10/D-11/D-12: 从 state 读 session 级 PV 注入 sandbox_pv_id。
 
     Args:
@@ -100,37 +111,31 @@ def extract_child_execute_kwargs(
         stream: 是否启用流式模式，默认 True
         caller_bk_app_code: 调用方 app_code（从 spec.params 获取）
         invoke_timeout: 子 Agent 执行超时秒数；非 None 时写入 invoke_timeout 字段。
-            LocalBackend 传入 ``spec.timeout_seconds``；BkAiBackend 不传（超时由 HTTP 层控制）。
+            LocalBackend 传入 ``spec.timeout_seconds``，BkAiBackend 保留父调用的执行超时。
 
     Returns:
         构造好的 ExecuteKwargs 对象
     """
-    base = ExecuteKwargs()
-    if config and isinstance(config, dict):
-        ek = config.get("configurable", {}).get("execute_kwargs")
-        if ek and isinstance(ek, ExecuteKwargs):
-            base = ek.model_copy()
-            # D-04/D-08: 深度递增 — 子 = 父 + 1，spawned_by 记录父会话
-            base.spawn_depth = ek.spawn_depth + 1
-            base.spawned_by = ek.session_code
+    parent = config.get("configurable", {}).get("execute_kwargs") if isinstance(config, dict) else None
+    kwargs: dict[str, Any] = {}
+    if isinstance(parent, ExecuteKwargs):
+        kwargs = parent.model_dump(include=_CHILD_INHERITED_FIELDS)
+        kwargs["spawn_depth"] = parent.spawn_depth + 1
+        kwargs["spawned_by"] = parent.session_code
 
-    base.stream = stream
-    base.persist_input = True
-    base.session_code = session_code
     if caller_bk_app_code:
-        base.caller_bk_app_code = caller_bk_app_code
+        kwargs["caller_bk_app_code"] = caller_bk_app_code
     if invoke_timeout is not None:
-        base.invoke_timeout = invoke_timeout
+        kwargs["invoke_timeout"] = invoke_timeout
 
-    # D-04: 显式重置 thread_id，避免子 Agent APIGW 调用误用父 thread_id（会话串扰）
-    base.thread_id = None
-
-    # D-09/D-10/D-11/D-12: 从 state 读 session 级 PV，注入 sandbox_pv_id
-    volume_id = extract_session_pv_volume_id(state)
-    if volume_id:
-        base.sandbox_pv_id = volume_id
-
-    return base
+    # 子调用开启独立轮次。LocalBackend 已写入委派消息，BkAiBackend 通过请求顶层 input 传递。
+    return ExecuteKwargs(
+        **kwargs,
+        session_code=session_code,
+        stream=stream,
+        persist_input=True,
+        sandbox_pv_id=extract_session_pv_volume_id(state),
+    )
 
 
 def consume_sse_stream(

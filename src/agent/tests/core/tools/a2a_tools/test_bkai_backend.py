@@ -223,6 +223,28 @@ class TestBkAiBackendExecuteSuccess:
         assert payload.get("input") == "hello"
         assert payload.get("session_code") == "sess_test"
 
+    def test_execute_starts_new_turn_after_parent_resume(self) -> None:
+        client = _make_mock_client()
+        _setup_stream_response(client, ["data: [DONE]"])
+        parent = ExecuteKwargs(
+            session_code="parent",
+            turn_id="parent-turn",
+            executor="admin",
+            input="父会话输入",
+            resume=[{"interruptId": "parent-ask"}],
+        )
+        config = {"configurable": {"execute_kwargs": parent}}
+        BkAiBackend().execute(_make_bkai_spec(client=client), "工单号 T-001", session_code="child", config=config)
+
+        payload = client.private_chat_completion.request.call_args.kwargs["json"]
+        child = payload["execute_kwargs"]
+        assert payload["input"] == "工单号 T-001"
+        assert child["resume"] is None
+        assert child["input"] == ""
+        assert child["turn_id"] == ""
+        assert child["executor"] == "admin"
+        assert child["spawned_by"] == "parent"
+
     def test_execute_payload_stream_true_and_persist_input(self) -> None:
         """execute() 请求体中 execute_kwargs.stream 为 True 且 persist_input 为 True。"""
 
@@ -1054,7 +1076,7 @@ class TestBkAiBackendDoesNotInjectInvokeTimeout:
         assert request_call_kwargs.kwargs.get("timeout") == 120
 
     def test_bkai_inherits_parent_invoke_timeout(self) -> None:
-        """父 execute_kwargs.invoke_timeout 通过 model_copy 继承（BkAi 不覆盖）。"""
+        """BkAi 保留父 Agent 的执行超时。"""
         backend = BkAiBackend()
         mock_client = _make_mock_client()
         _setup_stream_response(mock_client, ['data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "ok"}', "data: [DONE]"])
