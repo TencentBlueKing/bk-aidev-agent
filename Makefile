@@ -107,7 +107,7 @@ release_versions:
 	@if [ -n "$(VERSION)" ]; then \
 		echo "Updating package versions to $(VERSION) (templates: $(TEMPLATES))..."; \
 		uv run python scripts/update_versions.py "$(VERSION)" --templates "$(TEMPLATES)"; \
-	elif [ -n "$(aidev_agent_version)$(aidev_bkplugin_version)$(aidev_wxbot_version)$(aidev_template_version)$(aidev_ai_blueking_version)" ]; then \
+	elif [ -n "$(aidev_agent_version)$(aidev_bkplugin_version)$(aidev_wxbot_version)$(aidev_template_version)$(aidev_ai_blueking_version)$(aidev_agent_adapter_version)" ]; then \
 		echo "Updating package versions (specified components only, templates: $(TEMPLATES))..."; \
 		uv run python scripts/update_versions.py \
 			--templates "$(TEMPLATES)" \
@@ -115,7 +115,8 @@ release_versions:
 			$(if $(aidev_bkplugin_version),--aidev-bkplugin-version "$(aidev_bkplugin_version)") \
 			$(if $(aidev_wxbot_version),--aidev-wxbot-version "$(aidev_wxbot_version)") \
 			$(if $(aidev_template_version),--aidev-template-version "$(aidev_template_version)") \
-			$(if $(aidev_ai_blueking_version),--aidev-ai-blueking-version "$(aidev_ai_blueking_version)"); \
+			$(if $(aidev_ai_blueking_version),--aidev-ai-blueking-version "$(aidev_ai_blueking_version)") \
+			$(if $(aidev_agent_adapter_version),--aidev-agent-adapter-version "$(aidev_agent_adapter_version)"); \
 	else \
 		echo "Error: set VERSION=2.0.0b1 or pass at least one per-component version"; \
 		echo "Example: make release_versions aidev_ai_blueking_version=2.0.0rc1 TEMPLATES=builtin,remote"; \

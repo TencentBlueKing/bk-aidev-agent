@@ -345,3 +345,170 @@ def test_normalize_versions_rejects_unsafe_version_strings(bad_version):
     module = load_update_versions_module()
     with pytest.raises(ValueError, match="Invalid version string"):
         module.normalize_versions(bad_version)
+
+
+def _add_adapter_fixture(repo_root: Path, pyproject_version: str = "0.2.89", template_version: str = "0.2.89") -> None:
+    write_file(
+        repo_root / "src/plugins/aidev_agent_adapter/pyproject.toml",
+        f"""
+        [project]
+        name = "aidev-agent-adapter"
+        version = "{pyproject_version}"
+        """,
+    )
+    write_file(
+        repo_root / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION",
+        f"{template_version}\n",
+    )
+
+
+def test_real_repo_adapter_version_matches_template():
+    module = load_update_versions_module()
+    repo_root = Path(__file__).resolve().parents[4]
+    version = module.check_adapter_version_consistency(repo_root)
+    assert version == module.read_adapter_version(repo_root)
+
+
+def test_bulk_release_version_does_not_touch_adapter_version(tmp_path):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.89", "0.2.89")
+
+    updated_files = module.update_repo_versions(repo_root, "3.2.0rc1", templates="builtin,remote")
+
+    updated_posix = {path.as_posix() for path in updated_files}
+    assert "src/plugins/aidev_agent_adapter/pyproject.toml" not in updated_posix
+    assert "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION" not in updated_posix
+    assert module.check_adapter_version_consistency(repo_root) == "0.2.89"
+
+
+def test_main_updates_adapter_version_independently(tmp_path, monkeypatch, capsys):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.89", "0.2.89")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["update_versions.py", "--aidev-agent-adapter-version", "0.2.90", "--repo-root", str(repo_root)],
+    )
+    assert module.main() == 0
+    assert module.check_adapter_version_consistency(repo_root) == "0.2.90"
+    assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
+        encoding="utf-8"
+    ) == "2.0.0rc12"
+    assert "Error:" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad_adapter_version", ["0.2.90rc1", "0.2.90b1", "01.2.3", "0.2", "latest"])
+def test_main_rejects_non_strict_adapter_version(tmp_path, monkeypatch, capsys, bad_adapter_version):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.89", "0.2.89")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["update_versions.py", "--aidev-agent-adapter-version", bad_adapter_version, "--repo-root", str(repo_root)],
+    )
+    assert module.main() == 1
+    assert "Error:" in capsys.readouterr().out
+    assert module.check_adapter_version_consistency(repo_root) == "0.2.89"
+
+
+def test_check_and_sync_adapter_version_consistency(tmp_path, monkeypatch, capsys):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.90", "0.2.89")
+
+    with pytest.raises(ValueError, match="Adapter version mismatch"):
+        module.check_adapter_version_consistency(repo_root)
+
+    monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
+    assert module.main() == 0
+    assert module.check_adapter_version_consistency(repo_root) == "0.2.90"
+
+    monkeypatch.setattr(sys, "argv", ["update_versions.py", "--check-adapter-version", "--repo-root", str(repo_root)])
+    assert module.main() == 0
+    assert "Adapter version consistent: 0.2.90" in capsys.readouterr().out
+
+
+def test_adapter_version_update_rejected_when_remote_template_excluded(tmp_path, monkeypatch, capsys):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.89", "0.2.89")
+
+    with pytest.raises(ValueError, match="requires 'remote'"):
+        module.update_repo_versions(repo_root, {"adapter": "0.2.90"}, templates="builtin")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "update_versions.py",
+            "--aidev-agent-version",
+            "3.2.0",
+            "--aidev-agent-adapter-version",
+            "0.2.90",
+            "--templates",
+            "builtin",
+            "--repo-root",
+            str(repo_root),
+        ],
+    )
+    assert module.main() == 1
+    assert "Error:" in capsys.readouterr().out
+    # 写前拒绝：源包、模板与附带组件均未被部分修改
+    assert module.check_adapter_version_consistency(repo_root) == "0.2.89"
+    assert 'version = "1.1.0b13"' in (repo_root / "src/agent/pyproject.toml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("scenario", ["missing_file", "mismatch"])
+def test_check_adapter_version_cli_fails_on_missing_or_mismatch(tmp_path, monkeypatch, capsys, scenario):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.90", "0.2.89")
+    if scenario == "missing_file":
+        (repo_root / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION").unlink()
+
+    monkeypatch.setattr(sys, "argv", ["update_versions.py", "--check-adapter-version", "--repo-root", str(repo_root)])
+    assert module.main() == 1
+    assert "Error:" in capsys.readouterr().out
+
+
+def test_sync_adapter_version_cli_fails_on_invalid_source_version(tmp_path, monkeypatch, capsys):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.90rc1", "0.2.89")
+
+    monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
+    assert module.main() == 1
+    assert "Error:" in capsys.readouterr().out
+    assert (repo_root / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION").read_text(
+        encoding="utf-8"
+    ).strip() == "0.2.89"
+
+
+@pytest.mark.parametrize("bad_version", ['1.0.0"\nmalicious="1', "1.0.0;rm -rf /", "invalid-ver"])
+def test_main_rejects_invalid_bulk_version_without_modifying_files(tmp_path, monkeypatch, capsys, bad_version):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _add_adapter_fixture(repo_root, "0.2.89", "0.2.89")
+    before = {path: path.read_bytes() for path in repo_root.rglob("*") if path.is_file()}
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["update_versions.py", bad_version, "--templates", "builtin,remote", "--repo-root", str(repo_root)],
+    )
+    assert module.main() == 1
+    assert "Error:" in capsys.readouterr().out
+    assert {path: path.read_bytes() for path in repo_root.rglob("*") if path.is_file()} == before
