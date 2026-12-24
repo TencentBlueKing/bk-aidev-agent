@@ -7,5 +7,4 @@ if not settings.configured:
         APP_CODE="demo-agent",
         BKAPP_SAAS_PATH="/demo-agent",
         REST_FRAMEWORK={},
-        TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates"}],
     )

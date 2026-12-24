@@ -1,50 +1,58 @@
 # -*- coding: utf-8 -*-
 
 import os
+from collections.abc import Mapping
 
 from aidev_agent.api.bk_aidev import BKAidevApi
 from django.conf import settings
 from django.shortcuts import render
 from rest_framework.views import APIView
 
-
-def _resolve_tenant_id(request) -> str:
-    """解析当前请求的租户 ID：优先取已登录用户租户，兜底应用租户，非多租户返回空串。"""
-    user = getattr(request, "user", None)
-    user_tenant_id = getattr(user, "tenant_id", "")
-    if isinstance(user_tenant_id, str) and user_tenant_id.strip():
-        return user_tenant_id.strip()
-    return os.getenv("BKPAAS_APP_TENANT_ID", "").strip()
+_API_URL_TMPL_KEYS = (
+    "BK_API_URL_TMPL",
+    "BK_APIGW_MANAGER_URL_TMPL",
+    "BK_APIGW_MANAGER_URL_TEMPL",
+)
 
 
-def _resolve_api_url_tmpl() -> str:
-    """解析蓝鲸网关地址模板：优先取 Django settings，依次兜底 PaaS 环境变量。"""
-    for value in (
-        getattr(settings, "BK_API_URL_TMPL", ""),
-        os.getenv("BK_API_URL_TMPL", ""),
-        os.getenv("BK_APIGW_MANAGER_URL_TMPL", ""),
-        os.getenv("BK_APIGW_MANAGER_URL_TEMPL", ""),
-    ):
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+def _first_non_empty_str(*candidates: object) -> str:
+    for value in candidates:
+        if isinstance(value, str) and (cleaned := value.strip()):
+            return cleaned
     return ""
+
+
+def build_index_context(
+    request,
+    agent_name: str,
+    *,
+    app_settings=settings,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """构建首页 home.html 模板上下文。"""
+    env = os.environ if environ is None else environ
+    user = getattr(request, "user", None)
+    saas_path = app_settings.BKAPP_SAAS_PATH
+    return {
+        "SITE_URL": saas_path,
+        "BK_STATIC_URL": saas_path,
+        "BK_API_PREFIX": f"{saas_path}/bk_plugin/plugin_api",
+        "BK_USER_NAME": getattr(user, "username", ""),
+        "BK_TENANT_ID": _first_non_empty_str(
+            getattr(user, "tenant_id", ""),
+            env.get("BKPAAS_APP_TENANT_ID", ""),
+        ),
+        "BK_API_URL_TMPL": _first_non_empty_str(
+            *(getattr(app_settings, key, "") for key in _API_URL_TMPL_KEYS),
+            *(env.get(key, "") for key in _API_URL_TMPL_KEYS),
+        ),
+        "BK_AGENT_NAME": agent_name,
+    }
 
 
 class IndexView(APIView):
     def get(self, request, *args, **kwargs):
         client = BKAidevApi.get_client()
         result = client.api.retrieve_agent_config(path_params={"agent_code": settings.APP_CODE})
-        agent_name = result["data"]["agent_name"]
-        return render(
-            request,
-            "home.html",
-            context=dict(
-                SITE_URL=settings.BKAPP_SAAS_PATH,
-                BK_STATIC_URL=settings.BKAPP_SAAS_PATH,
-                BK_API_PREFIX=settings.BKAPP_SAAS_PATH + "/bk_plugin/plugin_api",
-                BK_USER_NAME=getattr(request.user, "username", ""),
-                BK_TENANT_ID=_resolve_tenant_id(request),
-                BK_API_URL_TMPL=_resolve_api_url_tmpl(),
-                BK_AGENT_NAME=agent_name,
-            ),
-        )
+        context = build_index_context(request, agent_name=result["data"]["agent_name"])
+        return render(request, "home.html", context=context)
