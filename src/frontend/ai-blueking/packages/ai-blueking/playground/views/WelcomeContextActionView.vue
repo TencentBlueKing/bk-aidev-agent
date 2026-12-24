@@ -232,14 +232,14 @@
       <h3 class="doc-panel-title">一、版本与 SDK 要求</h3>
       <p class="doc-desc">
         <code>requestOptions.context</code> 是小鲸组件能力（非 chat-x UI 能力），chat-helper 负责原样透传消息
-        <code>property</code>。新接入建议直接锁定推荐组合，避免跨大版本混用。
+        <code>property</code>。新接入建议锁定三包的相同版本，避免跨大版本混用。
       </p>
       <table class="version-table">
         <thead>
           <tr>
             <th>npm 包</th>
             <th>最低可用版本</th>
-            <th>建议锁定版本</th>
+            <th>示例版本</th>
             <th>说明</th>
           </tr>
         </thead>

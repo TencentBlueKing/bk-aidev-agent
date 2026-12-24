@@ -5,7 +5,8 @@ kind: component
 domain: feedback
 description: 消息悬浮工具栏，组合复制、删除、反馈等工具按钮。
 aiSummary: >
-  消息悬浮工具栏，组合复制、删除、反馈等工具按钮；提供 prepend / append 两端插槽承载消息时间等附加内容。
+  消息悬浮工具栏，组合复制、删除、反馈、溢出「更多」等工具按钮；提供 prepend / append 两端插槽承载消息时间等附加内容。
+  id 为 more 时用 MoreTool 渲染溢出菜单（menuItems）；copyRequestId / agentObservation 仅作菜单项图标，由宿主拼菜单。
   源码位置：src/components/message-tools/message-tools.vue。
 relatedComponents:
   - slug: tool-btn
@@ -86,6 +87,7 @@ AI 消息的操作工具栏组件，由**左侧消息工具区**和**右侧更�
 - 分隔线（`.ai-divider`）与**右侧更新工具区**均仅在 `updateTools` 非空时渲染
 - `updateTools` 中 `id` 为 `like` / `unlike` 的按钮被 `Tippy` 弹窗包裹，点击后展示 `UserFeedback` 反馈表单
 - `updateTools` 中 `id` 为 `delete` 的按钮使用 `DeleteTool` 组件，点击后展示**确认删除弹窗**（含"删除"/"取消"按钮），确认后触发 `onAction`
+- `messageTools` / `updateTools` 中 `id` 为 `more` 的按钮使用 `MoreTool`：点击展开 `menuItems` 溢出菜单，选中项触发 `onAction`，不进入按钮 loading
 - `updateTools` 中其他按钮直接触发 `onAction`，不弹表单
 - `messageTools` 中 `id` 为 `delete` 的按钮同样使用 `DeleteTool` 组件弹确认框
 
@@ -195,6 +197,46 @@ const CONST_UPDATE_TOOLS = [
 ```
 
 > **注意**：`delete` 在 `updateTools` 中**不弹反馈表单**，而是弹出确认删除弹窗（`DeleteTool`）。用户确认后才触发 `onAction`，取消则不触发。
+>
+> `more` **不在**内置 `CONST_UPDATE_TOOLS` 中。宿主（如 `@blueking/ai-blueking`）通过 `updateTools` 追加 `{ id: 'more', menuItems }`，通常放在最右侧。`features.messageObservability` 缺省为 `false`，关闭时 `more` / `copyRequestId` / `agentObservation` 会被过滤。
+
+## 溢出「更多」菜单
+
+`id` 为 `more` 时渲染 `MoreTool`（竖三点），点击后以下拉展示 `menuItems`。菜单项点击把该项转发给 `onAction`，并关闭弹窗。`more`、`copyRequestId`、`agentObservation` 视为本地交互，不进入按钮级 loading。
+
+```vue
+<template>
+  <MessageTools
+    :update-tools="updateTools"
+    :on-action="handleAction"
+  />
+</template>
+
+<script setup lang="ts">
+  import { MessageTools, type IToolBtn } from '@blueking/chat-x';
+
+  const updateTools: IToolBtn[] = [
+    { id: 'like', name: '点赞', description: '点赞' },
+    { id: 'unlike', name: '不满意', description: '不满意' },
+    { id: 'delete', name: '删除', description: '删除' },
+    {
+      id: 'more',
+      name: '更多',
+      description: '更多',
+      menuItems: [
+        { id: 'copyRequestId', name: '复制请求 ID', description: '复制请求 ID' },
+        { id: 'agentObservation', name: 'Agent 观测', description: 'Agent 观测' },
+      ],
+    },
+  ];
+
+  const handleAction = async (tool: IToolBtn) => {
+    if (tool.id === 'copyRequestId') {
+      await navigator.clipboard.writeText('trace-id');
+    }
+  };
+</script>
+```
 
 ## 内置图标 ID
 
@@ -209,10 +251,13 @@ const CONST_UPDATE_TOOLS = [
 | `share`        | 分享                                 |
 | `like`         | 点赞（空心）                         |
 | `unlike`       | 不满意（空心）                       |
-| `delete`       | 删除                                 |
-| `edit`         | 编辑                                 |
-| `activeLike`   | 点赞已激活（实心，由组件内部使用）   |
-| `activeUnLike` | 不满意已激活（实心，由组件内部使用） |
+| `delete`            | 删除                                 |
+| `edit`              | 编辑                                 |
+| `more`              | 更多（竖三点，溢出菜单触发器）       |
+| `copyRequestId`     | 复制请求 ID（用于 `more.menuItems`） |
+| `agentObservation`  | Agent 观测（用于 `more.menuItems`）  |
+| `activeLike`        | 点赞已激活（实心，由组件内部使用）   |
+| `activeUnLike`      | 不满意已激活（实心，由组件内部使用） |
 
 > ID 不在列表中时，按钮显示 `tool.name` 文本。
 
@@ -470,7 +515,7 @@ const CONST_UPDATE_TOOLS = [
 | 属性名             | 类型                                                                                                     | 默认值                | 说明                                                                                                                                 |
 | ------------------ | -------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | messageTools       | `IToolBtn[]`                                                                                             | `CONST_MESSAGE_TOOLS` | 左侧工具列表                                                                                                                         |
-| updateTools        | `IToolBtn[]`                                                                                             | `CONST_UPDATE_TOOLS`  | 右侧工具列表（`like`/`unlike` 弹反馈表单，`delete` 弹确认框，其他直接触发 `onAction`）                                               |
+| updateTools        | `IToolBtn[]`                                                                                             | `CONST_UPDATE_TOOLS`  | 右侧工具列表（`like`/`unlike` 弹反馈表单，`delete` 弹确认框，`more` 弹溢出菜单，其他直接触发 `onAction`）                             |
 | messageToolsStatus | `MessageToolsStatus`                                                                                     | —                     | 工具栏状态：`disabled` 禁用除复制外的按钮和弹窗                                                                                              |
 | onAction           | `(tool: IToolBtn, content?: UserMessage['content'], docSchema?: TagSchema) => Promise<string[] \| void> \| string[] \| void` | —                     | 工具操作回调；`like`/`unlike` 需返回 `string[]` 作为反馈选项；`delete` 确认后触发；非本地按钮（如 `fork`/`rebuild`/`delete`/自定义）返回未决 Promise 时自动在当前按钮展示 loading、禁用同组除 `copy` 外的其余按钮并保持工具栏可见 |
 | tippyOptions       | `AITippyProps`                                                                                           | —                     | 覆盖反馈弹窗和删除确认弹窗的默认配置；可覆盖 `placement` 等                                                                          |
@@ -501,6 +546,7 @@ interface IToolBtn {
   description?: string; // tooltip 文本
   icon?: Component | VNode; // 自定义图标（组件/VNode），优先级高于内置 ToolIconsMap[id]
   loading?: boolean; // 外部受控 loading 态（图标切换为 mini spin 并禁用点击）
+  menuItems?: IToolBtn[]; // 溢出菜单项，仅 id 为 more 时生效
   triggerSelection?: boolean; // 标记点击后进入多选态（复用 share 选择流程），确认走 confirmShare
 }
 

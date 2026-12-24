@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { checkCommit, context, dispatch, grants, main, viaPullRequest } from './frontend-actions.mjs';
+import { checkCommit, context, grants, main, resume, viaPullRequest } from './frontend-actions.mjs';
 import { plan, refresh, sdk, stages, versionKey } from './frontend-batch.mjs';
 import { checkReleaseConfig, PATHS, readJson, prepareReleaseConfig, writeJson } from './frontend-release-version.mjs';
 import {
@@ -131,16 +131,18 @@ test('reject wrong ref, identity, drift, missing predecessor, expired/duplicate 
   };
   context(e, file());
   for (const key of Object.keys(e)) assert.throws(() => context({ ...e, [key]: 'wrong' }, file()));
-  const grant = { name: 'grant-chat-helper-' + sha + '-10' };
+  const grant = { name: ['grant', sha, sha, sha, 1, 10, 11, 12, 13].join('-') };
   for (const bad of [
     [grant, grant],
     [{ ...grant, expired: true }],
-    [{ name: grant.name.replace(sha, 'b'.repeat(40)) }],
+    [{ name: grant.name.replaceAll(sha, 'b'.repeat(40)) }],
+    [{ name: grant.name.replace('-12-', '-11-') }],
+    [{ name: grant.name.slice(0, -3) }],
   ]) {
     assert.throws(() => grants(bad, sha));
   }
-  await assert.rejects(dispatch('chat-x', sha, batch, {}, async () => assert.fail()));
-  const ids = grants([grant], sha);
+  await assert.rejects(resume('chat-x', sha, { ids: {} }, 1, async () => assert.fail()));
+  const proof = grants([grant], sha);
   for (const change of [
     { head_sha: 'a'.repeat(40) },
     { actor: { login: 'writer' } },
@@ -148,7 +150,7 @@ test('reject wrong ref, identity, drift, missing predecessor, expired/duplicate 
     { path: file('chat-x') },
   ]) {
     await assert.rejects(
-      dispatch('chat-x', sha, batch, ids, async () => ({
+      resume('chat-x', sha, proof, 1, async () => ({
         ...source(10, 'chat-helper', sha),
         status: 'completed',
         conclusion: 'success',
@@ -195,6 +197,8 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
   };
   const base = commit('baseline');
   let tip = base;
+  let pinned;
+  let attempt = 1;
   const original = read(PATHS.lockfile);
   const runs = { [batch]: source(batch, null, base) };
   const artifacts = [];
@@ -215,6 +219,10 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
     if (path.startsWith('collaborators/')) return json({ permission });
     if (path === 'git/ref/heads/develop') return json({ object: { sha: tip } });
     if (path.startsWith('git/commits/')) return json(commits[path.split('/').at(-1)]);
+    if (path.startsWith('compare/')) {
+      const [a, b] = path.split('/')[1].split('?')[0].split('...');
+      return json({ status: 'ahead', merge_base_commit: { sha: git('merge-base', a, b) } });
+    }
     if (path === 'https://api.github.com/graphql') {
       if (!body.variables) return protection(tip);
       const { expectedHeadOid, branch, message, fileChanges } = body.variables.input;
@@ -227,6 +235,8 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
       );
       if (lock && denyLock) return json({ errors: ['deny lock'] });
       if (protectedBranch && branch.branchName === 'develop') return json({ errors: ['GH013 protected branch'] });
+      // The API writes on expectedHeadOid, even when the runner has S checked out.
+      if (tip !== git('rev-parse', 'HEAD')) git('update-ref', 'HEAD', tip);
       const oid = commit(message.headline);
       commits[oid] = { sha: oid, message: message.headline, parents: [{ sha: tip }], tree: { sha: git('write-tree') } };
       if (branch.branchName === 'develop') tip = oid;
@@ -328,8 +338,11 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
       GITHUB_ACTOR: 'writer',
       GITHUB_TRIGGERING_ACTOR: 'writer',
       GITHUB_RUN_ID: child ? String(10 + stages.indexOf(stage)) : batch,
-      GITHUB_SHA: child ? tip : base,
-      GITHUB_WORKFLOW_SHA: child ? tip : base,
+      GITHUB_JOB: child ? (stage === 'ai-blueking' ? 'plan' : 'build') : command,
+      GITHUB_SHA: child ? pinned : base,
+      GITHUB_WORKFLOW_SHA: child ? pinned : base,
+      GITHUB_RUN_ATTEMPT: String(attempt),
+      PREPARED_SHA: pinned,
       GH_TOKEN: 'mock',
       GITHUB_WORKFLOW_REF: repo + '/' + file(child ? stage : null) + '@refs/heads/develop',
       VERSION: version,
@@ -340,7 +353,7 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
       GITHUB_OUTPUT: join(root, 'out'),
       HELPER_RUN_ID: inputs?.helper_run_id || '',
       CHAT_X_RUN_ID: inputs?.chat_x_run_id || '',
-      SOURCE_SHA: tip,
+      SOURCE_SHA: pinned,
       GITHUB_STEP_SUMMARY: join(root, 'summary'),
     });
     writeFileSync('out', '');
@@ -366,16 +379,37 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
   git('restore', '.');
   driftBeforeCommit = false;
   tip = base;
-  const S = (await execute('prepare')).sha;
-  assert.notEqual(S, base);
-  assert.equal(tip, S);
+  const P = (await execute('prepare')).sha;
+  assert.notEqual(P, base);
+  assert.equal(tip, P);
   assert.equal(readJson(PATHS.web).version, docs);
   assert.match(read(PATHS.lockfile), /link:\.\.\/ai-blueking\/packages\/chat-x/);
   const prepared = read(PATHS.lockfile);
+  // Another PR can merge while the job to reserve children is queued.
+  writeFileSync('unrelated.txt', 'first');
+  git('add', 'unrelated.txt');
+  const S = commit('unrelated');
+  git('checkout', '-q', '--detach', P);
+  tip = S;
+  pinned = P;
+  const reservation = await execute('reserve');
+  assert.equal(reservation.sha, S);
+  assert.equal(dispatches.length, 4);
+  artifacts.push({ name: reservation.grant });
+  assert.equal((await execute('reserve')).sha, S);
+  assert.equal(dispatches.length, 4);
+  pinned = S;
+  git('checkout', '-q', '--detach', S);
+  // Match beta.10: an unrelated PR merges while helper is queued. Keep
+  // every checkout on S; the eventual lock commit must include the new file.
+  writeFileSync('adapter.txt', 'preserve me');
+  git('add', 'adapter.txt');
+  const concurrent = commit('adapter change');
+  git('checkout', '-q', '--detach', S);
+  tip = concurrent;
   for (const [i, stage] of stages.entries()) {
-    const result = await execute('dispatch', stage);
+    const result = await execute('resume', stage);
     const run = runs[result.run];
-    artifacts.push({ name: result.grant });
     await execute('authorize', stage, true);
     if (i === 2 || i === 3) {
       // Failed pre-write smoke or docs build. No completed package can be dispatched again.
@@ -383,10 +417,10 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
       run.conclusion = 'failure';
       Object.assign(process.env, { CHILD: result.run, ATTEMPT: '1' });
       await assert.rejects(execute('wait', stage), /Child/);
-      const retry = await execute('dispatch', stage);
+      attempt++;
+      const retry = await execute('resume', stage);
       assert.equal(retry.run, result.run);
       assert.equal(retry.attempt, '2');
-      assert.equal(retry.fresh, 'false');
       assert.equal(writes.length, i);
       await execute('authorize', stage, true);
     }
@@ -434,19 +468,22 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
   assert.equal(dispatches.length, 4);
   assert.deepEqual(writes, [...sdk, 'ai-blueking-docs']);
   await assert.rejects(execute('writeback'), /deny lock/);
-  git('restore', '--staged', PATHS.lockfile);
+  git('restore', '--staged', '.');
   git('restore', PATHS.lockfile);
   denyLock = false;
   driftBeforeCommit = true;
   await assert.rejects(execute('writeback'), /expectedHeadOid changed/);
   assert.equal(tip, 'concurrent-commit');
-  git('restore', '--staged', PATHS.lockfile);
+  git('restore', '--staged', '.');
   git('restore', PATHS.lockfile);
   driftBeforeCommit = false;
-  tip = S;
+  tip = concurrent;
   await execute('writeback');
   assert.notEqual(tip, S);
-  assert.equal(git('diff', '--name-only', S, tip), PATHS.lockfile);
+  assert.equal(git('rev-parse', tip + '^'), concurrent);
+  assert.equal(git('show', tip + ':adapter.txt'), 'preserve me');
+  assert.equal(git('show', tip + ':unrelated.txt'), 'first');
+  assert.equal(git('diff', '--name-only', concurrent, tip), PATHS.lockfile);
   for (const name of sdk) assert(read(PATHS.lockfile).includes(packages[name].dist.integrity));
   assert.equal(dispatches.length, 4);
 });
@@ -458,6 +495,9 @@ test('workflow contracts isolate OIDC, candidate smoke, PyPI and read-only promo
     ['version'],
   );
   assert.match(form, /cancel-in-progress: false/);
+  assert.match(form, /reserve:[\s\S]*frontend-actions.mjs reserve[\s\S]*actions\/upload-artifact/);
+  assert.equal(form.match(/SOURCE_SHA: \$\{\{ needs.reserve.outputs.sha \}\}/g)?.length, 5);
+  assert.doesNotMatch(form, /frontend-actions.mjs dispatch/);
   assert.doesNotMatch(form, /id-token: write|workflow_call|npm publish/);
   for (const stage of stages) {
     const yml = read(file(stage));

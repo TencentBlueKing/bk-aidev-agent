@@ -26,6 +26,7 @@
 
 import type { Component, VNode } from 'vue';
 
+import type { Message } from '../ag-ui/types';
 import type { ToolIcons } from '../icons/tools';
 import type { TippyOptions } from 'vue-tippy';
 
@@ -36,6 +37,10 @@ export enum MessageToolsStatus {
 
 export type AITippyProps = Partial<Pick<TippyOptions, 'appendTo' | 'placement' | 'zIndex'>>;
 
+/** 按当前助手消息组返回增量工具配置，合并内置工具和应用 features 仍由容器负责。 */
+export type MessageToolsResolver = (messages: readonly Message[]) => IToolBtn[];
+export type MessageToolsConfig = IToolBtn[] | MessageToolsResolver;
+
 export interface IToolBtn {
   description?: string;
   // 自定义图标（组件或 VNode），优先级高于内置 ToolIconsMap；配合自定义 id 使用
@@ -44,6 +49,8 @@ export interface IToolBtn {
   id?: (string & {}) | ToolIcons;
   // 是否处于加载中态（图标切换为 mini spin 并禁用点击）
   loading?: boolean;
+  /** 溢出菜单项，仅 `more` 使用 */
+  menuItems?: IToolBtn[];
   name?: string;
   // 标记该按钮点击后进入多选态（复用 share 的选择流程），确认走 confirmShare
   triggerSelection?: boolean;

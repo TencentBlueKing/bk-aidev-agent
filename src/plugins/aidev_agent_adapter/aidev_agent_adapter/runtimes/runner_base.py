@@ -152,18 +152,21 @@ class BaseRuntimeRunner(RuntimeLauncher):
     ) -> ModelRoute | None:
         if not snapshot.model_code:
             raise ValueError(f"{self.display_name} requires a bound platform model")
-        trace_parent = getattr(adapter, "trace_parent", None) or getattr(
-            getattr(adapter, "runtime", None), "trace_parent", None
-        )
+        runtime = getattr(adapter, "runtime", None)
+        trace_parent = getattr(adapter, "trace_parent", None) or getattr(runtime, "trace_parent", None)
+        model_parent = getattr(adapter, "model_parent", None) or getattr(runtime, "model_parent", None)
         return ModelRoute(
             settings=settings,
             model=snapshot.model_code,
             trace_parent=trace_parent,
+            model_parent=model_parent,
             token_provider=store,
             extra_headers={"X-Model-Name": snapshot.model_code},
             fallback_model=snapshot.fallback_model,
             generation_options=snapshot.generation_options,
             span_name=self.model_span_name,
+            agent_id=snapshot.agent_id,
+            agent_name=snapshot.agent_name,
         )
 
     async def after_snapshot_prepared(
@@ -194,11 +197,18 @@ class BaseRuntimeRunner(RuntimeLauncher):
         if daemon_ready_ms is not None:
             return daemon_ready_ms
         started = asyncio.get_running_loop().time()
-        async with asyncio.timeout(self.ready_timeout):
-            if self.prewarm_sessions:
-                await adapter.ready(prewarm_sessions=True)
-            else:
-                await adapter.ready()
+        try:
+            async with asyncio.timeout(self.ready_timeout):
+                if self.prewarm_sessions:
+                    await adapter.ready(prewarm_sessions=True)
+                else:
+                    await adapter.ready()
+        except Exception:
+            finder = getattr(adapter, "unrecovered_discovery_failure", None)
+            discovery_error = finder() if callable(finder) else None
+            if discovery_error is not None:
+                raise discovery_error from None
+            raise
         return round((asyncio.get_running_loop().time() - started) * 1000)
 
     async def serve_resident(

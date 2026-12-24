@@ -17,6 +17,8 @@ export interface ChatFeatures {
   messageEdit?: boolean;
   messageFeedback?: boolean | { like?: boolean; unlike?: boolean };
   messageMinimap?: boolean;
+  /** 消息栏观测入口（复制请求 ID / Agent 观测）。缺省关闭。 */
+  messageObservability?: boolean;
   messageRebuild?: boolean;
   messageShare?: boolean;
 

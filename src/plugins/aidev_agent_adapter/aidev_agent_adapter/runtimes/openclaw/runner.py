@@ -21,6 +21,7 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
+from .acp import OpenClawACP
 from .gateway_client import direct_gateway_enabled
 from .reload import ResidentGateway
 from .spec import OpenClawSpec
@@ -57,6 +58,7 @@ from ...services.proxies import (
     runtime_mcp_config,
 )
 from ...services.runner import serve_runner
+from ...services.tool_runtime import DiscoveryTracker
 from ...telemetry import progress
 from ...telemetry.engine_relay import engine_trace_receiver
 from ...telemetry.otel import configure_otel, configure_relay_otel, platform_engine_export
@@ -442,7 +444,8 @@ class OpenClawLauncher(BaseRuntimeRunner):
 
     async def setup_runtime_services(self, stack: AsyncExitStack, settings: Settings, prompt: str | None) -> None:
         if not os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") and prompt is None:
-            await stack.enter_async_context(engine_trace_receiver(settings))
+            suppress_tool_spans = direct_gateway_enabled(settings, settings.engine_env)
+            await stack.enter_async_context(engine_trace_receiver(settings, suppress_tool_spans=suppress_tool_spans))
 
     def create_platform_client(self, settings: Settings):
         return PlatformClient(settings)
@@ -584,11 +587,16 @@ async def prepare_generation(
             extra_headers={"X-Model-Name": snapshot.model_code},
             fallback_model=snapshot.fallback_model,
             generation_options=snapshot.generation_options,
+            agent_id=snapshot.agent_id,
+            agent_name=snapshot.agent_name,
         )
         stack.callback(setattr, model_proxy, "route", None)
     mcp_routes = getattr(snapshot, "mcp_routes", None)
+    discovery_tracker = DiscoveryTracker(is_active=_has_active_turn) if mcp_routes else None
     if mcp_routes:
-        mcp_urls = await stack.enter_async_context(runtime_mcp_config(mcp_routes, store, is_active=_has_active_turn))
+        mcp_urls = await stack.enter_async_context(
+            runtime_mcp_config(mcp_routes, store, is_active=_has_active_turn, discovery_tracker=discovery_tracker)
+        )
         _rewrite_openclaw_mcp_urls(snapshot, mcp_urls)
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
     env = {**settings.engine_env, **snapshot.environment}
@@ -616,9 +624,17 @@ async def prepare_generation(
     adapter = await stack.enter_async_context(Adapter(settings, snapshot))
     adapter._granted_snapshot_path = getattr(snapshot, "path", None)
     active_adapter[0] = adapter
+    if discovery_tracker is not None and isinstance(getattr(adapter, "runtime", None), OpenClawACP):
+        adapter.runtime.set_discovery_tracker(discovery_tracker)
     if not reused:
         with progress.phase("openclaw.gateway.wait_ready"), startup_span(tracer, "openclaw.gateway.wait_ready"):
-            await wait_for_gateway(gateway)
+            try:
+                await wait_for_gateway(gateway)
+            except Exception:
+                discovery_error = discovery_tracker.unrecovered_failure() if discovery_tracker is not None else None
+                if discovery_error is not None:
+                    raise discovery_error from None
+                raise
     return adapter, gateway, round((loop.time() - gateway_started) * 1000), applied
 
 
@@ -682,8 +698,15 @@ async def run_generation(
                 credential_store=store,
             )
             if prompt is None:
-                async with asyncio.timeout(GATEWAY_READY_TIMEOUT):
-                    await adapter.ready(prewarm_sessions=True)
+                try:
+                    async with asyncio.timeout(GATEWAY_READY_TIMEOUT):
+                        await adapter.ready(prewarm_sessions=True)
+                except Exception:
+                    if isinstance(adapter, Adapter):
+                        discovery_error = adapter.unrecovered_discovery_failure()
+                        if discovery_error is not None:
+                            raise discovery_error from None
+                    raise
             _PROPAGATOR.inject(registration_trace)
         logger.info("OpenClaw Gateway ready in %d ms", gateway_ready_ms)
         refresh_credential = _LAUNCHER.make_credential_refresher(store, adapter)

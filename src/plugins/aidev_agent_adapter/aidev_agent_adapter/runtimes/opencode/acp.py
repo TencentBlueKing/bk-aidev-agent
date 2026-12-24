@@ -5,13 +5,14 @@ import logging
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 
-from opentelemetry import context
+from opentelemetry import context, trace
 
 from .spec import OpenCodeSpec
 from ..acp import ACPRuntime
 from ..assets import runtime_files
 from ...packages.storage import engine_writable_directory
 from ...services.proxies import runtime_mcp_config
+from ...services.tool_runtime import DiscoveryTracker
 from ...telemetry.hermes_tools import ToolExecutionSpans
 
 logger = logging.getLogger(__name__)
@@ -43,17 +44,28 @@ def _materialize_runtime_config(runtime_dir: Path, snapshot_path: Path, mcp_urls
 class OpenCodeACP(ACPRuntime):
     def __init__(self) -> None:
         self._turns: dict[str, ToolExecutionSpans] = {}
+        self._discovery_tracker: DiscoveryTracker | None = None
+
+    def unrecovered_discovery_failure(self):
+        return self._discovery_tracker.unrecovered_failure() if self._discovery_tracker is not None else None
+
+    def mark_discovery_ready(self) -> None:
+        if self._discovery_tracker is not None:
+            self._discovery_tracker.mark_ready()
 
     @asynccontextmanager
     async def connect(self, settings, snapshot, cwd, env, start_acp):
         del cwd
         async with AsyncExitStack() as stack:
             mcp_routes = getattr(snapshot, "mcp_routes", None)
+            tracker = DiscoveryTracker(is_active=self.has_active_turn)
+            self._discovery_tracker = tracker
             urls = await stack.enter_async_context(
                 runtime_mcp_config(
                     mcp_routes,
                     lambda: settings.access_token.get_secret_value(),
                     is_active=self.has_active_turn,
+                    discovery_tracker=tracker,
                 )
             )
             runtime_root = engine_writable_directory(
@@ -76,7 +88,13 @@ class OpenCodeACP(ACPRuntime):
             env["XDG_DATA_HOME"] = str(data_dir)
             env["XDG_CACHE_HOME"] = str(cache_dir)
             env["TMPDIR"] = str(tmp_dir)
-            connection, process = await stack.enter_async_context(start_acp(env))
+            try:
+                connection, process = await stack.enter_async_context(start_acp(env))
+            except Exception:
+                discovery_error = tracker.unrecovered_failure()
+                if discovery_error is not None:
+                    raise discovery_error from None
+                raise
             yield connection, process
 
     @contextmanager
@@ -92,12 +110,28 @@ class OpenCodeACP(ACPRuntime):
                 self._turns.pop(session)
 
     def trace_parent(self, session: str = "") -> context.Context | None:
-        if session and (active := self._turns.get(session)):
-            return active._parent
-        if self._turns:
-            # 并发会话下 OpenCode 不传 session header，回退至最新活跃回合避免模型代理 403。
-            return next(reversed(self._turns.values()))._parent
+        if session:
+            active = self._turns.get(session)
+            return active._parent if active else None
+        if len(self._turns) == 1:
+            return next(iter(self._turns.values()))._parent
         return None
+
+    def model_parent(self, trace_id: int) -> context.Context | None:
+        """并发会话下按可验证的 trace_id 精确归属，归属不明时返回隔离上下文禁止跨会话补字段。"""
+        parents = [active._parent for active in self._turns.values()]
+        valid = [parent for parent in parents if trace.get_current_span(parent).get_span_context().is_valid]
+        if not valid:
+            return None
+        if not trace_id and len(parents) == 1:
+            return valid[0]
+        if trace_id:
+            matches = [
+                parent for parent in valid if trace.get_current_span(parent).get_span_context().trace_id == trace_id
+            ]
+            if len(matches) == 1:
+                return matches[0]
+        return context.Context()
 
     def observe_update(self, session, update):
         if active := self._turns.get(session):

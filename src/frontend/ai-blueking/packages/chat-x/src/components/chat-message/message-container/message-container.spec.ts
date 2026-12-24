@@ -199,12 +199,18 @@ const createUserMessage = (id: string, content: string, messageId = 1): UserMess
   status: MessageStatus.Complete,
 });
 
-const createAssistantMessage = (id: string, content: string, messageId = 2): AssistantMessage => ({
+const createAssistantMessage = (
+  id: string,
+  content: string,
+  messageId = 2,
+  property?: AssistantMessage['property'],
+): AssistantMessage => ({
   id,
   content,
   messageId,
   role: MessageRole.Assistant,
   status: MessageStatus.Complete,
+  ...(property ? { property } : {}),
 });
 
 const createToolMessage = (
@@ -2042,6 +2048,7 @@ describe('MessageContainer', () => {
       JSON.parse(w.find('.mock-message-tools').attributes(attr) ?? '[]') as Array<{
         description?: string;
         id?: string;
+        menuItems?: Array<{ id?: string }>;
       }>;
 
     const mountAssistant = (extra: Record<string, unknown>) => {
@@ -2110,6 +2117,41 @@ describe('MessageContainer', () => {
 
       const tools = readTools(wrapper, 'data-update-tools-json');
       expect(tools.map(tool => tool.id)).toEqual(['like', 'unlike', 'collect']);
+    });
+
+    it('动态 updateTools 只接收当前组消息，各组独立合并内置工具', () => {
+      const first = createAssistantMessage('1', 'first', 1);
+      const second = createAssistantMessage('2', 'second', 2);
+      const last = createAssistantMessage('4', 'last', 4);
+      const messages = [first, second, createUserMessage('3', 'next', 3), last];
+      const updateTools = vi.fn((group: readonly Message[]) =>
+        group.length > 1 ? [{ id: 'like', description: '有用' }, { id: 'collect' }] : [],
+      );
+      wrapper = mountAssistant({ messages, messageGroups: buildGroups(messages), updateTools });
+
+      expect(updateTools).toHaveBeenCalledWith([first, second]);
+      expect(updateTools).toHaveBeenCalledWith([last]);
+      const groups = wrapper.findAll('.mock-message-tools');
+      expect(groups).toHaveLength(2);
+      expect(readTools(wrapper, 'data-update-tools-json')[0].description).toBe('有用');
+      expect(groups[0].attributes('data-update-tools-count')).toBe('4');
+      expect(groups[1].attributes('data-update-tools-count')).toBe('3');
+    });
+
+    it('动态工具与静态工具遵循同一套功能开关，保留传入的菜单及顺序', async () => {
+      const menuItems = [{ id: 'copyRequestId' }];
+      wrapper = mountAssistant({
+        updateTools: () => [{ id: 'more', menuItems }],
+        features: { messageObservability: true },
+      });
+      const tools = readTools(wrapper, 'data-update-tools-json');
+      expect(tools.map(tool => tool.id)).toEqual(['like', 'unlike', 'delete', 'more']);
+      expect(tools[3].menuItems).toEqual(menuItems);
+
+      await wrapper.setProps({ features: { messageObservability: false, messageDelete: false } });
+      expect(readTools(wrapper, 'data-update-tools-json').map(tool => tool.id)).toEqual(['like', 'unlike']);
+      await wrapper.setProps({ updateTools: [{ id: 'collect' }] });
+      expect(readTools(wrapper, 'data-update-tools-json').map(tool => tool.id)).toEqual(['like', 'unlike', 'collect']);
     });
 
     it('userMessageTools 应透传给 MessageRender 的 messageTools', async () => {

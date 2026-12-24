@@ -32,7 +32,6 @@ class PiLauncher(BaseRuntimeRunner):
     binary_name = "pi"
     display_name = "Pi"
     default_command_args = ("--mode", "rpc")
-    model_span_name = "pi.model.call"
 
     def configure_proxy_profile(self, settings: Settings, address: str) -> None:
         _configure_proxy_profile(settings, address)

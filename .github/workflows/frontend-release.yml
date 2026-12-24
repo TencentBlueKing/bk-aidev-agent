@@ -71,66 +71,84 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/frontend-actions.mjs prepare
 
-  helper:
-    needs: [prepare]
+  reserve:
+    needs: prepare
     runs-on: ubuntu-latest
     permissions: &dispatch-permissions
       actions: write
       contents: read
-    env:
-      STAGE: chat-helper
-      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
-    steps: &dispatch-steps
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-      - id: dispatch
+      - name: Pin four develop runs before granting any release
+        id: pin
         env:
+          PREPARED_SHA: ${{ needs.prepare.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/frontend-actions.mjs dispatch
+        run: node scripts/frontend-actions.mjs reserve
       - uses: actions/upload-artifact@v4
-        if: steps.dispatch.outputs.fresh == 'true'
+        if: steps.pin.outputs.grant != ''
         with:
-          name: ${{ steps.dispatch.outputs.grant }}
+          name: ${{ steps.pin.outputs.grant }}
           path: ${{ runner.temp }}/grant.json
           if-no-files-found: error
           retention-days: 30
+
+  helper:
+    needs: reserve
+    runs-on: ubuntu-latest
+    permissions: *dispatch-permissions
+    env:
+      STAGE: chat-helper
+      SOURCE_SHA: ${{ needs.reserve.outputs.sha }}
+    steps: &watch-steps
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: child
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/frontend-actions.mjs resume
       - name: Wait for this exact child and attempt
         env:
           GH_TOKEN: ${{ github.token }}
-          CHILD: ${{ steps.dispatch.outputs.run }}
-          ATTEMPT: ${{ steps.dispatch.outputs.attempt }}
+          CHILD: ${{ steps.child.outputs.run }}
+          ATTEMPT: ${{ steps.child.outputs.attempt }}
         run: node scripts/frontend-actions.mjs wait
 
   chat:
-    needs: [prepare, helper]
+    needs: [reserve, helper]
     runs-on: ubuntu-latest
     permissions: *dispatch-permissions
     env:
       STAGE: chat-x
-      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
-    steps: *dispatch-steps
+      SOURCE_SHA: ${{ needs.reserve.outputs.sha }}
+    steps: *watch-steps
 
   ai:
-    needs: [prepare, chat]
+    needs: [reserve, chat]
     runs-on: ubuntu-latest
     permissions: *dispatch-permissions
     env:
       STAGE: ai-blueking
-      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
-    steps: *dispatch-steps
+      SOURCE_SHA: ${{ needs.reserve.outputs.sha }}
+    steps: *watch-steps
 
   docs:
-    needs: [prepare, ai]
+    needs: [reserve, ai]
     runs-on: ubuntu-latest
     permissions: *dispatch-permissions
     env:
       STAGE: ai-blueking-docs
-      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
-    steps: *dispatch-steps
+      SOURCE_SHA: ${{ needs.reserve.outputs.sha }}
+    steps: *watch-steps
 
   writeback:
-    needs: [prepare, docs]
+    needs: [reserve, docs]
     environment: npm-release
     runs-on: ubuntu-latest
     permissions:
@@ -140,11 +158,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ needs.reserve.outputs.sha }}
           persist-credentials: false
       - name: Recompute only the verified SDK lock delta
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+          SOURCE_SHA: ${{ needs.reserve.outputs.sha }}
           VERSION: ${{ inputs.version }}
         run: node scripts/frontend-actions.mjs writeback

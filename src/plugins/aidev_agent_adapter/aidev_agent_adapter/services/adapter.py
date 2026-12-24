@@ -19,7 +19,7 @@ from .builtin_mcp import knowledge_prompt
 from .config_sync import Snapshot
 from .journal import Journal
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
-from ..packages.process import spawn_isolated_stdio_transport
+from ..packages.process import BoundedStderrCollector, spawn_isolated_stdio_transport
 from ..packages.session_code import SessionCodeValidator
 from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, resolve_writable_directory
 from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
@@ -28,7 +28,14 @@ from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
 from ..runtimes.driver import EngineDriver, get_engine_driver
 from ..runtimes.specs import create_acp_runtime
+from ..telemetry.genai_contract import build_subject_attributes
 from ..telemetry.startup import runtime_attributes, startup_span
+from ..telemetry.turn_context import (
+    TurnTelemetryState,
+    attach_turn_telemetry,
+    build_trusted_tools_from_snapshot,
+    current_trace_id_hex,
+)
 
 logger = logging.getLogger(__name__)
 SESSION_VOLUME = Path("/app/.storage/session")
@@ -49,6 +56,7 @@ _ACP_RUN_DURATION = _METER.create_histogram(
 class ActiveTurn:
     mapper: EventMapper
     mapping_failed: asyncio.Event
+    turn_telemetry: TurnTelemetryState | None = None
 
 
 class Adapter:
@@ -81,6 +89,9 @@ class Adapter:
 
     def has_active_turn(self) -> bool:
         return bool(self._active)
+
+    def unrecovered_discovery_failure(self):
+        return self.runtime.unrecovered_discovery_failure()
 
     async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
         callback = self._on_session_bound
@@ -144,21 +155,58 @@ class Adapter:
     def runtime(self):
         return create_acp_runtime(self.settings.engine)
 
+    _SHUTDOWN_TIMEOUT: float = 2.0
+
     @asynccontextmanager
     async def _start_acp(self, environment):
         command = wrap_engine_command(self.settings.command or [self.settings.engine, "acp"])
-        async with spawn_isolated_stdio_transport(
-            *command,
-            env=environment,
-            cwd=self.working_directory,
-            stderr=asyncio.subprocess.DEVNULL,
-        ) as (reader, writer, process):
-            connection = connect_to_agent(self, writer, reader)
-            try:
-                await connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities())
-                yield connection, process
-            finally:
-                await connection.close()
+        stderr_collector: BoundedStderrCollector | None = None
+        try:
+            async with spawn_isolated_stdio_transport(
+                *command,
+                env=environment,
+                cwd=self.working_directory,
+                stderr=asyncio.subprocess.PIPE,
+                shutdown_timeout=self._SHUTDOWN_TIMEOUT,
+            ) as (reader, writer, process):
+                stderr_collector = BoundedStderrCollector(process.stderr)
+                connection = connect_to_agent(self, writer, reader)
+                try:
+                    try:
+                        await connection.initialize(
+                            protocol_version=PROTOCOL_VERSION, client_capabilities=ClientCapabilities()
+                        )
+                    except Exception:
+                        if process.returncode is None:
+                            with suppress(TimeoutError):
+                                await asyncio.wait_for(process.wait(), timeout=0.2)
+                        discovery_error = self.runtime.unrecovered_discovery_failure()
+                        if discovery_error is not None:
+                            logger.warning(
+                                "ACP startup failed due to builtin MCP discovery: engine=%s reason=%s status=%s code=%s request_id=%s",
+                                self.settings.engine,
+                                discovery_error.diagnostic.reason,
+                                discovery_error.diagnostic.http_status,
+                                discovery_error.diagnostic.error_code,
+                                discovery_error.diagnostic.request_id,
+                            )
+                            raise discovery_error from None
+                        if process.returncode is not None:
+                            await stderr_collector.wait_drained(timeout=0.2)
+                            logger.warning(
+                                "ACP process exited during startup: engine=%s status=%s hint=%s",
+                                self.settings.engine,
+                                process.returncode,
+                                stderr_collector.sanitized_hint(),
+                            )
+                            raise RuntimeError(f"Engine process exited with status {process.returncode}") from None
+                        raise
+                    yield connection, process
+                finally:
+                    await connection.close()
+        finally:
+            if stderr_collector is not None:
+                await stderr_collector.close(drain_timeout=0.2)
 
     async def _connect(self) -> None:
         await self._reset_dead_connection()
@@ -183,6 +231,7 @@ class Adapter:
 
     async def ready(self, *, prewarm_sessions: bool = False) -> None:
         connection = await self._ensure_connected()
+        self.runtime.mark_discovery_ready()
         self._prewarm_sessions = prewarm_sessions
         self._start_standby(connection)
 
@@ -265,6 +314,12 @@ class Adapter:
                 logger.warning("ACP event mapping failed: session_id=%s error=%s", session_id, type(exc).__name__)
                 active.mapping_failed.set()
                 return
+            if active.turn_telemetry is not None:
+                source_id = getattr(update, "tool_call_id", None)
+                if isinstance(source_id, str) and source_id:
+                    mapped = active.mapper.tools.get(source_id)
+                    if isinstance(mapped, dict) and isinstance(mapped.get("id"), str):
+                        active.turn_telemetry.register_ui_mapping(source_id, mapped["id"])
             if not active.mapper.done:
                 self.runtime.observe_update(session_id, update)
 
@@ -394,8 +449,26 @@ class Adapter:
     async def _run_locked(self, run_id: str, thread_id: str, text: str) -> None:
         mapper = EventMapper(self.journal, run_id, thread_id)
         mapping_failed = asyncio.Event()
-        entry = ActiveTurn(mapper, mapping_failed)
+        engine_code = (
+            self.settings.engine.value if hasattr(self.settings.engine, "value") else str(self.settings.engine)
+        )
+        turn_telemetry = TurnTelemetryState(
+            engine=engine_code,
+            run_id=run_id,
+            thread_id=thread_id,
+            trace_id=current_trace_id_hex(),
+            subject_attrs=build_subject_attributes(
+                engine=engine_code,
+                agent_code=self.settings.agent_code,
+                agent_id=self.snapshot.agent_id,
+                agent_name=self.snapshot.agent_name,
+                conversation_id=thread_id,
+            ),
+            trusted_tools=build_trusted_tools_from_snapshot(self.snapshot),
+        )
+        entry = ActiveTurn(mapper, mapping_failed, turn_telemetry=turn_telemetry)
         observers = ExitStack()
+        telemetry_token = context.attach(attach_turn_telemetry(turn_telemetry))
         connection = None
         session_id = None
         started = time.monotonic()
@@ -485,6 +558,7 @@ class Adapter:
             )
         finally:
             observers.close()
+            context.detach(telemetry_token)
             span.set_attribute("aidev.run.outcome", outcome)
             attrs = {"engine": self.settings.engine, "outcome": outcome}
             _ACP_RUNS.add(1, attrs)

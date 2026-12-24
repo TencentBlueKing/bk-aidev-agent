@@ -900,6 +900,8 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 - **自定义图标**：通过 `icon`（组件/VNode）为自定义按钮提供图标，优先级高于内置 `ToolIconsMap`
 - 不传 `messageTools` / `updateTools` 时，各自使用内置默认列表
 
+`ChatContainer` 和 `MessageContainer` 的 `updateTools` 也可以传入同步函数 `(messages: readonly Message[]) => IToolBtn[]`。参数只包含当前助手消息组。返回值仍按上述规则合并，返回 `[]` 表示不追加或覆盖工具。直接使用 `MessageTools` 时仍传入解析后的数组。
+
 ```vue
 <template>
   <MessageContainer
@@ -1231,7 +1233,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | features | `MessageContainerFeatures` | `{}` | [消息工具、过程折叠和历史编辑功能](./chat-container#features)。 |
 | messageStatus            | `MessageStatus`                                                                              | —       | 当前整体消息状态。为 `streaming` / `stop-loading` / `fetching` / `pending` 时默认显示「停止生成」，并让最后一组助手过程状态显示「处理中」。`ChatContainer` 会结合末尾 Loading 占位推导 `fetching` 等再传入 |
 | messageTools             | `IToolBtn[]`                                                                                 | —       | 助手侧主工具组。按 `id` 与 `CONST_MESSAGE_TOOLS` 合并后，由 `features` 控制内置项显隐，详见[自定义消息工具栏](#自定义消息工具栏) |
-| updateTools              | `IToolBtn[]`                                                                                 | —       | AI 消息右侧反馈工具（点赞/踩/删除等）的自定义配置；按 `id` 与内置 `CONST_UPDATE_TOOLS` 合并，规则同上                                     |
+| updateTools              | `MessageToolsConfig`                                                                         | —       | AI 消息右侧反馈工具。支持 `IToolBtn[]` 或 `MessageToolsResolver`，按 `id` 与内置 `CONST_UPDATE_TOOLS` 合并，规则同上 |
 | userMessageTools         | `IToolBtn[]`                                                                                 | —       | 自定义用户消息工具组，透传给 `MessageRender` → `UserMessage`；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，内置项显隐由 `features` 控制     |
 | messageToolsStatus       | `MessageToolsStatus`                                                                         | —       | 工具栏状态，透传给 `MessageTools` 和 `MessageRender`                                                                                     |
 | messageToolsTippyOptions | `AITippyProps`                                                                               | —       | 透传给 `MessageTools` 和 `MessageRender`（进而透传给 `UserMessage` 的工具栏）的 Tippy 配置，用于自定义 tooltip 挂载点、位置等（如 `appendTo`、`placement`、`zIndex`） |

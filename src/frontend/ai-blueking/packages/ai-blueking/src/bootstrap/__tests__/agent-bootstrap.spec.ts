@@ -98,5 +98,35 @@ describe('agent-bootstrap', () => {
 
       expect(fetch).not.toHaveBeenCalled();
     });
+
+    it('loads observability only when msgObservability is enabled', async () => {
+      const chatHelper = createMockChatHelper();
+      chatHelper.agent.info = ref({
+        capabilities: { msgObservability: true },
+      }) as typeof chatHelper.agent.info;
+
+      await runAgentBootstrap(chatHelper);
+
+      expect(chatHelper.agent.getObservability).toHaveBeenCalled();
+    });
+
+    it('skips observability when the capability is missing or false', async () => {
+      const chatHelper = createMockChatHelper();
+      chatHelper.agent.info = ref({ capabilities: { msgObservability: false } }) as typeof chatHelper.agent.info;
+
+      await runAgentBootstrap(chatHelper);
+
+      expect(chatHelper.agent.getObservability).not.toHaveBeenCalled();
+    });
+
+    it('does not fail bootstrap when getObservability rejects', async () => {
+      const chatHelper = createMockChatHelper();
+      chatHelper.agent.info = ref({
+        capabilities: { msgObservability: true },
+      }) as typeof chatHelper.agent.info;
+      vi.mocked(chatHelper.agent.getObservability).mockRejectedValueOnce(new Error('observability failed'));
+
+      await expect(runAgentBootstrap(chatHelper)).resolves.toBeUndefined();
+    });
   });
 });

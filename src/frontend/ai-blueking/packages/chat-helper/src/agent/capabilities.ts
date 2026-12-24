@@ -31,9 +31,13 @@ export const isAgentCapabilityEnabled = (
 export const pickBooleanCapability = (value: unknown): boolean | undefined =>
   isBoolean(value) ? value : undefined;
 
+/** 消息栏观测入口缺省关闭；仅 capabilities.msg_observability === true 时开启。 */
+export const isMsgObservabilityEnabled = (info?: IAgentInfo | null): boolean =>
+  info?.capabilities?.msgObservability === true;
+
 export const transferAgentCapabilities = (raw: unknown): IAgentCapabilities | undefined => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const { session_steer, msg_edit, msg_delete, msg_rebuild, session_fork, ...rest } = raw as Record<
+  const { session_steer, msg_edit, msg_delete, msg_rebuild, session_fork, msg_observability, ...rest } = raw as Record<
     string,
     unknown
   >;
@@ -43,10 +47,12 @@ export const transferAgentCapabilities = (raw: unknown): IAgentCapabilities | un
   const messageDelete = pickBooleanCapability(msg_delete);
   const messageRebuild = pickBooleanCapability(msg_rebuild);
   const sessionFork = pickBooleanCapability(session_fork);
+  const msgObservability = pickBooleanCapability(msg_observability);
   if (sessionSteer !== undefined) capabilities.sessionSteer = sessionSteer;
   if (messageEdit !== undefined) capabilities.messageEdit = messageEdit;
   if (messageDelete !== undefined) capabilities.messageDelete = messageDelete;
   if (messageRebuild !== undefined) capabilities.messageRebuild = messageRebuild;
   if (sessionFork !== undefined) capabilities.sessionFork = sessionFork;
+  if (msgObservability !== undefined) capabilities.msgObservability = msgObservability;
   return capabilities;
 };

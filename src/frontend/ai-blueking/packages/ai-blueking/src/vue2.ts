@@ -279,7 +279,7 @@ export default createVue2Wrapper(AIBlueking, {
       default: undefined,
     },
     updateTools: {
-      type: Array,
+      type: [Array, Function],
       default: undefined,
     },
     hideDefaultTrigger: {
@@ -511,7 +511,7 @@ export const ChatBotV2 = createVue2Wrapper(ChatBot, {
       default: undefined,
     },
     updateTools: {
-      type: Array,
+      type: [Array, Function],
       default: undefined,
     },
     enableSelection: {

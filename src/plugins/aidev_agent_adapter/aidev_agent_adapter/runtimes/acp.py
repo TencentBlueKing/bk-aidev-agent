@@ -39,3 +39,9 @@ class ACPRuntime:
 
     def has_active_turn(self) -> bool:
         return False
+
+    def unrecovered_discovery_failure(self):
+        return None
+
+    def mark_discovery_ready(self) -> None:
+        pass

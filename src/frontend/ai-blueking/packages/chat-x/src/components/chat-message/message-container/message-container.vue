@@ -102,7 +102,7 @@
               :on-action="(tool: IToolBtn) => handleAgentAction(tool, group.messages)"
               :style="{ visibility: group.isHover || loadingGroupUids.has(group.uid) ? 'visible' : 'hidden' }"
               :tippy-options="props.messageToolsTippyOptions"
-              :update-tools="updateTools"
+              :update-tools="resolveUpdateTools(group.messages)"
               @feedback="
                 (tool: IToolBtn, reasonList: string[], otherReason: string) =>
                   messageActions.onAgentFeedback(tool, group.messages, reasonList, otherReason)
@@ -171,7 +171,7 @@
   import { ArrowDownIcon, CloseCircleIcon } from '../../../icons';
   import { t } from '../../../lang/lang';
   import { type Token } from '../../../markdown-it';
-  import { MessageToolsStatus } from '../../../types/tool';
+  import { type MessageToolsConfig, type MessageToolsResolver, MessageToolsStatus } from '../../../types/tool';
   import { mergeToolsById } from '../../../utils';
   import { isMessageToolEnabled, resolveChatFeatures } from '../../../utils/chat-features';
   import ScrollBtn from '../../ai-buttons/scroll-btn/scroll-btn.vue';
@@ -219,8 +219,8 @@
     pendingSteers?: SteerPendingItem[];
     renderMode?: RenderMode;
     steerRetryDisabled?: boolean;
-    // 自定义 AI 消息反馈工具组（like/unlike/delete 一排）；以内置列表为基底，按 id 覆盖同名项、追加新项
-    updateTools?: IToolBtn[];
+    /** 反馈工具组：可传静态数组或按助手消息组解析，均按 id 合并内置工具。 */
+    updateTools?: MessageToolsConfig;
     // 自定义用户消息工具组（copy/cite/edit/delete）；以内置列表为基底，按 id 覆盖同名项、追加新项
     userMessageTools?: IToolBtn[];
   } & {
@@ -419,7 +419,14 @@
   const { copy } = useClipboard();
   const allowAgentTool = (tool: IToolBtn) => isMessageToolEnabled(resolvedFeatures.value, 'assistant', tool);
   const messageTools = computed(() => mergeToolsById(CONST_MESSAGE_TOOLS, props.messageTools).filter(allowAgentTool));
-  const updateTools = computed(() => mergeToolsById(CONST_UPDATE_TOOLS, props.updateTools).filter(allowAgentTool));
+  const resolveUpdateTools = computed<MessageToolsResolver>(() => {
+    const config = props.updateTools;
+    const merge = (tools?: IToolBtn[]): IToolBtn[] => mergeToolsById(CONST_UPDATE_TOOLS, tools).filter(allowAgentTool);
+    if (typeof config === 'function') return messages => merge(config(messages));
+    // 静态配置只需合并一次，所有消息组复用。
+    const tools = merge(config);
+    return () => tools;
+  });
   // 「停止生成」按钮的显示条件；生成中时最后一组的过程状态栏显示「处理中」，其余各组都已结束
   const isGenerating = computed(
     () => props.renderMode !== RenderMode.Share && isMessageGenerating(props.messageStatus),

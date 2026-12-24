@@ -20,6 +20,20 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_ON, ParentBased
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags, format_span_id, format_trace_id
 
+from .genai_contract import (
+    CONTENT_ATTRIBUTE_KEYS,
+    ENGINE_RESOURCES,
+    EXPORT_STATUS_KEY,
+    LEGACY_FRAMEWORK_SPANS,
+    MODEL_PROXY_SCOPE_NAME,
+    STANDARD_ENGINE_METADATA_KEYS,
+    STANDARD_ENGINE_SPANS,
+    ContentCapturePolicy,
+    capture_content_enabled,
+    is_standard_engine_span,
+    resolve_engine_resource,
+    sanitize_span_attributes,
+)
 from .platform_otlp import (
     EngineExportStatus,
     MirroringSpanExporter,
@@ -40,6 +54,7 @@ RELAY_SPAN_NAMES = frozenset(
         "adapter.model.request",
         "adapter.model.fallback",
         "adapter.config.sync",
+        "adapter.mcp.discover",
         "adapter.session.load",
         "hermes.home.prepare",
         "hermes.prompt.refresh",
@@ -82,37 +97,64 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "aidev.skill.visible",
         "aidev.session.code",
         "aidev.username",
+        "bk.apigw.request_id",
         "http.request.method",
         "http.response.status_code",
+        "url.path",
     }
 )
-FRAMEWORK_SPANS = frozenset(
-    {
-        "hermes.model.call",
-        "hermes.tool.execution",
-        "openclaw.tool.execution",
-        "opencode.model.call",
-        "opencode.tool.execution",
-        "pi.model.call",
-        "pi.tool.execution",
-    }
+FRAMEWORK_SPANS = LEGACY_FRAMEWORK_SPANS | STANDARD_ENGINE_SPANS
+LEGACY_FRAMEWORK_ATTRIBUTES = frozenset(
+    {"aidev.engine", "aidev.engine.code", "gen_ai.tool.type", "gen_ai.tool.name", "gen_ai.request.model"}
 )
-FRAMEWORK_ATTRIBUTES = frozenset({"aidev.engine", "gen_ai.tool.type", "gen_ai.tool.name"})
+FRAMEWORK_ATTRIBUTES = STANDARD_ENGINE_METADATA_KEYS | LEGACY_FRAMEWORK_ATTRIBUTES
 _FRAMEWORK_SCOPE = InstrumentationScope("aidev_agent_adapter.engine")
 _ADAPTER_SCOPE = InstrumentationScope("aidev_agent_adapter")
 _ADAPTER_RESOURCE = Resource.create({"service.name": "aidev-agent-adapter"})
-_ENGINE_RESOURCES = {
-    "openclaw": Resource.create({"service.name": "openclaw-gateway"}),
-    "hermes": Resource.create({"service.name": "hermes-agent"}),
-    "opencode": Resource.create({"service.name": "opencode-agent"}),
-    "pi": Resource.create({"service.name": "pi-agent"}),
-}
+_ENGINE_RESOURCES = ENGINE_RESOURCES
 RELAY_BUFFER_SIZE = 256
 RELAY_STRING_LIMIT = 256
 _relay: "RelaySpanProcessor | None" = None
 
 
-def _span_record(span: ReadableSpan, *, allowed: frozenset[str], include_status: bool = False) -> dict:
+def _allowed_attributes_for_engine_span(name: str, attributes: dict | None, *, capture_content: bool) -> frozenset[str]:
+    if is_standard_engine_span(name, attributes):
+        return (
+            STANDARD_ENGINE_METADATA_KEYS | CONTENT_ATTRIBUTE_KEYS if capture_content else STANDARD_ENGINE_METADATA_KEYS
+        )
+    return LEGACY_FRAMEWORK_ATTRIBUTES | frozenset({"openclaw.outcome", "http.response.status_code", EXPORT_STATUS_KEY})
+
+
+def _record_attributes_for_target(record: dict, *, capture_content: bool) -> dict:
+    raw = record.get("attributes") or {}
+    allowed = _allowed_attributes_for_engine_span(record["name"], raw, capture_content=capture_content)
+    return sanitize_span_attributes(
+        raw,
+        allowed=allowed,
+        policy=ContentCapturePolicy(enabled=capture_content),
+    )
+
+
+def _wire_record(record: dict, *, capture_content: bool = False) -> dict:
+    """生成发往 Channel 中转的 JSON 安全字典（将数组转为 list 以便 JSON 序列化）。"""
+    attrs = _record_attributes_for_target(record, capture_content=capture_content)
+    serializable = {key: list(value) if isinstance(value, tuple) else value for key, value in attrs.items()}
+    return {**record, "attributes": serializable}
+
+
+def _span_record(
+    span: ReadableSpan,
+    *,
+    allowed: frozenset[str],
+    include_status: bool = False,
+    capture_content: bool = False,
+) -> dict:
+    raw_attrs = dict(span.attributes or {})
+    attrs = sanitize_span_attributes(
+        raw_attrs,
+        allowed=allowed,
+        policy=ContentCapturePolicy(enabled=capture_content),
+    )
     return {
         "name": span.name,
         "kind": span.kind.name,
@@ -123,27 +165,25 @@ def _span_record(span: ReadableSpan, *, allowed: frozenset[str], include_status:
         "end_ns": span.end_time,
         "status": span.status.status_code.name,
         "status_message": (span.status.description or "")[:64] if include_status else "",
-        "attributes": {
-            key: value[:RELAY_STRING_LIMIT] if isinstance(value, str) else value
-            for key, value in (span.attributes or {}).items()
-            if key in allowed and type(value) in (str, int, float, bool)
-        },
+        "attributes": attrs,
     }
 
 
-def _engine_span(record: dict) -> ReadableSpan:
+def _engine_span(record: dict, *, capture_content: bool = False) -> ReadableSpan | None:
+    attrs = _record_attributes_for_target(record, capture_content=capture_content)
+    resource = resolve_engine_resource(record["name"], attrs)
+    if resource is None:
+        return None
     trace_id, span_id = int(record["trace_id"], 16), int(record["span_id"], 16)
     parent_id = int(record["parent_span_id"], 16) if record.get("parent_span_id") else 0
     sampled = TraceFlags(TraceFlags.SAMPLED)
     parent = SpanContext(trace_id, parent_id, is_remote=True, trace_flags=sampled) if parent_id else None
-    engine_prefix = record["name"].split(".", 1)[0]
-    resource = _ENGINE_RESOURCES.get(engine_prefix, _ENGINE_RESOURCES["openclaw"])
     return ReadableSpan(
         name=record["name"],
         context=SpanContext(trace_id, span_id, is_remote=False, trace_flags=sampled),
         parent=parent,
         resource=resource,
-        attributes=record["attributes"],
+        attributes=attrs,
         kind=SpanKind[record["kind"]],
         status=Status(StatusCode[record["status"]]),
         start_time=record["start_ns"],
@@ -174,7 +214,7 @@ def _adapter_span(record: dict) -> ReadableSpan:
     )
 
 
-_ENGINE_EXPORT_STATUS = "aidev.otel.export.status"
+_ENGINE_EXPORT_STATUS = EXPORT_STATUS_KEY
 
 
 def _mark_engine_mirror(record: dict, status: EngineExportStatus) -> dict:
@@ -191,6 +231,7 @@ class _PlatformEngineProcessor(BatchSpanProcessor):
         *,
         capacity: int = RELAY_BUFFER_SIZE,
         target_key: tuple[str, str, str] | None = None,
+        capture_content: bool = False,
     ):
         pending = threading.BoundedSemaphore(capacity)
 
@@ -202,6 +243,7 @@ class _PlatformEngineProcessor(BatchSpanProcessor):
 
         self._pending = pending
         self.target_key = target_key
+        self.capture_content = capture_content
         super().__init__(
             MirroringSpanExporter(primary, publish),
             max_queue_size=capacity,
@@ -225,10 +267,12 @@ class _ExtraOtelProcessor(BatchSpanProcessor):
         *,
         target_key: tuple[str, str, str],
         capacity: int = RELAY_BUFFER_SIZE,
+        capture_content: bool = False,
     ):
         pending = threading.BoundedSemaphore(capacity)
         self._pending = pending
         self.target_key = target_key
+        self.capture_content = capture_content
         super().__init__(
             ResilientSpanExporter(primary, on_complete=lambda spans: pending.release(len(spans))),
             max_queue_size=capacity,
@@ -277,38 +321,71 @@ class RelaySpanProcessor(SpanProcessor):
         with self._lock:
             self._extra_processors = tuple(processors)
 
-    def append_engine(self, record: dict) -> None:
-        # Only report spans belonging to a sampled run launched by this Adapter.
-        platform_submitted_key: tuple[str, str, str] | None = None
+    def any_content_target_enabled(self) -> bool:
         with self._lock:
-            if record["trace_id"] not in self._run_traces:
+            if self._platform is not None and self._platform.capture_content:
+                return True
+            return any(processor.capture_content for processor in self._extra_processors)
+
+    def append_engine(self, record: dict, *, trusted_local: bool = False) -> None:
+        # 外部接收的引擎 Span 必须属于本 Adapter 启动的采样 Trace；
+        # 本进程公共模型代理在并发归属不明时生成的隔离根 chat Span 仅在存在活跃/已启动 run 时放行，避免漏报且不猜会话。
+        platform_submitted_key: tuple[str, str, str] | None = None
+        channel_capture = capture_content_enabled()
+        with self._lock:
+            if record["trace_id"] not in self._run_traces and not (trusted_local and bool(self._run_traces)):
                 return
             extra = self._extra_processors
-            if self._platform is None:
-                self._spans.append(record)
-            elif self._platform.try_submit(_engine_span(record)):
-                platform_submitted_key = self._platform.target_key
+            platform = self._platform
+            if platform is None:
+                if resolve_engine_resource(record["name"], record.get("attributes")) is None:
+                    return
+                self._spans.append(_wire_record(record, capture_content=channel_capture))
             else:
-                self._spans.append(_mark_engine_mirror(record, "fallback"))
+                direct_span = _engine_span(record, capture_content=platform.capture_content)
+                if direct_span is None:
+                    return
+                if platform.try_submit(direct_span):
+                    platform_submitted_key = platform.target_key
+                else:
+                    self._spans.append(
+                        _mark_engine_mirror(_wire_record(record, capture_content=channel_capture), "fallback")
+                    )
         if extra:
-            engine_span = _engine_span(record)
             for processor in extra:
                 if platform_submitted_key is not None and processor.target_key == platform_submitted_key:
                     continue
-                processor.try_submit(engine_span)
+                extra_span = _engine_span(record, capture_content=processor.capture_content)
+                if extra_span is not None:
+                    processor.try_submit(extra_span)
 
     def mirror_engine_spans(self, spans: Sequence[ReadableSpan], status: EngineExportStatus) -> None:
+        channel_capture = capture_content_enabled()
         with self._lock:
             for span in spans:
-                record = _span_record(span, allowed=frozenset(span.attributes or {}))
-                self._spans.append(_mark_engine_mirror(record, status))
+                raw_attrs = dict(span.attributes or {})
+                allowed = _allowed_attributes_for_engine_span(span.name, raw_attrs, capture_content=channel_capture)
+                record = _span_record(span, allowed=allowed, capture_content=channel_capture)
+                wire = _wire_record(record, capture_content=channel_capture)
+                self._spans.append(_mark_engine_mirror(wire, status))
 
     def on_end(self, span: ReadableSpan) -> None:
         context = span.get_span_context()
         if context is None or not context.trace_flags.sampled:
             return
-        if span.name in FRAMEWORK_SPANS:
-            self.append_engine(_span_record(span, allowed=FRAMEWORK_ATTRIBUTES))
+        raw_attrs = dict(span.attributes or {})
+        if span.name in LEGACY_FRAMEWORK_SPANS or is_standard_engine_span(span.name, raw_attrs):
+            # 内存态保留内容供显式授权的目标裁剪，不授权目标在出口阶段独立剥离。
+            allow_content = capture_content_enabled() or self.any_content_target_enabled()
+            allowed = _allowed_attributes_for_engine_span(span.name, raw_attrs, capture_content=allow_content)
+            scope = getattr(span, "instrumentation_scope", None)
+            trusted_local = (
+                is_standard_engine_span(span.name, raw_attrs) and getattr(scope, "name", None) == MODEL_PROXY_SCOPE_NAME
+            )
+            self.append_engine(
+                _span_record(span, allowed=allowed, capture_content=allow_content),
+                trusted_local=trusted_local,
+            )
         elif span.name in RELAY_SPAN_NAMES:
             record = _span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True)
             with self._lock:
@@ -366,7 +443,12 @@ async def platform_engine_export(target: PlatformTraceTarget | None):
         logger.warning("Agent Info OTLP initialization failed; using Channel span relay")
         yield
         return
-    processor = _PlatformEngineProcessor(primary, relay.mirror_engine_spans, target_key=target_identity(target))
+    processor = _PlatformEngineProcessor(
+        primary,
+        relay.mirror_engine_spans,
+        target_key=target_identity(target),
+        capture_content=target.capture_content,
+    )
     relay.set_platform(processor)
     try:
         yield
@@ -394,7 +476,13 @@ async def extra_otel_export(
         except Exception:
             logger.warning("Caller OTLP exporter initialization failed; skipping target")
             continue
-        processors.append(_ExtraOtelProcessor(primary, target_key=target_identity(target)))
+        processors.append(
+            _ExtraOtelProcessor(
+                primary,
+                target_key=target_identity(target),
+                capture_content=target.capture_content,
+            )
+        )
     if not processors:
         yield
         return
@@ -415,6 +503,12 @@ async def extra_otel_export(
     for processor in processors:
         await asyncio.to_thread(processor.shutdown)
     yield
+
+
+def any_target_captures_content() -> bool:
+    if capture_content_enabled():
+        return True
+    return _relay.any_content_target_enabled() if _relay is not None else False
 
 
 def relay_enabled() -> bool:

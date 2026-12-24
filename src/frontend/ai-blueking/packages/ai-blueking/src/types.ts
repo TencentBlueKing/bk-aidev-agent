@@ -54,6 +54,7 @@ import type {
   IModelOption,
   IToolBtn,
   Message,
+  MessageToolsConfig,
   RenderMode,
   TagSchema,
 } from '@blueking/chat-x';
@@ -332,10 +333,10 @@ export interface AIBluekingProps {
    */
   messageTools?: IToolBtn[];
   /**
-   * 自定义 AI 消息反馈工具组（like/unlike/delete 一排），透传至 ChatBot / ChatContainer
-   * 合并规则同 messageTools
+   * 自定义 AI 消息反馈工具组，可传数组或按助手消息组返回数组的函数。
+   * 按 id 与内置项合并，更多菜单由小鲸根据当前消息组追加。
    */
-  updateTools?: IToolBtn[];
+  updateTools?: MessageToolsConfig;
   /** 是否隐藏默认触发器 */
   hideDefaultTrigger?: boolean;
 

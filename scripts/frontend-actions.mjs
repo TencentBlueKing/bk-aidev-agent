@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -78,19 +78,29 @@ export function checkRun(run, expectedId, path, sha) {
   if (path !== form) assert.equal(run.actor.login, 'github-actions[bot]');
 }
 
-export function grants(artifacts, sha) {
-  const result = {};
-  for (const stage of stages) {
-    const prefix = 'grant-' + stage + '-';
-    const matches = artifacts.filter(
-      (a) => a.name.startsWith(prefix) && /^\w{40}-\d+$/.test(a.name.slice(prefix.length)),
-    );
-    if (!matches.length) continue;
-    assert(matches.length === 1 && !matches[0].expired, 'Ambiguous or expired grant');
-    assert(matches[0].name.startsWith(prefix + sha + '-'), 'Wrong grant SHA');
-    result[stage] = id(matches[0].name.split('-').at(-1));
-  }
-  return result;
+// One immutable artifact authorizes all four exact run IDs, in stages order.
+// No child can start a build while another dispatch is still unverified.
+const oid = (value) => {
+  assert.match(value, /^[0-9a-f]{40}$/);
+  return value;
+};
+
+export function grants(artifacts, expectedSha) {
+  const matches = artifacts.filter((a) => a.name.startsWith('grant-'));
+  if (!matches.length) return null;
+  assert(matches.length === 1 && !matches[0].expired, 'Ambiguous or expired grant');
+  const [, base, prepared, sha, attempt, ...runs] = matches[0].name.split('-');
+  [base, prepared, sha].forEach(oid);
+  if (expectedSha) assert.equal(sha, expectedSha, 'Wrong grant SHA');
+  assert.equal(runs.length, stages.length, 'Incomplete grant');
+  assert.equal(new Set(runs).size, stages.length, 'Duplicate child ID');
+  return {
+    base,
+    prepared,
+    sha,
+    attempt: Number(id(attempt)),
+    ids: Object.fromEntries(stages.map((stage, i) => [stage, id(runs[i])])),
+  };
 }
 async function receipts(batch, sha) {
   const list = await api(runPath(batch) + '/artifacts?per_page=100');
@@ -98,67 +108,218 @@ async function receipts(batch, sha) {
   return grants(list.artifacts, sha);
 }
 
-// Only the dispatch job can mint the parent artifact naming the returned run.
-// A manually dispatched copy cannot choose its run ID, even at the same SHA.
-async function authorize(stage) {
-  const batch = id(env.BATCH_ID);
-  const sha = env.GITHUB_SHA;
-  const commit = await api('git/commits/' + sha);
-  assert.equal(commit.parents.length, 1);
-  assert.equal(
-    commit.message.split('\n')[0],
-    'chore(release): frontend prepare ' + readJson(PATHS.chatHelper).version + ' batch ' + batch,
-  );
-  const parent = await api(runPath(batch));
-  checkRun(parent, batch, form, commit.parents[0].sha);
-  assert.equal(parent.status, 'in_progress');
-  await requireWriter(parent.actor.login);
-  const child = await api(runPath(env.GITHUB_RUN_ID));
-  checkRun(child, env.GITHUB_RUN_ID, workflow(stage), sha);
-  for (let i = 0; i < 24; i++) {
-    const ids = await receipts(batch, sha);
-    if (ids[stage]) {
-      assert.equal(ids[stage], env.GITHUB_RUN_ID);
-      if (stage === 'ai-blueking') {
-        assert.equal(ids['chat-helper'], id(env.HELPER_RUN_ID));
-        assert.equal(ids['chat-x'], id(env.CHAT_X_RUN_ID));
-      }
-      await requireHead(sha);
-      return ids;
-    }
-    await sleep(5000);
-  }
-  throw new Error('No parent authorization for this run');
+// Compare exact Git objects, not a potentially truncated REST files list. Never
+// switch the working tree or run code from a moving branch in a privileged job.
+const controls = [
+  form,
+  '.github/workflows/publish-*.yml',
+  '.github/actions',
+  'scripts',
+  'Makefile',
+  'pyproject.toml',
+  'uv.lock',
+  'requirements.txt',
+  '.npmrc',
+  '.gitattributes',
+  'package.json',
+  'pnpm-workspace.yaml',
+  'pnpm-lock.yaml',
+];
+const inputs = [...controls, 'src/frontend', 'src/plugins/aidev_ai_blueking', 'template'];
+const writeInputs = [
+  ...controls,
+  ...Object.values(PATHS),
+  'src/plugins/aidev_ai_blueking/uv.lock',
+  ...['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc'].map(
+    (file) => ':(glob)src/frontend/**/' + file,
+  ),
+];
+
+function fetchCommit(sha) {
+  oid(sha);
+  if (spawnSync('git', ['cat-file', '-e', sha + '^{commit}']).status !== 0)
+    git('fetch', '--no-tags', '--no-recurse-submodules', '--depth=256', '--filter=blob:none', 'origin', sha);
 }
 
-export async function dispatch(stage, sha, batch, ids, request = api) {
+// A later SDK may ship extra files (e.g. #1162). Only S is packed. This
+// metadata has no effect on pnpm's resolution and must survive lock writeback.
+function sameManifest(base, tip, file) {
+  const read = (rev) => {
+    assert.match(git('ls-tree', rev, '--', file), /^100644 blob /);
+    const manifest = JSON.parse(git('show', rev + ':' + file));
+    assert(manifest.name && manifest.version);
+    delete manifest.files;
+    return manifest;
+  };
+  assert.deepEqual(read(tip), read(base), 'Release inputs changed: ' + file);
+}
+
+export function compatible(base, tip, afterPin = false) {
+  if (oid(base) === oid(tip)) return;
+  fetchCommit(tip);
+  git('merge-base', '--is-ancestor', base, tip);
+  const delta = git('diff', '--no-renames', '--name-only', base, tip, '--', ...(afterPin ? writeInputs : inputs));
+  if (!delta) return;
+  for (const file of delta.split('\n')) {
+    assert(
+      afterPin && [PATHS.chatHelper, PATHS.chatX, PATHS.aiBlueking].includes(file),
+      'Release inputs changed since ' + base + ': ' + file,
+    );
+    sameManifest(base, tip, file);
+  }
+}
+
+async function descendant(base, tip) {
+  if (oid(base) === oid(tip)) return;
+  const result = await api('compare/' + base + '...' + tip + '?per_page=1');
+  assert(result.status === 'ahead' && result.merge_base_commit.sha === base, 'Unexpected release ancestry');
+}
+
+async function predecessors(stage, sha, ids, request = api) {
   assert(stages.includes(stage));
-  const previous = stages.slice(0, stages.indexOf(stage));
-  for (const key of previous) {
+  for (const key of stages.slice(0, stages.indexOf(stage))) {
     const run = await request(runPath(ids[key]));
     checkRun(run, ids[key], workflow(key), sha);
     assert(run.status === 'completed' && run.conclusion === 'success', 'Incomplete predecessor ' + key);
   }
-  if (ids[stage]) {
-    const path = runPath(ids[stage]);
-    const run = await request(path);
-    checkRun(run, ids[stage], workflow(stage), sha);
-    let attempt = run.run_attempt;
-    if (run.status === 'completed' && run.conclusion !== 'success') {
-      assert(['failure', 'timed_out', 'cancelled'].includes(run.conclusion));
-      await request(path + '/rerun-failed-jobs', 'POST', {});
-      attempt++;
+}
+
+// Waiting happens only in the initial read-only job, outside npm-release-write.
+// Check the previous run's identity as well as the complete chain on success.
+export async function waitForTurn(stage, sha, ids, batch, request = api, pause = sleep) {
+  const previous = stages[stages.indexOf(stage) - 1];
+  if (previous) {
+    for (let i = 0; i < 600; i++) {
+      const run = await request(runPath(ids[previous]));
+      checkRun(run, ids[previous], workflow(previous), sha);
+      if (run.status === 'completed') break;
+      if (i % 4 === 0) assert.equal((await request(runPath(batch))).status, 'in_progress', 'Parent stopped');
+      await pause(30000);
     }
-    return { run: ids[stage], attempt, fresh: false };
   }
-  const inputs = { batch_id: id(batch) };
-  if (stage === 'ai-blueking')
-    Object.assign(inputs, { helper_run_id: ids['chat-helper'], chat_x_run_id: ids['chat-x'] });
-  const response = await request('actions/workflows/publish-' + stage + '.yml/dispatches', 'POST', {
-    ref: 'develop',
-    inputs,
-  });
-  return { run: id(response.workflow_run_id), attempt: 1, fresh: true };
+  await predecessors(stage, sha, ids, request);
+}
+
+async function authorize(stage) {
+  const batch = id(env.BATCH_ID);
+  const sha = env.GITHUB_SHA;
+  const child = await api(runPath(env.GITHUB_RUN_ID));
+  checkRun(child, env.GITHUB_RUN_ID, workflow(stage), sha);
+  for (let i = 0; i < 36; i++) {
+    const grant = await receipts(batch, sha);
+    if (!grant) {
+      await sleep(5000);
+      continue;
+    }
+    const { ids, base, prepared } = grant;
+    assert.equal(ids[stage], env.GITHUB_RUN_ID);
+    if (stage === 'ai-blueking') {
+      assert.equal(ids['chat-helper'], id(env.HELPER_RUN_ID));
+      assert.equal(ids['chat-x'], id(env.CHAT_X_RUN_ID));
+    }
+    const commit = await api('git/commits/' + prepared);
+    assert.equal(commit.parents.length, 1);
+    assert.equal(
+      commit.message.split('\n')[0],
+      'chore(release): frontend prepare ' + readJson(PATHS.chatHelper).version + ' batch ' + batch,
+    );
+    await descendant(base, commit.parents[0].sha);
+    await descendant(prepared, sha);
+    if (['plan', 'build'].includes(env.GITHUB_JOB)) {
+      await waitForTurn(stage, sha, ids, batch);
+      assert.deepEqual(await receipts(batch, sha), grant, 'Grant changed while waiting');
+    } else {
+      // A write job already holds npm-release-write. Never wait on another writer here.
+      await predecessors(stage, sha, ids);
+    }
+    const parent = await api(runPath(batch));
+    checkRun(parent, batch, form, base);
+    assert.equal(parent.status, 'in_progress');
+    await requireWriter(parent.actor.login);
+    compatible(sha, await head(), true);
+    return ids;
+  }
+  throw new Error('No parent authorization for this run');
+}
+
+// GitHub dispatch accepts a branch/tag, not a raw SHA. Reserve all runs before
+// granting any. If develop advances mid-dispatch, no mixed set gets a grant.
+export async function reserve(prepared, batch) {
+  const saved = await receipts(batch);
+  if (saved) {
+    assert.equal(saved.base, env.GITHUB_SHA);
+    assert.equal(saved.prepared, prepared);
+    compatible(prepared, saved.sha);
+    output('sha', saved.sha);
+    return;
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const sha = await head();
+    compatible(prepared, sha);
+    const ids = await dispatchGroup(batch);
+    let moved = false;
+    for (const stage of stages) {
+      const run = await api(runPath(ids[stage]));
+      if (run.head_sha !== sha) {
+        await descendant(sha, run.head_sha);
+        moved = true;
+        continue;
+      }
+      checkRun(run, ids[stage], workflow(stage), sha);
+      assert.equal(run.run_attempt, 1);
+      assert.notEqual(run.status, 'completed', 'Reservation already finished');
+    }
+    if (moved) {
+      const latest = await head();
+      assert.notEqual(latest, sha, 'Child SHA does not match develop');
+      compatible(sha, latest);
+      note('develop advanced during dispatch. No grant for these runs.');
+      continue;
+    }
+    const name = ['grant', env.GITHUB_SHA, prepared, sha, id(env.GITHUB_RUN_ATTEMPT), ...Object.values(ids)].join('-');
+    const grant = grants([{ name }], sha);
+    note('Prepared ' + prepared + ', pinned release source ' + sha);
+    writeFileSync(env.RUNNER_TEMP + '/grant.json', JSON.stringify({ batch, ...grant }));
+    output('sha', sha);
+    output('grant', name);
+    return;
+  }
+  throw new Error('No common develop SHA after three dispatches. No grant issued.');
+}
+
+async function dispatchGroup(batch) {
+  const ids = {};
+  for (const stage of stages) {
+    const args = { batch_id: id(batch) };
+    if (stage === 'ai-blueking')
+      Object.assign(args, { helper_run_id: ids['chat-helper'], chat_x_run_id: ids['chat-x'] });
+    const response = await api('actions/workflows/publish-' + stage + '.yml/dispatches', 'POST', {
+      ref: 'develop',
+      inputs: args,
+    });
+    ids[stage] = id(response.workflow_run_id);
+    note(stage + ' https://github.com/' + repo + '/actions/runs/' + ids[stage]);
+  }
+  return ids;
+}
+
+export async function resume(stage, sha, grant, attempt, request = api) {
+  const { ids } = grant;
+  await predecessors(stage, sha, ids, request);
+  const path = runPath(ids[stage]);
+  const run = await request(path);
+  checkRun(run, ids[stage], workflow(stage), sha);
+  let target = run.run_attempt;
+  if (
+    run.status === 'completed' &&
+    run.conclusion !== 'success' &&
+    Number(attempt) >= grant.attempt + run.run_attempt
+  ) {
+    assert(['failure', 'timed_out', 'cancelled'].includes(run.conclusion));
+    await request(path + '/rerun-failed-jobs', 'POST', {});
+    target++;
+  }
+  return { run: ids[stage], attempt: target };
 }
 
 async function wait(stage, sha) {
@@ -304,29 +465,75 @@ export async function viaPullRequest(base, title, additions, tree, kind) {
   throw new Error('Pending approvals/checks. Re-run failed jobs on the original form');
 }
 
-async function commit(kind, base, allowed) {
+// Overlay only the reviewed blobs onto the current compatible tree. Keep the
+// existing expectedHeadOid and strict PR checks, even on a retry.
+export async function commit(kind, base, allowed) {
   assert.equal(git('rev-parse', 'HEAD'), base);
   const paths = git('diff', '--name-only').split('\n');
   assert(paths.length && paths.every((path) => allowed.includes(path)), 'Unexpected release diff');
   git('add', '--', ...paths);
   assert.deepEqual(git('diff', '--cached', '--name-only').split('\n'), paths);
-  const tree = git('write-tree');
+  const overlay = git('write-tree');
   const title = 'chore(release): frontend ' + kind + ' ' + env.VERSION + ' batch ' + env.GITHUB_RUN_ID;
   const additions = paths.map((path) => ({ path, contents: readFileSync(path).toString('base64') }));
-  let tip = await head();
-  if (tip === base) {
-    try {
-      tip = await commitOnBranch('develop', base, title, additions);
-    } catch (error) {
-      if (!/protected branch|pull request|repository rule|GH006|GH013/i.test(error.message)) throw error;
-      await requireHead(base);
-      tip = await viaPullRequest(base, title, additions, tree, kind);
+  let current = await head();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    oid(current);
+    if (current !== base) {
+      fetchCommit(current);
+      git('merge-base', '--is-ancestor', base, current);
+      // A successful mutation can lose its HTTP response. Only accept an exact
+      // match for this batch, including the tree rebuilt on its actual parent.
+      const prior = git(
+        'log',
+        '--first-parent',
+        '--format=%H',
+        '--fixed-strings',
+        '--grep=' + title,
+        base + '..' + current,
+      )
+        .split('\n')
+        .filter((c) => c && git('show', '-s', '--format=%s', c) === title);
+      assert(prior.length <= 1, 'Duplicate release commit');
+      if (prior.length) {
+        const parent = git('rev-parse', prior[0] + '^');
+        compatible(base, parent, kind === 'lock');
+        const tree = overlayTree(parent, overlay, paths);
+        checkCommit(await api('git/commits/' + prior[0]), parent, tree, title);
+        compatible(prior[0], current, kind === 'lock');
+        note('Recovered ' + kind + ' ' + prior[0] + ' (base ' + parent + ')');
+        output('sha', prior[0]);
+        return;
+      }
     }
+    compatible(base, current, kind === 'lock');
+    const tree = overlayTree(current, overlay, paths);
+    let tip;
+    try {
+      tip = await commitOnBranch('develop', current, title, additions);
+    } catch (error) {
+      const latest = await head();
+      if (latest !== current && /^[0-9a-f]{40}$/.test(latest) && attempt < 2) {
+        current = latest;
+        continue;
+      }
+      if (!/protected branch|pull request|repository rule|GH006|GH013/i.test(error.message)) throw error;
+      await requireHead(current);
+      tip = await viaPullRequest(current, title, additions, tree, kind);
+    }
+    checkCommit(await api('git/commits/' + tip), current, tree, title);
+    await descendant(tip, await head());
+    note(kind + ' ' + tip + ' (base ' + current + ')');
+    output('sha', tip);
+    return;
   }
-  await requireHead(tip);
-  checkCommit(await api('git/commits/' + tip), base, tree, title);
-  note(kind + ' ' + tip + ' (base ' + base + ')');
-  output('sha', tip);
+}
+
+function overlayTree(current, overlay, paths) {
+  git('read-tree', current);
+  git('restore', '--staged', '--source=' + overlay, '--', ...paths);
+  assert.deepEqual(git('diff', '--cached', '--name-only', current).split('\n'), paths);
+  return git('write-tree');
 }
 
 export async function main(command) {
@@ -346,7 +553,7 @@ export async function main(command) {
   if (env.GITHUB_TRIGGERING_ACTOR !== env.GITHUB_ACTOR) await requireWriter(env.GITHUB_TRIGGERING_ACTOR);
   switch (command) {
     case 'plan': {
-      await requireHead(env.GITHUB_SHA);
+      compatible(env.GITHUB_SHA, await head());
       for (const name of stages)
         assert.equal((await api('actions/workflows/publish-' + name + '.yml')).state, 'active');
       const release = await plan('.', env.VERSION);
@@ -360,20 +567,24 @@ export async function main(command) {
       prepare('.', { version: env.VERSION, docs: env.DOCS });
       await commit('prepare', env.GITHUB_SHA, Object.values(PATHS));
       break;
-    case 'dispatch': {
-      await requireHead(sha);
-      const result = await dispatch(stage, sha, batch, await receipts(batch, sha));
-      note(stage + ' https://github.com/' + repo + '/actions/runs/' + result.run + ' at ' + sha);
-      writeFileSync(env.RUNNER_TEMP + '/grant.json', JSON.stringify({ ...result, batch, stage, sha }));
+    case 'reserve':
+      assert.equal(git('rev-parse', 'HEAD'), env.PREPARED_SHA);
+      await reserve(env.PREPARED_SHA, batch);
+      break;
+    case 'resume': {
+      const grant = await receipts(batch, sha);
+      assert(grant && grant.base === env.GITHUB_SHA, 'Missing or foreign batch grant');
+      const result = await resume(stage, sha, grant, env.GITHUB_RUN_ATTEMPT);
       for (const [name, value] of Object.entries(result)) output(name, value);
-      output('grant', 'grant-' + stage + '-' + sha + '-' + result.run);
       break;
     }
     case 'wait':
       await wait(stage, sha);
       break;
     case 'writeback': {
-      const ids = await receipts(batch, sha);
+      const grant = await receipts(batch, sha);
+      assert(grant && grant.base === env.GITHUB_SHA, 'Missing or foreign batch grant');
+      const { ids } = grant;
       const docs = await api(runPath(ids[stages[3]]));
       checkRun(docs, ids[stages[3]], workflow(stages[3]), sha);
       assert(docs.status === 'completed' && docs.conclusion === 'success');

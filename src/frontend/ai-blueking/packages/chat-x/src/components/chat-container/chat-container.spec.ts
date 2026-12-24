@@ -546,7 +546,7 @@ vi.mock('../chat-message/message-container/message-container.vue', () => ({
       onUserInputConfirm: Function,
       onUserShortcutConfirm: Function,
       renderMode: String,
-      updateTools: Array,
+      updateTools: [Array, Function],
       userMessageTools: Array,
     },
     emits: ['stopStreaming', 'update:selectedUserMessages'],
@@ -1138,6 +1138,14 @@ describe('ChatContainer', () => {
       expect(wrapper.emitted('shortcutSubmit')).toBeUndefined();
       await wrapper.setProps({ features: { shortcuts: true } });
       expect(wrapper.getComponent({ name: 'ShortcutRender' }).vm === form.vm).toBe(true);
+    });
+
+    it('将动态 updateTools 原样交给 MessageContainer 按组解析', () => {
+      const messages = [createUserMessage('1', 'Hello'), createAssistantMessage('2', 'Hi')];
+      const updateTools = vi.fn(() => [{ id: 'collect' }]);
+      wrapper = mount(ChatContainer, { props: { ...defaultProps, messages, updateTools } });
+      expect(wrapper.findComponent({ name: 'MessageContainer' }).props('updateTools')).toBe(updateTools);
+      expect(updateTools).not.toHaveBeenCalled();
     });
 
     it('消息顶层折叠应默认开启，并将动态开关透传给 MessageContainer', async () => {

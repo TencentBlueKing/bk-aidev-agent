@@ -291,6 +291,10 @@ class PlatformConfigService:
         if data.get("runtime_mcp") is True and (type(generation) is not int or generation < 1):
             raise PlatformError("runtime MCP requires a valid config generation")
         knowledge, summary = knowledge_options(data) if generation else ({}, "")
+        raw_agent_id = data.get("id")
+        agent_id = str(raw_agent_id) if type(raw_agent_id) is int and raw_agent_id > 0 else None
+        raw_agent_name = data.get("name")
+        agent_name = raw_agent_name.strip() if isinstance(raw_agent_name, str) and raw_agent_name.strip() else None
         return Bundle(
             runtime_generation=generation,
             runtime_knowledge=knowledge,
@@ -302,6 +306,8 @@ class PlatformConfigService:
             fallback_model=fallback_model,
             generation_options=options,
             agent_code=settings.agent_code,
+            agent_id=agent_id,
+            agent_name=agent_name,
             version=settings.version,
             prompt=prompt,
             mcp_servers={name: self.prepare_mcp(servers[name]) for name in names},

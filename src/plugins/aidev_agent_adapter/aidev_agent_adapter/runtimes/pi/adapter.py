@@ -34,14 +34,34 @@ from opentelemetry.trace import Status, StatusCode
 from .spec import PiSpec
 from ..assets import runtime_files
 from ...packages.isolation import wrap_engine_command
-from ...packages.process import signal_process_group, terminate_process_group
+from ...packages.process import BoundedStderrCollector, signal_process_group, terminate_process_group
 from ...packages.storage import PROJECT_WORKSPACE, atomic_write_private, engine_writable_directory
 from ...protocols.models import Settings
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute, knowledge_prompt
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
 from ...services.proxies import runtime_mcp_config
+from ...services.tool_runtime import DiscoveryTracker
+from ...telemetry import otel
+from ...telemetry.genai_contract import (
+    DEFAULT_MAX_INPUT_LENGTH,
+    DEFAULT_MAX_OUTPUT_LENGTH,
+    DESCRIPTION_STRING_LIMIT,
+    TOOL_SPAN_NAME,
+    build_subject_attributes,
+    encode_tool_payload,
+    redact_sensitive_text,
+    safe_error_type,
+    use_legacy_engine_spans,
+)
 from ...telemetry.startup import runtime_attributes
+from ...telemetry.turn_context import (
+    TurnTelemetryState,
+    attach_turn_telemetry,
+    build_trusted_tools_from_snapshot,
+    current_trace_id_hex,
+    get_turn_telemetry,
+)
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -119,15 +139,27 @@ def materialize_pi_home(root: Path, snapshot_path: Path, mcp_urls: dict[str, str
 class _PiEventTranslator:
     """将单轮 Pi RPC JSONL 事件转换为标准 AG-UI 事件并同步记录工具 OTel Span。"""
 
-    def __init__(self, journal: Journal, run_id: str, thread_id: str, parent_ctx: otel_context.Context):
+    def __init__(
+        self,
+        journal: Journal,
+        run_id: str,
+        thread_id: str,
+        parent_ctx: otel_context.Context,
+        *,
+        turn_state: TurnTelemetryState | None = None,
+        legacy_mode: bool | None = None,
+    ):
         self.journal = journal
         self.run_id = run_id
         self.thread_id = thread_id
         self.parent_ctx = parent_ctx
+        self.turn_state = turn_state if turn_state is not None else get_turn_telemetry(parent_ctx)
+        self._legacy = use_legacy_engine_spans("pi") if legacy_mode is None else legacy_mode
         self.message_number = 0
         self.active_message_id: str | None = None
         self.tools: dict[str, dict[str, Any]] = {}
         self.tool_spans: dict[str, trace.Span] = {}
+        self._closed_tool_ids: set[str] = set()
         self._traced_tool_count = 0
         self.done = False
         self.stop_reason = "end_turn"
@@ -177,11 +209,21 @@ class _PiEventTranslator:
 
         if kind == "tool_execution_start":
             self._close_message()
-            source_id = str(record.get("toolCallId") or f"tool-{len(self.tools) + 1}")
-            tool_name = str(record.get("toolName") or "tool")
-            args = record.get("args") if isinstance(record.get("args"), dict) else {}
+            raw_source_id = record.get("toolCallId")
+            has_real_id = isinstance(raw_source_id, str) and bool(raw_source_id.strip())
+            source_id = raw_source_id.strip() if has_real_id else f"tool-{len(self.tools) + 1}"
+            raw_tool_name = record.get("toolName")
+            has_real_name = isinstance(raw_tool_name, str) and bool(raw_tool_name.strip())
+            tool_name = raw_tool_name.strip() if has_real_name else "tool"
+            has_args = "args" in record and record["args"] is not None
+            raw_args = record.get("args")
+            args = raw_args if isinstance(raw_args, dict) else {}
+            if source_id in self.tools:
+                return False
             tool_id = f"{self.run_id}:tool:{len(self.tools) + 1}"
             self.tools[source_id] = {"id": tool_id, "name": tool_name, "args": args, "done": False}
+            if self.turn_state is not None:
+                self.turn_state.register_ui_mapping(source_id, tool_id)
             self._emit(ToolCallStartEvent(tool_call_id=tool_id, tool_call_name=tool_name))
             self._emit(
                 CustomEvent(
@@ -197,13 +239,20 @@ class _PiEventTranslator:
                     },
                 )
             )
-            if self._traced_tool_count < _MAX_TRACED_TOOLS and source_id not in self.tool_spans:
-                safe_tool_name = tool_name if _SAFE_TOOL_NAME_RE.fullmatch(tool_name) else "tool"
+            if (
+                self._traced_tool_count < _MAX_TRACED_TOOLS
+                and source_id not in self.tool_spans
+                and source_id not in self._closed_tool_ids
+            ):
                 self._traced_tool_count += 1
-                self.tool_spans[source_id] = tracer.start_span(
-                    "pi.tool.execution",
-                    context=self.parent_ctx,
-                    attributes={"aidev.engine": "pi", "gen_ai.tool.name": safe_tool_name},
+                self.tool_spans[source_id] = self._start_tool_span(
+                    source_id=source_id,
+                    ui_tool_call_id=tool_id,
+                    has_real_id=has_real_id,
+                    tool_name=tool_name,
+                    has_real_name=has_real_name,
+                    has_args=has_args,
+                    raw_args=raw_args,
                 )
             return False
 
@@ -262,8 +311,23 @@ class _PiEventTranslator:
                 state["done"] = True
             span = self.tool_spans.pop(source_id, None)
             if span is not None:
+                self._closed_tool_ids.add(source_id)
+                if (
+                    not self._legacy
+                    and "result" in record
+                    and record["result"] is not None
+                    and otel.any_target_captures_content()
+                ):
+                    span.set_attribute(
+                        "gen_ai.tool.call.result",
+                        encode_tool_payload(record["result"], DEFAULT_MAX_OUTPUT_LENGTH),
+                    )
                 if record.get("isError"):
+                    if not self._legacy:
+                        span.set_attribute("error.type", "ToolExecutionError")
                     span.set_status(Status(StatusCode.ERROR, "failed"))
+                elif not self._legacy:
+                    span.set_status(Status(StatusCode.OK))
                 span.end()
             return False
 
@@ -287,6 +351,83 @@ class _PiEventTranslator:
 
         return False
 
+    def _start_tool_span(
+        self,
+        *,
+        source_id: str,
+        ui_tool_call_id: str,
+        has_real_id: bool,
+        tool_name: str,
+        has_real_name: bool,
+        has_args: bool,
+        raw_args: Any,
+    ) -> trace.Span:
+        safe_tool_name = tool_name if has_real_name and _SAFE_TOOL_NAME_RE.fullmatch(tool_name) else None
+        if self._legacy:
+            return tracer.start_span(
+                "pi.tool.execution",
+                context=self.parent_ctx,
+                kind=trace.SpanKind.INTERNAL,
+                attributes={"aidev.engine": "pi", "gen_ai.tool.name": safe_tool_name or "tool"},
+            )
+        if self.turn_state is not None:
+            resolved = self.turn_state.resolve_tool_call(source_id, is_synthetic=not has_real_id)
+            call_index = self.turn_state.next_tool_call_index()
+            subject_attrs = dict(self.turn_state.subject_attrs)
+        else:
+            resolved = None
+            call_index = self._traced_tool_count
+            subject_attrs = build_subject_attributes(engine="pi")
+
+        effective_name = safe_tool_name or (resolved.model_name if resolved is not None else None)
+        attrs: dict[str, Any] = {
+            **subject_attrs,
+            "aidev.engine.code": "pi",
+            "aidev.telemetry.source": "pi.rpc",
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.type": "function",
+            "tool.call_index": call_index,
+            "aidev.tool.call_id.ui": ui_tool_call_id,
+        }
+        if effective_name:
+            attrs["gen_ai.tool.name"] = effective_name
+            attrs["tool.name"] = effective_name
+        if resolved is not None:
+            attrs["gen_ai.tool.call.id"] = resolved.call_id
+            attrs["aidev.tool.call_id.source"] = resolved.id_source
+            if otel.any_target_captures_content():
+                desc = resolved.description or (
+                    self.turn_state.lookup_description(effective_name) if self.turn_state is not None else None
+                )
+                if desc:
+                    attrs["gen_ai.tool.description"] = redact_sensitive_text(desc)[:DESCRIPTION_STRING_LIMIT]
+        else:
+            attrs["gen_ai.tool.call.id"] = source_id if has_real_id else ""
+            attrs["aidev.tool.call_id.source"] = "execution_only" if has_real_id else "synthetic"
+
+        trusted = self.turn_state.lookup_trusted_tool(effective_name) if self.turn_state is not None else None
+        if trusted is not None:
+            if trusted.tool_type == "mcp" and trusted.mcp_server_name:
+                attrs["tool.type"] = "mcp"
+                attrs["mcp.method.name"] = "tools/call"
+                attrs["mcp.server.name"] = trusted.mcp_server_name
+                attrs["mcp.transport"] = trusted.mcp_transport or "unknown"
+            elif trusted.tool_type == "http_api" and trusted.tool_code:
+                attrs["tool.type"] = "http_api"
+                attrs["tool.code"] = trusted.tool_code
+
+        if has_args and otel.any_target_captures_content():
+            encoded_args = encode_tool_payload(raw_args, DEFAULT_MAX_INPUT_LENGTH)
+            attrs["gen_ai.tool.call.arguments"] = encoded_args
+            attrs["tool.input"] = encoded_args
+
+        return tracer.start_span(
+            TOOL_SPAN_NAME,
+            context=self.parent_ctx,
+            kind=trace.SpanKind.INTERNAL,
+            attributes=attrs,
+        )
+
     def finish(
         self,
         stop_reason: str | None = None,
@@ -297,6 +438,10 @@ class _PiEventTranslator:
         if self.done:
             return
         self._close_message()
+        close_error_type = safe_error_type(
+            "TimeoutError" if error == "timeout" else ("CancelledError" if error == "cancelled" else error),
+            default="MissingToolTerminal",
+        )
         for source_id, state in self.tools.items():
             if not state["done"]:
                 self._emit(
@@ -314,6 +459,10 @@ class _PiEventTranslator:
                 state["done"] = True
             span = self.tool_spans.pop(source_id, None)
             if span is not None:
+                self._closed_tool_ids.add(source_id)
+                if not self._legacy:
+                    span.set_attribute("error.type", close_error_type)
+                span.set_status(Status(StatusCode.ERROR, close_error_type))
                 span.end()
         event = (
             RunErrorEvent(message=error_message, code=error)
@@ -331,14 +480,21 @@ class _SessionUnrecoverableError(RuntimeError):
 class PiAdapter:
     """与 serve_runner 协议完全兼容的 Pi RPC 适配器。"""
 
+    _SHUTDOWN_STDIN_TIMEOUT: float = 3.0
+    _SHUTDOWN_TERM_TIMEOUT: float = 2.0
+
     def __init__(self, settings: Settings, snapshot: Snapshot):
         self.settings = settings
         self.snapshot = snapshot
         self._run_signals: dict[str, set[asyncio.Event]] = {}
         self.journal = Journal(settings.journal_path, settings.identity, on_event=self._notify_run)
         self._stack = AsyncExitStack()
+        self._stack_active = False
         self._process: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task | None = None
+        self._stderr_collector: BoundedStderrCollector | None = None
+        self._discovery_tracker: DiscoveryTracker | None = None
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._pending_responses: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._active_translator: _PiEventTranslator | None = None
         self._active_done: asyncio.Event | None = None
@@ -388,11 +544,15 @@ class PiAdapter:
                 return self._process
             await self._reset_process()
             mcp_routes = getattr(self.snapshot, "mcp_routes", None)
+            tracker = DiscoveryTracker(is_active=self.has_active_turn)
+            self._discovery_tracker = tracker
+            self._stack_active = True
             mcp_urls = await self._stack.enter_async_context(
                 runtime_mcp_config(
                     mcp_routes,
                     lambda: self.settings.access_token.get_secret_value(),
                     is_active=self.has_active_turn,
+                    discovery_tracker=tracker,
                 )
             )
             pi_home = materialize_pi_home(self.settings.state_root, self.snapshot.path, mcp_urls)
@@ -423,17 +583,45 @@ class PiAdapter:
                 *command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
                 cwd=str(cwd),
                 env=environment,
                 start_new_session=True,
             )
             self._process = process
+            stderr_collector = BoundedStderrCollector(process.stderr)
+            self._stderr_collector = stderr_collector
             self._reader_task = asyncio.create_task(self._read_stdout(process))
             # 通过 get_state 握手确认 Pi RPC 进程已就绪
-            state = await self._send_command("get_state")
-            if not state.get("success", False):
-                raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+            try:
+                state = await self._send_command("get_state")
+                if not state.get("success", False):
+                    raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+            except asyncio.CancelledError:
+                await self._reset_process(clear_tracker=False)
+                raise
+            except Exception:
+                if process.returncode is None:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=0.2)
+                returncode = process.returncode
+                await self._reset_process(clear_tracker=False)
+                discovery_error = tracker.unrecovered_failure()
+                hint = stderr_collector.sanitized_hint()
+                if discovery_error is not None:
+                    logger.warning(
+                        "Pi startup failed due to builtin MCP discovery: reason=%s status=%s code=%s request_id=%s",
+                        discovery_error.diagnostic.reason,
+                        discovery_error.diagnostic.http_status,
+                        discovery_error.diagnostic.error_code,
+                        discovery_error.diagnostic.request_id,
+                    )
+                    raise discovery_error from None
+                if returncode is not None:
+                    logger.warning("Pi process exited during startup: status=%s hint=%s", returncode, hint)
+                    raise RuntimeError(f"Pi process exited with status {returncode}") from None
+                raise
+            tracker.mark_ready()
             return process
 
     def _build_command(self, pi_home: Path) -> list[str]:
@@ -465,25 +653,63 @@ class PiAdapter:
         cmd.extend(["--session-dir", str(sessions_dir)])
         return cmd
 
-    async def _reset_process(self) -> None:
-        reader = self._reader_task
-        self._reader_task = None
-        if reader and not reader.done():
-            reader.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await reader
-        proc = self._process
-        self._process = None
+    async def _teardown_resources(
+        self,
+        reader: asyncio.Task[None] | None,
+        proc: asyncio.subprocess.Process | None,
+        stderr_collector: BoundedStderrCollector | None,
+        stack: AsyncExitStack | None,
+    ) -> None:
+        """统一按“停 stdout -> 持续排空 stderr 至进程组终止 -> 收尾 stderr 与本地代理”顺序清理。"""
+        try:
+            if reader is not None and not reader.done():
+                reader.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await reader
+            if proc is not None:
+                with suppress(Exception):
+                    await terminate_process_group(
+                        proc,
+                        stdin_timeout=self._SHUTDOWN_STDIN_TIMEOUT,
+                        term_timeout=self._SHUTDOWN_TERM_TIMEOUT,
+                        close_stdin=True,
+                        isolated=True,
+                    )
+        finally:
+            if stderr_collector is not None:
+                with suppress(Exception):
+                    await stderr_collector.close(drain_timeout=0.2)
+            if stack is not None:
+                with suppress(Exception):
+                    await stack.aclose()
+
+    def _start_cleanup(self, *, clear_tracker: bool) -> asyncio.Task[None] | None:
+        reader, self._reader_task = self._reader_task, None
+        stderr_collector, self._stderr_collector = self._stderr_collector, None
+        proc, self._process = self._process, None
         self._current_thread_id = None
-        if proc is not None:
-            await terminate_process_group(proc, stdin_timeout=3.0, term_timeout=2.0, close_stdin=True, isolated=True)
+        if clear_tracker:
+            self._discovery_tracker = None
         for fut in self._pending_responses.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("Pi RPC process closed"))
         self._pending_responses.clear()
-        with suppress(Exception):
-            await self._stack.aclose()
-        self._stack = AsyncExitStack()
+        stack: AsyncExitStack | None = None
+        if self._stack_active:
+            stack = self._stack
+            self._stack = AsyncExitStack()
+            self._stack_active = False
+        if reader is None and proc is None and stderr_collector is None and stack is None:
+            return None
+        task = asyncio.create_task(self._teardown_resources(reader, proc, stderr_collector, stack))
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._cleanup_tasks.discard)
+        return task
+
+    async def _reset_process(self, *, clear_tracker: bool = True) -> None:
+        self._start_cleanup(clear_tracker=clear_tracker)
+        while pending := [task for task in self._cleanup_tasks if not task.done()]:
+            await asyncio.gather(*(asyncio.shield(task) for task in pending))
 
     async def _read_stdout(self, process: asyncio.subprocess.Process) -> None:
         """按严格 LF(\\n) 拆帧读取 Pi RPC stdout，不把 Unicode 行分隔符当作边界。"""
@@ -569,6 +795,9 @@ class PiAdapter:
 
     def has_active_turn(self) -> bool:
         return self._active_translator is not None and not self._active_translator.done
+
+    def unrecovered_discovery_failure(self):
+        return self._discovery_tracker.unrecovered_failure() if self._discovery_tracker is not None else None
 
     async def ready(self, *, prewarm_sessions: bool = False) -> None:
         del prewarm_sessions
@@ -687,7 +916,28 @@ class PiAdapter:
                     await self._ensure_connected()
                     await self._select_session(run_id, thread_id, require_existing=require_existing)
                     dispatched = True
-                    translator = _PiEventTranslator(self.journal, run_id, thread_id, otel_context.get_current())
+                    turn_telemetry = TurnTelemetryState(
+                        engine="pi",
+                        run_id=run_id,
+                        thread_id=thread_id,
+                        trace_id=current_trace_id_hex(),
+                        subject_attrs=build_subject_attributes(
+                            engine="pi",
+                            agent_code=self.settings.agent_code,
+                            agent_id=self.snapshot.agent_id,
+                            agent_name=self.snapshot.agent_name,
+                            conversation_id=thread_id,
+                        ),
+                        trusted_tools=build_trusted_tools_from_snapshot(self.snapshot),
+                    )
+                    turn_ctx = attach_turn_telemetry(turn_telemetry)
+                    translator = _PiEventTranslator(
+                        self.journal,
+                        run_id,
+                        thread_id,
+                        turn_ctx,
+                        turn_state=turn_telemetry,
+                    )
                     done = asyncio.Event()
                     self._active_translator = translator
                     self._active_done = done

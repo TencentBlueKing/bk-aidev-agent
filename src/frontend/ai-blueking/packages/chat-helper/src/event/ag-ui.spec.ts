@@ -10,11 +10,18 @@
 import { ref } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 
-import { useMessage } from '../message';
+import { resolveAssistantTraceId, useMessage } from '../message';
 import { lookupTranscriptController, runWithStreamTicket } from '../message/transcript-internal';
 import { ActivityType, MessageRole, MessageStatus, MessageType } from '../message/type';
 import { AGUIProtocol } from './ag-ui';
-import { CustomEventName, EventType, RunInitializationOperation, RunInitializationStatus } from './type';
+import {
+  CustomEventName,
+  EventType,
+  RunInitializationOperation,
+  RunInitializationStatus,
+  type IRunErrorEvent,
+  type IRunFinishedEvent,
+} from './type';
 
 import type { IMediatorModule } from '../mediator';
 
@@ -731,3 +738,144 @@ describe('AGUIProtocol run.initialization', () => {
     });
   });
 });
+
+describe('AGUIProtocol RUN_STARTED traceId', () => {
+  const createProtocol = () => {
+    const mediator = {} as IMediatorModule;
+    const messageModule = useMessage(mediator);
+    const protocol = new AGUIProtocol();
+    protocol.injectMessageModule(messageModule);
+    return { protocol, messageModule };
+  };
+
+  const startAssistant = (protocol: AGUIProtocol, messageId: string, content: string) => {
+    protocol.onMessage({
+      type: EventType.TextMessageStart,
+      messageId,
+      role: MessageRole.Assistant,
+    });
+    protocol.onMessage({
+      type: EventType.TextMessageContent,
+      messageId,
+      delta: content,
+    });
+    protocol.onMessage({
+      type: EventType.TextMessageEnd,
+      messageId,
+    });
+  };
+
+  it('stamps subsequent assistants with RUN_STARTED.traceId', () => {
+    const { protocol, messageModule } = createProtocol();
+    protocol.onMessage({
+      type: EventType.RunStarted,
+      threadId: 's1',
+      runId: 'r1',
+      traceId: 'T1',
+    });
+    startAssistant(protocol, 'a1', 'hello');
+
+    expect(messageModule.list.value[0].property?.trace_id).toBe('T1');
+  });
+
+  it('does not backfill from RUN_FINISHED or RUN_ERROR even when they carry traceId', () => {
+    const { protocol, messageModule } = createProtocol();
+    protocol.onMessage({
+      type: EventType.RunStarted,
+      threadId: 's1',
+      runId: 'r1',
+    });
+    startAssistant(protocol, 'a1', 'hello');
+    protocol.onMessage({
+      type: EventType.RunFinished,
+      threadId: 's1',
+      runId: 'r1',
+      timestamp: Date.now(),
+      traceId: 'T-finished',
+    } as IRunFinishedEvent & { traceId: string });
+    protocol.onMessage({
+      type: EventType.RunError,
+      message: 'boom',
+      traceId: 'T-error',
+    } as IRunErrorEvent & { traceId: string });
+
+    expect(messageModule.list.value[0].property?.trace_id).toBeUndefined();
+    expect(messageModule.list.value[1].property?.trace_id).toBeUndefined();
+  });
+
+  it('ignores resume_replay RUN_STARTED and keeps the previous run id', () => {
+    const { protocol, messageModule } = createProtocol();
+    protocol.onMessage({
+      type: EventType.RunStarted,
+      threadId: 's1',
+      runId: 'r1',
+      traceId: 'T1',
+    });
+    startAssistant(protocol, 'a1', 'first');
+    protocol.onMessage({
+      type: EventType.RunStarted,
+      threadId: 's1',
+      runId: 'r1',
+      traceId: 'T-replay',
+      resume_replay: true,
+    });
+    startAssistant(protocol, 'a2', 'second');
+
+    expect(messageModule.list.value[0].property?.trace_id).toBe('T1');
+    expect(messageModule.list.value[1].property?.trace_id).toBe('T1');
+  });
+
+  it('keeps T1 on earlier assistants and stamps T2 on the next run after interrupt resume', () => {
+    const { protocol, messageModule } = createProtocol();
+    protocol.onMessage({
+      type: EventType.RunStarted,
+      threadId: 's1',
+      runId: 'r1',
+      traceId: 'T1',
+    });
+    startAssistant(protocol, 'a1', 'before interrupt');
+    protocol.onMessage({
+      type: EventType.RunFinished,
+      threadId: 's1',
+      runId: 'r1',
+      timestamp: Date.now(),
+    });
+    protocol.onMessage({
+      type: EventType.RunStarted,
+      threadId: 's1',
+      runId: 'r2',
+      traceId: 'T2',
+    });
+    startAssistant(protocol, 'a2', 'after resume');
+
+    expect(messageModule.list.value[0].property?.trace_id).toBe('T1');
+    expect(messageModule.list.value[1].property?.trace_id).toBe('T2');
+    expect(resolveAssistantTraceId(messageModule.list.value)).toBe('T2');
+  });
+
+  it('does not wipe snapshot trace_id when a later RUN_STARTED is empty', () => {
+    const { protocol, messageModule } = createProtocol();
+    protocol.onMessage({
+      type: EventType.MessagesSnapshot,
+      messages: [
+        {
+          id: '1',
+          message_id: 'hist-1',
+          role: MessageRole.Assistant,
+          content: 'history',
+          status: MessageStatus.Complete,
+          created_at: '2026-01-01T00:00:00.000Z',
+          property: { trace_id: 'T-history' },
+        },
+      ],
+    });
+    protocol.onMessage({
+      type: EventType.RunStarted,
+      threadId: 's1',
+      runId: 'r2',
+    });
+
+    expect(messageModule.list.value[0].property?.trace_id).toBe('T-history');
+  });
+});
+

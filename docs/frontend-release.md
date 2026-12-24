@@ -2,17 +2,26 @@
 
 ## 维护者入口
 
-在上游 [Actions → Release frontend candidates](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/frontend-release.yml) 点 **Run workflow**，分支选 `develop`，唯一字段 `version` 首次填 `3.2.0-beta.9`。发布时预留 develop 的变更窗口，等待环境和必要的 PR 审批。不要单独运行四个 Internal publish 工作流。无需手工改版本、提交、填 SHA、传 run ID 或刷新锁文件。
+在上游 [Actions → Release frontend candidates](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/frontend-release.yml) 点 **Run workflow**，分支选 `develop`，唯一字段 `version` 填本次 SDK 目标版本。发布期间可照常合入无关 PR，按需完成环境和 PR 审批。不要单独运行四个 Internal publish 工作流。无需手工改版本、提交、填 SHA、传 run ID 或刷新锁文件。
 
-**可见性**　四个 npm 包都公开发布到 `rel-<表单 run ID>-stage`。候选可以按精确版本安装。不会移动 `beta`、`rc`、`latest` 等标签，`promote-npm-dist-tag.yml` 仍只读。**PyPI 上传会立即公开**，没有对应的候选标签或事务回滚。下游步骤失败不会撤回已发文件。首次 docs Trusted Publisher 尚待真实验证，告知的期限为 **2026-12-24 11:33 UTC**，届时请核实绑定状态，不要为验证提前发包。
+**可见性**　四个 npm 包都公开发布到 `rel-<表单 run ID>-stage`。候选可以按精确版本安装。不会移动 `beta`、`rc`、`latest` 等标签，`promote-npm-dist-tag.yml` 仍只读。**PyPI 上传会立即公开**，没有对应的候选标签或事务回滚。下游步骤失败不会撤回已发文件。
 
 ## 版本与源提交
 
 - 仅允许严格递增的稳定版或 `alpha.N`、`beta.N`、`rc.N`，拒绝前导零、构建元数据、preview、范围和前缀。Python 对应 `aN`、`bN`、`rcN`。精确查询 npm 和 PyPI，只把 404 视作空位，冲突或查询异常停止。即使版本已存在且内容相同，新批次也不能认领。
 - 首次从核心三包 `3.2.0-beta.8`、ai 的 chat-x peer 和 web 三项 devDependencies `3.2.0-beta.7`、插件及两个内置模板 pin `3.2.0b8` 收敛到 `3.2.0-beta.9` / `3.2.0b9`。ai 的两个 SDK dependencies 保留 `workspace:*`，打包时展开为精确版本。此后要求原版本对齐。
-- docs 按 `web/package.json` 自己的预发布序列计算。当前 `3.2.1-beta.3` → `3.2.1-beta.4`，若已占用则依次尝试 .5 等，最多 100 次。正式版基线没有安全的自动递增规则，停止。版本在准备时固定，重试不重新选版。
-- 表单 run 的 `github.sha` 是基线 B。仅准备和回写 job 有仓库写权限。用 [createCommitOnBranch 的 expectedHeadOid](https://docs.github.com/en/graphql/reference/commits#createcommitonbranchinput) 比较 HEAD，准备只写 `scripts/frontend-release-version.mjs` 列出的 8 个文件。若规则明确拒绝直接提交，先验证下述严格保护，通过后才创建同仓库分支和 PR，等待检查和审批，仅对原 PR head 请求 squash。提交必须只有一个父节点 B、批次标题正确且完整 tree 与本地白名单结果一致。此提交为 **S**。不强推，不绕过保护。
+- docs 按 `web/package.json` 自己的预发布序列计算。以首批为例，`3.2.1-beta.3` → `3.2.1-beta.4`，若已占用则依次尝试 .5 等，最多 100 次。正式版基线没有安全的自动递增规则，停止。版本在准备时固定，重试不重新选版。
+- 表单启动时的 `github.sha` 为 B。prepare 将版本清单和锁文件变更提交到兼容的 develop 最新提交，得到准备提交 P。reserve 在上游 develop 调度四个子运行，核实四个真实 `head_sha` 一致后才授权。这个提交是发布来源 **S**。通常 S 等于 P。若排队期间仅合入 Adapter 等无关改动，S 可以是 P 的后继。每个子运行的 workflow、checkout、构建、OIDC 和证据都固定在 S。
 - S 的 web importer 保留精确 specifier，三个 resolution 临时链接到同一工作区，并保留上一版 registry 快照。准备前检查旧摘要和依赖图，两套工作区分别冻结校验。docs 构建前根据三个已验收的 tarball 更新 web 解析、包条目、peer、快照和 SHA-512，执行冻结安装。只有 SDK 版本和摘要可变，若外部依赖图发生变化，先在普通开发 PR 中处理依赖升级。最终回写 job 从干净的 S 重算，只能提交 `src/frontend/pnpm-lock.yaml`。没有 push 发布入口。
+
+文档站的导航和版本徽标读取 `web/package.json` 中三个 SDK 的精确依赖。通用安装命令只写包名，发布时不改 README、Wiki、示例或更新日志。builtin 和 remote 模板的 `aidev-ai-blueking` 依赖按同一 Python 版本更新。
+
+### 并发合入与写入保护
+
+- 准备前和选定 S 前，分别检查 B 到准备基线、P 到 S 的 Git 祖先关系与文件差异。前端目录、小鲸 Python 插件、模板、发布工作流、构建脚本及相关根配置变化会阻断选取新基线。当前任务只读取后继提交的 Git 对象，不切换工作区执行其代码。
+- S 固定后，只要 develop 仍包含 S，普通业务代码可以继续合入，构建始终使用 S。构建前、写包前及回写时继续核对版本、依赖清单、锁文件、模板版本字段所在文件和发布控制文件。三个 SDK 的 `package.json` 允许后续提交只调整 `files` 打包列表，当前候选包仍按 S 的列表构建。锁文件或依赖变化会停止流程，避免覆盖新依赖。
+- 仅 prepare 和 writeback 可以写仓库。对兼容的新基线，只在 Git 索引叠加白名单文件，重算完整 tree，调用 [createCommitOnBranch](https://docs.github.com/en/graphql/reference/commits#createcommitonbranchinput) 时指定 `expectedHeadOid`。并发前进时重新核验，最多尝试三次。准备只允许写 `PATHS`，回写只允许写前端锁文件。返回的提交必须以选定基线为唯一父节点，标题、批次和 tree 全部匹配。写入响应丢失时，在第一父链上按同样条件核实已落地的本批提交。严格 PR 回退仍执行下文的保护检查。
+- 浅克隆按需取最多 256 层提交。祖先关系无法证明、历史改写、输入冲突或证据不全时停止。
 
 ## 权限与审批
 
@@ -27,11 +36,13 @@
 
 创建 PR 分支前和请求 squash 前，工作流必须能从 [GraphQL 分支保护规则](https://docs.github.com/en/graphql/reference/branches#branchprotectionrule) 读到 develop 的有效经典保护。必须至少指定一项能在发布 PR 上运行的必需检查，勾选要求分支保持最新、强制管理员也遵守保护，禁止强推和删除，PR 绕过名单为空。审批期间不要更改保护或 PR 的分支。若只有 ruleset、保护不可读、允许绕过或只启用宽松检查，自动 PR 路径在写 develop 前停止。由维护者核对策略后再从原 run 恢复，不能凭当前无冲突手动放行。允许直接受限提交的仓库仍走 `expectedHeadOid`，无需额外开启 PR 保护。
 
-## 跟踪五个 run
+## 跟踪主运行与四个获授权的子运行
 
-表单 run 全程持有 `frontend-release-batch`，不取消正在运行的批次。GitHub 默认只保留一个待运行批次，请勿重复提交。内部写 job 用独立的 `npm-release-write`，不抢父锁。主 run Summary 给出 B、S、版本和各子 run 链接。依据 [GitHub 触发语义](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)，显式用 GITHUB_TOKEN [dispatch develop](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)，API 版本 2026-03-10，记录返回的 workflow_run_id，不猜最新 run。
+表单 run 全程持有 `frontend-release-batch`，不取消正在运行的批次。GitHub 默认只保留一个待运行批次，请勿重复提交。内部写 job 用独立的 `npm-release-write`，不抢父锁。主 run Summary 给出 B、P、S、版本和各子 run 链接。依据 [GitHub 触发语义](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)，显式用 GITHUB_TOKEN [dispatch develop](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)，API 版本 2026-03-10，记录返回的 workflow_run_id，不猜最新 run。
 
-每步只授权父 run 中唯一未过期的 `grant-<包短名>-<S>-<子 run ID>`。子 run 在构建前及写包前校验授权、父 run 在执行、发起者权限、提交父节点与批次、上游仓库、事件、工作流路径、机器人身份、develop HEAD 和真实 `github.sha` / `head_sha` / workflow SHA。仅在前一步 run 完整成功后继续。源码、构建、OIDC 与证据都对应 S。
+GitHub 调度接受分支或标签。reserve 连续调度四个 develop 工作流，逐一核实返回的 run ID、工作流、机器人身份、来源和 attempt。如果调度途中合入无关提交导致 SHA 不一致，该组没有授权，最多重新选取三组。旧组无法取得授权，会在构建前退出。父运行只上传一份不可拆分的 `grant-<B>-<P>-<S>-<父 attempt>-<helper ID>-<chat ID>-<ai ID>-<docs ID>`。只认本批唯一有效的授权，重复、过期、缺项、错误 ID 或其他 SHA 均拒绝。
+
+子运行可以同时出现在 Actions 中。下游在只读 job 中等候上一包完成，最多约 300 分钟，不占用发布写锁。继续前重新核对所有前序运行均为同 S、同批且成功。每次授权还要核对父运行状态和发起者权限，核对准备提交、上游 develop 来源、子运行 ID 与 `github.sha`、`head_sha`、workflow SHA。每包仍按下表顺序构建和发布。
 
 | 顺序 | 独立工作流 | 门禁和产物 |
 | --- | --- | --- |
@@ -39,7 +50,7 @@
 | 2 | publish-chat-x.yml | @blueking/chat-x 另验 MCP 构建、bin、生成索引和空目录 CLI 启动 |
 | 3 | publish-ai-blueking.yml | 只接受父 run 指定的两份同 S 同批证据。验证依赖及 peer 精确版本，先用待发 tgz 跑独立 Vue 3 严格 peer、单实例、Vite、happy-dom ChatBot 冒烟，再发 @blueking/ai-blueking 并从 registry 按精确版本复跑。随后构建和发布 aidev-ai-blueking 的 wheel 与 sdist |
 | 4 | publish-ai-blueking-docs.yml | 验证三包证据、刷新锁、冻结安装、测试和构建，检查 ai-blueking-docs 的 exports、静态入口和无 SDK 运行时依赖，再发候选 |
-| 回到表单 | writeback | 复核四份证据，比较 S 并回写锁。Summary 给出最终提交 |
+| 回到表单 | writeback | 复核四份证据，从 S 计算锁差异，保留兼容的后继提交，Summary 给出最终提交 |
 
 工作流分页读取每个子 run 的 artifact，按固定名称分别要求唯一、有效且 ID 不同的构建物、写入记录和当前验收证据。下载原 tgz 重算 SHA-512，核对写入记录与证据中的构建 ID、原写入 attempt 和批次字段。核对每个子 run 的 tgz、`release-write-record-*` 和 `release-evidence-*-attempt-N`。原写入 attempt 与验收 attempt 可不同，证据必须匹配当前成功 attempt、构建 artifact ID、包名、版本、S、批次 tag 和 registry 实物 SHA-512。PyPI 核对 `ai-blueking-pypi-dist/manifest.json`、`pypi-receipts-*` 与 [精确版本 JSON](https://pypi.org/pypi/aidev-ai-blueking/3.2.0b9/json) 中两个文件的 SHA-256。最后检查四包的 npm provenance 和候选 tag，确认正式标签未移动。
 
@@ -49,13 +60,13 @@
 
 ## 失败恢复
 
-在 **原表单 run → Re-run failed jobs** 恢复。保留全部 artifact（配置 30 天，受仓库策略限制），不要全量重跑或另开同版本表单。父流程按已授权 ID [仅重跑子 run 失败的 job](https://docs.github.com/en/rest/actions/workflow-runs#re-run-failed-jobs-from-a-workflow-run)，等待新 attempt，成功 run 不重发。
+在 **原表单 run → Re-run failed jobs** 恢复。保留全部 artifact（配置 30 天，受仓库策略限制），不要全量重跑或另开同版本表单。父流程按已授权 ID [仅重跑子 run 失败的 job](https://docs.github.com/en/rest/actions/workflow-runs#re-run-failed-jobs-from-a-workflow-run)，等待新 attempt，成功 run 不重发。 若前序失败，下游可能在只读等待阶段失败。恢复时按顺序继续原授权中的子运行。旧版流程的运行仍绑定原工作流，不能用本次改动接管旧批次。
 
 - **等待审批或超时**　检查 Summary 中 PR / 子 run，完成审批。PR 等待约 150 分钟，子 run 约 162 分钟。超时后从原表单恢复。不要改自动分支、标题或另行合并。
 - **npm 写入后验收失败**　成功写入后先保存记录。只读步骤可重复等候可见性、下载实物、核对 tag 和出证。若命令结果不明、记录丢失或存在无证据的版本，停止核查，不能据同名版本、相同字节或其他 run 继续。必要时用新版本开新批次。
 - **冒烟或 docs 失败**　候选冒烟失败时 ai 尚未写入，helper / chat-x 已公开。registry 冒烟失败则不进入 PyPI。后续 docs 失败不会回滚 SDK 或 PyPI。排除临时故障后重跑原表单失败项，源码修复须换新版本。
 - **PyPI 部分上传**　只下载本 run 原始构建物和历次上传记录。`.json` 为成功回执，`.pending` 代表已收 200 待核实，重跑只回读该文件。`.unknown` 表示响应丢失或不明，停止自动恢复。确认已上传的文件后，只补传明确未上传的缺件。重复上传、标识或摘要冲突、额外文件、缺少原回执或构建物均须停止核查。不可覆盖、删除或用重建产物替换。
-- **锁回写失败**　四包已发，单独重跑原表单失败的 writeback 即可，无需重发。若 develop 前进，或提交树、批次、证据有漂移，流程拒写。维护者应核查差异，按正常 PR 审核解决冲突，禁止强推、混用批次或手动改正式标签。
+- **锁回写失败**　四包已发，单独重跑原表单失败的 writeback 即可，无需重发。若发布输入或锁文件发生冲突，或提交树、批次、证据不匹配，流程拒写。维护者应核查差异，按正常 PR 审核解决冲突，禁止强推、混用批次或手动改正式标签。
 
 ## 本地回归
 

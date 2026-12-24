@@ -9,7 +9,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/blueking/ai-blueking"><img src="https://img.shields.io/badge/版本-2.1.0-blue" alt="版本"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/许可证-MIT-green" alt="许可证"></a>
 </p>
 
@@ -24,6 +23,12 @@ AI-Blueking V2 是小鲸组件的重构版本，采用全新的三层架构设�
 - **业务管理器** - 统一的业务逻辑封装
 - **类型安全** - 完整的 TypeScript 类型定义
 - **事件驱动** - 灵活的事件系统
+
+## 安装
+
+```bash
+npm install @blueking/ai-blueking
+```
 
 ## 本地开发
 
@@ -248,7 +253,7 @@ const handleError = (error: Error) => {
 | `shareLoading` | `boolean` | `false` | 分享操作加载中（仅集成模式，独立模式自动管理） |
 | `helloText` | `string` | - | 欢迎语 |
 | `messageTools` | `IToolBtn[]` | - | 自定义 AI 消息主工具组（与内置按 id 合并） |
-| `updateTools` | `IToolBtn[]` | - | 自定义 AI 消息反馈工具组（与内置按 id 合并） |
+| `updateTools` | `MessageToolsConfig` | - | 支持 `IToolBtn[]` 或 `(messages: readonly Message[]) => IToolBtn[]`，按当前助手消息组与内置工具合并。`more`、`copyRequestId`、`agentObservation` 为小鲸保留 ID。 |
 | `prompts` | `string[]` | - | 预设提示词列表 |
 | `resources` | `IHostResourceItem[]` | - | 资源列表（`@` 触发）；内部映射为 `menuSources` |
 

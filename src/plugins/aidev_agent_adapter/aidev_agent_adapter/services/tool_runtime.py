@@ -11,14 +11,30 @@ from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import httpx
+from opentelemetry import context as otel_context
+from opentelemetry import trace
 from pydantic import SecretStr
 
 from .references import References, ReferenceTurns
 from ..api.base import AsyncBaseClient, Operation, origin
-from ..exceptions import PlatformAPIError, PlatformError, PlatformTransportError
+from ..exceptions import (
+    DISCOVERY_METHOD,
+    DISCOVERY_PATH,
+    BuiltinMCPDiscoveryDiagnostic,
+    BuiltinMCPDiscoveryError,
+    PlatformAPIError,
+    PlatformError,
+    PlatformResponseFormatError,
+    PlatformTransportError,
+)
 from ..protocols.models import Settings
+from ..telemetry import progress
+from ..telemetry.startup import runtime_attributes
+
+tracer = trace.get_tracer(__name__)
 
 _CATALOG_TTL_SECONDS = 60
+_DISCOVERY = Operation(DISCOVERY_METHOD, DISCOVERY_PATH)
 _PROXY = Operation("POST", "/bkaidev/scene/tool_proxy/tool_proxy/runtime/tools/")
 _QUERY = Operation("POST", "/openapi/aidev/resource/v1/knowledgebase/query/")
 _DIRECT_LIMIT = 20
@@ -73,7 +89,9 @@ def _project(name, tool):
 
 def _direct_parameters(target, schema, arguments):
     url, method = target["url"], target["method"]
-    base = origin(url, allow_local=False)
+    # 仅平台下发的网关目标可以显式启用 HTTP，模型参数不能修改此策略。
+    allow_http = target.get("allow_http") is True
+    base = origin(url, allow_http=allow_http, allow_local=False)
     parsed = urlsplit(url)
     if (
         parsed.query
@@ -100,7 +118,7 @@ def _direct_parameters(target, schema, arguments):
             url = url.replace("{" + name + "}", quote(segment, safe=""))
         else:
             params[name] = value
-    if "{" in url or "}" in url or origin(url) != base:
+    if "{" in url or "}" in url or origin(url, allow_http=allow_http, allow_local=False) != base:
         raise ValueError("unresolved URL")
     return method, url, {"params" if part == "query" else "json": params}
 
@@ -149,20 +167,124 @@ def knowledge_result(response: dict, options: dict) -> dict:
     }
 
 
+_AUTH_API_CODES = frozenset({"UNAUTHENTICATED", "IAM_NO_PERMISSION", "NO_PERMISSION"})
+_UNAVAILABLE_API_CODES = frozenset({"INTERNAL", "UNKNOWN", "RATELIMIT_EXCEED", "RESOURCE_EXHAUSTED"})
+
+
+def classify_discovery_error(exc: BaseException) -> BuiltinMCPDiscoveryDiagnostic:
+    """将内置 MCP 工具发现调用处的原始异常归一为脱敏的结构化诊断。"""
+    if isinstance(exc, BuiltinMCPDiscoveryError):
+        return exc.diagnostic
+    if isinstance(exc, PlatformAPIError):
+        status = exc.status_code
+        code = exc.error_code
+        if status in (404, 405) or code == "NOT_FOUND" or (code is not None and code.startswith("16404")):
+            reason = "route_not_found"
+        elif (
+            status in (401, 403)
+            or code in _AUTH_API_CODES
+            or (code is not None and code.startswith(("16401", "16403")))
+        ):
+            reason = "auth_failed"
+        elif status == 504 or code == "REQUEST_TIMEOUT":
+            reason = "timeout"
+        elif (status is not None and status >= 500) or code in _UNAVAILABLE_API_CODES:
+            reason = "unavailable"
+        else:
+            reason = "rejected"
+        return BuiltinMCPDiscoveryDiagnostic(
+            reason=reason,
+            http_status=status,
+            error_code=code,
+            request_id=exc.request_id,
+        )
+    if isinstance(exc, PlatformTransportError):
+        return BuiltinMCPDiscoveryDiagnostic(reason="timeout" if exc.is_timeout else "unavailable")
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return BuiltinMCPDiscoveryDiagnostic(reason="timeout")
+    if isinstance(exc, httpx.TransportError):
+        return BuiltinMCPDiscoveryDiagnostic(reason="unavailable")
+    if isinstance(exc, PlatformResponseFormatError):
+        return BuiltinMCPDiscoveryDiagnostic(
+            reason="invalid_response",
+            http_status=exc.status_code,
+            request_id=exc.request_id,
+        )
+    if isinstance(exc, (KeyError, TypeError, ValueError)):
+        return BuiltinMCPDiscoveryDiagnostic(reason="invalid_response")
+    if isinstance(exc, PlatformError):
+        lowered = str(exc).casefold()
+        if any(token in lowered for token in ("invalid", "missing", "ambiguous")):
+            return BuiltinMCPDiscoveryDiagnostic(reason="invalid_response")
+    return BuiltinMCPDiscoveryDiagnostic(reason="failed")
+
+
+class DiscoveryTracker:
+    """按单次 Adapter / 代次隔离记录启动期内置 MCP 工具发现诊断，避免并发串扰与误报运行期失败。"""
+
+    def __init__(
+        self,
+        *,
+        trace_context: otel_context.Context | None = None,
+        is_startup: Callable[[], bool] | None = None,
+        is_active: Callable[[], bool] | None = None,
+    ):
+        self.trace_context = otel_context.get_current() if trace_context is None else trace_context
+        self._is_startup = is_startup
+        self._is_active = is_active
+        self._ready = False
+        self._failure: BuiltinMCPDiscoveryError | None = None
+
+    def mark_ready(self) -> None:
+        self._ready = True
+        self._failure = None
+
+    def _accepts_startup_failure(self) -> bool:
+        if self._ready:
+            return False
+        if self._is_active is not None and self._is_active():
+            return False
+        if self._is_startup is not None:
+            return bool(self._is_startup())
+        return not progress.is_registered()
+
+    def record_failure(self, diagnostic: BuiltinMCPDiscoveryDiagnostic, *, elapsed_ms: int = 0) -> None:
+        if self._accepts_startup_failure():
+            self._failure = BuiltinMCPDiscoveryError(diagnostic, elapsed_ms=elapsed_ms)
+
+    def record_success(self) -> None:
+        self._failure = None
+
+    def unrecovered_failure(self) -> BuiltinMCPDiscoveryError | None:
+        if self._failure is not None and self._accepts_startup_failure():
+            return self._failure
+        return None
+
+
 class ToolRuntime:
-    def __init__(self, route: BuiltinRoute, token_provider: Callable[[], str] | None):
+    def __init__(
+        self,
+        route: BuiltinRoute,
+        token_provider: Callable[[], str] | None,
+        *,
+        tracker: DiscoveryTracker | None = None,
+    ):
         self.route = route
         self.token = token_provider or route.settings.access_token.get_secret_value
+        self.tracker = tracker
         self.catalog = None
         # 引擎注册的版本和调用方式只能随 tools/list 更新，不能被 TTL 刷新覆盖。
         self._registered: dict[str, str] | None = None
         self._expires_at = 0.0
         self._refresh_lock = asyncio.Lock()
+        self._last_discovery_meta: tuple[int | None, str | None] = (None, None)
         self.knowledge = bool(route.knowledge.get("knowledge_base_id"))
 
     async def _request(self, token, action, **payload):
         settings = self.route.settings
         client = AsyncBaseClient(settings.model_copy(update={"access_token": SecretStr(token)}))
+        current_span = trace.get_current_span()
+        active_span = current_span if current_span.is_recording() else None
         try:
             if action == "knowledge":
                 options = self.route.knowledge
@@ -171,7 +293,7 @@ class ToolRuntime:
                 data = await client.request(_QUERY, {**options, "query": payload["arguments"]["query"]})
                 return {"result": knowledge_result(data, options)}
             return await client.request(
-                _PROXY,
+                _DISCOVERY if action == "list" else _PROXY,
                 {
                     "action": action,
                     "version": settings.version,
@@ -179,27 +301,97 @@ class ToolRuntime:
                     "call_id": uuid4().hex,
                     **payload,
                 },
+                span=active_span if action == "list" else None,
             )
         finally:
+            if action == "list":
+                self._last_discovery_meta = client.last_response_meta
             await client.close()
+
+    def _discovery_span_context(self) -> otel_context.Context | None:
+        if trace.get_current_span().get_span_context().is_valid:
+            return None
+        if self.tracker is not None and self.tracker.trace_context is not None:
+            return self.tracker.trace_context
+        return None
+
+    def _enrich_diagnostic(self, diag: BuiltinMCPDiscoveryDiagnostic) -> BuiltinMCPDiscoveryDiagnostic:
+        status_code, request_id = self._last_discovery_meta
+        if (diag.http_status is not None or status_code is None) and (diag.request_id or not request_id):
+            return diag
+        return BuiltinMCPDiscoveryDiagnostic(
+            reason=diag.reason,
+            http_status=diag.http_status if diag.http_status is not None else status_code,
+            error_code=diag.error_code,
+            request_id=diag.request_id or request_id,
+        )
 
     async def discover(self):
         async with self._refresh_lock:
-            try:
-                await self._refresh()
-            except (PlatformTransportError, PlatformAPIError) as exc:
-                if not self.knowledge:
+            started = time.monotonic()
+            attrs = {
+                **runtime_attributes(),
+                "http.request.method": DISCOVERY_METHOD,
+                "url.path": DISCOVERY_PATH,
+            }
+            with tracer.start_as_current_span(
+                "adapter.mcp.discover",
+                context=self._discovery_span_context(),
+                kind=trace.SpanKind.CLIENT,
+                attributes=attrs,
+                record_exception=False,
+                set_status_on_exception=False,
+            ) as span:
+                try:
+                    await self._refresh()
+                    registered = self._revisions()
+                    descriptors = self._descriptors()
+                except (PlatformTransportError, PlatformAPIError) as exc:
+                    diag = self._enrich_diagnostic(classify_discovery_error(exc))
+                    if diag.http_status is not None:
+                        span.set_attribute("http.response.status_code", diag.http_status)
+                    if diag.error_code:
+                        span.set_attribute("aidev.api.error_code", diag.error_code)
+                    if diag.request_id:
+                        span.set_attribute("bk.apigw.request_id", diag.request_id)
+                    if self.knowledge and (
+                        isinstance(exc, PlatformTransportError)
+                        or (
+                            exc.status_code in (502, 503, 504)
+                            and exc.api_code in (None, "INTERNAL", "UNKNOWN", "REQUEST_TIMEOUT")
+                        )
+                    ):
+                        # 可恢复的知识库降级不标记为启动失败。
+                        span.set_attribute("aidev.reason", diag.detail_code)
+                        if self.tracker is not None:
+                            self.tracker.record_success()
+                        self._registered = {}
+                        return [self._knowledge_descriptor()]
+                    span.set_attribute("aidev.reason", diag.detail_code)
+                    span.set_status(trace.StatusCode.ERROR, diag.detail_code)
+                    if self.tracker is not None:
+                        elapsed_ms = round((time.monotonic() - started) * 1000)
+                        self.tracker.record_failure(diag, elapsed_ms=elapsed_ms)
                     raise
-                if isinstance(exc, PlatformAPIError) and (
-                    exc.status_code not in (502, 503, 504)
-                    or exc.api_code not in (None, "INTERNAL", "UNKNOWN", "REQUEST_TIMEOUT")
-                ):
-                    # 拒绝授权、配置变化等业务错误仍须向引擎报告。
+                except Exception as exc:
+                    self.catalog = None
+                    diag = self._enrich_diagnostic(classify_discovery_error(exc))
+                    if diag.http_status is not None:
+                        span.set_attribute("http.response.status_code", diag.http_status)
+                    if diag.error_code:
+                        span.set_attribute("aidev.api.error_code", diag.error_code)
+                    if diag.request_id:
+                        span.set_attribute("bk.apigw.request_id", diag.request_id)
+                    span.set_attribute("aidev.reason", diag.detail_code)
+                    span.set_status(trace.StatusCode.ERROR, diag.detail_code)
+                    if self.tracker is not None:
+                        elapsed_ms = round((time.monotonic() - started) * 1000)
+                        self.tracker.record_failure(diag, elapsed_ms=elapsed_ms)
                     raise
-                self._registered = {}
-                return [self._knowledge_descriptor()]
-            self._registered = self._revisions()
-            return self._descriptors()
+                self._registered = registered
+                if self.tracker is not None:
+                    self.tracker.record_success()
+                return descriptors
 
     def _revisions(self):
         return {name: item["revision"] for name, item in self.catalog.items()}
@@ -207,18 +399,30 @@ class ToolRuntime:
     async def _refresh(self):
         # 清空可执行目录后再请求，任何刷新失败都不能复用旧目标。
         self.catalog = None
+        self._last_discovery_meta = (None, None)
         data = await self._request(self.token(), "list") if self.route.has_tools else {"tools": []}
+        status_code, request_id = self._last_discovery_meta
+        if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
+            raise PlatformResponseFormatError("invalid tool catalog", status_code=status_code, request_id=request_id)
         catalog = {}
         for tool in data["tools"]:
+            if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]:
+                raise PlatformResponseFormatError("invalid tool entry", status_code=status_code, request_id=request_id)
+            if not isinstance(tool.get("description"), str) or not isinstance(tool.get("inputSchema"), dict):
+                raise PlatformResponseFormatError("invalid tool schema", status_code=status_code, request_id=request_id)
             if tool.get("credential_type") == "blueapps":
                 target = tool.get("target")
                 if not isinstance(target, dict) or not target.get("url") or not target.get("method"):
-                    raise PlatformError("missing gateway target")
+                    raise PlatformResponseFormatError(
+                        "missing gateway target", status_code=status_code, request_id=request_id
+                    )
             if not isinstance(tool.get("revision"), str) or not tool["revision"]:
-                raise PlatformError("missing tool revision")
+                raise PlatformResponseFormatError(
+                    "missing tool revision", status_code=status_code, request_id=request_id
+                )
             alias = _alias(tool["name"])
             if alias in catalog:
-                raise PlatformError("ambiguous tool")
+                raise PlatformResponseFormatError("ambiguous tool", status_code=status_code, request_id=request_id)
             catalog[alias] = tool
         self._expires_at = time.monotonic() + _CATALOG_TTL_SECONDS
         self.catalog = catalog

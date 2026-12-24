@@ -10,13 +10,14 @@
 import { computed } from 'vue';
 import type { ComputedRef, Ref } from 'vue';
 
-import { isAgentCapabilityEnabled, isSessionSteerEnabled } from '@blueking/chat-helper';
+import { isAgentCapabilityEnabled, isMsgObservabilityEnabled, isSessionSteerEnabled } from '@blueking/chat-helper';
 import { MessageStatus, MessageToolsStatus } from '@blueking/chat-x';
 
 import type { ChatBusinessManager } from '../../manager/business/chat-business-manager';
 import type { SessionBusinessManager } from '../../manager/business/session-business-manager';
 import type { ShortcutManager } from '../../manager/business/shortcut-manager';
 import { buildMenuSources } from '../../utils';
+import { type MessageToolsState, useMessageTools } from './use-message-tools';
 import type { IChatHelper, IHostResourceItem, IHostSkillItem } from '../../types';
 import type { ChatBotProps } from '../types';
 import type { ChatFeatures, IInputMenuItem, IToolBtn, Message, Shortcut, SteerPendingItem } from '@blueking/chat-x';
@@ -31,14 +32,12 @@ export interface UseChatbotStateParams {
   shortcutManager: Ref<null | ShortcutManager>;
 }
 
-export interface UseChatbotStateReturn {
+export interface UseChatbotStateReturn extends MessageToolsState {
   chatbotStyle: ComputedRef<Record<string, string | undefined>>;
   chatFeatures: ComputedRef<ChatFeatures>;
   currentSession: ComputedRef<any>;
   effectiveMenuSources: ComputedRef<IInputMenuItem[]>;
-  effectiveMessageTools: ComputedRef<IToolBtn[] | undefined>;
   effectiveSupportUpload: ComputedRef<boolean>;
-  effectiveUpdateTools: ComputedRef<IToolBtn[] | undefined>;
   effectiveUserMessageTools: ComputedRef<IToolBtn[] | undefined>;
   filteredShortcuts: ComputedRef<Shortcut[]>;
   isGenerating: ComputedRef<boolean>;
@@ -63,25 +62,20 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
     isInitialized,
   } = params;
 
-  const messageStatus = computed(() => {
-    const agent = (props.chatHelper || chatHelper.value)?.agent;
-    return agent?.isChatting?.value ? MessageStatus.Streaming : MessageStatus.Complete;
-  });
+  const agent = computed(() => (props.chatHelper ?? chatHelper.value)?.agent);
+  const messageStatus = computed(() => agent.value?.isChatting?.value ? MessageStatus.Streaming : MessageStatus.Complete);
 
   const pendingSteers = computed<SteerPendingItem[]>(() => {
-    const agent = (props.chatHelper || chatHelper.value)?.agent;
-    return (agent?.pendingSteers?.value ?? []) as SteerPendingItem[];
+    return (agent.value?.pendingSteers?.value ?? []) as SteerPendingItem[];
   });
 
   const messageToolsStatus = computed(() => {
     return messageStatus.value === MessageStatus.Streaming ? MessageToolsStatus.Disabled : undefined;
   });
 
-  const agentInfo = computed(() => (props.chatHelper || chatHelper.value)?.agent?.info.value);
+  const agentInfo = computed(() => agent.value?.info.value);
   const isClawAgent = computed(() => agentInfo.value?.agentType === 'claw');
 
-  const effectiveMessageTools = computed(() => props.messageTools);
-  const effectiveUpdateTools = computed(() => props.updateTools);
   const effectiveUserMessageTools = computed(() => undefined as IToolBtn[] | undefined);
 
   /**
@@ -98,10 +92,13 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
       messageEdit: isAgentCapabilityEnabled(info, 'messageEdit') && !isClaw,
       messageDelete: isAgentCapabilityEnabled(info, 'messageDelete') && !isClaw,
       messageRebuild: isAgentCapabilityEnabled(info, 'messageRebuild') && !isClaw,
+      messageObservability: isMsgObservabilityEnabled(info),
       fileUpload: effectiveSupportUpload.value,
       messageCollapse: props.enableMessageCollapse !== false,
     };
   });
+
+  const messageTools = useMessageTools(props, chatFeatures, agent);
 
   // TODO: IMessage (chat-helper) 和 Message (chat-x) 类型需要统一
   const messages = computed(() => (chatBusinessManager.value?.messages.value ?? []) as Message[]);
@@ -168,8 +165,7 @@ export function useChatbotState(params: UseChatbotStateParams): UseChatbotStateR
     messageStatus,
     messageToolsStatus,
     chatFeatures,
-    effectiveMessageTools,
-    effectiveUpdateTools,
+    ...messageTools,
     effectiveUserMessageTools,
     messages,
     isMessagesLoading,
