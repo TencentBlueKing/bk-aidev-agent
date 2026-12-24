@@ -15,7 +15,9 @@
           src="@/assets/svg/access-default-avatar.svg"
           alt=""
         />
-        <span>{{ userName || "—" }}</span>
+        <span>
+          <bk-user-display-name :user-id="userName"></bk-user-display-name>
+        </span>
       </span>
     </div>
     <div class="identity-row">
