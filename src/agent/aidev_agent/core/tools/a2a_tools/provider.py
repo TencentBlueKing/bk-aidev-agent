@@ -322,10 +322,11 @@ def get_agent_tools(
         wrapper.update(extra_response_fields)
         return json.dumps(wrapper, ensure_ascii=False)
 
+    # LangChain 只为精确标注为 RunnableConfig 的参数注入运行配置，联合类型会丢失调用方和嵌套限制。
     def send_messages(
         member_name: str,
         message: str,
-        config: RunnableConfig | None = None,
+        config: RunnableConfig,
         state: Annotated[dict[str, Any], InjectedState] = None,  # type: ignore[assignment]
         tool_runtime: ToolRuntime = None,
     ) -> str:

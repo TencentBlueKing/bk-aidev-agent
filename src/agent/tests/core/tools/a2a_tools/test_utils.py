@@ -17,8 +17,54 @@ import json
 from aidev_agent.core.tools.a2a_tools.types import AgentResult, ExitReason
 from aidev_agent.core.tools.a2a_tools.utils import (
     build_enriched_result,
+    extract_child_execute_kwargs,
     sanitize_error_message,
 )
+from aidev_agent.pydantic_models import ExecuteKwargs
+
+
+class TestChildExecuteKwargs:
+    def test_parent_turn_and_execution_settings_stay_local(self) -> None:
+        parent = ExecuteKwargs(
+            session_code="parent",
+            thread_id="parent-thread",
+            turn_id="parent-turn",
+            input="父会话输入",
+            resume=[{"interruptId": "ask-1"}],
+            version="parent-version",
+            stream_mode="attach",
+            stream_timeout=1,
+            legacy_streaming=True,
+            background_only=True,
+            passthrough_input=True,
+            run_agent=True,
+            sandbox_pv_id="stale-volume",
+        )
+        child = extract_child_execute_kwargs({"configurable": {"execute_kwargs": parent}}, session_code="child")
+
+        assert child == ExecuteKwargs(
+            session_code="child", stream=True, persist_input=True, spawn_depth=1, spawned_by="parent"
+        )
+
+    def test_inherited_context_is_independent(self) -> None:
+        parent = ExecuteKwargs(
+            caller_executor="caller",
+            caller_order_type="test",
+            caller_trace_context={"headers": {"traceparent": "original"}},
+            tool_allow=["search"],
+            tool_deny=["write"],
+        )
+        child = extract_child_execute_kwargs({"configurable": {"execute_kwargs": parent}})
+
+        assert child.to_caller_context() == parent.to_caller_context()
+        assert child.caller_trace_context == parent.caller_trace_context
+        assert child.caller_trace_context is not None
+        child.caller_trace_context["headers"]["traceparent"] = "child"
+        child.tool_allow.clear()
+        child.tool_deny.append("search")
+        assert parent.caller_trace_context == {"headers": {"traceparent": "original"}}
+        assert parent.tool_allow == ["search"]
+        assert parent.tool_deny == ["write"]
 
 
 class TestBuildEnrichedResult:

@@ -32,9 +32,15 @@ from aidev_agent.core.tools.a2a_tools.local_backend import (
     _ERR_MISSING_CTX,
     LocalBackend,
 )
+from aidev_agent.core.tools.a2a_tools.provider import AgentBackendResolver, get_agent_tools
 from aidev_agent.core.tools.a2a_tools.types import AgentBackend, AgentBackendType, AgentSpec
 from aidev_agent.core.tools.a2a_tools.utils import extract_child_execute_kwargs
-from aidev_agent.pydantic_models import ExecuteKwargs
+from aidev_agent.packages.langchain_core.models.mock import MockChatModel
+from aidev_agent.pydantic_models import ChatPrompt, ExecuteKwargs
+from aidev_agent.services.agent import ChatCompletionAgent
+from aidev_agent.services.event_handlers.base import BaseSessionWriter
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import MemorySaver
 
 
 def _make_spec(**overrides: Any) -> AgentSpec:
@@ -63,6 +69,19 @@ class _FakeCtx:
     session_context_data: list[dict] = field(default_factory=list)
     resource_manager: Any = field(default_factory=_make_mock_rm)
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+class _LocalChatAgent:
+    """用内存模型替代外部服务，保留 ChatCompletionAgent 的历史装配和流式输入处理。"""
+
+    def build(self, ctx: _FakeCtx) -> ChatCompletionAgent:
+        return ChatCompletionAgent(
+            thread_id=ctx.session_code,
+            chat_history=[ChatPrompt(**item) for item in ctx.session_context_data],
+            chat_model=MockChatModel(),
+            event_handler=MagicMock(spec=BaseSessionWriter),
+            checkpointer=MemorySaver(),
+        )
 
 
 def _make_mock_child(result_text: str = "sub-agent result") -> MagicMock:
@@ -195,6 +214,32 @@ class TestLocalBackendNormalExecution:
         built_ctx = call_args[0][0]
         assert built_ctx.session_context_data == [{"role": "user", "content": "test message"}]
 
+    @pytest.mark.parametrize(("mode", "resumed"), [("task", False), ("task", True), ("member", True)])
+    def test_agent_starts_child_graph_with_only_delegated_input(self, mode: str, resumed: bool) -> None:
+        message = "帮我登记测试请求。工单号：T-001，环境：测试环境。"
+        answers = [{"question": "工单号", "answer": [{"label": "others", "description": "T-001"}]}]
+        resume = [{"interruptId": "ask-1", "status": "resolved", "payload": {"answers": answers}}]
+        parent = ExecuteKwargs(
+            session_code="parent", input="" if resumed else "父会话输入", resume=resume if resumed else None
+        )
+        original = parent.model_copy(deep=True)
+        ctx = _FakeCtx()
+        ctx.resource_manager.get_chat_session_context.return_value = [{"role": "user", "content": message}]
+        spec = _make_spec(params={"agent_cls": _LocalChatAgent, "ctx": ctx})
+        agent, _ = get_agent_tools([spec], AgentBackendResolver().register("local", LocalBackend))
+        args = {"agent_name": spec.name, "mode": mode, "message": message}
+        with patch.object(ChatCompletionAgent, "_stream_with_queue", return_value=[]) as stream:
+            agent.invoke(args, config={"configurable": {"execute_kwargs": parent}})
+
+        agent_input = stream.call_args.args[1]
+        ctx.resource_manager.save_session_content.assert_called_once_with(
+            session_code=agent_input.thread_id, role="user", content=message
+        )
+        assert isinstance(agent_input.stream_input, dict)
+        messages = agent_input.stream_input["messages"]
+        assert [m.content for m in messages if isinstance(m, HumanMessage)] == [message]
+        assert parent == original
+
     def test_execute_missing_rm_raises_error(self) -> None:
         """ctx 没有 resource_manager 时 raise ValueError。"""
         backend = LocalBackend()
@@ -308,7 +353,7 @@ class TestLocalBackendNestingProtection:
         assert child_ek.max_spawn_depth == 5
 
     def test_execute_inherits_tool_deny_and_allow(self) -> None:
-        """tool_deny 和 tool_allow 由 model_copy 自动继承。"""
+        """子 Agent 继承父 Agent 的工具访问限制。"""
         backend = LocalBackend()
 
         mock_child = _make_mock_child("result")
@@ -946,7 +991,7 @@ class TestExtractExecuteKwargsInjectsInvokeTimeout:
         assert child_ek.invoke_timeout == 300
 
     def test_invoke_timeout_inherits_parent_when_not_provided(self) -> None:
-        """不传 invoke_timeout 时，从父 execute_kwargs 继承（model_copy 行为）。"""
+        """不传 invoke_timeout 时，继承父 Agent 的执行超时。"""
         parent_ek = ExecuteKwargs(invoke_timeout=45, session_code="parent-sess")
         child_ek = extract_child_execute_kwargs(
             {"configurable": {"execute_kwargs": parent_ek}}, session_code="sub-sess"
