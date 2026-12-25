@@ -17,7 +17,7 @@ from aidev_agent_adapter.runtimes.pi.adapter import (
     _serve_tool_registry,
     materialize_pi_home,
 )
-from aidev_agent_adapter.runtimes.pi.runner import _configure_proxy_profile
+from aidev_agent_adapter.runtimes.pi.runner import PiLauncher, _configure_proxy_profile
 from aidev_agent_adapter.runtimes.pi.spec import PiSpec
 from aidev_agent_adapter.services.builtin_mcp import BUILTIN_NAME
 from aidev_agent_adapter.services.config_sync import Snapshot
@@ -162,6 +162,7 @@ def test_pi_spec_renders_models_settings_and_sanitized_mcp(tmp_path):
     assert models_doc["providers"]["bkaidev"]["models"] == [{"id": "deepseek-v3", "name": "deepseek-v3"}]
     assert settings_doc["defaultProvider"] == "bkaidev"
     assert settings_doc["defaultModel"] == "deepseek-v3"
+    assert settings_doc["enableInstallTelemetry"] is False
     assert BUILTIN_NAME not in mcp_doc["mcpServers"]
     assert mcp_doc["mcpServers"]["docs"] == {
         "url": "https://mcp.example/v1",
@@ -1272,3 +1273,44 @@ for raw in sys.stdin:
     assert by_call_id["call-ext"]["tool.type"] == "mcp"
     assert by_call_id["call-ext"]["mcp.server.name"] == "ext"
     assert by_call_id["call-ext"]["mcp.transport"] == "sse"
+
+
+def test_pi_offline_env_and_telemetry_defaults_preserve_overrides(tmp_path):
+    launcher = PiLauncher()
+    default_settings = _pi_settings(tmp_path)
+    launcher.configure_settings(default_settings)
+    assert default_settings.engine_env == {
+        "PI_OFFLINE": "1",
+        "PI_SKIP_VERSION_CHECK": "1",
+        "PI_TELEMETRY": "0",
+        "DO_NOT_TRACK": "1",
+    }
+
+    override_settings = _pi_settings(tmp_path)
+    override_settings.engine_env = {"PI_OFFLINE": "0", "PI_TELEMETRY": "1"}
+    override_settings.native_config["settings"] = {"enableInstallTelemetry": True}
+    launcher.configure_settings(override_settings)
+    _configure_proxy_profile(override_settings, "http://127.0.0.1:44444/v1")
+    assert override_settings.engine_env == {
+        "PI_OFFLINE": "0",
+        "PI_SKIP_VERSION_CHECK": "1",
+        "PI_TELEMETRY": "1",
+        "DO_NOT_TRACK": "1",
+    }
+    stage = tmp_path / "override-stage"
+    stage.mkdir()
+    bundle = Bundle(agent_code="demo", version="1.0.0", prompt="", model_code="deepseek-v3")
+    PiSpec().render_config(stage, stage, override_settings, bundle, {}, shared=None)
+    assert json.loads((stage / "settings.json").read_text(encoding="utf-8"))["enableInstallTelemetry"] is True
+
+
+@pytest.mark.parametrize("raw_settings", ["invalid", None, ["bad"]])
+def test_pi_spec_handles_non_dict_settings_section(tmp_path, raw_settings):
+    settings = _pi_settings(tmp_path)
+    settings.platform_model = False
+    settings.native_config = {"settings": raw_settings}
+    stage = tmp_path / "malformed-stage"
+    stage.mkdir()
+    bundle = Bundle(agent_code="demo", version="1.0.0", prompt="")
+    PiSpec().render_config(stage, stage, settings, bundle, {}, shared=None)
+    assert json.loads((stage / "settings.json").read_text(encoding="utf-8")) == {"enableInstallTelemetry": False}

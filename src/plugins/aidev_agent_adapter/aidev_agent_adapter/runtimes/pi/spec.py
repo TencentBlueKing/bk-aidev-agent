@@ -73,6 +73,7 @@ class PiSpec(RuntimeSpec):
             models_doc = config["models"]
         if isinstance(config.get("settings"), dict):
             settings_doc = config["settings"]
+        settings_doc.setdefault("enableInstallTelemetry", False)
 
         if settings.platform_model or settings.hermes_platform_model:
             if not bundle.model_code:

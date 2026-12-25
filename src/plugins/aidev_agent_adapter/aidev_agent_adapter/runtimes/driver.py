@@ -122,6 +122,10 @@ class OpenCodeDriver(EngineDriver):
     )
     runtime_subdirs = frozenset({"opencode-runtime", "opencode-data", "opencode-cache", "opencode-tmp"})
 
+    def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
+        del settings
+        return {"opencode_config_schema": 2}
+
 
 class HermesDriver(EngineDriver):
     engine = EngineType.HERMES
@@ -141,6 +145,7 @@ class HermesDriver(EngineDriver):
         return {
             "hermes_observer": observer_revision(),
             "hermes_mcp_schema": 2,
+            "hermes_config_schema": 2,
         }
 
     def should_enable_handoff(self, profile: Mapping[str, Any], environ: Mapping[str, str]) -> bool:
@@ -172,7 +177,7 @@ class PiDriver(EngineDriver):
 
     def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
         del settings
-        return {"pi_mcp_schema": 2}
+        return {"pi_mcp_schema": 2, "pi_settings_schema": 2}
 
     def requires_mcp_proxy(self, server: Mapping[str, Any]) -> bool:
         """Pi 所有启用的外部 MCP 均经本地回环 mcp_proxy 转发，由插件侧严格限制只连回环端点。"""
