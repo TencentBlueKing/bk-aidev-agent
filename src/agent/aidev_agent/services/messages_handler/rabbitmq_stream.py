@@ -186,11 +186,24 @@ class _RabbitMQStreamRuntime:
             connection_name="aidev-agent-stream-producer",
             on_close_handler=on_close,
         )
+        try:
+            await producer.start()
+        except BaseException:
+            # 重连期间启动失败时后台回收半初始化连接；首次启动失败由 _run_loop 直接关闭事件循环。
+            if self._producer_generation > 0:
+                self._close_in_background(producer)
+            raise
         self._producer = producer
-        await producer.start()
         self._known_streams = set()
         self._producer_stale = False
         self._producer_generation += 1
+
+    def _require_producer(self) -> Producer:
+        """获取当前可用 producer；重建期间暂为空时转为可重连异常。"""
+        producer = self._producer
+        if producer is None:
+            raise ConnectionClosed("RabbitMQ Stream producer is not ready")
+        return producer
 
     async def _on_producer_closed(self, producer: Producer, info: OnClosedErrorInfo) -> None:
         # 旧 producer 在后台关闭时也可能回调，只处理当前 producer。
@@ -294,10 +307,11 @@ class _RabbitMQStreamRuntime:
     async def _ensure_stream(self, stream: str, max_age_seconds: int) -> None:
         if stream in self._known_streams:
             return
-        assert self._producer is not None
+        self._require_producer()
         if self.cleanup is not None:
             await asyncio.to_thread(self.cleanup.remember, stream)
-        await self._producer.create_stream(
+        producer = self._require_producer()
+        await producer.create_stream(
             stream,
             arguments={"max-age": f"{max_age_seconds}s"},
             exists_ok=True,
@@ -312,7 +326,7 @@ class _RabbitMQStreamRuntime:
         max_age_seconds: int,
     ) -> list[int]:
         await self._ensure_stream(stream, max_age_seconds)
-        assert self._producer is not None
+        producer = self._require_producer()
 
         confirmation_event = asyncio.Event()
         confirmed: set[int] = set()
@@ -325,12 +339,15 @@ class _RabbitMQStreamRuntime:
                 failed[status.message_id] = status.response_code
             confirmation_event.set()
 
-        publishing_ids = await self._producer.send_batch(
+        publishing_ids = await producer.send_batch(
             stream,
             payloads,
             publisher_name=publisher_name,
             on_publish_confirm=on_confirm,
         )
+        if payloads and not publishing_ids:
+            # 旧 producer 在关闭过程中会返回空列表，必须转为断连异常避免静默丢批。
+            raise ConnectionClosed("RabbitMQ Stream producer was closed before publish")
         expected = set(publishing_ids)
         deadline = asyncio.get_running_loop().time() + self._operation_timeout
         while not expected.issubset(confirmed):
@@ -438,8 +455,8 @@ class _RabbitMQStreamRuntime:
             return await self._replace_subscription(key, stream, offset)
         reason = subscription.rebuild_reason()
         if reason is not None:
-            assert self._producer is not None
-            if not await self._producer.stream_exists(stream):
+            producer = self._require_producer()
+            if not await producer.stream_exists(stream):
                 # stream 已被清理时不重新创建空 stream，交给消费循环按心跳超时处理。
                 subscription.stream_changed = True
                 return subscription
@@ -482,8 +499,8 @@ class _RabbitMQStreamRuntime:
 
     async def _delete_stream(self, stream: str) -> None:
         await self._close_stream_subscriptions(stream)
-        assert self._producer is not None
-        await self._producer.delete_stream(stream, missing_ok=True)
+        producer = self._require_producer()
+        await producer.delete_stream(stream, missing_ok=True)
         self._known_streams.discard(stream)
 
     def delete_stream(self, stream: str) -> None:
@@ -491,16 +508,16 @@ class _RabbitMQStreamRuntime:
 
     def release_publisher(self, stream: str) -> None:
         async def detach() -> None:
-            assert self._producer is not None
-            await self._producer.clean_up_publishers(stream)
+            producer = self._require_producer()
+            await producer.clean_up_publishers(stream)
             self._known_streams.discard(stream)
 
         self._submit_with_reconnect(detach)
 
     def stream_exists(self, stream: str) -> bool:
         async def check() -> bool:
-            assert self._producer is not None
-            return await self._producer.stream_exists(stream)
+            producer = self._require_producer()
+            return await producer.stream_exists(stream)
 
         return bool(self._submit_with_reconnect(check))
 
