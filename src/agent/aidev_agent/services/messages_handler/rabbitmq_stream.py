@@ -24,6 +24,7 @@ from pika.exceptions import ChannelClosedByBroker
 from rstream import Consumer, ConsumerOffsetSpecification, OffsetType, OnClosedErrorInfo, Producer
 from rstream.client import BrokerResolutionMaxRetryError
 from rstream.connection import ConnectionClosed
+from rstream.exceptions import StreamDoesNotExist
 
 from .constants import EOD_CHUNK, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, EnvVarNames
 from .rabbitmq import RabbitMQMessageHandler
@@ -41,6 +42,13 @@ _METADATA_UPDATE_REASON = "Metadata Update"
 _SUBSCRIPTION_IDLE_TIMEOUT = HEARTBEAT_INTERVAL * 2
 # rstream 关闭时每个内部请求最多等 5 秒；后台关闭再加总上限，避免卡住的 socket 长期占用任务。
 _STALE_CLIENT_CLOSE_TIMEOUT = 30.0
+# 仅在连续多次超时且期间无成功操作时才判定共享 Producer 失效，避免单次慢请求误杀整进程。
+_CONSECUTIVE_TIMEOUT_THRESHOLD = 3
+# 整进程 Producer 重建退避窗口（秒）：1s -> 2s -> 4s -> 上限 10s，首次操作成功后清零。
+_RECONNECT_BASE_BACKOFF = 1.0
+_RECONNECT_MAX_BACKOFF = 10.0
+# 并发建流上限，防止瞬时重建或并发冷启动打爆 broker。
+_CREATE_STREAM_CONCURRENCY = 4
 
 
 class StreamReadError(RuntimeError):
@@ -121,12 +129,19 @@ class _RabbitMQStreamRuntime:
         self._state_lock = threading.Lock()
         self._subscriptions: dict[tuple[int, str], _StreamSubscription] = {}
         self._known_streams: set[str] = set()
+        self._remembered_streams: set[str] = set()
+        self._creating_streams: dict[str, asyncio.Future[None]] = {}
+        self._create_stream_semaphore: asyncio.Semaphore | None = None
+        self._create_stream_semaphore_loop: asyncio.AbstractEventLoop | None = None
         self._pid = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._producer: Producer | None = None
         self._producer_generation = 0
         self._producer_stale = False
+        self._consecutive_timeouts = 0
+        self._reconnect_backoff = 0.0
+        self._next_reconnect_at = 0.0
         self._reconnect_lock = threading.Lock()
         self._background_closes: set[asyncio.Task[None]] = set()
         self._startup_event = threading.Event()
@@ -143,6 +158,13 @@ class _RabbitMQStreamRuntime:
             self._pid = current_pid
             self._subscriptions = {}
             self._known_streams = set()
+            self._remembered_streams = set()
+            self._creating_streams = {}
+            self._create_stream_semaphore = None
+            self._create_stream_semaphore_loop = None
+            self._consecutive_timeouts = 0
+            self._reconnect_backoff = 0.0
+            self._next_reconnect_at = 0.0
             self._background_closes = set()
             self._startup_event = threading.Event()
             self._startup_error = None
@@ -194,8 +216,10 @@ class _RabbitMQStreamRuntime:
                 self._close_in_background(producer)
             raise
         self._producer = producer
-        self._known_streams = set()
+        # 重连保留 _known_streams 与 _remembered_streams，避免触发全量建流风暴与重复 cleanup 登记；
+        # 若单条 stream 在 broker 端已删除，由发布/订阅时的 StreamDoesNotExist 触发按流惰性自愈。
         self._producer_stale = False
+        self._consecutive_timeouts = 0
         self._producer_generation += 1
 
     def _require_producer(self) -> Producer:
@@ -232,8 +256,14 @@ class _RabbitMQStreamRuntime:
             self._close_in_background(old_producer)
         await self._start_producer()
 
+    def _record_operation_success(self) -> None:
+        """首次操作成功后清零连续超时计数与重建冷却退避。"""
+        self._consecutive_timeouts = 0
+        self._reconnect_backoff = 0.0
+        self._next_reconnect_at = 0.0
+
     def _reconnect(self, failed_generation: int, deadline: float | None = None) -> None:
-        """重建 producer；并发失败时只由第一个线程重建。
+        """重建 producer；并发失败时只由第一个线程重建，并带指数退避冷却防止重建风暴。
 
         旧连接在后台关闭；等待锁和新连接建立合计不超过一次操作超时，也不超过调用方的 deadline。
         """
@@ -245,7 +275,24 @@ class _RabbitMQStreamRuntime:
         try:
             if self._producer_generation != failed_generation:
                 return
-            logger.warning("Reconnecting RabbitMQ Stream producer generation=%s", failed_generation)
+            now = time.monotonic()
+            if now < self._next_reconnect_at:
+                remaining_cooldown = self._next_reconnect_at - now
+                raise ConnectionClosed(
+                    f"RabbitMQ Stream producer reconnect cooling down ({remaining_cooldown:.2f}s remaining)"
+                )
+            next_backoff = (
+                _RECONNECT_BASE_BACKOFF
+                if self._reconnect_backoff <= 0
+                else min(self._reconnect_backoff * 2.0, _RECONNECT_MAX_BACKOFF)
+            )
+            self._reconnect_backoff = next_backoff
+            self._next_reconnect_at = now + next_backoff
+            logger.warning(
+                "Reconnecting RabbitMQ Stream producer generation=%s next_backoff=%.1fs",
+                failed_generation,
+                next_backoff,
+            )
             timeout = self._remaining(reconnect_deadline)
             self._submit(self._restart_producer(), timeout=timeout)
         finally:
@@ -265,7 +312,7 @@ class _RabbitMQStreamRuntime:
         timeout: float | None = None,
         retry: bool = True,
     ) -> Any:
-        """超时或断连时重建连接；幂等操作再用新协程重试一次。
+        """断连与单次超时分治：真实断连立即重连；单次超时累计达到阈值才判定共享 Producer 失效。
 
         整体耗时不超过两倍操作超时：首次操作、重建、重试各自最多一倍，并共享同一个 deadline。
         """
@@ -275,14 +322,39 @@ class _RabbitMQStreamRuntime:
             self._reconnect(self._producer_generation, deadline)
         generation = self._producer_generation
         try:
-            return self._submit_before_deadline(coro_factory, deadline, operation_timeout)
+            result = self._submit_before_deadline(coro_factory, deadline, operation_timeout)
+            self._record_operation_success()
+            return result
         except _RECONNECTABLE_ERRORS as error:
+            if isinstance(error, TimeoutError):
+                self._consecutive_timeouts += 1
+                reached_threshold = self._consecutive_timeouts >= _CONSECUTIVE_TIMEOUT_THRESHOLD
+                logger.warning(
+                    "RabbitMQ Stream operation timed out retry=%s consecutive=%d/%d error=%r",
+                    retry,
+                    self._consecutive_timeouts,
+                    _CONSECUTIVE_TIMEOUT_THRESHOLD,
+                    error,
+                )
+                if not retry:
+                    if reached_threshold:
+                        self._producer_stale = True
+                    raise
+                if reached_threshold:
+                    self._reconnect(generation, deadline)
+                result = self._submit_before_deadline(coro_factory, deadline, operation_timeout)
+                self._record_operation_success()
+                return result
+
             logger.warning("RabbitMQ Stream operation failed retry=%s error=%r", retry, error)
+            self._consecutive_timeouts = 0
             if not retry:
                 self._producer_stale = True
                 raise
             self._reconnect(generation, deadline)
-            return self._submit_before_deadline(coro_factory, deadline, operation_timeout)
+            result = self._submit_before_deadline(coro_factory, deadline, operation_timeout)
+            self._record_operation_success()
+            return result
 
     def _submit_before_deadline(
         self,
@@ -304,19 +376,57 @@ class _RabbitMQStreamRuntime:
             future.cancel()
             raise
 
+    def _get_create_stream_semaphore(self) -> asyncio.Semaphore:
+        """按当前事件循环惰性创建并发建流信号量。"""
+        loop = asyncio.get_running_loop()
+        if self._create_stream_semaphore is None or self._create_stream_semaphore_loop is not loop:
+            self._create_stream_semaphore = asyncio.Semaphore(_CREATE_STREAM_CONCURRENCY)
+            self._create_stream_semaphore_loop = loop
+        return self._create_stream_semaphore
+
     async def _ensure_stream(self, stream: str, max_age_seconds: int) -> None:
         if stream in self._known_streams:
             return
-        self._require_producer()
-        if self.cleanup is not None:
-            await asyncio.to_thread(self.cleanup.remember, stream)
-        producer = self._require_producer()
-        await producer.create_stream(
-            stream,
-            arguments={"max-age": f"{max_age_seconds}s"},
-            exists_ok=True,
-        )
-        self._known_streams.add(stream)
+        creating_streams = getattr(self, "_creating_streams", None)
+        if creating_streams is None:
+            creating_streams = {}
+            self._creating_streams = creating_streams
+        remembered_streams = getattr(self, "_remembered_streams", None)
+        if remembered_streams is None:
+            remembered_streams = set()
+            self._remembered_streams = remembered_streams
+
+        existing = creating_streams.get(stream)
+        if existing is not None:
+            await asyncio.shield(existing)
+            if stream in self._known_streams:
+                return
+
+        inflight: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        inflight.add_done_callback(lambda fut: fut.exception() if not fut.cancelled() else None)
+        creating_streams[stream] = inflight
+        try:
+            async with self._get_create_stream_semaphore():
+                if stream not in self._known_streams:
+                    self._require_producer()
+                    if self.cleanup is not None and stream not in remembered_streams:
+                        await asyncio.to_thread(self.cleanup.remember, stream)
+                        remembered_streams.add(stream)
+                    producer = self._require_producer()
+                    await producer.create_stream(
+                        stream,
+                        arguments={"max-age": f"{max_age_seconds}s"},
+                        exists_ok=True,
+                    )
+                    self._known_streams.add(stream)
+            if not inflight.done():
+                inflight.set_result(None)
+        except BaseException as exc:
+            if not inflight.done():
+                inflight.set_exception(exc)
+            raise
+        finally:
+            creating_streams.pop(stream, None)
 
     async def _publish_confirmed(
         self,
@@ -325,45 +435,59 @@ class _RabbitMQStreamRuntime:
         publisher_name: str,
         max_age_seconds: int,
     ) -> list[int]:
-        await self._ensure_stream(stream, max_age_seconds)
-        producer = self._require_producer()
+        for attempt in range(2):
+            await self._ensure_stream(stream, max_age_seconds)
+            producer = self._require_producer()
 
-        confirmation_event = asyncio.Event()
-        confirmed: set[int] = set()
-        failed: dict[int, int] = {}
+            confirmation_event = asyncio.Event()
+            confirmed: set[int] = set()
+            failed: dict[int, int] = {}
 
-        def on_confirm(status: Any) -> None:
-            if status.is_confirmed:
-                confirmed.add(status.message_id)
-            else:
-                failed[status.message_id] = status.response_code
-            confirmation_event.set()
+            def on_confirm(status: Any) -> None:
+                if status.is_confirmed:
+                    confirmed.add(status.message_id)
+                else:
+                    failed[status.message_id] = status.response_code
+                confirmation_event.set()
 
-        publishing_ids = await producer.send_batch(
-            stream,
-            payloads,
-            publisher_name=publisher_name,
-            on_publish_confirm=on_confirm,
-        )
-        if payloads and not publishing_ids:
-            # 旧 producer 在关闭过程中会返回空列表，必须转为断连异常避免静默丢批。
-            raise ConnectionClosed("RabbitMQ Stream producer was closed before publish")
-        expected = set(publishing_ids)
-        deadline = asyncio.get_running_loop().time() + self._operation_timeout
-        while not expected.issubset(confirmed):
-            failed_expected = expected.intersection(failed)
-            if failed_expected:
-                details = {message_id: failed[message_id] for message_id in failed_expected}
-                raise RuntimeError(f"RabbitMQ Stream publish was rejected: {details}")
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise TimeoutError("Timed out waiting for RabbitMQ Stream publish confirms")
-            # 先清理旧通知再复查状态，避免 confirm 恰好到达时丢失唤醒。
-            confirmation_event.clear()
-            if expected.issubset(confirmed):
-                break
-            await asyncio.wait_for(confirmation_event.wait(), timeout=remaining)
-        return publishing_ids
+            try:
+                publishing_ids = await producer.send_batch(
+                    stream,
+                    payloads,
+                    publisher_name=publisher_name,
+                    on_publish_confirm=on_confirm,
+                )
+            except StreamDoesNotExist:
+                if attempt > 0:
+                    raise
+                logger.warning("RabbitMQ Stream missing on publish; evicting cache and recreating stream=%s", stream)
+                self._known_streams.discard(stream)
+                if hasattr(self, "_remembered_streams"):
+                    self._remembered_streams.discard(stream)
+                with contextlib.suppress(Exception):
+                    await producer.clean_up_publishers(stream)
+                continue
+
+            if payloads and not publishing_ids:
+                # 旧 producer 在关闭过程中会返回空列表，必须转为断连异常避免静默丢批。
+                raise ConnectionClosed("RabbitMQ Stream producer was closed before publish")
+            expected = set(publishing_ids)
+            deadline = asyncio.get_running_loop().time() + self._operation_timeout
+            while not expected.issubset(confirmed):
+                failed_expected = expected.intersection(failed)
+                if failed_expected:
+                    details = {message_id: failed[message_id] for message_id in failed_expected}
+                    raise RuntimeError(f"RabbitMQ Stream publish was rejected: {details}")
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out waiting for RabbitMQ Stream publish confirms")
+                # 先清理旧通知再复查状态，避免 confirm 恰好到达时丢失唤醒。
+                confirmation_event.clear()
+                if expected.issubset(confirmed):
+                    break
+                await asyncio.wait_for(confirmation_event.wait(), timeout=remaining)
+            return publishing_ids
+        raise RuntimeError("Unreachable publish confirmation loop")
 
     def publish(
         self,
@@ -442,7 +566,15 @@ class _RabbitMQStreamRuntime:
             await self._discard_subscription(old_subscription)
         # producer 与 consumer 并发启动时，先创建空 stream，consumer 才能安全等待首条 SSE。
         await self._ensure_stream(stream, self._max_age_seconds)
-        return await self._create_subscription(key, stream, offset)
+        try:
+            return await self._create_subscription(key, stream, offset)
+        except StreamDoesNotExist:
+            # 若重连后缓存命中了已在 broker 端过期/删除的 stream，单条剔除补建后重试一次。
+            self._known_streams.discard(stream)
+            if hasattr(self, "_remembered_streams"):
+                self._remembered_streams.discard(stream)
+            await self._ensure_stream(stream, self._max_age_seconds)
+            return await self._create_subscription(key, stream, offset)
 
     async def _get_subscription(
         self,
@@ -502,6 +634,8 @@ class _RabbitMQStreamRuntime:
         producer = self._require_producer()
         await producer.delete_stream(stream, missing_ok=True)
         self._known_streams.discard(stream)
+        if hasattr(self, "_remembered_streams"):
+            self._remembered_streams.discard(stream)
 
     def delete_stream(self, stream: str) -> None:
         self._submit_with_reconnect(lambda: self._delete_stream(stream))
@@ -874,6 +1008,9 @@ class RabbitMQStreamMessageHandler(RabbitMQMessageHandler):
         self._stream_runtime.delete_stream(self._get_stream_name(thread_id))
         with self._stream_count_lock:
             self._stream_counts.pop(thread_id, None)
+        subscriber = getattr(self, "_cancel_subscriber", None)
+        if subscriber is not None:
+            subscriber.clear(thread_id)
         try:
             with self._with_connection() as connection:
                 self._safe_purge_queue(

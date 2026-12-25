@@ -113,6 +113,8 @@ class GeneratorStreamingHelper:
 
     # 取消后等待 generator 产出 RUN_FINISHED 的宽限时间（秒）
     CANCEL_DRAIN_TIMEOUT = TimeoutConfig.CANCEL_DRAIN_TIMEOUT
+    # 非推模式或推订阅降级时，跨进程取消检查的最小时间间隔（秒），避免高频流打爆控制面。
+    CROSS_PROCESS_CHECK_MIN_INTERVAL = 1.0
 
     # 生产者结束后延迟清理会话资源的等待时间（秒）。
     # 覆盖最长 60 秒消费者心跳窗口，并为前端重连预留约 30 秒。
@@ -1468,10 +1470,11 @@ class GeneratorStreamingHelper:
                 chunk_count += 1
 
                 current_time = time.time()
+                elapsed_since_check = current_time - last_cross_process_check_time
                 should_check_cross_process = (
                     chunk_count % CROSS_PROCESS_CHECK_INTERVAL == 0
-                    or current_time - last_cross_process_check_time >= HEARTBEAT_INTERVAL
-                )
+                    and elapsed_since_check >= self.CROSS_PROCESS_CHECK_MIN_INTERVAL
+                ) or elapsed_since_check >= HEARTBEAT_INTERVAL
                 if should_check_cross_process:
                     last_cross_process_check_time = current_time
 

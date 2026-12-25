@@ -9,12 +9,33 @@ from aidev_agent.services.messages_handler.rabbitmq import RabbitMQConnectionPoo
 
 
 @dataclass
+class FakeChannel:
+    number: int
+    is_open: bool = True
+    closed: bool = False
+    confirmed: int = 0
+
+    def confirm_delivery(self) -> None:
+        self.confirmed += 1
+
+    def close(self) -> None:
+        self.closed = True
+        self.is_open = False
+
+
+@dataclass
 class FakeConnection:
     number: int
     is_open: bool = True
     closed: bool = False
     fail_validation: bool = False
     operation_threads: list[int] = field(default_factory=list)
+    channels: list[FakeChannel] = field(default_factory=list)
+
+    def channel(self) -> FakeChannel:
+        ch = FakeChannel(len(self.channels) + 1)
+        self.channels.append(ch)
+        return ch
 
     def process_data_events(self, time_limit: float = 0) -> None:
         self.operation_threads.append(threading.get_ident())
@@ -229,4 +250,66 @@ class TestRabbitMQConnectionPool:
         assert len(connection.operation_threads) == before + 1
         assert pool.available_count == 1
         assert connection.closed is False
+        pool.close()
+
+    def test_default_pool_size_is_16(self):
+        pool = RabbitMQConnectionPool("amqp://unused")
+        assert pool.pool_size == 16
+        pool.close()
+
+    def test_channel_reuses_cached_channel_and_isolates_confirm_channel(self):
+        pool = FakeConnectionPool(pool_size=2)
+
+        with pool.channel() as first:
+            pass
+        with pool.channel() as second:
+            pass
+        with pool.channel(confirm=True) as confirm_ch:
+            assert confirm_ch.confirmed == 1
+        with pool.channel() as third:
+            pass
+
+        conn = pool.connections[0]
+        assert len(pool.connections) == 1
+        assert first is second is third
+        assert first.closed is False
+        assert first.confirmed == 0
+        assert confirm_ch is not first
+        assert confirm_ch.closed is True
+        assert len(conn.channels) == 2
+        pool.close()
+
+    def test_channel_closed_by_broker_preserves_healthy_connection(self):
+        pool = FakeConnectionPool(pool_size=2)
+
+        with pool.channel() as first:
+            pass
+
+        with pytest.raises(pika.exceptions.ChannelClosedByBroker), pool.channel() as failed:
+            assert failed is first
+            failed.is_open = False
+            raise pika.exceptions.ChannelClosedByBroker(404, "NOT_FOUND - no queue")
+
+        conn = pool.connections[0]
+        assert conn.closed is False
+        assert pool.created_count == 1
+        assert pool.available_count == 1
+
+        with pool.channel() as reopened:
+            assert reopened is not first
+            assert reopened.is_open is True
+
+        assert len(pool.connections) == 1
+        assert len(conn.channels) == 2
+        pool.close()
+
+    def test_channel_transport_error_discards_broken_connection(self):
+        pool = FakeConnectionPool(pool_size=2)
+
+        with pytest.raises(pika.exceptions.AMQPConnectionError), pool.channel():
+            raise pika.exceptions.AMQPConnectionError("connection dropped")
+
+        assert pool.connections[0].closed is True
+        assert pool.created_count == 0
+        assert pool.available_count == 0
         pool.close()

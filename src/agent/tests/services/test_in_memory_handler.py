@@ -1297,6 +1297,23 @@ class TestInMemoryQueueMessageHandler:
 
         assert lifecycle == ["complete"]
 
+    def test_producer_throttles_cross_process_cancel_checks_on_fast_stream(self):
+        """高频 chunk 流应受最小时间间隔节流，循环内不重复触发跨进程取消检查。"""
+        handler = ReplayFromStartHandler()
+        check_calls = 0
+
+        def counting_check(_thread_id, run_id=None):
+            nonlocal check_calls
+            check_calls += 1
+            return False
+
+        handler.check_cancel_signal = counting_check
+        helper = GeneratorStreamingHelper(handler, thread_id="test_cancel_throttle")
+        chunks = [f"chunk_{i}" for i in range(50)] + ['data: {"type":"RUN_FINISHED","runId":"r1"}\n\n']
+        helper._producer(iter(chunks))
+
+        assert check_calls == 1
+
     def test_stream_treats_missing_eod_as_error(self, handler, monkeypatch):
         """即使 producer 标记成功，未消费到 EOD 也不能静默判定完成。"""
         thread_id = "test_stream_finished_without_eod"

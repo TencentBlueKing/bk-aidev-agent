@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import aidev_agent.services.messages_handler.rabbitmq_stream as rabbitmq_stream_module
+import pika
 import pytest
 from aidev_agent.services.messages_handler.constants import EOD_CHUNK
 from aidev_agent.services.messages_handler.rabbitmq import RabbitMQMessageHandler
@@ -17,10 +18,12 @@ from aidev_agent.services.messages_handler.rabbitmq_stream import (
     _RabbitMQStreamRuntime,
     _StreamSubscription,
 )
+from aidev_agent.services.messages_handler.stream_cleanup import StreamCleanupQueue
 from aidev_agent.services.messages_handler.streaming_helper import GeneratorStreamingHelper
 from rstream import ConsumerOffsetSpecification, OffsetType, OnClosedErrorInfo, Producer, schema
 from rstream.client import BrokerResolutionMaxRetryError
 from rstream.connection import ConnectionClosed
+from rstream.exceptions import StreamDoesNotExist
 from rstream.producer import _Publisher
 from rstream.utils import MonotonicSeq
 
@@ -63,8 +66,17 @@ def _make_runtime(submit_results: list, on_submit=None) -> tuple[_RabbitMQStream
     runtime._operation_timeout = 1.0
     runtime._producer_generation = 1
     runtime._producer_stale = False
+    runtime._consecutive_timeouts = 0
+    runtime._reconnect_backoff = 0.0
+    runtime._next_reconnect_at = 0.0
+    runtime._known_streams = set()
+    runtime._remembered_streams = set()
+    runtime._creating_streams = {}
+    runtime._create_stream_semaphore = None
+    runtime._create_stream_semaphore_loop = None
     runtime._reconnect_lock = threading.Lock()
     runtime._background_closes = set()
+    runtime.cleanup = None
     submitted: list = []
     results = iter(submit_results)
 
@@ -219,7 +231,7 @@ def test_has_pending_messages_falls_back_when_stream_check_fails():
     assert handler.has_pending_messages("thread-id") is False
 
 
-@pytest.mark.parametrize("error", [TimeoutError(), ConnectionError(), ConnectionClosed()])
+@pytest.mark.parametrize("error", [ConnectionError(), ConnectionClosed()])
 def test_stream_exists_reconnects_and_retries_once(error):
     runtime, submitted = _make_runtime([error, None, True])
 
@@ -228,10 +240,19 @@ def test_stream_exists_reconnects_and_retries_once(error):
     assert runtime._producer_generation == 2
 
 
-def test_stream_exists_raises_when_retry_still_fails():
-    runtime, submitted = _make_runtime([TimeoutError(), None, TimeoutError()])
+def test_stream_exists_single_timeout_retries_without_rebuilding_producer():
+    runtime, submitted = _make_runtime([TimeoutError(), True])
 
-    with pytest.raises(TimeoutError):
+    assert runtime.stream_exists("stream") is True
+    assert _submitted_names(submitted) == ["check", "check"]
+    assert runtime._producer_generation == 1
+    assert runtime._consecutive_timeouts == 0
+
+
+def test_stream_exists_raises_when_retry_still_fails():
+    runtime, submitted = _make_runtime([ConnectionClosed(), None, ConnectionClosed()])
+
+    with pytest.raises(ConnectionClosed):
         runtime.stream_exists("stream")
     assert len(submitted) == 3
 
@@ -246,9 +267,7 @@ def test_get_messages_since_reconnects_after_broker_resolution_failure():
     subscription.read.assert_called_once_with(7, 0.5)
 
 
-@pytest.mark.parametrize(
-    "failure", [TimeoutError, BrokerResolutionMaxRetryError, ConnectionResetError, ConnectionClosed]
-)
+@pytest.mark.parametrize("failure", [BrokerResolutionMaxRetryError, ConnectionResetError, ConnectionClosed])
 def test_get_messages_since_preserves_transport_error_after_retry(failure):
     retry_error = failure("retry failed")
     runtime, submitted = _make_runtime([failure(), None, retry_error])
@@ -260,13 +279,37 @@ def test_get_messages_since_preserves_transport_error_after_retry(failure):
     assert _submitted_names(submitted) == ["_get_subscription", "_restart_producer", "_get_subscription"]
 
 
-def test_publish_marks_producer_stale_without_retry():
-    runtime, submitted = _make_runtime([TimeoutError()])
+def test_publish_disconnect_marks_producer_stale_without_retry():
+    runtime, submitted = _make_runtime([ConnectionClosed()])
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(ConnectionClosed):
         runtime.publish("stream", [b"payload"], publisher_name="stream", max_age_seconds=1)
     assert len(submitted) == 1
     assert runtime._producer_stale is True
+
+
+def test_publish_marks_producer_stale_only_after_consecutive_timeouts():
+    runtime, submitted = _make_runtime(
+        [TimeoutError(), TimeoutError(), [0], TimeoutError(), TimeoutError(), TimeoutError()]
+    )
+
+    # 连续两次超时不误杀共享 Producer。
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            runtime.publish("stream", [b"payload"], publisher_name="stream", max_age_seconds=1)
+    assert runtime._producer_stale is False
+    assert runtime._consecutive_timeouts == 2
+
+    # 任意成功发布应清零连续超时计数。
+    assert runtime.publish("stream", [b"payload"], publisher_name="stream", max_age_seconds=1) == [0]
+    assert runtime._consecutive_timeouts == 0
+
+    # 连续 3 次超时且期间无成功时才标记共享 Producer 失效。
+    for expected in (1, 2, 3):
+        with pytest.raises(TimeoutError):
+            runtime.publish("stream", [b"payload"], publisher_name="stream", max_age_seconds=1)
+        assert runtime._producer_stale is (expected == 3)
+    assert len(submitted) == 6
 
 
 def test_stale_producer_reconnects_before_next_operation():
@@ -292,7 +335,7 @@ def test_operation_stops_retrying_when_budget_is_exhausted(monkeypatch):
     def spend_full_timeout(name, timeout):
         clock.now += timeout
 
-    runtime, submitted = _make_runtime([TimeoutError(), None], on_submit=spend_full_timeout)
+    runtime, submitted = _make_runtime([ConnectionClosed(), None], on_submit=spend_full_timeout)
 
     with pytest.raises(TimeoutError, match="budget exhausted"):
         runtime.stream_exists("stream")
@@ -366,10 +409,11 @@ def test_producer_close_handler_ignores_replaced_producer():
     assert runtime._producer_stale is False
 
 
-def test_restart_producer_replaces_connection_and_clears_stream_cache(monkeypatch):
+def test_restart_producer_replaces_connection_and_preserves_stream_caches(monkeypatch):
     runtime, _ = _make_runtime([])
     runtime._connection_kwargs = {"host": "localhost"}
     runtime._known_streams = {"stream"}
+    runtime._remembered_streams = {"stream"}
     old_producer = MagicMock(close=AsyncMock(side_effect=ConnectionClosed()))
     new_producer = MagicMock(start=AsyncMock())
     runtime._producer = old_producer
@@ -384,9 +428,140 @@ def test_restart_producer_replaces_connection_and_clears_stream_cache(monkeypatc
     old_producer.close.assert_awaited_once()
     new_producer.start.assert_awaited_once()
     assert runtime._producer is new_producer
-    assert runtime._known_streams == set()
+    assert runtime._known_streams == {"stream"}
+    assert runtime._remembered_streams == {"stream"}
     assert (runtime._producer_generation, runtime._producer_stale) == (2, False)
     assert runtime._background_closes == set()
+
+
+def test_reconnect_applies_exponential_backoff_and_resets_on_success(monkeypatch):
+    clock = _use_fake_clock(monkeypatch)
+    runtime, submitted = _make_runtime([ConnectionClosed("down"), ConnectionClosed("down"), None, True])
+    runtime._producer_stale = True
+
+    # 首次重建失败 -> 设置 1s 冷却。
+    with pytest.raises(ConnectionClosed, match="down"):
+        runtime.stream_exists("stream")
+    assert runtime._reconnect_backoff == pytest.approx(1.0)
+    assert len(submitted) == 1
+
+    # 冷却期内快速失败，不重复触发重建风暴。
+    clock.now += 0.5
+    with pytest.raises(ConnectionClosed, match="cooling down"):
+        runtime.stream_exists("stream")
+    assert len(submitted) == 1
+
+    # 超过 1s 后再次尝试失败 -> 冷却指数上升至 2s。
+    clock.now += 0.6
+    with pytest.raises(ConnectionClosed, match="down"):
+        runtime.stream_exists("stream")
+    assert runtime._reconnect_backoff == pytest.approx(2.0)
+    assert len(submitted) == 2
+
+    # 冷却结束后重建并首次操作成功 -> 退避立即清零。
+    clock.now += 2.1
+    assert runtime.stream_exists("stream") is True
+    assert runtime._reconnect_backoff == 0.0
+    assert runtime._next_reconnect_at == 0.0
+    assert runtime._consecutive_timeouts == 0
+
+
+def test_publish_confirmed_evicts_and_recreates_single_missing_stream():
+    runtime, _ = _make_runtime([])
+    cleanup = MagicMock()
+    runtime.cleanup = cleanup
+    runtime._known_streams = {"missing-stream", "healthy-stream"}
+    runtime._remembered_streams = {"missing-stream", "healthy-stream"}
+    producer = MagicMock(
+        create_stream=AsyncMock(),
+        clean_up_publishers=AsyncMock(),
+    )
+
+    async def send_batch_side_effect(stream, payloads, publisher_name, on_publish_confirm):
+        if send_batch_side_effect.calls == 0:
+            send_batch_side_effect.calls += 1
+            raise StreamDoesNotExist()
+        on_publish_confirm(SimpleNamespace(is_confirmed=True, message_id=0, response_code=1))
+        return [0]
+
+    send_batch_side_effect.calls = 0
+    producer.send_batch = AsyncMock(side_effect=send_batch_side_effect)
+    runtime._producer = producer
+
+    ids = asyncio.run(
+        runtime._publish_confirmed("missing-stream", [b"payload"], publisher_name="missing-stream", max_age_seconds=60)
+    )
+
+    assert ids == [0]
+    producer.create_stream.assert_awaited_once_with("missing-stream", arguments={"max-age": "60s"}, exists_ok=True)
+    cleanup.remember.assert_called_once_with("missing-stream")
+    assert runtime._known_streams == {"missing-stream", "healthy-stream"}
+    assert runtime._remembered_streams == {"missing-stream", "healthy-stream"}
+
+
+def test_ensure_stream_deduplicates_same_stream_and_bounds_concurrency():
+    runtime, _ = _make_runtime([])
+    cleanup = MagicMock()
+    runtime.cleanup = cleanup
+    active = 0
+    max_active = 0
+    create_calls: list[str] = []
+
+    async def slow_create(stream, arguments, exists_ok):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        create_calls.append(stream)
+        await asyncio.sleep(0.02)
+        active -= 1
+
+    runtime._producer = MagicMock(create_stream=AsyncMock(side_effect=slow_create))
+
+    async def exercise() -> None:
+        # 同一条 stream 并发 5 次应只建流和登记一次；不同 stream 并发 8 条应受信号量 4 限流。
+        await asyncio.gather(
+            *[runtime._ensure_stream("dup-stream", 60) for _ in range(5)],
+            *[runtime._ensure_stream(f"stream-{i}", 60) for i in range(8)],
+        )
+
+    asyncio.run(exercise())
+
+    assert create_calls.count("dup-stream") == 1
+    assert cleanup.remember.call_count == 9
+    assert max_active <= 4
+
+
+def test_stream_cleanup_queue_declares_once_and_redeclares_on_unroutable():
+    handler = MagicMock()
+    handler.STREAM_PREFIX = "aidev_agent.stream."
+    handler.QUEUE_TTL_MS = 60_000
+    channels: list[MagicMock] = []
+    confirm_flags: list[bool] = []
+
+    @contextlib.contextmanager
+    def fake_with_channel(*, confirm: bool = False):
+        confirm_flags.append(confirm)
+        ch = MagicMock()
+        if len(channels) == 2:
+            ch.basic_publish.side_effect = pika.exceptions.UnroutableError([])
+        channels.append(ch)
+        yield ch
+
+    handler._with_channel = fake_with_channel
+    cleanup = StreamCleanupQueue(handler)
+
+    # 首次登记声明队列并发布；二次登记复用静态队列不再重复 queue_declare。
+    cleanup.remember("aidev_agent.stream.s1")
+    cleanup.remember("aidev_agent.stream.s2")
+    assert channels[0].queue_declare.call_count == 1
+    assert channels[1].queue_declare.call_count == 0
+
+    # 若静态队列被外部删除触发 UnroutableError，应重置声明缓存并补声明重试一次。
+    cleanup.remember("aidev_agent.stream.s3")
+    assert channels[2].queue_declare.call_count == 0
+    assert channels[3].queue_declare.call_count == 1
+    assert channels[3].basic_publish.call_count == 1
+    assert confirm_flags == [True, True, True, True]
 
 
 def test_restart_producer_does_not_wait_for_stuck_old_connection(monkeypatch):
