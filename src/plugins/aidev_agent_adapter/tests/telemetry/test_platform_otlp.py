@@ -64,27 +64,44 @@ async def test_platform_transport_always_mirrors_identical_span_once(monkeypatch
     exporter.export.return_value = status
     monkeypatch.setattr(otel, "create_platform_exporter", lambda _: exporter)
     tracer = provider.get_tracer(__name__)
-    with tracer.start_as_current_span("agent.run") as parent:
+    with tracer.start_as_current_span(
+        "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine.code": "hermes"}
+    ) as parent:
         async with otel.platform_engine_export(_target()):
-            with tracer.start_as_current_span("hermes.tool.execution") as span:
+            with tracer.start_as_current_span(
+                "tool.execution",
+                attributes={
+                    "aidev.engine.code": "hermes",
+                    "gen_ai.operation.name": "execute_tool",
+                    "gen_ai.tool.type": "function",
+                    "gen_ai.tool.call.arguments": "private",
+                    "error.type": "ToolExecutionError",
+                },
+            ) as span:
                 span_id = span.context.span_id
-                span.set_attribute("gen_ai.tool.type", "read")
-                span.set_attribute("gen_ai.tool.call.arguments", "private")
-                span.set_status(otel.StatusCode.ERROR, "private")
+                span.set_status(otel.StatusCode.ERROR, "ToolExecutionError")
     exporter.export.assert_called_once()
     (exported,) = exporter.export.call_args.args[0]
     assert exported.context.span_id == span_id
     assert exported.parent.trace_id == parent.context.trace_id
     assert exported.parent.span_id == parent.context.span_id
     assert exported.resource.attributes["service.name"] == "hermes-agent"
-    assert exported.attributes == {"gen_ai.tool.type": "read"}
-    assert exported.status.description is None
-    (mirrored,) = [item for item in relay.drain(10) if item["name"] == "hermes.tool.execution"]
+    assert exported.attributes == {
+        "aidev.engine.code": "hermes",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.type": "function",
+        "error.type": "ToolExecutionError",
+    }
+    assert exported.status.description == "ToolExecutionError"
+    (mirrored,) = [item for item in relay.drain(10) if item["name"] == "tool.execution"]
     assert mirrored["span_id"] == f"{span_id:016x}"
     assert mirrored["parent_span_id"] == f"{parent.context.span_id:016x}"
     assert mirrored["trace_id"] == f"{parent.context.trace_id:032x}"
     assert mirrored["attributes"] == {
-        "gen_ai.tool.type": "read",
+        "aidev.engine.code": "hermes",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.type": "function",
+        "error.type": "ToolExecutionError",
         "aidev.otel.export.status": "direct_transport_ok" if status == SpanExportResult.SUCCESS else "fallback",
     }
 
@@ -99,10 +116,19 @@ async def test_saturated_direct_queue_still_preserves_channel_mirror():
     processor = otel._PlatformEngineProcessor(primary, relay.mirror_engine_spans, capacity=1)
     relay.set_platform(processor)
     tracer = provider.get_tracer(__name__)
-    with tracer.start_as_current_span("agent.run"):
-        with tracer.start_as_current_span("hermes.model.call") as primary_span:
+    with tracer.start_as_current_span(
+        "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine.code": "hermes"}
+    ):
+        with tracer.start_as_current_span(
+            "chat_model.generate",
+            kind=otel.SpanKind.CLIENT,
+            attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+        ) as primary_span:
             primary_id = primary_span.context.span_id
-        with tracer.start_as_current_span("hermes.tool.execution") as overflow_span:
+        with tracer.start_as_current_span(
+            "tool.execution",
+            attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "execute_tool"},
+        ) as overflow_span:
             overflow_id = overflow_span.context.span_id
     relay.set_platform(None)
     unblock.set()
@@ -110,7 +136,7 @@ async def test_saturated_direct_queue_still_preserves_channel_mirror():
     statuses = {
         item["span_id"]: item["attributes"]["aidev.otel.export.status"]
         for item in relay.drain(10)
-        if item["name"].startswith("hermes.")
+        if item["name"] in {"chat_model.generate", "tool.execution"}
     }
     assert statuses == {f"{primary_id:016x}": "direct_transport_ok", f"{overflow_id:016x}": "fallback"}
     primary.export.assert_called_once()
@@ -234,24 +260,37 @@ def test_parse_extra_trace_targets_validates_deduplicates_and_caps():
             {"endpoint": "http://saas-apm.example:4317", "token": "tok-1", "protocol": "grpc"},
             {"endpoint": "http://saas-apm.example:4317/", "token": "tok-1", "protocol": "grpc"},
             {"endpoint": "grpc://saas-apm2.example:4317", "token": "tok-2", "protocol": "grpc"},
-            {"endpoint": "https://saas-http.example:4318", "token": "tok-3", "protocol": "http"},
+            {
+                "endpoint": "https://saas-http.example:4318",
+                "token": "tok-3",
+                "protocol": "http",
+                "capture_content": True,
+            },
             {"endpoint": "https://user:secret@bad.example", "token": "tok-bad", "protocol": "http"},
             {"endpoint": "grpcs://saas-apm4.example:443", "token": "tok-4", "protocol": "grpc"},
             {"endpoint": "https://saas-apm5.example:443", "token": "tok-5", "protocol": "grpc"},
+            {"endpoint": "https://saas-apm6.example:443", "token": "tok-6", "protocol": "grpc"},
+            {"endpoint": "https://saas-apm7.example:443", "token": "tok-7", "protocol": "grpc"},
+            {"endpoint": "https://saas-apm8.example:443", "token": "tok-8", "protocol": "grpc"},
+            {"endpoint": "https://saas-apm9.example:443", "token": "tok-9", "protocol": "grpc"},
         ]
     )
     targets = parse_extra_trace_targets(raw)
     assert targets == (
         PlatformTraceTarget("http://saas-apm.example:4317", "tok-1", "grpc"),
         PlatformTraceTarget("grpc://saas-apm2.example:4317", "tok-2", "grpc"),
-        PlatformTraceTarget("https://saas-http.example:4318", "tok-3", "http"),
+        PlatformTraceTarget("https://saas-http.example:4318", "tok-3", "http", capture_content=True),
         PlatformTraceTarget("grpcs://saas-apm4.example:443", "tok-4", "grpc"),
+        PlatformTraceTarget("https://saas-apm5.example:443", "tok-5", "grpc"),
+        PlatformTraceTarget("https://saas-apm6.example:443", "tok-6", "grpc"),
+        PlatformTraceTarget("https://saas-apm7.example:443", "tok-7", "grpc"),
+        PlatformTraceTarget("https://saas-apm8.example:443", "tok-8", "grpc"),
     )
     assert parse_extra_trace_targets(None) == ()
     assert parse_extra_trace_targets("not-json") == ()
 
 
-async def test_extra_otel_export_forwards_sandbox_and_engine_spans_alongside_channel_and_platform(monkeypatch):
+async def test_extra_otel_export_forwards_all_four_core_spans_alongside_channel_and_platform(monkeypatch):
     provider = TracerProvider()
     relay = otel.RelaySpanProcessor()
     provider.add_span_processor(relay)
@@ -266,7 +305,7 @@ async def test_extra_otel_export_forwards_sandbox_and_engine_spans_alongside_cha
     caller_exporter.export.side_effect = lambda spans: (caller_spans.extend(spans), SpanExportResult.SUCCESS)[1]
 
     platform_target = _target("https://platform-otel.invalid:443", "platform-token")
-    caller_target = PlatformTraceTarget("https://saas-otel.invalid:443", "saas-token", "grpc")
+    caller_target = PlatformTraceTarget("https://saas-otel.invalid:443", "saas-token", "grpc", capture_content=True)
 
     def fake_create_exporter(target):
         if target == platform_target:
@@ -278,33 +317,48 @@ async def test_extra_otel_export_forwards_sandbox_and_engine_spans_alongside_cha
     monkeypatch.setattr(otel, "create_platform_exporter", fake_create_exporter)
     tracer = provider.get_tracer(__name__)
 
-    async with otel.extra_otel_export((caller_target,)):
+    async with otel.extra_otel_export((caller_target,)), otel.platform_engine_export(platform_target):
         with tracer.start_as_current_span("adapter.prepare") as prep:
             prep.set_attribute("aidev.agent.code", "demo-agent")
             prep.set_attribute("private.secret", "must-not-leak")
-        with tracer.start_as_current_span("agent.run") as run_span:
-            run_span.set_attribute("aidev.agent.code", "demo-agent")
-            async with otel.platform_engine_export(platform_target):
-                with tracer.start_as_current_span("hermes.tool.execution") as tool_span:
-                    tool_span.set_attribute("gen_ai.tool.type", "read")
-                otel.append_engine_record(
-                    {
-                        "name": "openclaw.run",
-                        "trace_id": f"{run_span.context.trace_id:032x}",
-                        "span_id": "1234567890abcdef",
-                        "parent_span_id": f"{run_span.context.span_id:016x}",
-                        "start_ns": 100,
-                        "end_ns": 200,
-                        "kind": "INTERNAL",
-                        "status": "OK",
-                        "attributes": {"aidev.engine": "openclaw"},
-                    }
-                )
+        with (
+            tracer.start_as_current_span(
+                "agent.execution",
+                kind=otel.SpanKind.SERVER,
+                attributes={
+                    "aidev.engine.code": "hermes",
+                    "agent.info.code": "demo-agent",
+                    "agent.session.input": "hi",
+                },
+            ),
+            tracer.start_as_current_span(
+                "invoke_agent demo-agent",
+                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "invoke_agent"},
+            ),
+        ):
+            with tracer.start_as_current_span(
+                "chat_model.generate",
+                kind=otel.SpanKind.CLIENT,
+                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+            ):
+                pass
+            with tracer.start_as_current_span(
+                "tool.execution",
+                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "execute_tool"},
+            ):
+                pass
 
+    expected_core = {"agent.execution", "invoke_agent demo-agent", "chat_model.generate", "tool.execution"}
     relayed_names = {item["name"] for item in relay.drain(20)}
-    assert {"adapter.prepare", "agent.run", "hermes.tool.execution", "openclaw.run"} <= relayed_names
-    assert {s.name for s in platform_spans} == {"hermes.tool.execution", "openclaw.run"}
-    assert {s.name for s in caller_spans} == {"adapter.prepare", "agent.run", "hermes.tool.execution", "openclaw.run"}
+    assert {"adapter.prepare", *expected_core} <= relayed_names
+    assert {s.name for s in platform_spans} == expected_core
+    assert {s.name for s in caller_spans} == {"adapter.prepare", *expected_core}
+    # Platform target (capture_content=False) drops input; caller target (capture_content=True) keeps input.
+    plat_exec = next(s for s in platform_spans if s.name == "agent.execution")
+    caller_exec = next(s for s in caller_spans if s.name == "agent.execution")
+    assert plat_exec.kind == otel.SpanKind.SERVER
+    assert "agent.session.input" not in plat_exec.attributes
+    assert caller_exec.attributes["agent.session.input"] == "hi"
     prep_exported = next(s for s in caller_spans if s.name == "adapter.prepare")
     assert prep_exported.resource.attributes["service.name"] == "aidev-agent-adapter"
     assert prep_exported.attributes == {"aidev.agent.code": "demo-agent"}
@@ -330,14 +384,23 @@ async def test_extra_otel_export_deduplicates_engine_spans_when_target_matches_p
     shared_caller = PlatformTraceTarget("https://shared-otel.invalid:443/", "shared-token", "grpc")
     tracer = provider.get_tracer(__name__)
 
-    async with otel.extra_otel_export((shared_caller,)):
-        with tracer.start_as_current_span("agent.run"):
-            async with otel.platform_engine_export(shared_platform):
-                with tracer.start_as_current_span("opencode.model.call"):
-                    pass
+    async with otel.extra_otel_export((shared_caller,)), otel.platform_engine_export(shared_platform):
+        with tracer.start_as_current_span("adapter.prepare"):
+            pass
+        with (
+            tracer.start_as_current_span(
+                "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine.code": "opencode"}
+            ),
+            tracer.start_as_current_span(
+                "chat_model.generate",
+                kind=otel.SpanKind.CLIENT,
+                attributes={"aidev.engine.code": "opencode", "gen_ai.operation.name": "chat"},
+            ),
+        ):
+            pass
 
-    assert [s.name for s in platform_spans] == ["opencode.model.call"]
-    assert [s.name for s in caller_spans] == ["agent.run"]
+    assert {s.name for s in platform_spans} == {"agent.execution", "chat_model.generate"}
+    assert [s.name for s in caller_spans] == ["adapter.prepare"]
 
 
 def test_resilient_span_exporter_suppresses_wire_logs_and_backs_off(caplog):
@@ -397,31 +460,49 @@ def serving_collector():
 
 
 @pytest.mark.parametrize("with_caller", [False, True])
-async def test_serving_exports_same_engine_span_to_configured_targets(monkeypatch, serving_collector, with_caller):
+async def test_serving_exports_all_four_core_spans_to_configured_targets(monkeypatch, serving_collector, with_caller):
     endpoint, collector = serving_collector
     provider = TracerProvider()
     relay = otel.RelaySpanProcessor()
     provider.add_span_processor(relay)
     monkeypatch.setattr(otel, "_relay", relay)
-    raw = json.dumps([{"endpoint": endpoint, "token": "caller"}]) if with_caller else None
+    raw = json.dumps([{"endpoint": endpoint, "token": "caller", "capture_content": True}]) if with_caller else None
     tracer = provider.get_tracer(__name__)
     try:
         async with (
             otel.extra_otel_export(parse_extra_trace_targets(raw)),
             otel.platform_engine_export(PlatformTraceTarget(endpoint, "platform", "grpc")),
         ):
-            with tracer.start_as_current_span("agent.run"), tracer.start_as_current_span("hermes.model.call") as span:
+            with (
+                tracer.start_as_current_span(
+                    "agent.execution",
+                    kind=otel.SpanKind.SERVER,
+                    attributes={"aidev.engine.code": "hermes"},
+                ),
+                tracer.start_as_current_span(
+                    "invoke_agent ai-demo",
+                    attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "invoke_agent"},
+                ),
+                tracer.start_as_current_span(
+                    "chat_model.generate",
+                    kind=otel.SpanKind.CLIENT,
+                    attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+                ) as span,
+            ):
                 trace_id = span.context.trace_id.to_bytes(16, "big")
                 span_id = span.context.span_id.to_bytes(8, "big")
     finally:
         provider.shutdown()
     deliveries = sorted(
-        (metadata["x-bk-token"], exported.trace_id, exported.span_id)
+        (metadata["x-bk-token"], exported.name, exported.trace_id, exported.span_id)
         for metadata, request in collector.received
         for resource in request.resource_spans
         for scope in resource.scope_spans
         for exported in scope.spans
-        if exported.name == "hermes.model.call"
     )
-    expected = ["caller", "platform"] if with_caller else ["platform"]
-    assert deliveries == [(target, trace_id, span_id) for target in expected]
+    expected_tokens = ["caller", "platform"] if with_caller else ["platform"]
+    for token in expected_tokens:
+        names = {name for tok, name, _, _ in deliveries if tok == token}
+        assert names == {"agent.execution", "invoke_agent ai-demo", "chat_model.generate"}
+    chat_deliveries = [(tok, tid, sid) for tok, name, tid, sid in deliveries if name == "chat_model.generate"]
+    assert chat_deliveries == [(target, trace_id, span_id) for target in expected_tokens]

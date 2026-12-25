@@ -137,7 +137,18 @@ async def _fetch_bundle(tmp_path: Path, data: dict):
 async def test_agent_info_trace_credentials_stay_out_of_bundle(tmp_path, version, monkeypatch):
     monkeypatch.delenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", raising=False)
     raw = base64.b64encode(
-        json.dumps({"otel_url": "https://collector.invalid:443", "otel_token": "private-trace-token"}).encode()
+        json.dumps(
+            {
+                "targets": [
+                    {"otel_url": "https://collector.invalid:443", "otel_token": "private-trace-token"},
+                    {
+                        "otel_url": "https://collector-2.invalid/v1/traces",
+                        "otel_token": "private-trace-token-2",
+                        "protocol": "http",
+                    },
+                ]
+            }
+        ).encode()
     ).decode()
     data = _agent_info(otel_info=raw)
 
@@ -146,15 +157,68 @@ async def test_agent_info_trace_credentials_stay_out_of_bundle(tmp_path, version
         return httpx.Response(200, json={"result": True, "data": data})
 
     client = PlatformClient(_build_settings(tmp_path, version=version), transport=httpx.MockTransport(handler))
+    assert client.trace_target is None
+    assert client.trace_targets == ()
     try:
         bundle = await client.fetch()
         assert "otel_info" not in bundle.model_dump()
         assert client.trace_target.protocol == "grpc"
+        assert len(client.trace_targets) == 2
         assert "private-trace-token" not in repr(client.trace_target)
+        assert "private-trace-token-2" not in repr(client.trace_targets)
         data["allowed_access"] = False
         with pytest.raises(PlatformError, match="not authorized"):
             await client.fetch()
         assert client.trace_target is None
+        assert client.trace_targets == ()
+    finally:
+        await client.close()
+
+
+async def test_preview_config_auth_failure_clears_previous_trace_targets(tmp_path, monkeypatch):
+    """同一客户端先获取多目标配置，随后切换至拒绝访问的 preview_config 时，必须同步清空单目标与多目标。"""
+    monkeypatch.delenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", raising=False)
+    raw = base64.b64encode(
+        json.dumps(
+            {
+                "targets": [
+                    {"otel_url": "https://collector.invalid:443", "otel_token": "private-trace-token"},
+                    {
+                        "otel_url": "https://collector-2.invalid/v1/traces",
+                        "otel_token": "private-trace-token-2",
+                        "protocol": "http",
+                    },
+                ]
+            }
+        ).encode()
+    ).decode()
+    data = _agent_info(otel_info=raw)
+
+    def handler(_request):
+        return httpx.Response(200, json={"result": True, "data": data})
+
+    settings = _build_settings(tmp_path, version="draft")
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        await client.fetch()
+        assert client.trace_target is not None
+        assert len(client.trace_targets) == 2
+
+        client.preview_config = {"allowed_access": False, "agent_code": settings.agent_app_code}
+        with pytest.raises(PlatformError, match="not authorized"):
+            await client.fetch()
+        assert client.trace_target is None
+        assert client.trace_targets == ()
+
+        # 恢复有效目标后，验证 preview agent_code 不匹配同样同步清空
+        client.preview_config = None
+        await client.fetch()
+        assert len(client.trace_targets) == 2
+        client.preview_config = {"allowed_access": True, "agent_code": "other-agent"}
+        with pytest.raises(PlatformError, match="identity mismatch"):
+            await client.fetch()
+        assert client.trace_target is None
+        assert client.trace_targets == ()
     finally:
         await client.close()
 

@@ -26,7 +26,6 @@ from ...telemetry.genai_contract import (
     MODEL_PROXY_SCOPE_NAME,
     build_subject_attributes,
     safe_error_type,
-    use_legacy_engine_spans,
 )
 from ...telemetry.turn_context import get_turn_telemetry
 
@@ -234,12 +233,8 @@ class PlatformModelProxy:
         can_switch = not selected and bool(route.fallback_model or route.refresh_draft)
 
         engine_code = settings.engine.value if hasattr(settings.engine, "value") else str(settings.engine)
-        legacy_mode = use_legacy_engine_spans(engine_code)
         if route.span_name:
             logical_span_name = route.span_name
-            use_standard_contract = False
-        elif legacy_mode:
-            logical_span_name = f"{engine_code}.model.call"
             use_standard_contract = False
         else:
             logical_span_name = CHAT_SPAN_NAME
@@ -274,6 +269,8 @@ class PlatformModelProxy:
                 "aidev.telemetry.source": "model_proxy",
                 **req_telemetry.attributes,
             }
+            if turn_state is not None and turn_state.conversation_root_span_id:
+                logical_attrs["agent.conversation_root_span_id"] = turn_state.conversation_root_span_id
         else:
             logical_attrs = {"aidev.engine": engine_code, "gen_ai.request.model": entry_model}
 
@@ -285,6 +282,8 @@ class PlatformModelProxy:
             record_exception=False,
             set_status_on_exception=False,
         ) as logical_span:
+            active_observer: ChatResponseObserver | None = None
+            committed_stream = False
             try:
                 for attempt in (0, 1):
                     attempt_span = (
@@ -306,6 +305,7 @@ class PlatformModelProxy:
                             "X-Model-Name": model,
                         }
                         _PROPAGATOR.inject(outgoing)
+                        raw_n = body.get("n")
                         observer = ChatResponseObserver(
                             stream_requested=req_telemetry.stream,
                             engine=engine_code,
@@ -313,7 +313,9 @@ class PlatformModelProxy:
                             started_monotonic=time.monotonic(),
                             capture_content=capture_content,
                             tool_descriptions=req_telemetry.tool_descriptions if capture_content else None,
+                            expected_choices=raw_n if type(raw_n) is int and raw_n > 0 else 1,
                         )
+                        active_observer = observer
                         result, stream_error_type = await self._forward(
                             request,
                             route,
@@ -337,8 +339,20 @@ class PlatformModelProxy:
                             if use_standard_contract:
                                 resp_attrs = observer.build_response_attributes(failed=failed, error_type=err_type)
                                 _set_span_attributes(logical_span, resp_attrs)
-                            if turn_state is not None and not failed:
-                                turn_state.register_model_tool_calls(observer.build_model_tool_call_refs())
+                            if turn_state is not None:
+                                if failed:
+                                    turn_state.discard_stream(observer.stream_key)
+                                else:
+                                    refs = observer.build_model_tool_call_refs()
+                                    turn_state.commit_stream(observer.stream_key, refs)
+                                    committed_stream = True
+                                    input_tokens, output_tokens, total_tokens = observer.token_usage()
+                                    if input_tokens or output_tokens or total_tokens:
+                                        turn_state.record_token_usage(
+                                            input_tokens=input_tokens,
+                                            output_tokens=output_tokens,
+                                            total_tokens=total_tokens,
+                                        )
                             if failed:
                                 logical_span.set_status(
                                     trace.Status(
@@ -349,6 +363,8 @@ class PlatformModelProxy:
                             elif use_standard_contract:
                                 logical_span.set_status(trace.Status(trace.StatusCode.OK))
                             return result
+                        if turn_state is not None:
+                            turn_state.discard_stream(observer.stream_key)
                         model = result
             except asyncio.CancelledError as exc:
                 if use_standard_contract:
@@ -367,6 +383,9 @@ class PlatformModelProxy:
                     )
                 logical_span.set_status(trace.Status(trace.StatusCode.ERROR, err_type))
                 raise
+            finally:
+                if turn_state is not None and active_observer is not None and not committed_stream:
+                    turn_state.discard_stream(active_observer.stream_key)
             if use_standard_contract:
                 _set_span_attributes(
                     logical_span,
@@ -441,15 +460,36 @@ class PlatformModelProxy:
                         resp_headers[name] = value
                 response = web.StreamResponse(status=status, headers=resp_headers)
                 await response.prepare(request)
+                downstream_error: ConnectionError | None = None
                 if prefix:
                     if observer is not None:
                         observer.feed(bytes(prefix))
-                    await response.write(prefix)
-                async for chunk in chunks:
+                    try:
+                        await response.write(prefix)
+                    except ConnectionError as exc:
+                        downstream_error = exc
+                if downstream_error is None:
+                    async for chunk in chunks:
+                        if observer is not None:
+                            observer.feed(chunk)
+                        try:
+                            await response.write(chunk)
+                        except ConnectionError as exc:
+                            downstream_error = exc
+                            break
+                if downstream_error is None:
+                    try:
+                        await response.write_eof()
+                    except ConnectionError as exc:
+                        downstream_error = exc
+                if downstream_error is not None:
                     if observer is not None:
-                        observer.feed(chunk)
-                    await response.write(chunk)
-                await response.write_eof()
+                        observer.finish()
+                        if observer.completed_normally:
+                            return response, None
+                    if request.transport is not None:
+                        request.transport.close()
+                    return response, safe_error_type(downstream_error, "ClientDisconnected")
                 return response, None
         except (httpx.HTTPError, ConnectionError) as exc:
             err_type = safe_error_type(exc, "StreamInterrupted")

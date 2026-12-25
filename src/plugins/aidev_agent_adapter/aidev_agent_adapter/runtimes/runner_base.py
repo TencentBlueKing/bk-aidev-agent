@@ -64,6 +64,13 @@ class Prepared:
     snapshot: Snapshot
     trace_target: PlatformTraceTarget | None
     checkpoint: Path | None = None
+    trace_targets: tuple[PlatformTraceTarget, ...] = ()
+
+    @property
+    def effective_trace_targets(self) -> tuple[PlatformTraceTarget, ...]:
+        if self.trace_targets:
+            return self.trace_targets
+        return (self.trace_target,) if self.trace_target is not None else ()
 
 
 class BaseRuntimeRunner(RuntimeLauncher):
@@ -157,9 +164,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         if checkpoint is not None and settings.source_revision
                         else None
                     )
-                    return Prepared(snapshot, getattr(client, "trace_target", None), captured)
+                    trace_targets = tuple(getattr(client, "trace_targets", ()) or ())
+                    trace_target = trace_targets[0] if trace_targets else getattr(client, "trace_target", None)
+                    return Prepared(snapshot, trace_target, captured, trace_targets=trace_targets)
                 snapshot = synchronizer.restore_applied(restore.snapshot, restore.checkpoint)
-                return Prepared(snapshot, restore.trace_target, restore.checkpoint)
+                return Prepared(snapshot, restore.trace_target, restore.checkpoint, trace_targets=restore.trace_targets)
             finally:
                 await client.close()
 
@@ -276,7 +285,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         snapshot = prepared.snapshot
         store = credential_store or CredentialStore(settings.access_token.get_secret_value())
         async with AsyncExitStack() as stack:
-            await stack.enter_async_context(platform_engine_export(prepared.trace_target))
+            await stack.enter_async_context(platform_engine_export(prepared.effective_trace_targets))
             adapter = await stack.enter_async_context(self.create_adapter(settings, snapshot))
             if proxy is not None:
                 route = self.build_model_route(settings, snapshot, adapter, store)

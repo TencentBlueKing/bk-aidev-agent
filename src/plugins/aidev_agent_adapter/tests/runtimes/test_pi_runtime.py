@@ -290,12 +290,41 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
     finally:
         pi_adapter_mod.tracer = previous_tracer
 
-    tool_spans = [s for s in exporter.get_finished_spans() if s.name == "tool.execution"]
+    finished = exporter.get_finished_spans()
+    tool_spans = [s for s in finished if s.name == "tool.execution"]
     assert len(tool_spans) == 5
     assert tool_spans[0].attributes["aidev.engine.code"] == "pi"
     assert tool_spans[0].attributes["gen_ai.operation.name"] == "execute_tool"
     assert tool_spans[0].attributes["gen_ai.tool.name"] == "read"
     assert tool_spans[0].attributes["gen_ai.tool.type"] == "function"
+
+    exec_by_run = {s.attributes["aidev.run.id"]: s for s in finished if s.name == "agent.execution"}
+    invoke_by_run = {s.attributes["aidev.run.id"]: s for s in finished if s.name.startswith("invoke_agent")}
+
+    # 正常完成轮次：两层均为 OK 且 agent.status=completed
+    assert exec_by_run["run-agent-end"].status.status_code == trace.StatusCode.OK
+    assert exec_by_run["run-agent-end"].attributes["agent.status"] == "completed"
+    assert exec_by_run["run-agent-end"].attributes["aidev.run.outcome"] == "completed"
+    assert invoke_by_run["run-agent-end"].status.status_code == trace.StatusCode.OK
+
+    # 模型报错终态：两层均须标记 ERROR，agent.status=failed，携带 error.type 与 outcome；关闭内容采集时不泄露原始错误正文
+    assert exec_by_run["run-msg-err"].status.status_code == trace.StatusCode.ERROR
+    assert exec_by_run["run-msg-err"].attributes["agent.status"] == "failed"
+    assert exec_by_run["run-msg-err"].attributes["aidev.run.outcome"] == "pi_model_error"
+    assert exec_by_run["run-msg-err"].attributes["error.type"] == "pi_model_error"
+    assert "agent.error_message" not in exec_by_run["run-msg-err"].attributes
+    assert exec_by_run["run-msg-err"].status.description == "pi_model_error"
+    assert "quota exceeded" not in (exec_by_run["run-msg-err"].status.description or "")
+    assert invoke_by_run["run-msg-err"].status.status_code == trace.StatusCode.ERROR
+    assert invoke_by_run["run-msg-err"].attributes["error.type"] == "pi_model_error"
+    assert invoke_by_run["run-msg-err"].status.description == "pi_model_error"
+    assert "quota exceeded" not in (invoke_by_run["run-msg-err"].status.description or "")
+
+    # 取消终态（若任务在取消前已进入执行体，两层均须标记 ERROR）
+    if "run-cancel" in exec_by_run:
+        assert exec_by_run["run-cancel"].status.status_code == trace.StatusCode.ERROR
+        assert exec_by_run["run-cancel"].attributes["agent.status"] == "failed"
+        assert invoke_by_run["run-cancel"].status.status_code == trace.StatusCode.ERROR
 
 
 async def test_pi_model_proxy_emits_span_and_rotates_token(tmp_path):

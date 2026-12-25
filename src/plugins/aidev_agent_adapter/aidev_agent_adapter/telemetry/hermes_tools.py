@@ -19,7 +19,6 @@ from .genai_contract import (
     encode_tool_payload,
     redact_sensitive_text,
     safe_error_type,
-    use_legacy_engine_spans,
 )
 from .turn_context import TurnTelemetryState, get_turn_telemetry
 
@@ -101,26 +100,16 @@ class ToolExecutionSpans:
         *,
         engine: str = "hermes",
         turn_state: TurnTelemetryState | None = None,
-        legacy_mode: bool | None = None,
     ):
         self._parent = parent
         self._engine = engine
         self._turn_state = turn_state if turn_state is not None else get_turn_telemetry(parent)
-        self._legacy = use_legacy_engine_spans(engine) if legacy_mode is None else legacy_mode
-        self._span_name = f"{engine}.tool.execution" if self._legacy else TOOL_SPAN_NAME
+        self._span_name = TOOL_SPAN_NAME
         # None marks a completed ID, so a duplicate terminal frame cannot make a second span.
         self._spans: dict[str, trace.Span | None] = {}
         self._names: dict[str, str | None] = {}
 
     def _start_tool_span(self, tool_id: str, update: Any) -> trace.Span:
-        if self._legacy:
-            return trace.get_tracer(__name__).start_span(
-                self._span_name,
-                context=self._parent,
-                kind=trace.SpanKind.INTERNAL,
-                attributes={"aidev.engine": self._engine},
-            )
-
         explicit_parent = _extract_explicit_parent_id(update)
         structured_name = _extract_structured_tool_name(update)
         if self._turn_state is not None:
@@ -145,6 +134,8 @@ class ToolExecutionSpans:
             "gen_ai.tool.type": "function",
             "tool.call_index": call_index,
         }
+        if self._turn_state is not None and self._turn_state.conversation_root_span_id:
+            attrs["agent.conversation_root_span_id"] = self._turn_state.conversation_root_span_id
         if tool_name:
             attrs["gen_ai.tool.name"] = tool_name
             attrs["tool.name"] = tool_name
@@ -213,37 +204,32 @@ class ToolExecutionSpans:
 
         # ACP titles may contain the actual command, path, or query. Only emit the protocol enum.
         if update.kind in _TOOL_KINDS:
-            if self._legacy:
-                span.set_attribute("gen_ai.tool.type", update.kind)
-            else:
-                span.set_attribute("aidev.tool.kind", update.kind)
+            span.set_attribute("aidev.tool.kind", update.kind)
 
-        if not self._legacy:
-            meta = _extract_meta(update)
-            if not self._names.get(tool_id):
-                late_name = _extract_structured_tool_name(update)
-                if late_name:
-                    self._names[tool_id] = late_name
-                    span.set_attribute("gen_ai.tool.name", late_name)
-                    span.set_attribute("tool.name", late_name)
-            if self._turn_state is not None and (ui_id := self._turn_state.ui_id_for(tool_id)):
-                span.set_attribute("aidev.tool.call_id.ui", ui_id)
-            if status in _TERMINAL and not meta.get("partial"):
-                result_value, is_partial = _extract_tool_result(self._engine, update)
-                if is_partial:
-                    span.set_attribute("aidev.tool.result.partial", True)
-                if result_value is not None and otel.any_target_captures_content():
-                    span.set_attribute(
-                        "gen_ai.tool.call.result",
-                        encode_tool_payload(result_value, DEFAULT_MAX_OUTPUT_LENGTH),
-                    )
+        meta = _extract_meta(update)
+        if not self._names.get(tool_id):
+            late_name = _extract_structured_tool_name(update)
+            if late_name:
+                self._names[tool_id] = late_name
+                span.set_attribute("gen_ai.tool.name", late_name)
+                span.set_attribute("tool.name", late_name)
+        if self._turn_state is not None and (ui_id := self._turn_state.ui_id_for(tool_id)):
+            span.set_attribute("aidev.tool.call_id.ui", ui_id)
+        if status in _TERMINAL and not meta.get("partial"):
+            result_value, is_partial = _extract_tool_result(self._engine, update)
+            if is_partial:
+                span.set_attribute("aidev.tool.result.partial", True)
+            if result_value is not None and otel.any_target_captures_content():
+                span.set_attribute(
+                    "gen_ai.tool.call.result",
+                    encode_tool_payload(result_value, DEFAULT_MAX_OUTPUT_LENGTH),
+                )
 
         if status in _TERMINAL:
             if status == "failed":
-                if not self._legacy:
-                    span.set_attribute("error.type", "ToolExecutionError")
+                span.set_attribute("error.type", "ToolExecutionError")
                 span.set_status(Status(StatusCode.ERROR))
-            elif not self._legacy:
+            else:
                 span.set_status(Status(StatusCode.OK))
             span.end()
             self._spans[tool_id] = None
@@ -253,8 +239,7 @@ class ToolExecutionSpans:
         for span in self._spans.values():
             if span is not None:
                 # Missing terminal notification (including cancellation) must not look successful.
-                if not self._legacy:
-                    span.set_attribute("error.type", safe_reason)
+                span.set_attribute("error.type", safe_reason)
                 span.set_status(Status(StatusCode.ERROR))
                 span.end()
         self._spans.clear()
@@ -267,9 +252,8 @@ class HermesToolSpans(ToolExecutionSpans):
         parent: context.Context,
         *,
         turn_state: TurnTelemetryState | None = None,
-        legacy_mode: bool | None = None,
     ):
-        super().__init__(parent, engine="hermes", turn_state=turn_state, legacy_mode=legacy_mode)
+        super().__init__(parent, engine="hermes", turn_state=turn_state)
 
 
 __all__ = ["HermesToolSpans", "ToolExecutionSpans"]

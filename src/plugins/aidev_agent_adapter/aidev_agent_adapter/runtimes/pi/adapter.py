@@ -56,16 +56,14 @@ from ...telemetry.genai_contract import (
     encode_tool_payload,
     redact_sensitive_text,
     safe_error_type,
-    use_legacy_engine_spans,
 )
 from ...telemetry.startup import runtime_attributes
 from ...telemetry.turn_context import (
     TrustedToolMeta,
     TurnTelemetryState,
-    attach_turn_telemetry,
-    current_trace_id_hex,
     get_turn_telemetry,
 )
+from ...telemetry.turn_spans import open_turn_spans
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -352,14 +350,12 @@ class _PiEventTranslator:
         parent_ctx: otel_context.Context,
         *,
         turn_state: TurnTelemetryState | None = None,
-        legacy_mode: bool | None = None,
     ):
         self.journal = journal
         self.run_id = run_id
         self.thread_id = thread_id
         self.parent_ctx = parent_ctx
         self.turn_state = turn_state if turn_state is not None else get_turn_telemetry(parent_ctx)
-        self._legacy = use_legacy_engine_spans("pi") if legacy_mode is None else legacy_mode
         self.message_number = 0
         self.active_message_id: str | None = None
         self.tools: dict[str, dict[str, Any]] = {}
@@ -368,6 +364,8 @@ class _PiEventTranslator:
         self._traced_tool_count = 0
         self.done = False
         self.stop_reason = "end_turn"
+        self.error_code: str | None = None
+        self.error_message: str | None = None
 
     def _emit(self, event) -> None:
         if not self.done:
@@ -397,6 +395,8 @@ class _PiEventTranslator:
             sub_type = update.get("type")
             delta = update.get("delta")
             if sub_type == "text_delta" and isinstance(delta, str) and delta:
+                if self.turn_state is not None:
+                    self.turn_state.append_assistant_text(delta)
                 msg_id = self._ensure_message()
                 self._emit(TextMessageContentEvent(message_id=msg_id, delta=delta))
             elif sub_type == "thinking_delta" and isinstance(delta, str) and delta:
@@ -517,21 +517,15 @@ class _PiEventTranslator:
             span = self.tool_spans.pop(source_id, None)
             if span is not None:
                 self._closed_tool_ids.add(source_id)
-                if (
-                    not self._legacy
-                    and "result" in record
-                    and record["result"] is not None
-                    and otel.any_target_captures_content()
-                ):
+                if "result" in record and record["result"] is not None and otel.any_target_captures_content():
                     span.set_attribute(
                         "gen_ai.tool.call.result",
                         encode_tool_payload(record["result"], DEFAULT_MAX_OUTPUT_LENGTH),
                     )
                 if record.get("isError"):
-                    if not self._legacy:
-                        span.set_attribute("error.type", "ToolExecutionError")
+                    span.set_attribute("error.type", "ToolExecutionError")
                     span.set_status(Status(StatusCode.ERROR, "failed"))
-                elif not self._legacy:
+                else:
                     span.set_status(Status(StatusCode.OK))
                 span.end()
             return False
@@ -568,13 +562,6 @@ class _PiEventTranslator:
         raw_args: Any,
     ) -> trace.Span:
         safe_tool_name = tool_name if has_real_name and _SAFE_TOOL_NAME_RE.fullmatch(tool_name) else None
-        if self._legacy:
-            return tracer.start_span(
-                "pi.tool.execution",
-                context=self.parent_ctx,
-                kind=trace.SpanKind.INTERNAL,
-                attributes={"aidev.engine": "pi", "gen_ai.tool.name": safe_tool_name or "tool"},
-            )
         if self.turn_state is not None:
             resolved = self.turn_state.resolve_tool_call(source_id, is_synthetic=not has_real_id)
             call_index = self.turn_state.next_tool_call_index()
@@ -594,6 +581,8 @@ class _PiEventTranslator:
             "tool.call_index": call_index,
             "aidev.tool.call_id.ui": ui_tool_call_id,
         }
+        if self.turn_state is not None and self.turn_state.conversation_root_span_id:
+            attrs["agent.conversation_root_span_id"] = self.turn_state.conversation_root_span_id
         if effective_name:
             attrs["gen_ai.tool.name"] = effective_name
             attrs["tool.name"] = effective_name
@@ -665,10 +654,12 @@ class _PiEventTranslator:
             span = self.tool_spans.pop(source_id, None)
             if span is not None:
                 self._closed_tool_ids.add(source_id)
-                if not self._legacy:
-                    span.set_attribute("error.type", close_error_type)
+                span.set_attribute("error.type", close_error_type)
                 span.set_status(Status(StatusCode.ERROR, close_error_type))
                 span.end()
+        if error:
+            self.error_code = error
+            self.error_message = error_message
         event = (
             RunErrorEvent(message=error_message, code=error)
             if error
@@ -1178,63 +1169,88 @@ class PiAdapter:
                 queue_span.end()
                 queue_ended = True
                 with (
-                    tracer.start_as_current_span("agent.run", attributes=span_attrs),
-                    knowledge_prompt(self.snapshot, self.journal, run_id, prompt) as turn_prompt,
-                ):
-                    await self._ensure_connected()
-                    await self._select_session(run_id, thread_id, require_existing=require_existing)
-                    dispatched = True
-                    turn_telemetry = TurnTelemetryState(
-                        engine="pi",
+                    open_turn_spans(
+                        tracer=tracer,
+                        engine_code="pi",
                         run_id=run_id,
                         thread_id=thread_id,
-                        trace_id=current_trace_id_hex(),
-                        subject_attrs=build_subject_attributes(
-                            engine="pi",
-                            agent_code=self.settings.agent_code,
-                            agent_id=self.snapshot.agent_id,
-                            agent_name=self.snapshot.agent_name,
-                            conversation_id=thread_id,
-                        ),
-                        trusted_tools=_build_pi_trusted_tools(self.snapshot, self._registered_tools),
-                    )
-                    turn_ctx = attach_turn_telemetry(turn_telemetry)
-                    translator = _PiEventTranslator(
-                        self.journal,
-                        run_id,
-                        thread_id,
-                        turn_ctx,
-                        turn_state=turn_telemetry,
-                    )
-                    done = asyncio.Event()
-                    self._active_translator = translator
-                    self._active_done = done
-                    self._active_run_id = run_id
+                        user_input=prompt,
+                        settings=self.settings,
+                        snapshot=self.snapshot,
+                    ) as turn_handle,
+                    knowledge_prompt(self.snapshot, self.journal, run_id, prompt) as turn_prompt,
+                ):
                     try:
-                        resp = await self._send_command("prompt", message=turn_prompt)
-                        if not resp.get("success", False):
-                            outcome = "error"
-                            translator.finish(
-                                error="pi_prompt_rejected",
-                                error_message=str(resp.get("error") or "Pi prompt rejected"),
-                            )
-                            return
-                        disposition = (resp.get("data") or {}).get("disposition")
-                        if disposition == "handled":
-                            translator.finish(stop_reason="end_turn")
-                            return
-                        await asyncio.wait_for(done.wait(), timeout=self.settings.prompt_timeout)
-                        if not translator.done:
-                            translator.finish(stop_reason="end_turn")
-                    except TimeoutError:
-                        outcome = "timeout"
-                        with suppress(Exception):
-                            await self._send_command("abort")
-                        translator.finish(error="timeout", error_message="Pi turn timed out")
-                    finally:
-                        self._active_translator = None
-                        self._active_done = None
-                        self._active_run_id = None
+                        await self._ensure_connected()
+                        await self._select_session(run_id, thread_id, require_existing=require_existing)
+                        dispatched = True
+                        turn_telemetry = turn_handle.turn_telemetry
+                        turn_telemetry.trusted_tools = _build_pi_trusted_tools(self.snapshot, self._registered_tools)
+                        turn_ctx = otel_context.get_current()
+                        translator = _PiEventTranslator(
+                            self.journal,
+                            run_id,
+                            thread_id,
+                            turn_ctx,
+                            turn_state=turn_telemetry,
+                        )
+                        done = asyncio.Event()
+                        self._active_translator = translator
+                        self._active_done = done
+                        self._active_run_id = run_id
+                        try:
+                            resp = await self._send_command("prompt", message=turn_prompt)
+                            if not resp.get("success", False):
+                                outcome = "error"
+                                err_msg = str(resp.get("error") or "Pi prompt rejected")
+                                turn_handle.mark_failed(
+                                    outcome=outcome,
+                                    error_type="PiPromptRejected",
+                                    error_message=err_msg,
+                                )
+                                translator.finish(error="pi_prompt_rejected", error_message=err_msg)
+                                return
+                            disposition = (resp.get("data") or {}).get("disposition")
+                            if disposition == "handled":
+                                outcome = "completed"
+                                turn_handle.mark_completed(outcome=outcome)
+                                translator.finish(stop_reason="end_turn")
+                                return
+                            await asyncio.wait_for(done.wait(), timeout=self.settings.prompt_timeout)
+                            if not translator.done:
+                                translator.finish(stop_reason="end_turn")
+                            if translator.error_code is not None:
+                                outcome = translator.error_code
+                                turn_handle.mark_failed(
+                                    outcome=outcome,
+                                    error_type=translator.error_code,
+                                    error_message=translator.error_message,
+                                )
+                            else:
+                                outcome = "completed"
+                                turn_handle.mark_completed(outcome=outcome)
+                        except TimeoutError as exc:
+                            outcome = "timeout"
+                            turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message="Pi turn timed out")
+                            with suppress(Exception):
+                                await self._send_command("abort")
+                            translator.finish(error="timeout", error_message="Pi turn timed out")
+                        finally:
+                            self._active_translator = None
+                            self._active_done = None
+                            self._active_run_id = None
+                    except _SessionUnrecoverableError as exc:
+                        outcome = "unrecoverable"
+                        turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message=str(exc))
+                        raise
+                    except asyncio.CancelledError as exc:
+                        outcome = "cancelled"
+                        turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message="Pi execution cancelled")
+                        raise
+                    except Exception as exc:
+                        outcome = "error"
+                        turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message="Pi execution failed")
+                        raise
         except _SessionUnrecoverableError as exc:
             outcome = "unrecoverable"
             self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", str(exc))

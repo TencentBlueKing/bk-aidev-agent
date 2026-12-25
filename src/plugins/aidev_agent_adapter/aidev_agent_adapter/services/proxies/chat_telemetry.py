@@ -28,6 +28,7 @@ _MAX_SSE_EVENT_LINES = 4096
 _MAX_TOOL_NAME_CHARS = 256
 _MAX_TOOL_CALL_ARGS_PROBE_CHARS = 32 * 1024
 _MAX_TRACKED_CHOICES = 16
+_MAX_CHOICE_INDEX_TRACKING = 4096
 _MAX_TRACKED_TOOL_CALLS = 64
 
 
@@ -225,8 +226,7 @@ def extract_request_telemetry(
     if type(top_p) in (int, float):
         attrs["gen_ai.request.top_p"] = float(top_p)
     reasoning_level = _extract_reasoning_level(body)
-    if reasoning_level:
-        attrs["gen_ai.request.reasoning.level"] = reasoning_level
+    attrs["gen_ai.request.reasoning.level"] = reasoning_level or ""
 
     tool_descriptions: dict[str, str] = {}
     tool_defs: list[dict[str, Any]] = []
@@ -375,6 +375,7 @@ class ChatResponseObserver:
         capture_content: bool = False,
         max_output_length: int = DEFAULT_MAX_OUTPUT_LENGTH,
         tool_descriptions: dict[str, str] | None = None,
+        expected_choices: int = 1,
     ) -> None:
         self.stream_requested = stream_requested
         self.engine = engine
@@ -384,6 +385,8 @@ class ChatResponseObserver:
         self.capture_content = capture_content
         self.max_output_length = max_output_length
         self.tool_descriptions = dict(tool_descriptions or {})
+        self.expected_choices = expected_choices if type(expected_choices) is int and expected_choices > 0 else 1
+        self.stream_key = id(self)
 
         self.status_code: int | None = None
         self.is_sse = stream_requested
@@ -393,8 +396,13 @@ class ChatResponseObserver:
         self.usage_attrs: dict[str, int] = {}
         self.embedded_error_type: str | None = None
         self.parse_degraded = False
+        self.saw_done = False
+        self.observed_stream_ids: set[str] = set()
 
         self._choices: dict[int, _ChoiceAcc] = {}
+        self._seen_choice_indices: set[int] = set()
+        self._finished_choice_indices: set[int] = set()
+        self._choice_tracking_overflow = False
         self._utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._line_parts: list[str] = []
         self._line_chars = 0
@@ -523,7 +531,10 @@ class ChatResponseObserver:
         payload = "\n".join(self._sse_data_lines).strip()
         self._sse_data_lines.clear()
         self._sse_data_chars = 0
-        if not payload or payload == "[DONE]":
+        if not payload:
+            return
+        if payload == "[DONE]":
+            self.saw_done = True
             return
         try:
             frame = json.loads(payload)
@@ -579,15 +590,25 @@ class ChatResponseObserver:
                 continue
             raw_idx = choice.get("index")
             idx = raw_idx if type(raw_idx) is int and raw_idx >= 0 else pos
+            if idx not in self._seen_choice_indices:
+                if len(self._seen_choice_indices) < _MAX_CHOICE_INDEX_TRACKING:
+                    self._seen_choice_indices.add(idx)
+                else:
+                    self._choice_tracking_overflow = True
+
+            finish_reason = choice.get("finish_reason")
+            if isinstance(finish_reason, str) and finish_reason:
+                if idx in self._seen_choice_indices:
+                    self._finished_choice_indices.add(idx)
+                if is_stream_chunk:
+                    self._record_ttfc_if_needed()
+
             acc = self._ensure_choice(idx)
             if acc is None:
                 continue
 
-            finish_reason = choice.get("finish_reason")
             if isinstance(finish_reason, str) and finish_reason:
                 acc.finish_reason = finish_reason
-                if is_stream_chunk:
-                    self._record_ttfc_if_needed()
 
             payload = choice.get("delta") if is_stream_chunk else choice.get("message")
             if not isinstance(payload, dict):
@@ -645,14 +666,15 @@ class ChatResponseObserver:
                     if isinstance(tc_id, str) and tc_id and not tc_acc.invalid_id:
                         if len(tc_id) > METADATA_STRING_LIMIT or (tc_acc.call_id and tc_id != tc_acc.call_id):
                             if tc_acc.call_id and self._turn_state is not None:
-                                self._turn_state.invalidate_stream_id(tc_acc.call_id)
+                                self._turn_state.invalidate_stream_id(tc_acc.call_id, stream_key=self.stream_key)
                             tc_acc.invalid_id = True
                             tc_acc.call_id = ""
                             self.parse_degraded = True
                         elif not tc_acc.call_id:
                             tc_acc.call_id = tc_id
                             if is_stream_chunk and self._turn_state is not None and self.status_code == 200:
-                                self._turn_state.observe_stream_id(tc_id)
+                                self._turn_state.observe_stream_id(tc_id, stream_key=self.stream_key)
+                                self.observed_stream_ids.add(tc_id)
                     fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                     fn_name = fn.get("name") or tc.get("name")
                     if (
@@ -696,6 +718,27 @@ class ChatResponseObserver:
             self.parse_degraded = True
         finally:
             self._json_buf.clear()
+
+    @property
+    def completed_normally(self) -> bool:
+        if self.embedded_error_type is not None:
+            return False
+        if self.saw_done:
+            return True
+        if self._choice_tracking_overflow:
+            return False
+        return (
+            len(self._seen_choice_indices) >= self.expected_choices
+            and bool(self._seen_choice_indices)
+            and self._seen_choice_indices.issubset(self._finished_choice_indices)
+        )
+
+    def token_usage(self) -> tuple[int, int, int]:
+        return (
+            int(self.usage_attrs.get("gen_ai.usage.input_tokens", 0)),
+            int(self.usage_attrs.get("gen_ai.usage.output_tokens", 0)),
+            int(self.usage_attrs.get("gen_ai.usage.total_tokens", 0)),
+        )
 
     def build_model_tool_call_refs(self) -> list[ModelToolCallRef]:
         refs: list[ModelToolCallRef] = []

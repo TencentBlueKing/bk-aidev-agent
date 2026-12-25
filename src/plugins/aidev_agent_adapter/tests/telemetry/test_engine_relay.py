@@ -14,7 +14,7 @@ async def test_engine_relay_accepts_only_safe_metadata(monkeypatch, tmp_path, se
     monkeypatch.setattr(otel, "_relay", relay)
     provider = TracerProvider()
     provider.add_span_processor(relay)
-    run = provider.get_tracer(__name__).start_span("agent.run")
+    run = provider.get_tracer(__name__).start_span("agent.execution", attributes={"aidev.engine.code": "openclaw"})
     batch = ExportTraceServiceRequest()
     scope = batch.resource_spans.add().scope_spans.add()
     span = scope.spans.add(
@@ -38,8 +38,5 @@ async def test_engine_relay_accepts_only_safe_metadata(monkeypatch, tmp_path, se
         payload = batch.SerializeToString()
         assert (await client.post(url, content=payload)).status_code == 401
         assert (await client.post(url, headers=config["headers"], content=payload)).status_code == 200
-    (record,) = relay.drain(10)
-    assert record["parent_span_id"] == span.parent_span_id.hex() and record["span_id"] == span.span_id.hex()
-    assert record["attributes"] == {"gen_ai.request.model": "test"}
-    assert record["status"] == Status.StatusCode.Name(code).removeprefix("STATUS_CODE_")
-    assert "private" not in repr(record)
+    # Legacy openclaw.* diagnostic spans are no longer exported when standard 4-span contract is enforced.
+    assert relay.drain(10) == []

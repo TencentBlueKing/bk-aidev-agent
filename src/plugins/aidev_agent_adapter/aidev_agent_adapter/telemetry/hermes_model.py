@@ -12,45 +12,29 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from opentelemetry import context, trace
+from opentelemetry import context
 
 from ..packages import handoff_v1
 from ..packages.isolation import engine_identity
 
 _MAX_PACKET = 4096
 _DRAIN_BUDGET = 64
-_MAX_TRACED_ATTEMPTS = 256
 AFFINITY_SCOPE = re.compile(r"gwk_[0-9a-f]{24}")
 
 
 class HermesModelSpans:
+    """Tracks the current Hermes turn time window for model_proxy affinity correlation."""
+
     def __init__(self, parent: context.Context):
         self._parent = parent
         self._started = time.time_ns()
-        self._attempts: set[str] = set()
 
     def is_current(self, start_ns: int) -> bool:
         return self._started <= start_ns <= time.time_ns()
 
     def observe(self, attempt: str, start_ns: int, end_ns: int, failed: bool) -> None:
-        if attempt in self._attempts or len(self._attempts) >= _MAX_TRACED_ATTEMPTS:
-            return
-        # Prevent late traffic from a prior run of the same ACP session from attaching to this run.
-        if not self.is_current(start_ns) or not start_ns <= end_ns <= time.time_ns():
-            return
-        self._attempts.add(attempt)
-        span = trace.get_tracer(__name__).start_span(
-            "hermes.model.call",
-            context=self._parent,
-            kind=trace.SpanKind.CLIENT,
-            start_time=start_ns,
-            attributes={"aidev.engine": "hermes"},
-        )
-        try:
-            if failed:
-                span.set_status(trace.StatusCode.ERROR)
-        finally:
-            span.end(end_time=end_ns)
+        # Model spans are emitted canonically as chat_model.generate by model_proxy; ignore legacy attempt reports.
+        del attempt, start_ns, end_ns, failed
 
 
 class HermesModelReceiver:

@@ -21,10 +21,10 @@ from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags, format_span_id, format_trace_id
 
 from .genai_contract import (
+    AGENT_EXECUTION_SPAN_NAME,
     CONTENT_ATTRIBUTE_KEYS,
     ENGINE_RESOURCES,
     EXPORT_STATUS_KEY,
-    LEGACY_FRAMEWORK_SPANS,
     MODEL_PROXY_SCOPE_NAME,
     STANDARD_ENGINE_METADATA_KEYS,
     STANDARD_ENGINE_SPANS,
@@ -32,6 +32,7 @@ from .genai_contract import (
     capture_content_enabled,
     is_standard_engine_span,
     resolve_engine_resource,
+    safe_error_type,
     sanitize_span_attributes,
 )
 from .platform_otlp import (
@@ -71,7 +72,6 @@ RELAY_SPAN_NAMES = frozenset(
         "engine.wait_ready",
         "runner.connect",
         "turn.queue",
-        "agent.run",
     }
 )
 RELAY_ATTRIBUTE_KEYS = frozenset(
@@ -103,11 +103,8 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "url.path",
     }
 )
-FRAMEWORK_SPANS = LEGACY_FRAMEWORK_SPANS | STANDARD_ENGINE_SPANS
-LEGACY_FRAMEWORK_ATTRIBUTES = frozenset(
-    {"aidev.engine", "aidev.engine.code", "gen_ai.tool.type", "gen_ai.tool.name", "gen_ai.request.model"}
-)
-FRAMEWORK_ATTRIBUTES = STANDARD_ENGINE_METADATA_KEYS | LEGACY_FRAMEWORK_ATTRIBUTES
+FRAMEWORK_SPANS = STANDARD_ENGINE_SPANS
+FRAMEWORK_ATTRIBUTES = STANDARD_ENGINE_METADATA_KEYS
 _FRAMEWORK_SCOPE = InstrumentationScope("aidev_agent_adapter.engine")
 _ADAPTER_SCOPE = InstrumentationScope("aidev_agent_adapter")
 _ADAPTER_RESOURCE = Resource.create({"service.name": "aidev-agent-adapter"})
@@ -122,7 +119,7 @@ def _allowed_attributes_for_engine_span(name: str, attributes: dict | None, *, c
         return (
             STANDARD_ENGINE_METADATA_KEYS | CONTENT_ATTRIBUTE_KEYS if capture_content else STANDARD_ENGINE_METADATA_KEYS
         )
-    return LEGACY_FRAMEWORK_ATTRIBUTES | frozenset({"openclaw.outcome", "http.response.status_code", EXPORT_STATUS_KEY})
+    return STANDARD_ENGINE_METADATA_KEYS
 
 
 def _record_attributes_for_target(record: dict, *, capture_content: bool) -> dict:
@@ -135,11 +132,24 @@ def _record_attributes_for_target(record: dict, *, capture_content: bool) -> dic
     )
 
 
+def _status_message_for_target(record: dict, attrs: dict, *, capture_content: bool) -> str | None:
+    if record.get("status") != StatusCode.ERROR.name:
+        return None
+    if capture_content:
+        message = record.get("status_message")
+        return message[:64] if isinstance(message, str) and message else None
+    err_type = attrs.get("error.type")
+    if isinstance(err_type, str) and err_type:
+        return safe_error_type(err_type, default="error")[:64]
+    return "error"
+
+
 def _wire_record(record: dict, *, capture_content: bool = False) -> dict:
     """生成发往 Channel 中转的 JSON 安全字典（将数组转为 list 以便 JSON 序列化）。"""
     attrs = _record_attributes_for_target(record, capture_content=capture_content)
     serializable = {key: list(value) if isinstance(value, tuple) else value for key, value in attrs.items()}
-    return {**record, "attributes": serializable}
+    status_message = _status_message_for_target(record, attrs, capture_content=capture_content) or ""
+    return {**record, "status_message": status_message, "attributes": serializable}
 
 
 def _span_record(
@@ -178,6 +188,9 @@ def _engine_span(record: dict, *, capture_content: bool = False) -> ReadableSpan
     parent_id = int(record["parent_span_id"], 16) if record.get("parent_span_id") else 0
     sampled = TraceFlags(TraceFlags.SAMPLED)
     parent = SpanContext(trace_id, parent_id, is_remote=True, trace_flags=sampled) if parent_id else None
+    status_code = StatusCode[record["status"]]
+    description = _status_message_for_target(record, attrs, capture_content=capture_content)
+    status = Status(status_code, description) if status_code is StatusCode.ERROR else Status(status_code)
     return ReadableSpan(
         name=record["name"],
         context=SpanContext(trace_id, span_id, is_remote=False, trace_flags=sampled),
@@ -185,7 +198,7 @@ def _engine_span(record: dict, *, capture_content: bool = False) -> ReadableSpan
         resource=resource,
         attributes=attrs,
         kind=SpanKind[record["kind"]],
-        status=Status(StatusCode[record["status"]]),
+        status=status,
         start_time=record["start_ns"],
         end_time=record["end_ns"],
         instrumentation_scope=_FRAMEWORK_SCOPE,
@@ -306,16 +319,26 @@ class RelaySpanProcessor(SpanProcessor):
         self._lock = threading.Lock()
         self._run_traces: deque[str] = deque(maxlen=maxlen)
         self._platform: _PlatformEngineProcessor | None = None
+        self._secondary_platforms: tuple[_ExtraOtelProcessor, ...] = ()
+        self._reserved_platform_keys: frozenset[tuple[str, str, str]] = frozenset()
         self._extra_processors: tuple[_ExtraOtelProcessor, ...] = ()
 
     def on_start(self, span, parent_context=None) -> None:
-        if span.name == "agent.run" and span.context.trace_flags.sampled:
+        if span.name == AGENT_EXECUTION_SPAN_NAME and span.context.trace_flags.sampled:
             with self._lock:
                 self._run_traces.append(format_trace_id(span.context.trace_id))
 
-    def set_platform(self, processor: _PlatformEngineProcessor | None) -> None:
+    def set_platform(
+        self,
+        processor: _PlatformEngineProcessor | None,
+        secondary: Sequence[_ExtraOtelProcessor] = (),
+        *,
+        reserved_keys: Sequence[tuple[str, str, str]] = (),
+    ) -> None:
         with self._lock:
             self._platform = processor
+            self._secondary_platforms = tuple(secondary)
+            self._reserved_platform_keys = frozenset(reserved_keys)
 
     def set_extra_processors(self, processors: Sequence[_ExtraOtelProcessor]) -> None:
         with self._lock:
@@ -325,16 +348,24 @@ class RelaySpanProcessor(SpanProcessor):
         with self._lock:
             if self._platform is not None and self._platform.capture_content:
                 return True
-            return any(processor.capture_content for processor in self._extra_processors)
+            if any(processor.capture_content for processor in self._secondary_platforms):
+                return True
+            return any(
+                processor.capture_content
+                for processor in self._extra_processors
+                if processor.target_key not in self._reserved_platform_keys
+            )
 
     def append_engine(self, record: dict, *, trusted_local: bool = False) -> None:
         # 外部接收的引擎 Span 必须属于本 Adapter 启动的采样 Trace；
         # 本进程公共模型代理在并发归属不明时生成的隔离根 chat Span 仅在存在活跃/已启动 run 时放行，避免漏报且不猜会话。
-        platform_submitted_key: tuple[str, str, str] | None = None
+        handled_keys: set[tuple[str, str, str]] = set()
         channel_capture = capture_content_enabled()
         with self._lock:
             if record["trace_id"] not in self._run_traces and not (trusted_local and bool(self._run_traces)):
                 return
+            secondary = self._secondary_platforms
+            reserved_platform_keys = self._reserved_platform_keys
             extra = self._extra_processors
             platform = self._platform
             if platform is None:
@@ -342,22 +373,33 @@ class RelaySpanProcessor(SpanProcessor):
                     return
                 self._spans.append(_wire_record(record, capture_content=channel_capture))
             else:
+                # 平台目标一旦接管该 (endpoint, protocol, token) 身份，即便队列饱和走 Channel fallback，
+                # 也不得回落到同身份、内容策略更宽松的附加处理器重复投递。
+                if platform.target_key is not None:
+                    handled_keys.add(platform.target_key)
                 direct_span = _engine_span(record, capture_content=platform.capture_content)
                 if direct_span is None:
                     return
-                if platform.try_submit(direct_span):
-                    platform_submitted_key = platform.target_key
-                else:
+                if not platform.try_submit(direct_span):
                     self._spans.append(
                         _mark_engine_mirror(_wire_record(record, capture_content=channel_capture), "fallback")
                     )
-        if extra:
-            for processor in extra:
-                if platform_submitted_key is not None and processor.target_key == platform_submitted_key:
-                    continue
-                extra_span = _engine_span(record, capture_content=processor.capture_content)
-                if extra_span is not None:
-                    processor.try_submit(extra_span)
+        for processor in secondary:
+            if processor.target_key in handled_keys:
+                continue
+            handled_keys.add(processor.target_key)
+            extra_span = _engine_span(record, capture_content=processor.capture_content)
+            if extra_span is not None:
+                processor.try_submit(extra_span)
+        # 所有已配置的平台目标身份（包含构造初始化失败的目标）均不得由同身份应用处理器绕过内容策略重投。
+        handled_keys.update(reserved_platform_keys)
+        for processor in extra:
+            if processor.target_key in handled_keys:
+                continue
+            handled_keys.add(processor.target_key)
+            extra_span = _engine_span(record, capture_content=processor.capture_content)
+            if extra_span is not None:
+                processor.try_submit(extra_span)
 
     def mirror_engine_spans(self, spans: Sequence[ReadableSpan], status: EngineExportStatus) -> None:
         channel_capture = capture_content_enabled()
@@ -365,7 +407,7 @@ class RelaySpanProcessor(SpanProcessor):
             for span in spans:
                 raw_attrs = dict(span.attributes or {})
                 allowed = _allowed_attributes_for_engine_span(span.name, raw_attrs, capture_content=channel_capture)
-                record = _span_record(span, allowed=allowed, capture_content=channel_capture)
+                record = _span_record(span, allowed=allowed, include_status=True, capture_content=channel_capture)
                 wire = _wire_record(record, capture_content=channel_capture)
                 self._spans.append(_mark_engine_mirror(wire, status))
 
@@ -374,26 +416,28 @@ class RelaySpanProcessor(SpanProcessor):
         if context is None or not context.trace_flags.sampled:
             return
         raw_attrs = dict(span.attributes or {})
-        if span.name in LEGACY_FRAMEWORK_SPANS or is_standard_engine_span(span.name, raw_attrs):
+        if is_standard_engine_span(span.name, raw_attrs):
             # 内存态保留内容供显式授权的目标裁剪，不授权目标在出口阶段独立剥离。
             allow_content = capture_content_enabled() or self.any_content_target_enabled()
             allowed = _allowed_attributes_for_engine_span(span.name, raw_attrs, capture_content=allow_content)
             scope = getattr(span, "instrumentation_scope", None)
-            trusted_local = (
-                is_standard_engine_span(span.name, raw_attrs) and getattr(scope, "name", None) == MODEL_PROXY_SCOPE_NAME
-            )
+            trusted_local = getattr(scope, "name", None) == MODEL_PROXY_SCOPE_NAME
             self.append_engine(
-                _span_record(span, allowed=allowed, capture_content=allow_content),
+                _span_record(span, allowed=allowed, include_status=True, capture_content=allow_content),
                 trusted_local=trusted_local,
             )
         elif span.name in RELAY_SPAN_NAMES:
             record = _span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True)
             with self._lock:
                 self._spans.append(record)
-                extra = self._extra_processors
+                extra = (*self._secondary_platforms, *self._extra_processors)
             if extra:
                 adapter_span = _adapter_span(record)
+                seen_keys: set[tuple[str, str, str]] = set()
                 for processor in extra:
+                    if processor.target_key in seen_keys:
+                        continue
+                    seen_keys.add(processor.target_key)
                     processor.try_submit(adapter_span)
 
     def append(self, record: dict) -> None:
@@ -431,30 +475,58 @@ def configure_relay_otel() -> tuple[TracerProvider]:
 
 
 @asynccontextmanager
-async def platform_engine_export(target: PlatformTraceTarget | None):
-    """Install an exporter for this generation, without replacing the global tracer provider."""
+async def platform_engine_export(target: PlatformTraceTarget | Sequence[PlatformTraceTarget] | None):
+    """Install one or more platform exporters for this generation without replacing the global tracer provider."""
     relay = _relay
-    if relay is None or not isinstance(target, PlatformTraceTarget):
+    if relay is None or target is None:
         yield
         return
-    try:
-        primary = create_platform_exporter(target)
-    except Exception:
-        logger.warning("Agent Info OTLP initialization failed; using Channel span relay")
+    if isinstance(target, PlatformTraceTarget):
+        targets: list[PlatformTraceTarget] = [target]
+    else:
+        targets = [item for item in target if isinstance(item, PlatformTraceTarget)]
+    if not targets:
         yield
         return
-    processor = _PlatformEngineProcessor(
-        primary,
-        relay.mirror_engine_spans,
-        target_key=target_identity(target),
-        capture_content=target.capture_content,
-    )
-    relay.set_platform(processor)
+    primary_processor: _PlatformEngineProcessor | None = None
+    secondary_processors: list[_ExtraOtelProcessor] = []
+    reserved_keys: list[tuple[str, str, str]] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+    for item in targets:
+        key = target_identity(item)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        reserved_keys.append(key)
+        try:
+            exporter = create_platform_exporter(item)
+        except Exception:
+            logger.warning("Agent Info OTLP initialization failed; skipping target")
+            continue
+        if primary_processor is None:
+            primary_processor = _PlatformEngineProcessor(
+                exporter,
+                relay.mirror_engine_spans,
+                target_key=key,
+                capture_content=item.capture_content,
+            )
+        else:
+            secondary_processors.append(
+                _ExtraOtelProcessor(
+                    exporter,
+                    target_key=key,
+                    capture_content=item.capture_content,
+                )
+            )
+    relay.set_platform(primary_processor, secondary_processors, reserved_keys=reserved_keys)
     try:
         yield
     finally:
-        relay.set_platform(None)
-        await asyncio.to_thread(processor.shutdown)
+        relay.set_platform(None, (), reserved_keys=())
+        if primary_processor is not None:
+            await asyncio.to_thread(primary_processor.shutdown)
+        for processor in secondary_processors:
+            await asyncio.to_thread(processor.shutdown)
 
 
 @asynccontextmanager
