@@ -11,6 +11,7 @@ from typing import Any, Callable, Generator
 from ag_ui.core import EventType, RawEvent, RunErrorEvent, RunFinishedEvent
 from ag_ui.encoder import EventEncoder
 from rstream.client import BrokerResolutionMaxRetryError
+from rstream.connection import ConnectionClosed
 
 from aidev_agent.core.ag_ui.types import CustomMessageType, RunFinishedSuccessOutcome, serialize_run_finished_outcome
 from aidev_agent.utils import tracing
@@ -54,6 +55,8 @@ _SSE_HEARTBEAT_EVENT = EventEncoder().encode(
 _RESUME_FILTER_EVENT_TYPES: frozenset[str] = frozenset({"flow_agent_start"})
 # Flow Agent 终态，与 flow.py 的 FLOW_TASK_END_STATES 保持一致（flow.py 依赖本模块，不能反向导入）
 _FLOW_TASK_TERMINAL_STATES: frozenset[str] = frozenset({"FINISHED", "FAILED", "REVOKED"})
+# RUN_STARTED 同步刷盘仅用于降低首帧延迟；瞬时超时或断连时消息已退回缓冲区，交由后台刷盘线程重试。
+_TRANSIENT_START_FLUSH_ERRORS: tuple[type[BaseException], ...] = (OSError, ConnectionClosed)
 
 
 def _get_message_handler_metric_attributes(handler: BaseMessageQueueHandler) -> dict[str, str]:
@@ -1501,7 +1504,15 @@ class GeneratorStreamingHelper:
                     if isinstance(chunk, str) and '"type":"RUN_STARTED"' in chunk:
                         # 初始化帧也由后台 producer 写入。RUN_STARTED 到达后立即提交，
                         # 避免等待批量写入周期，同时保持 MESSAGES_SNAPSHOT 在其之前。
-                        self.message_handler.flush(self.thread_id)
+                        try:
+                            self.message_handler.flush(self.thread_id)
+                        except _TRANSIENT_START_FLUSH_ERRORS as exc:
+                            logger.warning(
+                                "Transient flush failure on RUN_STARTED; deferring to background flush "
+                                "thread_id=%s error=%r",
+                                self.thread_id,
+                                exc,
+                            )
                 if start_span is not None:
                     start_span.end()
                     start_span = None
