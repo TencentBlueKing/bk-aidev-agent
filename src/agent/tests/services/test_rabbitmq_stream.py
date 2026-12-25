@@ -18,9 +18,11 @@ from aidev_agent.services.messages_handler.rabbitmq_stream import (
     _StreamSubscription,
 )
 from aidev_agent.services.messages_handler.streaming_helper import GeneratorStreamingHelper
-from rstream import ConsumerOffsetSpecification, OffsetType, OnClosedErrorInfo
+from rstream import ConsumerOffsetSpecification, OffsetType, OnClosedErrorInfo, Producer, schema
 from rstream.client import BrokerResolutionMaxRetryError
 from rstream.connection import ConnectionClosed
+from rstream.producer import _Publisher
+from rstream.utils import MonotonicSeq
 
 
 def _make_handler() -> RabbitMQStreamMessageHandler:
@@ -586,6 +588,100 @@ def test_subscription_queue_is_thread_safe():
     threading.Thread(target=lambda: subscription.messages.put((0, "message"))).start()
 
     assert subscription.read(offset=0, timeout=1) == (["message"], 1)
+
+
+def test_publish_confirmed_handles_early_rstream_confirm_during_send():
+    """验证 rstream 在发送帧让出事件循环期间即收到确认时不会丢失回执。"""
+    runtime, _ = _make_runtime([])
+    runtime._operation_timeout = 0.2
+    runtime._known_streams = {"stream"}
+    producer = Producer(host="localhost", port=5552, username="guest", password="guest")
+    fake_client = MagicMock()
+    publisher = _Publisher(
+        id=1,
+        reference="stream",
+        stream="stream",
+        sequence=MonotonicSeq(),
+        client=fake_client,
+    )
+
+    async def send_publish_frame(frame: schema.Publish, **_kwargs) -> None:
+        confirm = schema.PublishConfirm(
+            publisher_id=frame.publisher_id,
+            publishing_ids=[message.publishing_id for message in frame.messages],
+        )
+        await producer._on_publish_confirm(confirm, publisher)
+
+    fake_client.send_publish_frame = AsyncMock(side_effect=send_publish_frame)
+    producer._publishers[1] = publisher
+    runtime._producer = producer
+
+    publishing_ids = asyncio.run(
+        runtime._publish_confirmed("stream", [b"first", b"second"], publisher_name="stream", max_age_seconds=60)
+    )
+
+    assert sorted(publishing_ids) == [1, 2]
+    fake_client.send_publish_frame.assert_awaited_once()
+
+
+@pytest.mark.parametrize("known_streams", [{"stream"}, set()])
+def test_publish_confirmed_raises_connection_closed_when_producer_missing(known_streams):
+    """重建期间 producer 暂为空时，应抛出可重连异常而不是 AssertionError。"""
+    runtime, _ = _make_runtime([])
+    runtime.cleanup = None
+    runtime._known_streams = set(known_streams)
+    runtime._producer = None
+
+    with pytest.raises(ConnectionClosed, match="not ready"):
+        asyncio.run(runtime._publish_confirmed("stream", [b"payload"], publisher_name="stream", max_age_seconds=60))
+
+
+def test_publish_confirmed_raises_connection_closed_when_closing_producer_returns_empty_ids():
+    """旧 producer 关闭期间返回空发布 ID 列表时，必须按断连失败处理，避免静默丢批。"""
+    runtime, _ = _make_runtime([])
+    runtime._known_streams = {"stream"}
+    runtime._producer = MagicMock(send_batch=AsyncMock(return_value=[]))
+
+    with pytest.raises(ConnectionClosed, match="closed before publish"):
+        asyncio.run(runtime._publish_confirmed("stream", [b"payload"], publisher_name="stream", max_age_seconds=60))
+
+
+def test_restart_producer_keeps_producer_unavailable_until_start_completes(monkeypatch):
+    """新 producer 尚未完成 start 前不对外暴露，且启动失败时后台关闭并保持失效标记。"""
+    runtime, _ = _make_runtime([])
+    runtime._connection_kwargs = {}
+    runtime._known_streams = {"stream"}
+    runtime._producer = MagicMock(close=AsyncMock())
+
+    start_entered = asyncio.Event()
+    release_start = asyncio.Event()
+
+    async def blocked_start() -> None:
+        start_entered.set()
+        await release_start.wait()
+        raise ConnectionClosed("start failed")
+
+    new_producer = MagicMock(start=AsyncMock(side_effect=blocked_start), close=AsyncMock())
+    monkeypatch.setattr(rabbitmq_stream_module, "Producer", MagicMock(return_value=new_producer))
+
+    async def exercise() -> None:
+        restart_task = asyncio.create_task(runtime._restart_producer())
+        await start_entered.wait()
+        assert runtime._producer is None
+        with pytest.raises(ConnectionClosed, match="not ready"):
+            await runtime._publish_confirmed("stream", [b"payload"], publisher_name="stream", max_age_seconds=60)
+        release_start.set()
+        with pytest.raises(ConnectionClosed, match="start failed"):
+            await restart_task
+        await asyncio.gather(*runtime._background_closes)
+
+    asyncio.run(exercise())
+
+    assert runtime._producer is None
+    assert runtime._producer_stale is True
+    assert runtime._producer_generation == 1
+    new_producer.close.assert_awaited_once()
+    assert runtime._background_closes == set()
 
 
 @pytest.mark.e2e
