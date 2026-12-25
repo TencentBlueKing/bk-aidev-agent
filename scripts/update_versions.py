@@ -143,16 +143,25 @@ TEMPLATE_VERSION_TARGETS: dict[str, set[Path]] = {
 # 这些组件需通过 per-component 参数（如 `aidev_ai_blueking_version=...`）单独发布。
 EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
 
+ADAPTER_PYPROJECT_REL_PATH = Path("src/plugins/aidev_agent_adapter/pyproject.toml")
+ADAPTER_TEMPLATE_VERSION_REL_PATH = Path("template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION")
 
 DEFAULT_TEMPLATES: tuple[str, ...] = ("builtin", "remote")
 _SAFE_VERSION_RE = re.compile(
     r"^[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|dev|post|\.dev|\.post|-dev\.|-rc\.|-beta\.|-alpha\.)[0-9]+)*$"
 )
+_STRICT_ADAPTER_VERSION_RE = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$")
 
 
 def validate_version(version: str) -> str:
     if not isinstance(version, str) or not _SAFE_VERSION_RE.fullmatch(version):
         raise ValueError(f"Invalid version string: {version!r}")
+    return version
+
+
+def validate_adapter_version(version: str) -> str:
+    if not isinstance(version, str) or len(version) > 32 or not _STRICT_ADAPTER_VERSION_RE.fullmatch(version):
+        raise ValueError(f"Invalid adapter version string (expected strict x.y.z): {version!r}")
     return version
 
 
@@ -270,7 +279,12 @@ def update_repo_versions(
 ) -> list[Path]:
     selected_templates = parse_templates(templates)
     file_rules = build_file_rules(repo_root, versions, templates=selected_templates)
-    return apply_file_rules(repo_root, file_rules)
+    adapter_version = read_adapter_version(repo_root)
+    updated_files = apply_file_rules(repo_root, file_rules)
+    _, adapter_path = sync_template_adapter_version(repo_root, adapter_version=adapter_version)
+    if adapter_path not in updated_files:
+        updated_files.append(adapter_path)
+    return updated_files
 
 
 def read_project_version(pyproject_path: Path) -> str:
@@ -298,8 +312,42 @@ def sync_template_sdk_versions(
         repo_root / path for template_name in selected_templates for path in TEMPLATE_VERSION_TARGETS[template_name]
     }
     file_rules = build_file_rules(repo_root, versions, templates=selected_templates, allowed_paths=allowed_paths)
+    adapter_version = read_adapter_version(repo_root) if "remote" in selected_templates else None
     updated_files = apply_file_rules(repo_root, file_rules)
+    if adapter_version is not None:
+        _, adapter_path = sync_template_adapter_version(repo_root, adapter_version=adapter_version)
+        if adapter_path not in updated_files:
+            updated_files.append(adapter_path)
     return versions, updated_files
+
+
+def read_adapter_version(repo_root: Path) -> str:
+    version = read_project_version(repo_root / ADAPTER_PYPROJECT_REL_PATH)
+    return validate_adapter_version(version)
+
+
+def check_adapter_version_consistency(repo_root: Path) -> str:
+    source_version = read_adapter_version(repo_root)
+    template_version_path = repo_root / ADAPTER_TEMPLATE_VERSION_REL_PATH
+    if not template_version_path.exists():
+        raise ValueError(f"Missing template adapter version file: {ADAPTER_TEMPLATE_VERSION_REL_PATH.as_posix()}")
+    template_version = template_version_path.read_text(encoding="utf-8").strip()
+    validate_adapter_version(template_version)
+    if template_version != source_version:
+        raise ValueError(
+            f"Adapter version mismatch: {ADAPTER_PYPROJECT_REL_PATH.as_posix()}={source_version!r}, "
+            f"{ADAPTER_TEMPLATE_VERSION_REL_PATH.as_posix()}={template_version!r}"
+        )
+    return source_version
+
+
+def sync_template_adapter_version(repo_root: Path, adapter_version: str | None = None) -> tuple[str, Path]:
+    source_version = (
+        read_adapter_version(repo_root) if adapter_version is None else validate_adapter_version(adapter_version)
+    )
+    template_version_path = repo_root / ADAPTER_TEMPLATE_VERSION_REL_PATH
+    template_version_path.write_text(f"{source_version}\n", encoding="utf-8")
+    return source_version, ADAPTER_TEMPLATE_VERSION_REL_PATH
 
 
 def parse_args() -> argparse.Namespace:
@@ -339,18 +387,47 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Sync template SDK dependency versions from the current source package versions.",
     )
+    parser.add_argument(
+        "--check-adapter-version",
+        action="store_true",
+        help="Check that template/remote ADAPTER_VERSION matches src/plugins/aidev_agent_adapter/pyproject.toml.",
+    )
+    parser.add_argument(
+        "--sync-adapter-version",
+        action="store_true",
+        help="Sync template/remote ADAPTER_VERSION from src/plugins/aidev_agent_adapter/pyproject.toml.",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.check_adapter_version:
+        try:
+            adapter_version = check_adapter_version_consistency(args.repo_root)
+        except (ValueError, FileNotFoundError) as err:
+            print(f"Error: {err}")
+            return 1
+        print(f"Adapter version consistent: {adapter_version}")
+        return 0
+
+    if args.sync_adapter_version:
+        try:
+            adapter_version, updated_path = sync_template_adapter_version(args.repo_root)
+        except (ValueError, FileNotFoundError) as err:
+            print(f"Error: {err}")
+            return 1
+        print(f"Synced adapter version: {adapter_version}")
+        print(f"Updated 1 file:\n  {updated_path.as_posix()}")
+        return 0
+
     if args.sync_template_sdk_versions:
         try:
             selected_templates = AVAILABLE_TEMPLATES if args.templates is None else parse_templates(args.templates)
-        except ValueError as err:
+            resolved_versions, updated_files = sync_template_sdk_versions(args.repo_root, templates=selected_templates)
+        except (ValueError, FileNotFoundError) as err:
             print(f"Error: {err}")
             return 1
-        resolved_versions, updated_files = sync_template_sdk_versions(args.repo_root, templates=selected_templates)
     else:
         try:
             selected_templates = parse_templates(args.templates)
@@ -359,20 +436,27 @@ def main() -> int:
             print(f"Example: make release_versions VERSION=2.0.0b1 TEMPLATES={','.join(AVAILABLE_TEMPLATES)}")
             return 1
 
+        partial_versions = {
+            "agent": args.aidev_agent_version,
+            "bkplugin": args.aidev_bkplugin_version,
+            "wxbot": args.aidev_wxbot_version,
+            "ai_blueking": args.aidev_ai_blueking_version,
+            "template": args.aidev_template_version,
+        }
+        explicit_versions = {component: version for component, version in partial_versions.items() if version}
+
         if args.version:
-            versions: str | dict[str, str] = args.version
-            resolved_versions = normalize_versions(versions)
-            updated_files = update_repo_versions(args.repo_root, versions, templates=selected_templates)
+            try:
+                merged_versions = normalize_versions(args.version)
+                if explicit_versions:
+                    merged_versions.update(normalize_versions(explicit_versions))
+                resolved_versions = merged_versions
+                updated_files = update_repo_versions(args.repo_root, merged_versions, templates=selected_templates)
+            except (ValueError, FileNotFoundError) as err:
+                print(f"Error: {err}")
+                return 1
         else:
-            partial_versions = {
-                "agent": args.aidev_agent_version,
-                "bkplugin": args.aidev_bkplugin_version,
-                "wxbot": args.aidev_wxbot_version,
-                "ai_blueking": args.aidev_ai_blueking_version,
-                "template": args.aidev_template_version,
-            }
-            versions = {component: version for component, version in partial_versions.items() if version}
-            if not versions:
+            if not explicit_versions:
                 print("Error: set VERSION=2.0.0b1 or pass at least one per-component version")
                 print(
                     f"Example: make release_versions aidev_ai_blueking_version=2.0.0rc1 TEMPLATES={','.join(AVAILABLE_TEMPLATES)} "
@@ -380,8 +464,12 @@ def main() -> int:
                 )
                 return 1
 
-            resolved_versions = normalize_versions(versions)
-            updated_files = update_repo_versions(args.repo_root, versions, templates=selected_templates)
+            try:
+                resolved_versions = normalize_versions(explicit_versions)
+                updated_files = update_repo_versions(args.repo_root, explicit_versions, templates=selected_templates)
+            except (ValueError, FileNotFoundError) as err:
+                print(f"Error: {err}")
+                return 1
     print(f"Templates: {', '.join(selected_templates)}")
     print("Updated versions:")
     for k, v in resolved_versions.items():
