@@ -459,8 +459,13 @@ class PlatformConfigService:
         skill_id = skill.get("id")
         if not isinstance(skill_id, int) or skill_id <= 0:
             raise PlatformError("Skill id required for download")
-        detail = await self.api.download_bound_skill(skill_id, self.settings.version, span=span)
-        if any(detail.get(key) != skill[key] for key in ("id", "skill_code")):
+        pinned_version = skill.get("version").strip() if isinstance(skill.get("version"), str) else ""
+        detail = await self.api.download_bound_skill(
+            skill_id, self.settings.version, span=span, version=pinned_version or None
+        )
+        if any(detail.get(key) != skill[key] for key in ("id", "skill_code")) or (
+            pinned_version and detail.get("version") != pinned_version
+        ):
             raise PlatformError("Skill download identity mismatch")
         resolved_version = detail.get("version")
         if isinstance(resolved_version, str) and resolved_version.strip():

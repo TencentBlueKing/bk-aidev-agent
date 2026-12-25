@@ -995,6 +995,52 @@ async def test_agent_info_sync_downloads_latest_skill_ignoring_legacy_versioned_
     assert [(code, ver) for code, ver, _ in snapshot.skill_versions] == [("abc_skill", "0.0.9")]
 
 
+async def test_explicit_skill_version_pin_is_enforced_during_sync(tmp_path, monkeypatch):
+    agent_dir = _setup_agent_dir(tmp_path)
+    agent_volume = tmp_path / "storage" / "agent"
+    # PV 中存放的是最新版 0.0.5，显式 pin 0.0.2 时应跳过 PV 并按 0.0.2 下载
+    _write_skill(agent_volume, "abc_skill", "# v5 on pv\n", version="0.0.5")
+    monkeypatch.setattr(config_sync, "AGENT_VOLUME", agent_volume)
+    monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
+    archive = _skill_zip("# pinned v2\n")
+    digest = hashlib.md5(archive, usedforsecurity=False).hexdigest()
+    skill_requests: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/openapi/aidev/agents/v1/agents/demo_app/":
+            return httpx.Response(200, json={"result": True, "code": "success", "data": _agent_info(mcps=[])})
+        if request.url.host == "bkrepo.example":
+            return httpx.Response(200, content=archive)
+        skill_requests.append(dict(request.url.params))
+        return httpx.Response(
+            200,
+            json={
+                "result": True,
+                "code": "success",
+                "data": {
+                    "id": 10,
+                    "skill_code": "abc_skill",
+                    "version": "0.0.2",
+                    "file_md5": digest,
+                    "download_url": "https://bkrepo.example/generic/temporary/download/v2.zip?token=t2",
+                },
+            },
+        )
+
+    settings = _build_settings(tmp_path).model_copy(update={"skill_versions": {10: "0.0.2"}})
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        snapshot = await ConfigSynchronizer(settings, client).sync()
+    finally:
+        await client.close()
+
+    assert skill_requests == [
+        {"agent_version": "draft", "download": "true", "download_mode": "url", "version": "0.0.2"}
+    ]
+    assert (agent_dir / "skills" / "abc_skill" / "SKILL.md").read_text(encoding="utf-8") == "# pinned v2\n"
+    assert [(code, ver) for code, ver, _ in snapshot.skill_versions] == [("abc_skill", "0.0.2")]
+
+
 @pytest.mark.parametrize(
     ("bad_url", "download_origins", "match"),
     [

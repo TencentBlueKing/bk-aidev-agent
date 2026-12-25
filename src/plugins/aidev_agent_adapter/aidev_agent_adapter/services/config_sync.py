@@ -245,6 +245,7 @@ class ConfigSynchronizer:
         resolved: list[tuple[dict, Path, str]] = []
         for skill in skills:
             code = skill.get("skill_code", "")
+            pinned_version = (skill.get("version") or "").strip() if isinstance(skill.get("version"), str) else ""
             if not NAME.fullmatch(code) or code in seen:
                 raise PlatformError("invalid or duplicate Skill code")
             seen.add(code)
@@ -252,16 +253,22 @@ class ConfigSynchronizer:
             with startup_span(tracer, "adapter.skill.visibility", attributes=attrs) as span:
                 visible = False
                 skill_dir = skills_root / code
+                volume_version = ""
                 for attempt, delay in enumerate((0, 0.1, 0.3), start=1):
                     if delay:
                         await asyncio.sleep(delay)
                     span.set_attribute("aidev.skill.checks", attempt)
                     if self._skill_visible(skill_dir):
-                        span.set_attributes({"aidev.skill.visible": True, "aidev.skill.source": "volume"})
-                        visible = True
-                        break
+                        volume_version = self._volume_skill_version(code)
+                        if not pinned_version or volume_version == pinned_version:
+                            span.set_attributes({"aidev.skill.visible": True, "aidev.skill.source": "volume"})
+                            visible = True
+                            break
                 if visible:
-                    skill["version"] = self._volume_skill_version(code)
+                    skill["version"] = pinned_version or volume_version
+                    staged_dir = scratch / code
+                    self._copy_published_resource(skill_dir, staged_dir)
+                    skill_dir = staged_dir
                 else:
                     span.set_attributes({"aidev.skill.visible": False, "aidev.skill.source": "download"})
                     skill_dir = scratch / code
