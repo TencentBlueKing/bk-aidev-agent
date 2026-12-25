@@ -416,7 +416,7 @@ def test_bulk_release_version_reads_adapter_version_from_pyproject_even_with_bui
     assert module.check_adapter_version_consistency(repo_root) == "0.2.90"
 
 
-@pytest.mark.parametrize("bad_adapter_version", ["0.2.90rc1", "0.2.90b1", "01.2.3", "0.2", "latest"])
+@pytest.mark.parametrize("bad_adapter_version", ["0.2.90rc01", "0.2.90.dev1", "01.2.3", "0.2", "latest"])
 def test_bulk_release_rejects_invalid_adapter_pyproject_without_modifying_files(
     tmp_path, monkeypatch, capsys, bad_adapter_version
 ):
@@ -483,11 +483,27 @@ def test_check_adapter_version_cli_fails_on_missing_or_mismatch(tmp_path, monkey
     assert "Error:" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("prerelease_version", ["0.2.90a1", "0.2.90b2", "0.2.90rc1"])
+def test_sync_and_check_adapter_version_accepts_prerelease_suffixes(tmp_path, monkeypatch, capsys, prerelease_version):
+    module = load_update_versions_module()
+    repo_root = tmp_path / "repo"
+    create_repo_fixture(repo_root)
+    _set_adapter_fixture(repo_root, prerelease_version, "0.2.89")
+
+    monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
+    assert module.main() == 0
+    assert module.check_adapter_version_consistency(repo_root) == prerelease_version
+
+    monkeypatch.setattr(sys, "argv", ["update_versions.py", "--check-adapter-version", "--repo-root", str(repo_root)])
+    assert module.main() == 0
+    assert f"Adapter version consistent: {prerelease_version}" in capsys.readouterr().out
+
+
 def test_sync_adapter_version_cli_fails_on_invalid_source_version(tmp_path, monkeypatch, capsys):
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
     create_repo_fixture(repo_root)
-    _set_adapter_fixture(repo_root, "0.2.90rc1", "0.2.89")
+    _set_adapter_fixture(repo_root, "0.2.90.dev1", "0.2.89")
 
     monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
     assert module.main() == 1
