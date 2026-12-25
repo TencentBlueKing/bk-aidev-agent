@@ -440,6 +440,10 @@ class PlatformConfigService:
         detail = await self.api.download_bound_skill(skill_id, skill["version"], self.settings.version, span=span)
         if any(detail.get(key) != skill[key] for key in ("id", "skill_code", "version")):
             raise PlatformError("Skill download identity mismatch")
+        download_url = detail.get("download_url")
+        if isinstance(download_url, str) and download_url.strip():
+            content = await self.api.download_temporary_bytes(download_url.strip())
+            return self._verified_content(detail, content)
         encoded = detail.get("archive_base64")
         if not isinstance(encoded, str) or not encoded:
             raise PlatformError("Skill archive missing")

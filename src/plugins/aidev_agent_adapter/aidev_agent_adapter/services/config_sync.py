@@ -264,7 +264,7 @@ class ConfigSynchronizer:
                     with startup_span(
                         tracer, "adapter.skill.download", kind=trace.SpanKind.CLIENT, attributes=attrs
                     ) as download:
-                        async with asyncio.timeout(10):
+                        async with asyncio.timeout(60):
                             content = await self.platform.download_bound_skill(skill, download)
                         unpack_skill(content, skill_dir, MAX_SKILL_UNPACK_BYTES)
             digest = hashlib.sha256()

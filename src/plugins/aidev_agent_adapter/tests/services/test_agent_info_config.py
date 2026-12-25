@@ -669,7 +669,12 @@ async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, arc
             return httpx.Response(200, json={"data": _agent_info(mcps=[])})
         downloads.append(request.url.path)
         assert request.url.path == "/openapi/aidev/resource/v1/agents/skill/10/"
-        assert dict(request.url.params) == {"version": "0.0.1", "agent_version": "draft", "download": "true"}
+        assert dict(request.url.params) == {
+            "version": "0.0.1",
+            "agent_version": "draft",
+            "download": "true",
+            "download_mode": "url",
+        }
         if mode == "denied":
             return httpx.Response(403)
         data = {
@@ -827,5 +832,76 @@ async def test_download_bound_skill_and_bytes_allow_over_32mib(tmp_path):
         assert len(bound) == len(payload) and len(direct) == len(payload)
         with pytest.raises(PlatformError, match="origin is not allowed"):
             await client.api.download_bytes("https://evil.example/archive.zip")
+    finally:
+        await client.close()
+
+
+async def test_download_bound_skill_prefers_temporary_download_url_without_leaking_auth(tmp_path):
+    payload = b"skill-zip-bytes"
+    digest = hashlib.md5(payload, usedforsecurity=False).hexdigest()
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.host == "bkrepo.example":
+            assert "x-bkapi-authorization" not in {k.lower() for k in request.headers}
+            return httpx.Response(200, content=payload)
+        assert request.url.params.get("download") == "true"
+        assert request.url.params.get("download_mode") == "url"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "id": 10,
+                    "skill_code": "abc_skill",
+                    "version": "0.0.1",
+                    "file_md5": digest,
+                    "download_url": "https://bkrepo.example/generic/temporary/download/abc.zip?token=t1",
+                }
+            },
+        )
+
+    client = PlatformClient(_build_settings(tmp_path), transport=httpx.MockTransport(handler))
+    try:
+        content = await client.download_bound_skill(
+            {"id": 10, "skill_code": "abc_skill", "version": "0.0.1"}, trace.INVALID_SPAN
+        )
+        assert content == payload
+        assert len(seen) == 2
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("bad_url", "download_origins", "match"),
+    [
+        ("http://bkrepo.example/skill.zip", [], "HTTPS URL"),
+        ("https://127.0.0.1/skill.zip", [], "loopback or link-local"),
+        ("https://user:pass@bkrepo.example/skill.zip", [], "embedded credentials"),
+        ("https://other.example/skill.zip", ["https://bkrepo.example"], "origin is not allowed"),
+    ],
+)
+async def test_download_bound_skill_rejects_unsafe_temporary_download_url(tmp_path, bad_url, download_origins, match):
+    def handler(_request):
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "id": 10,
+                    "skill_code": "abc_skill",
+                    "version": "0.0.1",
+                    "file_md5": "0" * 32,
+                    "download_url": bad_url,
+                }
+            },
+        )
+
+    settings = _build_settings(tmp_path).model_copy(update={"download_origins": download_origins})
+    client = PlatformClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(PlatformError, match=match):
+            await client.download_bound_skill(
+                {"id": 10, "skill_code": "abc_skill", "version": "0.0.1"}, trace.INVALID_SPAN
+            )
     finally:
         await client.close()
