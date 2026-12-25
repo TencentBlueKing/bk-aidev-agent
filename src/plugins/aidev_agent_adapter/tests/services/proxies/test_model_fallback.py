@@ -87,7 +87,7 @@ async def test_same_turn_fallback_trace_and_no_sticky_override(settings, monkeyp
             return httpx.Response(status, json={"error": {"message": "private"}})
         return httpx.Response(200, content=b"data: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
 
-    with tracer.start_as_current_span("agent.run") as span:
+    with tracer.start_as_current_span("agent.execution", attributes={"aidev.engine.code": "openclaw"}) as span:
         async with proxy_client(settings, handler, parent=trace.set_span_in_context(span)) as client:
             for _ in range(2):
                 result = await client.post("chat/completions", json=payload)
@@ -206,7 +206,7 @@ async def test_timeout_before_or_after_first_chunk(settings, monkeypatch, first)
             return httpx.Response(200, stream=TimeoutStream(first))
         return httpx.Response(200, text="backup")
 
-    with tracer.start_as_current_span("agent.run") as span:
+    with tracer.start_as_current_span("agent.execution", attributes={"aidev.engine.code": "openclaw"}) as span:
         async with proxy_client(settings, handler, parent=trace.set_span_in_context(span)) as client:
             if first:
                 with pytest.raises(httpx.RemoteProtocolError):

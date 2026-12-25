@@ -150,6 +150,10 @@ class Bundle(BaseModel):
     agent_code: str
     agent_id: str | None = None
     agent_name: str | None = None
+    agent_type: str | None = None
+    service_catalogue: str | None = None
+    updated_by: str | None = None
+    agent_description: str | None = None
     version: str
     model_code: str | None = None
     fallback_model: str | None = None

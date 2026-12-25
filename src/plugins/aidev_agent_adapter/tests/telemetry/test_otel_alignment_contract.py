@@ -700,7 +700,7 @@ def test_hermes_single_and_batch_wrapper_never_fabricates_model_id(monkeypatch):
     assert spans["exec_child_2"].attributes["error.type"] == "MissingToolTerminal"
 
 
-def test_redaction_structured_truncation_and_legacy_rollback_switch(monkeypatch):
+def test_redaction_and_structured_truncation_always_emit_standard_tool_span(monkeypatch):
     raw = "Authorization: Bearer sk-secret-1234567890 cookie=sid=abc12345"
     redacted = redact_sensitive_text(raw)
     assert "sk-secret-1234567890" not in redacted
@@ -716,13 +716,15 @@ def test_redaction_structured_truncation_and_legacy_rollback_switch(monkeypatch)
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
-    with provider.get_tracer("test").start_as_current_span("agent.run"):
+    with provider.get_tracer("test").start_as_current_span(
+        "agent.execution", attributes={"aidev.engine.code": "hermes"}
+    ):
         tools = HermesToolSpans(trace.context_api.get_current())
         tools.observe(
             ToolCallStart(session_update="tool_call", tool_call_id="c1", title="x", kind="execute", status="completed")
         )
-    names = [s.name for s in exporter.get_finished_spans() if s.name != "agent.run"]
-    assert names == ["hermes.tool.execution"]
+    names = [s.name for s in exporter.get_finished_spans() if s.name != "agent.execution"]
+    assert names == ["tool.execution"]
 
 
 async def test_real_otlp_grpc_and_http_receivers_enforce_per_target_content_and_dedup(monkeypatch):
@@ -768,7 +770,7 @@ async def test_real_otlp_grpc_and_http_receivers_enforce_per_target_content_and_
             ):
                 assert otel.any_target_captures_content() is True
                 with (
-                    tracer.start_as_current_span("agent.run"),
+                    tracer.start_as_current_span("agent.execution", attributes={"aidev.engine.code": "opencode"}),
                     tracer.start_as_current_span(
                         "chat_model.generate",
                         kind=trace.SpanKind.CLIENT,
@@ -897,7 +899,9 @@ async def test_sensitive_tool_description_filtered_by_default_and_redacted_when_
                 httpx.AsyncClient() as caller,
             ):
                 proxy.client = client
-                with provider.get_tracer("test").start_as_current_span("agent.run"):
+                with provider.get_tracer("test").start_as_current_span(
+                    "agent.execution", attributes={"aidev.engine.code": "pi"}
+                ):
                     turn_state = TurnTelemetryState(engine="pi", run_id="rd", thread_id="cd")
                     parent_ctx = attach_turn_telemetry(turn_state)
                     proxy.route = ModelRoute(settings=settings, model="demo-m", trace_parent=lambda _s: parent_ctx)
@@ -1025,7 +1029,9 @@ async def test_opencode_concurrent_ambiguous_request_exports_to_all_three_paths_
                     trace_parent=runtime.trace_parent,
                     model_parent=runtime.model_parent,
                 )
-                with tracer.start_as_current_span("agent.run") as run_a:
+                with tracer.start_as_current_span(
+                    "agent.execution", attributes={"aidev.engine.code": "opencode"}
+                ) as run_a:
                     state_a = TurnTelemetryState(
                         engine="opencode",
                         run_id="ra",
@@ -1036,7 +1042,11 @@ async def test_opencode_concurrent_ambiguous_request_exports_to_all_three_paths_
                     try:
                         with (
                             runtime.turn("sess-a"),
-                            tracer.start_as_current_span("agent.run", context=trace.context_api.Context()) as run_b,
+                            tracer.start_as_current_span(
+                                "agent.execution",
+                                context=trace.context_api.Context(),
+                                attributes={"aidev.engine.code": "opencode"},
+                            ) as run_b,
                         ):
                             state_b = TurnTelemetryState(
                                 engine="opencode",
@@ -1630,7 +1640,7 @@ def test_early_stream_id_before_usage_and_bounded_argument_probe(engine):
         32768 if engine == "hermes" else 0
     )
     obs.finish()
-    state.register_model_tool_calls(obs.build_model_tool_call_refs())
+    state.commit_stream(obs.stream_key, obs.build_model_tool_call_refs())
     assert state.resolve_tool_call("early-1").model_name == "search"
 
 
@@ -1666,11 +1676,15 @@ def test_stream_id_collision_overflow_and_repeated_fragments():
     for i in range(12):
         send(4, "x" * 8192 + str(i))
     assert not obs._choices[0].tool_calls[4].call_id
-    assert all(len(key) <= 256 for key in state._stream_ids)
+    active_ids = state._active_stream_ids[obs.stream_key]
+    assert active_ids
+    assert all(len(key) <= 256 for key in active_ids)
     for finished in (False, True):
         if finished:
             obs.finish()
-            state.register_model_tool_calls(obs.build_model_tool_call_refs())
+            state.commit_stream(obs.stream_key, obs.build_model_tool_call_refs())
+            assert obs.stream_key not in state._active_stream_ids
+            assert obs.stream_key not in state._active_stream_collisions
         for key in ("dup", "changed", "different", "cross-choice"):
             assert state.resolve_tool_call(key).id_source == "execution_only"
 

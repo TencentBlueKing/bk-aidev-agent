@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -28,14 +29,9 @@ from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
 from ..runtimes.driver import EngineDriver, get_engine_driver
 from ..runtimes.specs import create_acp_runtime
-from ..telemetry.genai_contract import build_subject_attributes
 from ..telemetry.startup import runtime_attributes, startup_span
-from ..telemetry.turn_context import (
-    TurnTelemetryState,
-    attach_turn_telemetry,
-    build_trusted_tools_from_snapshot,
-    current_trace_id_hex,
-)
+from ..telemetry.turn_context import TurnTelemetryState, build_trusted_tools_from_snapshot
+from ..telemetry.turn_spans import TurnSpanHandle, open_turn_spans
 
 logger = logging.getLogger(__name__)
 SESSION_VOLUME = Path("/app/.storage/session")
@@ -50,6 +46,7 @@ _ACP_RUN_DURATION = _METER.create_histogram(
     unit="s",
     description="ACP run execution duration in seconds",
 )
+_CURRENT_TURN_HANDLE: ContextVar[TurnSpanHandle | None] = ContextVar("aidev_current_turn_handle", default=None)
 
 
 @dataclass
@@ -320,6 +317,11 @@ class Adapter:
                     mapped = active.mapper.tools.get(source_id)
                     if isinstance(mapped, dict) and isinstance(mapped.get("id"), str):
                         active.turn_telemetry.register_ui_mapping(source_id, mapped["id"])
+                if getattr(update, "session_update", None) == "agent_message_chunk":
+                    content = getattr(update, "content", None)
+                    delta = getattr(content, "text", None) if content is not None else None
+                    if isinstance(delta, str) and delta:
+                        active.turn_telemetry.append_assistant_text(delta)
             if not active.mapper.done:
                 self.runtime.observe_update(session_id, update)
 
@@ -433,8 +435,24 @@ class Adapter:
             async with lock:
                 queue_span.end()
                 ended = True
-                with tracer.start_as_current_span("agent.run", attributes=attributes):
-                    await self._run_locked(run_id, thread_id, text)
+                engine_code = (
+                    self.settings.engine.value if hasattr(self.settings.engine, "value") else str(self.settings.engine)
+                )
+                with open_turn_spans(
+                    tracer=tracer,
+                    engine_code=engine_code,
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    user_input=text,
+                    settings=self.settings,
+                    snapshot=self.snapshot,
+                    trusted_tools=build_trusted_tools_from_snapshot(self.snapshot),
+                ) as turn_handle:
+                    handle_token = _CURRENT_TURN_HANDLE.set(turn_handle)
+                    try:
+                        await self._run_locked(run_id, thread_id, text)
+                    finally:
+                        _CURRENT_TURN_HANDLE.reset(handle_token)
         except asyncio.CancelledError:
             # 取消发生在获取串行锁之前，也需要完整 RUN_STARTED / RUN_ERROR。
             self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
@@ -447,36 +465,21 @@ class Adapter:
                 self._thread_locks.pop(thread_id, None)
 
     async def _run_locked(self, run_id: str, thread_id: str, text: str) -> None:
+        turn_handle = _CURRENT_TURN_HANDLE.get()
         mapper = EventMapper(self.journal, run_id, thread_id)
         mapping_failed = asyncio.Event()
-        engine_code = (
-            self.settings.engine.value if hasattr(self.settings.engine, "value") else str(self.settings.engine)
+        entry = ActiveTurn(
+            mapper,
+            mapping_failed,
+            turn_telemetry=turn_handle.turn_telemetry if turn_handle is not None else None,
         )
-        turn_telemetry = TurnTelemetryState(
-            engine=engine_code,
-            run_id=run_id,
-            thread_id=thread_id,
-            trace_id=current_trace_id_hex(),
-            subject_attrs=build_subject_attributes(
-                engine=engine_code,
-                agent_code=self.settings.agent_code,
-                agent_id=self.snapshot.agent_id,
-                agent_name=self.snapshot.agent_name,
-                conversation_id=thread_id,
-            ),
-            trusted_tools=build_trusted_tools_from_snapshot(self.snapshot),
-        )
-        entry = ActiveTurn(mapper, mapping_failed, turn_telemetry=turn_telemetry)
         observers = ExitStack()
-        telemetry_token = context.attach(attach_turn_telemetry(turn_telemetry))
         connection = None
         session_id = None
         started = time.monotonic()
         dispatched = False
         cancel_sent = False
         outcome = "error"
-        span = trace.get_current_span()
-        span.set_attribute("aidev.engine", self.settings.engine)
         try:
             async with asyncio.timeout(self.settings.prompt_timeout):
                 if self.settings.mounted_storage:
@@ -491,7 +494,12 @@ class Adapter:
                     not saved_session and thread_id not in self._sessions and self.journal.has_thread(thread_id, run_id)
                 ):
                     outcome = "unrecoverable"
-                    span.set_status(trace.StatusCode.ERROR)
+                    if turn_handle is not None:
+                        turn_handle.mark_failed(
+                            outcome=outcome,
+                            error_type="SessionNotRecoverable",
+                            error_message="ACP session context cannot be recovered",
+                        )
                     self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "ACP session context cannot be recovered")
                     return
                 new_session = None
@@ -528,14 +536,20 @@ class Adapter:
                     cancel_sent = cancel_state[0]
                 mapper.finish(response.stop_reason)
                 outcome = "completed"
+                if turn_handle is not None:
+                    turn_handle.mark_completed(outcome=outcome)
                 self._start_standby(connection)
-        except EngineExecutionError:
+        except EngineExecutionError as exc:
             outcome = "engine_execution_failed"
-            span.set_status(trace.StatusCode.ERROR)
+            if turn_handle is not None:
+                turn_handle.mark_failed(
+                    outcome=outcome, error_type=exc, error_message="Agent engine reported a failed turn"
+                )
             self.journal.abort(run_id, "ENGINE_EXECUTION_FAILED", "Agent engine reported a failed turn")
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             outcome = "cancelled"
-            span.set_status(trace.StatusCode.ERROR)
+            if turn_handle is not None:
+                turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message="ACP execution cancelled")
             if dispatched:
                 self._unrecoverable.add(thread_id)
                 self.journal.abort(run_id, "EXECUTION_UNKNOWN", "ACP execution cancelled; outcome unknown")
@@ -545,11 +559,12 @@ class Adapter:
         except Exception as exc:
             if dispatched:
                 self._unrecoverable.add(thread_id)
-            span.set_status(trace.StatusCode.ERROR)
             code = "EVENT_MAPPING_FAILED" if mapping_failed.is_set() else "EXECUTION_UNKNOWN"
             if not dispatched:
                 code = "ACP_NOT_DISPATCHED"
             outcome = code.lower()
+            if turn_handle is not None:
+                turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message=code)
             logger.warning("ACP run failed: run_id=%s code=%s error=%s", run_id, code, type(exc).__name__)
             self.journal.abort(
                 run_id,
@@ -558,8 +573,6 @@ class Adapter:
             )
         finally:
             observers.close()
-            context.detach(telemetry_token)
-            span.set_attribute("aidev.run.outcome", outcome)
             attrs = {"engine": self.settings.engine, "outcome": outcome}
             _ACP_RUNS.add(1, attrs)
             _ACP_RUN_DURATION.record(time.monotonic() - started, attrs)

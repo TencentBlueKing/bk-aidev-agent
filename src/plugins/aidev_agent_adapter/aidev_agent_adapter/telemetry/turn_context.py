@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import threading
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 
-from .genai_contract import METADATA_STRING_LIMIT
+from .genai_contract import DEFAULT_MAX_OUTPUT_LENGTH, METADATA_STRING_LIMIT
 
 _TURN_TELEMETRY_KEY = otel_context.create_key("aidev_turn_telemetry")
 _MAX_TRACKED_TOOL_CALLS = 512
 _MAX_TRACKED_DEFINITIONS = 256
+_MAX_ASSISTANT_TEXT_CHARS = DEFAULT_MAX_OUTPUT_LENGTH * 2
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,8 @@ class TurnTelemetryState:
         self.trusted_tools: dict[str, TrustedToolMeta] = dict(trusted_tools or {})
         self._lock = threading.Lock()
         self._stream_ids: set[str] = set()
+        self._active_stream_ids: dict[int, set[str]] = {}
+        self._active_stream_collisions: dict[int, set[str]] = {}
         self._model_calls: dict[str, ModelToolCallRef] = {}
         self._model_call_collisions: set[str] = set()
         # 仅用于 OpenClaw 已验证的去连字符唯一回填别名；None 表示碰撞拒绝匹配。
@@ -78,6 +83,82 @@ class TurnTelemetryState:
         self._tool_descriptions: dict[str, str] = {}
         self._ui_id_by_source: dict[str, str] = {}
         self._tool_call_index = 0
+        self.conversation_root_span_id: str = ""
+        self._total_input_tokens = 0
+        self._total_output_tokens = 0
+        self._total_tokens = 0
+        self._assistant_text_parts: deque[str] = deque()
+        self._assistant_text_chars = 0
+        self._assistant_text_evicted_encoded_chars = 0
+        self._assistant_text_evicted = False
+
+    def set_conversation_root_span_id(self, span_id: str) -> None:
+        if isinstance(span_id, str) and len(span_id) == 16:
+            with self._lock:
+                self.conversation_root_span_id = span_id
+
+    def record_token_usage(
+        self,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        total_tokens: int = 0,
+    ) -> None:
+        with self._lock:
+            if type(input_tokens) is int and input_tokens > 0:
+                self._total_input_tokens += input_tokens
+            if type(output_tokens) is int and output_tokens > 0:
+                self._total_output_tokens += output_tokens
+            if type(total_tokens) is int and total_tokens > 0:
+                self._total_tokens += total_tokens
+            elif (type(input_tokens) is int and input_tokens > 0) or (type(output_tokens) is int and output_tokens > 0):
+                self._total_tokens += max(0, input_tokens if type(input_tokens) is int else 0) + max(
+                    0, output_tokens if type(output_tokens) is int else 0
+                )
+
+    def token_totals(self) -> tuple[int, int, int]:
+        with self._lock:
+            return self._total_input_tokens, self._total_output_tokens, self._total_tokens
+
+    def append_assistant_text(self, delta: str) -> None:
+        if not isinstance(delta, str) or not delta:
+            return
+        with self._lock:
+            self._assistant_text_parts.append(delta)
+            self._assistant_text_chars += len(delta)
+            overflow = self._assistant_text_chars - _MAX_ASSISTANT_TEXT_CHARS
+            if overflow <= 0:
+                return
+            evicted_parts: list[str] = []
+            while overflow > 0 and self._assistant_text_parts:
+                head = self._assistant_text_parts[0]
+                if len(head) <= overflow:
+                    self._assistant_text_parts.popleft()
+                    evicted_parts.append(head)
+                    self._assistant_text_chars -= len(head)
+                    overflow -= len(head)
+                else:
+                    evicted_parts.append(head[:overflow])
+                    self._assistant_text_parts[0] = head[overflow:]
+                    self._assistant_text_chars -= overflow
+                    overflow = 0
+            if evicted_parts:
+                evicted_text = "".join(evicted_parts)
+                self._assistant_text_evicted_encoded_chars += len(json.dumps(evicted_text, ensure_ascii=False)) - 2
+                self._assistant_text_evicted = True
+
+    def assistant_text(self) -> str:
+        with self._lock:
+            return "".join(self._assistant_text_parts)
+
+    def assistant_text_tail(self) -> tuple[str, int, bool]:
+        """返回 (保留的尾部文本, 已淘汰前缀的 JSON 编码长度增量, 是否发生过头部淘汰)。"""
+        with self._lock:
+            return (
+                "".join(self._assistant_text_parts),
+                self._assistant_text_evicted_encoded_chars,
+                self._assistant_text_evicted,
+            )
 
     def next_tool_call_index(self) -> int:
         with self._lock:
@@ -94,43 +175,84 @@ class TurnTelemetryState:
                 if isinstance(name, str) and name and isinstance(desc, str) and desc:
                     self._tool_descriptions[name] = desc
 
-    def observe_stream_id(self, call_id: str) -> None:
-        """首个带 ID 的 SSE 帧转发前记录标识，名称等分片只在聚合后使用。"""
+    def observe_stream_id(self, call_id: str, *, stream_key: int | None = None) -> None:
+        """首个带 ID 的 SSE 帧转发前记录标识，按响应隔离临时状态，名称等分片只在聚合后使用。"""
         if not call_id or len(call_id) > METADATA_STRING_LIMIT:
             return
         with self._lock:
-            # 每个响应的每个 choice/tool 索引仅调用一次，跨索引或响应重复即歧义。
-            if call_id in self._stream_ids or call_id in self._model_calls:
-                self._model_call_collisions.add(call_id)
-            elif len(self._stream_ids) < _MAX_TRACKED_TOOL_CALLS:
-                self._stream_ids.add(call_id)
+            if stream_key is None:
+                # 兼容直接单元测试未传 stream_key 的路径。
+                if call_id in self._stream_ids or call_id in self._model_calls:
+                    self._model_call_collisions.add(call_id)
+                elif len(self._stream_ids) < _MAX_TRACKED_TOOL_CALLS:
+                    self._stream_ids.add(call_id)
+                return
+            ids = self._active_stream_ids.setdefault(stream_key, set())
+            collisions = self._active_stream_collisions.setdefault(stream_key, set())
+            if call_id in ids or call_id in self._model_calls or call_id in self._stream_ids:
+                collisions.add(call_id)
+            elif len(ids) < _MAX_TRACKED_TOOL_CALLS:
+                ids.add(call_id)
 
-    def invalidate_stream_id(self, call_id: str) -> None:
+    def invalidate_stream_id(self, call_id: str, *, stream_key: int | None = None) -> None:
         with self._lock:
-            if call_id in self._stream_ids or call_id in self._model_calls:
-                self._model_call_collisions.add(call_id)
+            if stream_key is None:
+                if call_id in self._stream_ids or call_id in self._model_calls:
+                    self._model_call_collisions.add(call_id)
+                return
+            ids = self._active_stream_ids.get(stream_key)
+            if (ids and call_id in ids) or call_id in self._model_calls:
+                self._active_stream_collisions.setdefault(stream_key, set()).add(call_id)
+
+    def discard_stream(self, stream_key: int) -> None:
+        """撤销失败响应在流式阶段产生的临时 ID 与临时碰撞，避免污染同轮重试。"""
+        with self._lock:
+            self._active_stream_ids.pop(stream_key, None)
+            self._active_stream_collisions.pop(stream_key, None)
+
+    def commit_stream(self, stream_key: int, refs: list[ModelToolCallRef]) -> None:
+        """提交成功响应的流式碰撞并注册最终工具调用引用，保留真实歧义。"""
+        with self._lock:
+            stream_collisions = self._active_stream_collisions.pop(stream_key, None)
+            stream_ids = self._active_stream_ids.pop(stream_key, None) or set()
+            if stream_collisions:
+                self._model_call_collisions.update(stream_collisions)
+            for call_id in stream_ids:
+                if call_id in self._model_calls:
+                    self._model_call_collisions.add(call_id)
+            seen_ref_ids: set[str] = set()
+            for ref in refs:
+                if not ref.call_id:
+                    continue
+                if ref.call_id in self._model_calls or ref.call_id in seen_ref_ids:
+                    self._model_call_collisions.add(ref.call_id)
+                seen_ref_ids.add(ref.call_id)
+            self._register_model_tool_calls_locked(refs)
 
     def register_model_tool_calls(self, refs: list[ModelToolCallRef]) -> None:
         if not refs:
             return
         with self._lock:
-            for ref in refs:
-                if not ref.call_id or len(ref.call_id) > METADATA_STRING_LIMIT:
-                    continue
-                if ref.call_id in self._model_calls:
-                    existing = self._model_calls[ref.call_id]
-                    if existing != ref:
-                        self._model_call_collisions.add(ref.call_id)
-                    continue
-                if len(self._model_calls) >= _MAX_TRACKED_TOOL_CALLS:
-                    break
-                self._model_calls[ref.call_id] = ref
-                alias = ref.call_id.replace("-", "")
-                if alias:
-                    if alias not in self._no_hyphen_aliases:
-                        self._no_hyphen_aliases[alias] = ref.call_id
-                    elif self._no_hyphen_aliases[alias] != ref.call_id:
-                        self._no_hyphen_aliases[alias] = None
+            self._register_model_tool_calls_locked(refs)
+
+    def _register_model_tool_calls_locked(self, refs: list[ModelToolCallRef]) -> None:
+        for ref in refs:
+            if not ref.call_id or len(ref.call_id) > METADATA_STRING_LIMIT:
+                continue
+            if ref.call_id in self._model_calls:
+                existing = self._model_calls[ref.call_id]
+                if existing != ref:
+                    self._model_call_collisions.add(ref.call_id)
+                continue
+            if len(self._model_calls) >= _MAX_TRACKED_TOOL_CALLS:
+                break
+            self._model_calls[ref.call_id] = ref
+            alias = ref.call_id.replace("-", "")
+            if alias:
+                if alias not in self._no_hyphen_aliases:
+                    self._no_hyphen_aliases[alias] = ref.call_id
+                elif self._no_hyphen_aliases[alias] != ref.call_id:
+                    self._no_hyphen_aliases[alias] = None
 
     def register_feedback_tool_ids(self, ids: set[str]) -> None:
         if not ids:
@@ -187,12 +309,18 @@ class TurnTelemetryState:
             return ResolvedToolCall(call_id="", id_source="synthetic", parent_call_id=explicit_parent_id)
 
         with self._lock:
-            if source_id in self._model_call_collisions:
+            active_matches = sum(1 for ids in self._active_stream_ids.values() if source_id in ids)
+            active_collided = any(source_id in cols for cols in self._active_stream_collisions.values())
+            if source_id in self._model_call_collisions or active_collided or active_matches > 1:
                 return ResolvedToolCall(
                     call_id=source_id, id_source="execution_only", parent_call_id=explicit_parent_id
                 )
-            # 1. 逐字精确匹配且无碰撞
-            if source_id in self._model_calls and source_id not in self._model_call_collisions:
+            # 1. 逐字精确匹配且无碰撞；若同时仍有其他活跃流持有同一 ID，则存在并发歧义，拒绝匹配
+            if source_id in self._model_calls:
+                if active_matches > 0:
+                    return ResolvedToolCall(
+                        call_id=source_id, id_source="execution_only", parent_call_id=explicit_parent_id
+                    )
                 ref = self._model_calls[source_id]
                 matched_name = (
                     ref.single_wrapped_name if (self.engine == "hermes" and ref.is_batch_wrapper) else ref.name
@@ -206,24 +334,33 @@ class TurnTelemetryState:
                     parent_call_id=explicit_parent_id,
                 )
 
-            if source_id in self._stream_ids and source_id not in self._model_call_collisions:
+            if source_id in self._stream_ids or active_matches == 1:
                 return ResolvedToolCall(call_id=source_id, id_source="model_matched", parent_call_id=explicit_parent_id)
 
             # 2. 仅对已验证的 OpenClaw 无连字符回填路径执行唯一别名查找：
-            #    要求源 ID 本身不含连字符、模型原始 ID 含连字符且无碰撞、并有本轮回填证据佐证。
+            #    要求源 ID 本身不含连字符、模型原始 ID 含连字符且无碰撞、无并发活跃冲突并有本轮回填证据佐证。
             if self.engine == "openclaw" and "-" not in source_id and source_id in self._feedback_ids:
                 canonical = self._no_hyphen_aliases.get(source_id)
                 if canonical and "-" in canonical and canonical not in self._model_call_collisions:
-                    ref = self._model_calls.get(canonical)
-                    if ref is not None:
-                        desc = ref.description or (self._tool_descriptions.get(ref.name) if ref.name else None)
-                        return ResolvedToolCall(
-                            call_id=ref.call_id,
-                            id_source="model_alias_matched",
-                            model_name=ref.name,
-                            description=desc,
-                            parent_call_id=explicit_parent_id,
-                        )
+                    alias_active = any(
+                        cid.replace("-", "") == source_id for ids in self._active_stream_ids.values() for cid in ids
+                    )
+                    alias_collided = any(
+                        cid.replace("-", "") == source_id
+                        for cols in self._active_stream_collisions.values()
+                        for cid in cols
+                    )
+                    if not alias_active and not alias_collided:
+                        ref = self._model_calls.get(canonical)
+                        if ref is not None:
+                            desc = ref.description or (self._tool_descriptions.get(ref.name) if ref.name else None)
+                            return ResolvedToolCall(
+                                call_id=ref.call_id,
+                                id_source="model_alias_matched",
+                                model_name=ref.name,
+                                description=desc,
+                                parent_call_id=explicit_parent_id,
+                            )
 
         # 3. 未匹配到模型输出 ID：保留本地执行 ID 和明确来源，绝不杜撰模型 ID 或按顺序猜测
         return ResolvedToolCall(

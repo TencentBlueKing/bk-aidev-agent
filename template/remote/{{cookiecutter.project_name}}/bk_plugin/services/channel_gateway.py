@@ -27,7 +27,7 @@ _SERVING_PATH = "/api/aidev/channel-gateway/runtime/serving/"
 _MAX_NDJSON_LINE_BYTES = 1024 * 1024
 _MAX_SYNC_EVENTS = 10000
 _MAX_SYNC_OUTPUT_BYTES = 4 * 1024 * 1024
-_MAX_OTEL_TARGETS = 4
+_MAX_OTEL_TARGETS = 8
 _MAX_OTEL_FIELD_LENGTH = 512
 _OTEL_PROTOCOLS = frozenset({"grpc", "http"})
 _GRPC_OTEL_SCHEMES = frozenset({"", "http", "https", "grpc", "grpcs"})
@@ -87,7 +87,13 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"true", "1", "yes"}
 
 
-def _normalize_otel_target(endpoint: Any, token: Any, protocol: Any) -> dict[str, str] | None:
+def _normalize_otel_target(
+    endpoint: Any,
+    token: Any,
+    protocol: Any,
+    *,
+    capture_content: Any = True,
+) -> dict[str, Any] | None:
     if not isinstance(endpoint, str) or not isinstance(token, str) or not isinstance(protocol, str):
         return None
     endpoint = endpoint.strip()
@@ -118,16 +124,21 @@ def _normalize_otel_target(endpoint: Any, token: Any, protocol: Any) -> dict[str
             return None
     elif parsed.scheme not in _GRPC_OTEL_SCHEMES or parsed.path not in ("", "/"):
         return None
-    return {"endpoint": endpoint, "token": token, "protocol": protocol_norm}
+    return {
+        "endpoint": endpoint,
+        "token": token,
+        "protocol": protocol_norm,
+        "capture_content": capture_content is not False,
+    }
 
 
-def _parse_otel_endpoints_env(raw: str) -> list[dict[str, str]]:
+def _parse_otel_endpoints_env(raw: str, *, default_capture_content: bool = True) -> list[dict[str, Any]]:
     text = raw.strip()
     if not text:
         return []
     default_token = os.getenv("BKAI_AGENT_OTEL_TOKEN", "")
     default_protocol = os.getenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", "grpc")
-    candidates: list[tuple[Any, Any, Any]] = []
+    candidates: list[tuple[Any, Any, Any, Any]] = []
     if text.startswith("["):
         try:
             parsed = json.loads(text)
@@ -139,38 +150,51 @@ def _parse_otel_endpoints_env(raw: str) -> list[dict[str, str]]:
         for item in parsed:
             if not isinstance(item, dict):
                 continue
+            item_capture = item.get("capture_content", default_capture_content)
             candidates.append(
                 (
                     item.get("url") or item.get("endpoint"),
                     item.get("token", default_token),
                     item.get("exporter_type") or item.get("protocol") or default_protocol,
+                    item_capture if isinstance(item_capture, bool) else default_capture_content,
                 )
             )
     else:
         for url in text.split(","):
             if url.strip():
-                candidates.append((url.strip(), default_token, default_protocol))
-    targets: list[dict[str, str]] = []
-    for endpoint, token, protocol in candidates:
-        normalized = _normalize_otel_target(endpoint, token, protocol)
+                candidates.append((url.strip(), default_token, default_protocol, default_capture_content))
+    targets: list[dict[str, Any]] = []
+    for endpoint, token, protocol, capture_content in candidates:
+        normalized = _normalize_otel_target(endpoint, token, protocol, capture_content=capture_content)
         if normalized is not None:
             targets.append(normalized)
     return targets
 
 
-def collect_caller_otel_targets() -> list[dict[str, str]]:
+def collect_caller_otel_targets() -> list[dict[str, Any]]:
     """采集当前薄壳 SaaS 应用自身的 OTEL 上报目标，供 Channel Gateway 转发给新建沙箱。"""
     if not _env_bool("BKAI_AGENT_OTEL_ENABLED", True):
         return []
-    raw_targets: list[dict[str, str]] = []
-    raw_targets.extend(_parse_otel_endpoints_env(os.getenv("BKAI_AGENT_OTEL_ENDPOINTS", "")))
+    default_capture_content = _env_bool("BKAI_AGENT_OTEL_CAPTURE_CONTENT", True)
+    raw_targets: list[dict[str, Any]] = []
+    raw_targets.extend(
+        _parse_otel_endpoints_env(
+            os.getenv("BKAI_AGENT_OTEL_ENDPOINTS", ""),
+            default_capture_content=default_capture_content,
+        )
+    )
     if _env_bool("BKAI_AGENT_APM_OTEL_ENABLED", False):
         apm_endpoint = os.getenv("OTEL_GRPC_URL") or os.getenv("BKAPP_OTEL_GRPC_HOST") or ""
         apm_token = os.getenv("OTEL_BK_DATA_TOKEN") or os.getenv("BKAPP_OTEL_BK_DATA_TOKEN") or ""
-        apm_target = _normalize_otel_target(apm_endpoint, apm_token, "grpc")
+        apm_target = _normalize_otel_target(
+            apm_endpoint,
+            apm_token,
+            "grpc",
+            capture_content=default_capture_content,
+        )
         if apm_target is not None:
             raw_targets.append(apm_target)
-    deduplicated: list[dict[str, str]] = []
+    deduplicated: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     for target in raw_targets:
         identity = (target["endpoint"].rstrip("/"), target["protocol"], target["token"])

@@ -16,7 +16,10 @@ from ..enums import EngineType
 from ..exceptions import PlatformAPIError, PlatformError
 from ..packages.turn_model import SAFE_MODEL_CODE
 from ..protocols.models import Bundle, GenerationOptions, published_revision
-from ..telemetry.platform_otlp import PlatformTraceTarget, parse_platform_trace_target
+from ..telemetry.platform_otlp import (
+    PlatformTraceTarget,
+    parse_platform_trace_targets,
+)
 
 if TYPE_CHECKING:
     from ..api.bk_aidev import PlatformAPI
@@ -100,6 +103,7 @@ class PlatformConfigService:
         self.settings = api.settings
         self.preview_config: dict | None = None
         self.trace_target: PlatformTraceTarget | None = None
+        self.trace_targets: tuple[PlatformTraceTarget, ...] = ()
 
     async def close(self) -> None:
         await self.api.close()
@@ -246,6 +250,7 @@ class PlatformConfigService:
     async def fetch_agent_info(self) -> Bundle:
         settings = self.settings
         self.trace_target = None
+        self.trace_targets = ()
         data = await self._authorized_agent_info(retry_draft_conflict=True)
         prompt = self._parse_agent_info_prompt(data.get("prompt")) if settings.include_prompt else None
         servers = self._parse_agent_info_mcps(data.get("mcps"))
@@ -314,15 +319,31 @@ class PlatformConfigService:
                 raise PlatformError("invalid platform model code")
             fallback_model = self._fallback(model_data, model_code)
             options = GenerationOptions.model_validate(model_data)
-        self.trace_target = parse_platform_trace_target(data.get("otel_info"))
+        self.trace_targets = parse_platform_trace_targets(data.get("otel_info"))
+        self.trace_target = self.trace_targets[0] if self.trace_targets else None
         generation = data.get("config_generation") if data.get("runtime_mcp") is True else None
         if data.get("runtime_mcp") is True and (type(generation) is not int or generation < 1):
             raise PlatformError("runtime MCP requires a valid config generation")
         knowledge, summary = knowledge_options(data) if generation else ({}, "")
         raw_agent_id = data.get("id")
-        agent_id = str(raw_agent_id) if type(raw_agent_id) is int and raw_agent_id > 0 else None
-        raw_agent_name = data.get("name")
+        if raw_agent_id is None:
+            raw_agent_id = data.get("agent_id")
+        if type(raw_agent_id) is int and raw_agent_id > 0:
+            agent_id = str(raw_agent_id)
+        elif isinstance(raw_agent_id, str) and raw_agent_id.strip():
+            agent_id = raw_agent_id.strip()
+        else:
+            agent_id = None
+        raw_agent_name = data.get("name") or data.get("agent_name")
         agent_name = raw_agent_name.strip() if isinstance(raw_agent_name, str) and raw_agent_name.strip() else None
+        raw_agent_type = data.get("agent_type") or data.get("type")
+        agent_type = raw_agent_type.strip() if isinstance(raw_agent_type, str) and raw_agent_type.strip() else None
+        raw_catalogue = data.get("service_catalogue")
+        service_catalogue = raw_catalogue.strip() if isinstance(raw_catalogue, str) and raw_catalogue.strip() else None
+        raw_updated_by = data.get("updated_by")
+        updated_by = raw_updated_by.strip() if isinstance(raw_updated_by, str) and raw_updated_by.strip() else None
+        raw_description = data.get("description")
+        agent_description = raw_description.strip() if isinstance(raw_description, str) else None
         return Bundle(
             runtime_generation=generation,
             runtime_knowledge=knowledge,
@@ -336,6 +357,10 @@ class PlatformConfigService:
             agent_code=settings.agent_code,
             agent_id=agent_id,
             agent_name=agent_name,
+            agent_type=agent_type,
+            service_catalogue=service_catalogue,
+            updated_by=updated_by,
+            agent_description=agent_description,
             version=settings.version,
             prompt=prompt,
             mcp_servers={name: self.prepare_mcp(servers[name]) for name in names},
@@ -346,6 +371,8 @@ class PlatformConfigService:
         settings = self.settings
         if self.preview_config is None:
             return await self.fetch_agent_info()
+        self.trace_target = None
+        self.trace_targets = ()
         data = self.preview_config
         if data.get("allowed_access") is not True:
             raise PlatformError("agent access is not authorized")

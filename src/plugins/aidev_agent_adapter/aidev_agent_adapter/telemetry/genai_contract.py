@@ -11,6 +11,8 @@ from typing import Any
 
 from opentelemetry.sdk.resources import Resource
 
+AGENT_EXECUTION_SPAN_NAME = "agent.execution"
+INVOKE_AGENT_SPAN_PREFIX = "invoke_agent"
 CHAT_SPAN_NAME = "chat_model.generate"
 TOOL_SPAN_NAME = "tool.execution"
 PROVIDER_NAME = "bkaidev"
@@ -19,19 +21,14 @@ STANDARD_SPAN_OPERATIONS: dict[str, str] = {
     CHAT_SPAN_NAME: "chat",
     TOOL_SPAN_NAME: "execute_tool",
 }
-STANDARD_ENGINE_SPANS = frozenset(STANDARD_SPAN_OPERATIONS)
+STANDARD_ENGINE_SPANS = frozenset({AGENT_EXECUTION_SPAN_NAME, *STANDARD_SPAN_OPERATIONS})
 
-LEGACY_FRAMEWORK_SPANS = frozenset(
-    {
-        "hermes.model.call",
-        "hermes.tool.execution",
-        "openclaw.tool.execution",
-        "opencode.model.call",
-        "opencode.tool.execution",
-        "pi.model.call",
-        "pi.tool.execution",
-    }
-)
+
+def is_invoke_agent_span_name(span_name: str) -> bool:
+    return span_name == INVOKE_AGENT_SPAN_PREFIX or (
+        span_name.startswith(f"{INVOKE_AGENT_SPAN_PREFIX} ") and len(span_name) > len(INVOKE_AGENT_SPAN_PREFIX) + 1
+    )
+
 
 ENGINE_SERVICE_NAMES: dict[str, str] = {
     "openclaw": "openclaw-gateway",
@@ -48,6 +45,8 @@ EXPORT_STATUS_KEY = "aidev.otel.export.status"
 MODEL_PROXY_SCOPE_NAME = "aidev_agent_adapter.model_proxy"
 CONTENT_ATTRIBUTE_KEYS = frozenset(
     {
+        "agent.error_message",
+        "agent.session.input",
         "gen_ai.input.messages",
         "gen_ai.output.messages",
         "gen_ai.tool.definitions",
@@ -61,6 +60,7 @@ CONTENT_ATTRIBUTE_KEYS = frozenset(
 )
 INPUT_CONTENT_KEYS = frozenset(
     {
+        "agent.session.input",
         "gen_ai.input.messages",
         "gen_ai.tool.definitions",
         "gen_ai.tool.call.arguments",
@@ -71,10 +71,36 @@ INPUT_CONTENT_KEYS = frozenset(
 
 STANDARD_ENGINE_METADATA_KEYS = frozenset(
     {
+        "agent.conversation_root_span_id",
+        "agent.end_time",
+        "agent.end_time_unix_nano",
+        "agent.info.agent_info",
+        "agent.info.code",
+        "agent.info.id",
+        "agent.info.name",
+        "agent.info.sdk_version",
+        "agent.info.service_catalogue",
+        "agent.info.type",
+        "agent.info.updated_by",
+        "agent.session.caller_bk_app_code",
+        "agent.session.caller_bk_biz_env",
+        "agent.session.caller_bk_biz_id",
+        "agent.session.caller_executor",
+        "agent.session.caller_order_type",
+        "agent.session.executor",
+        "agent.session.session_code",
+        "agent.session.start_time",
+        "agent.session.start_time_unix_nano",
+        "agent.session.total_input_tokens",
+        "agent.session.total_output_tokens",
+        "agent.session.total_tokens",
+        "agent.status",
         "aidev.agent.code",
+        "aidev.config.prompt_matched",
         "aidev.engine.code",
         "aidev.engine.version",
         "aidev.run.id",
+        "aidev.run.outcome",
         "aidev.sandbox.id",
         "aidev.session.code",
         "aidev.telemetry.source",
@@ -84,12 +110,21 @@ STANDARD_ENGINE_METADATA_KEYS = frozenset(
         "aidev.tool.kind",
         "aidev.tool.result.partial",
         "aidev.username",
-        "agent.info.code",
+        "chain.is_top_level",
+        "chain.name",
+        "chain.type",
+        "entity.path",
         "error.type",
+        "gen_ai.agent.description",
         "gen_ai.agent.id",
         "gen_ai.agent.name",
+        "gen_ai.agent.version",
         "gen_ai.conversation.id",
+        "gen_ai.input.messages_original_length",
+        "gen_ai.input.messages_truncated",
         "gen_ai.operation.name",
+        "gen_ai.output.messages_original_length",
+        "gen_ai.output.messages_truncated",
         "gen_ai.provider.name",
         "gen_ai.request.max_tokens",
         "gen_ai.request.model",
@@ -136,14 +171,47 @@ _PRIORITY_KEYS = (
     "aidev.engine",
     "aidev.engine.version",
     "aidev.sandbox.id",
+    "aidev.run.id",
+    "aidev.run.outcome",
+    "agent.conversation_root_span_id",
+    "agent.info.id",
     "agent.info.code",
+    "agent.info.name",
+    "agent.info.sdk_version",
+    "agent.info.type",
+    "agent.info.service_catalogue",
+    "agent.info.updated_by",
+    "agent.info.agent_info",
+    "agent.session.session_code",
+    "agent.session.executor",
+    "agent.session.start_time",
+    "agent.session.start_time_unix_nano",
+    "agent.session.caller_bk_app_code",
+    "agent.session.caller_bk_biz_env",
+    "agent.session.caller_bk_biz_id",
+    "agent.session.caller_executor",
+    "agent.session.caller_order_type",
+    "agent.session.total_input_tokens",
+    "agent.session.total_output_tokens",
+    "agent.session.total_tokens",
+    "agent.end_time",
+    "agent.end_time_unix_nano",
+    "agent.status",
+    "agent.error_message",
+    "chain.name",
+    "chain.type",
+    "chain.is_top_level",
+    "entity.path",
     "gen_ai.agent.id",
     "gen_ai.agent.name",
+    "gen_ai.agent.version",
+    "gen_ai.agent.description",
     "gen_ai.conversation.id",
     "user.id",
     "user.name",
     "gen_ai.request.model",
     "gen_ai.request.stream",
+    "gen_ai.request.reasoning.level",
     "gen_ai.response.id",
     "gen_ai.response.model",
     "gen_ai.response.status",
@@ -181,6 +249,9 @@ _BOOL_KEYS = frozenset(
         "aidev.sandbox.agent_volume.read_only",
         "aidev.skill.visible",
         "aidev.tool.result.partial",
+        "chain.is_top_level",
+        "gen_ai.input.messages_truncated",
+        "gen_ai.output.messages_truncated",
         "gen_ai.request.stream",
         "llm.input_truncated",
         "llm.output_truncated",
@@ -188,8 +259,15 @@ _BOOL_KEYS = frozenset(
 )
 _INT_KEYS = frozenset(
     {
+        "agent.end_time_unix_nano",
+        "agent.session.start_time_unix_nano",
+        "agent.session.total_input_tokens",
+        "agent.session.total_output_tokens",
+        "agent.session.total_tokens",
         "aidev.config.generation",
         "aidev.skill.checks",
+        "gen_ai.input.messages_original_length",
+        "gen_ai.output.messages_original_length",
         "gen_ai.request.max_tokens",
         "gen_ai.usage.cache_read.input_tokens",
         "gen_ai.usage.cache_write.input_tokens",
@@ -246,15 +324,6 @@ class ContentCapturePolicy:
 def capture_content_enabled() -> bool:
     """全局内容采集采集开关，仅在显式开启时允许采集内容到内存态 Span。"""
     return os.environ.get("AIDEV_OTEL_CAPTURE_CONTENT", "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def use_legacy_engine_spans(engine: str) -> bool:
-    """允许按引擎灰度回退到旧 Span 命名，避免新旧业务 Span 双写。"""
-    raw = os.environ.get("AIDEV_OTEL_LEGACY_ENGINES", "").strip().lower()
-    if not raw:
-        return False
-    tokens = {item.strip() for item in raw.split(",") if item.strip()}
-    return "*" in tokens or "all" in tokens or engine.strip().lower() in tokens
 
 
 def safe_error_type(value: str | BaseException | None, default: str = "_OTHER") -> str:
@@ -352,10 +421,13 @@ def encode_structured_json(items: list[dict[str, Any]], max_length: int) -> tupl
             kept = candidate_list
             continue
         if not kept:
-            shrunk = _shrink_entry(entry, limit)
-            rendered_single = json.dumps([shrunk], ensure_ascii=False)
-            if len(rendered_single) <= limit:
-                return rendered_single, original_length, True
+            shrunk_limit = limit
+            while shrunk_limit >= 112:
+                shrunk = _shrink_entry(entry, shrunk_limit)
+                rendered_single = json.dumps([shrunk], ensure_ascii=False)
+                if len(rendered_single) <= limit:
+                    return rendered_single, original_length, True
+                shrunk_limit = (shrunk_limit - 96) // 2 + 96
             return "[]", original_length, True
         break
     return json.dumps(kept, ensure_ascii=False), original_length, True
@@ -440,16 +512,12 @@ def build_subject_attributes(
 
 
 def resolve_engine_code(span_name: str, attributes: Mapping[str, Any] | None) -> str | None:
-    """优先按受信任的引擎身份属性路由，旧 Span 名前缀仅作向后兼容，禁止未知前缀盲目回落 OpenClaw。"""
+    """按受信任的引擎身份属性路由，禁止未知前缀盲目回落 OpenClaw。"""
     if isinstance(attributes, Mapping):
         for key in ("aidev.engine.code", "aidev.engine"):
             value = attributes.get(key)
             if isinstance(value, str) and value in ENGINE_RESOURCES:
                 return value
-    if span_name not in STANDARD_ENGINE_SPANS and "." in span_name:
-        prefix = span_name.split(".", 1)[0]
-        if prefix in ENGINE_RESOURCES:
-            return prefix
     return None
 
 
@@ -459,8 +527,14 @@ def resolve_engine_resource(span_name: str, attributes: Mapping[str, Any] | None
 
 
 def is_standard_engine_span(span_name: str, attributes: Mapping[str, Any] | None) -> bool:
+    if not isinstance(attributes, Mapping):
+        return False
+    if span_name == AGENT_EXECUTION_SPAN_NAME:
+        return resolve_engine_code(span_name, attributes) is not None
     expected_op = STANDARD_SPAN_OPERATIONS.get(span_name)
-    if expected_op is None or not isinstance(attributes, Mapping):
+    if expected_op is None and is_invoke_agent_span_name(span_name):
+        expected_op = "invoke_agent"
+    if expected_op is None:
         return False
     return (
         attributes.get("gen_ai.operation.name") == expected_op
@@ -469,7 +543,7 @@ def is_standard_engine_span(span_name: str, attributes: Mapping[str, Any] | None
 
 
 def _string_limit(key: str, policy: ContentCapturePolicy) -> int:
-    if key == "gen_ai.tool.description":
+    if key in {"gen_ai.tool.description", "gen_ai.agent.description", "agent.info.agent_info"}:
         return DESCRIPTION_STRING_LIMIT
     if key in INPUT_CONTENT_KEYS:
         return policy.max_input_length

@@ -244,7 +244,7 @@ async def test_interleaved_runs_propagate_own_parent_to_acp(adapter, controlled_
     spans = exporter.get_finished_spans()
     parents = {span.name: span.context for span in spans if span.name in {"a", "b"}}
     assert parents["a"].trace_id != parents["b"].trace_id
-    for span_name in ("turn.queue", "agent.run"):
+    for span_name in ("turn.queue", "agent.execution"):
         children = [span for span in spans if span.name == span_name]
         assert len(children) == 2
         for span in children:
@@ -255,10 +255,18 @@ async def test_interleaved_runs_propagate_own_parent_to_acp(adapter, controlled_
             assert span.attributes["aidev.engine.version"] == "0.0.3"
             assert "access_token" not in span.attributes
             assert span.parent.span_id == parents[run].span_id
-            if span_name == "agent.run":
-                carrier = seen["first" if run == "a" else "second"].split("-")
-                assert int(carrier[1], 16) == parents[run].trace_id
-                assert int(carrier[2], 16) == span.context.span_id
+            if span_name == "agent.execution":
+                assert span.kind == trace.SpanKind.SERVER
+                assert span.attributes["agent.status"] == "completed"
+    invoke_spans = [span for span in spans if span.name.startswith("invoke_agent")]
+    assert len(invoke_spans) == 2
+    for invoke_span in invoke_spans:
+        run = invoke_span.attributes["aidev.run.id"]
+        exec_span = next(s for s in spans if s.name == "agent.execution" and s.attributes["aidev.run.id"] == run)
+        assert invoke_span.parent.span_id == exec_span.context.span_id
+        carrier = seen["first" if run == "a" else "second"].split("-")
+        assert int(carrier[1], 16) == parents[run].trace_id
+        assert int(carrier[2], 16) == invoke_span.context.span_id
 
 
 @pytest.mark.parametrize("text", ["hello", "hermes-tool-failure", "hermes-tool-interrupted"])
@@ -273,10 +281,14 @@ async def test_hermes_tool_span_reuses_turn_context_and_excludes_payload(adapter
         events = await collect(adapter, text=text)
     assert events[-1]["event"]["type"] == "RUN_FINISHED"
     spans = exporter.get_finished_spans()
-    (run_span,) = [span for span in spans if span.name == "agent.run"]
+    (exec_span,) = [span for span in spans if span.name == "agent.execution"]
+    (invoke_span,) = [span for span in spans if span.name == f"invoke_agent {adapter.settings.agent_code}"]
     (tool_span,) = [span for span in spans if span.name == "tool.execution"]
-    assert tool_span.context.trace_id == run_span.context.trace_id == parent.get_span_context().trace_id
-    assert tool_span.parent.span_id == run_span.context.span_id
+    assert exec_span.kind == trace.SpanKind.SERVER
+    assert invoke_span.parent.span_id == exec_span.context.span_id
+    assert tool_span.context.trace_id == invoke_span.context.trace_id == parent.get_span_context().trace_id
+    assert tool_span.parent.span_id == invoke_span.context.span_id
+    assert tool_span.attributes["agent.conversation_root_span_id"] == format(invoke_span.context.span_id, "016x")
     assert tool_span.kind == trace.SpanKind.INTERNAL
     assert tool_span.attributes["aidev.engine.code"] == "hermes"
     assert tool_span.attributes["gen_ai.operation.name"] == "execute_tool"
@@ -300,10 +312,13 @@ async def test_openclaw_tool_span_reuses_turn_context_and_excludes_payload(adapt
         events = await collect(adapter, text=text)
     assert events[-1]["event"]["type"] == "RUN_FINISHED"
     spans = exporter.get_finished_spans()
-    (run_span,) = [span for span in spans if span.name == "agent.run"]
+    (exec_span,) = [span for span in spans if span.name == "agent.execution"]
+    (invoke_span,) = [span for span in spans if span.name == f"invoke_agent {adapter.settings.agent_code}"]
     (tool_span,) = [span for span in spans if span.name == "tool.execution"]
-    assert tool_span.context.trace_id == run_span.context.trace_id == parent.get_span_context().trace_id
-    assert tool_span.parent.span_id == run_span.context.span_id
+    assert invoke_span.parent.span_id == exec_span.context.span_id
+    assert tool_span.context.trace_id == invoke_span.context.trace_id == parent.get_span_context().trace_id
+    assert tool_span.parent.span_id == invoke_span.context.span_id
+    assert tool_span.attributes["agent.conversation_root_span_id"] == format(invoke_span.context.span_id, "016x")
     assert tool_span.kind == trace.SpanKind.INTERNAL
     assert tool_span.attributes["aidev.engine.code"] == "openclaw"
     assert tool_span.attributes["gen_ai.operation.name"] == "execute_tool"
@@ -322,7 +337,7 @@ def test_openclaw_tool_span_starts_on_pending_and_uses_openclaw_service(monkeypa
     tracer = provider.get_tracer(__name__)
     monkeypatch.setattr(trace, "get_tracer", lambda name: tracer)
 
-    with tracer.start_as_current_span("agent.run"):
+    with tracer.start_as_current_span("agent.execution", attributes={"aidev.engine.code": "openclaw"}):
         tools = ToolExecutionSpans(otel_context.get_current(), engine="openclaw")
         tools.observe(
             ToolCallStart(sessionUpdate="tool_call", toolCallId="c1", title="pwd", status="pending", kind="execute")
@@ -340,7 +355,7 @@ def test_openclaw_tool_span_starts_on_pending_and_uses_openclaw_service(monkeypa
     assert _engine_span(tool_record).resource.attributes["service.name"] == "openclaw-gateway"
 
 
-async def test_hermes_provider_attempts_from_local_hook_keep_trace_and_exclude_payload(adapter, monkeypatch):
+async def test_hermes_provider_attempts_from_local_hook_do_not_emit_legacy_spans(adapter, monkeypatch):
     adapter.settings.engine = "hermes"
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
@@ -351,18 +366,11 @@ async def test_hermes_provider_attempts_from_local_hook_keep_trace_and_exclude_p
         events = await collect(adapter, text="hermes-model")
     assert events[-1]["event"]["type"] == "RUN_FINISHED"
     spans = exporter.get_finished_spans()
-    (run_span,) = [span for span in spans if span.name == "agent.run"]
-    attempts = [span for span in spans if span.name == "hermes.model.call"]
-    assert len(attempts) == 2
-    for attempt in attempts:
-        assert attempt.context.trace_id == run_span.context.trace_id == parent.get_span_context().trace_id
-        assert attempt.parent.span_id == run_span.context.span_id
-        assert dict(attempt.attributes) == {"aidev.engine": "hermes"}
-        assert not attempt.events
-        assert attempt.status.description is None
-        assert attempt.kind == trace.SpanKind.CLIENT
-        assert 900_000 <= attempt.end_time - attempt.start_time <= 1_100_000
-    assert {attempt.status.status_code for attempt in attempts} == {trace.StatusCode.UNSET, trace.StatusCode.ERROR}
+    (exec_span,) = [span for span in spans if span.name == "agent.execution"]
+    (invoke_span,) = [span for span in spans if span.name == f"invoke_agent {adapter.settings.agent_code}"]
+    assert exec_span.context.trace_id == parent.get_span_context().trace_id
+    assert invoke_span.parent.span_id == exec_span.context.span_id
+    assert [span for span in spans if span.name == "hermes.model.call"] == []
 
 
 @pytest.mark.parametrize("fresh_first", [False, True])

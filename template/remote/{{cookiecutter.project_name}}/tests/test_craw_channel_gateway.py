@@ -572,12 +572,106 @@ def test_collect_caller_otel_targets_from_apm_and_endpoints_env(monkeypatch):
 
     targets = collect_caller_otel_targets()
     assert targets == [
-        {"endpoint": "https://extra-otel.example:4318", "token": "extra-tok", "protocol": "http"},
-        {"endpoint": "http://apm-collector.example:4317/", "token": "apm-tok-1", "protocol": "grpc"},
+        {
+            "endpoint": "https://extra-otel.example:4318",
+            "token": "extra-tok",
+            "protocol": "http",
+            "capture_content": True,
+        },
+        {
+            "endpoint": "http://apm-collector.example:4317/",
+            "token": "apm-tok-1",
+            "protocol": "grpc",
+            "capture_content": True,
+        },
     ]
 
     monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "false")
     assert collect_caller_otel_targets() == []
+
+
+def test_collect_caller_otel_targets_capture_content_global_and_per_endpoint_overrides(monkeypatch):
+    for key in (
+        "BKAI_AGENT_OTEL_ENABLED",
+        "BKAI_AGENT_OTEL_CAPTURE_CONTENT",
+        "BKAI_AGENT_APM_OTEL_ENABLED",
+        "OTEL_GRPC_URL",
+        "OTEL_BK_DATA_TOKEN",
+        "BKAI_AGENT_OTEL_ENDPOINTS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("BKAI_AGENT_OTEL_ENABLED", "true")
+    monkeypatch.setenv("BKAI_AGENT_APM_OTEL_ENABLED", "true")
+    monkeypatch.setenv("OTEL_GRPC_URL", "http://apm.example:4317")
+    monkeypatch.setenv("OTEL_BK_DATA_TOKEN", "apm-tok")
+
+    # 1. 全局关闭内容采集时，APM 与未显式声明的端点均关闭，单端点显式 True 可覆盖
+    monkeypatch.setenv("BKAI_AGENT_OTEL_CAPTURE_CONTENT", "false")
+    monkeypatch.setenv(
+        "BKAI_AGENT_OTEL_ENDPOINTS",
+        json.dumps(
+            [
+                {"url": "https://plain.example:4318", "token": "tok-plain", "exporter_type": "http"},
+                {
+                    "url": "https://override-on.example:4318",
+                    "token": "tok-on",
+                    "exporter_type": "http",
+                    "capture_content": True,
+                },
+            ]
+        ),
+    )
+    assert collect_caller_otel_targets() == [
+        {
+            "endpoint": "https://plain.example:4318",
+            "token": "tok-plain",
+            "protocol": "http",
+            "capture_content": False,
+        },
+        {
+            "endpoint": "https://override-on.example:4318",
+            "token": "tok-on",
+            "protocol": "http",
+            "capture_content": True,
+        },
+        {
+            "endpoint": "http://apm.example:4317",
+            "token": "apm-tok",
+            "protocol": "grpc",
+            "capture_content": False,
+        },
+    ]
+
+    # 2. 默认开启内容采集时，单端点显式 False 可单独关闭
+    monkeypatch.delenv("BKAI_AGENT_OTEL_CAPTURE_CONTENT", raising=False)
+    monkeypatch.setenv(
+        "BKAI_AGENT_OTEL_ENDPOINTS",
+        json.dumps(
+            [
+                {
+                    "url": "https://override-off.example:4318",
+                    "token": "tok-off",
+                    "exporter_type": "http",
+                    "capture_content": False,
+                },
+            ]
+        ),
+    )
+    assert collect_caller_otel_targets() == [
+        {
+            "endpoint": "https://override-off.example:4318",
+            "token": "tok-off",
+            "protocol": "http",
+            "capture_content": False,
+        },
+        {
+            "endpoint": "http://apm.example:4317",
+            "token": "apm-tok",
+            "protocol": "grpc",
+            "capture_content": True,
+        },
+    ]
 
 
 @pytest.mark.parametrize("raw", ["[", "[" * 10000 + "]" * 10000])
@@ -588,7 +682,12 @@ def test_invalid_endpoints_preserve_apm_target(monkeypatch, raw):
     monkeypatch.setenv("OTEL_GRPC_URL", "http://apm.example:4317")
     monkeypatch.setenv("OTEL_BK_DATA_TOKEN", "test-apm")
     assert collect_caller_otel_targets() == [
-        {"endpoint": "http://apm.example:4317", "token": "test-apm", "protocol": "grpc"}
+        {
+            "endpoint": "http://apm.example:4317",
+            "token": "test-apm",
+            "protocol": "grpc",
+            "capture_content": True,
+        }
     ]
 
 
@@ -625,7 +724,12 @@ def test_serving_client_forwards_caller_otel_targets(monkeypatch):
     )
 
     assert captured["json"]["otel_targets"] == [
-        {"endpoint": "http://saas-apm.example:4317", "token": "saas-apm-token", "protocol": "grpc"}
+        {
+            "endpoint": "http://saas-apm.example:4317",
+            "token": "saas-apm-token",
+            "protocol": "grpc",
+            "capture_content": True,
+        }
     ]
 
 

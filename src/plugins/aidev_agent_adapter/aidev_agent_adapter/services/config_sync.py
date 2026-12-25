@@ -136,6 +136,10 @@ class Snapshot:
     generation_options: GenerationOptions = field(default_factory=GenerationOptions)
     agent_id: str | None = None
     agent_name: str | None = None
+    agent_type: str | None = None
+    service_catalogue: str | None = None
+    updated_by: str | None = None
+    agent_description: str | None = None
     mcp_tool_bindings: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -434,6 +438,10 @@ class ConfigSynchronizer:
                     generation_options=bundle.generation_options,
                     agent_id=bundle.agent_id,
                     agent_name=bundle.agent_name,
+                    agent_type=bundle.agent_type,
+                    service_catalogue=bundle.service_catalogue,
+                    updated_by=bundle.updated_by,
+                    agent_description=bundle.agent_description,
                     mcp_tool_bindings=mcp_tool_bindings,
                     skill_versions=tuple(
                         sorted(
@@ -461,6 +469,10 @@ class ConfigSynchronizer:
                 generation_options=bundle.generation_options,
                 agent_id=bundle.agent_id,
                 agent_name=bundle.agent_name,
+                agent_type=bundle.agent_type,
+                service_catalogue=bundle.service_catalogue,
+                updated_by=bundle.updated_by,
+                agent_description=bundle.agent_description,
                 mcp_tool_bindings=mcp_tool_bindings,
             )
         finally:

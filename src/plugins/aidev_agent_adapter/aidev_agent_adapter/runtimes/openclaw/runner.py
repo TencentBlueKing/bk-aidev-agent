@@ -570,7 +570,7 @@ async def prepare_generation(
         resident.switch_started = False
     applied = await _LAUNCHER.sync_snapshot(settings, preview, checkpoint=checkpoint, restore=restore)
     snapshot = applied.snapshot
-    await stack.enter_async_context(platform_engine_export(applied.trace_target))
+    await stack.enter_async_context(platform_engine_export(applied.effective_trace_targets))
     active_adapter: list[Adapter | None] = [None]
 
     def _has_active_turn() -> bool:

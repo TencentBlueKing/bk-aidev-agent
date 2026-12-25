@@ -379,7 +379,7 @@ async def test_failed_span_batch_retried_before_new_spans(monkeypatch):
     provider = TracerProvider()
     provider.add_span_processor(relay)
     tracer = provider.get_tracer(__name__)
-    first = tracer.start_span("agent.run")
+    first = tracer.start_span("agent.execution", attributes={"aidev.engine.code": "openclaw"})
     first.end()
     delivered = []
 
@@ -400,7 +400,7 @@ async def test_failed_span_batch_retried_before_new_spans(monkeypatch):
     await asyncio.sleep(0.05)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    assert [s["name"] for s in delivered] == ["agent.run", "turn.queue"]
+    assert [s["name"] for s in delivered] == ["agent.execution", "turn.queue"]
     assert delivered[0]["span_id"] == format(first.get_span_context().span_id, "016x")
 
 
