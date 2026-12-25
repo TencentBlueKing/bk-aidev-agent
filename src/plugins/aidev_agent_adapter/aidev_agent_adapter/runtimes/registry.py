@@ -62,7 +62,7 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
     target = os.environ.pop("AIDEV_TARGET_ADAPTER_VERSION", "")
     try:
         async with progress.reporting():
-            if target and target != upgrade.CURRENT_VERSION:
+            if upgrade.should_upgrade(target):
                 with progress.phase("adapter.upgrade"):
                     directory = await upgrade.prepare_upgrade(target)
             else:

@@ -279,6 +279,13 @@ async def _serve_multiplexed_runner(
             kind = frame.get("type")
             if kind == "adapter.upgrade" and frame.get("epoch") == epoch:
                 target = frame.get("version")
+                if not upgrade.should_upgrade(target):
+                    logger.info(
+                        "Skipping Adapter upgrade to %s; current version %s is already equal or newer",
+                        target,
+                        upgrade.CURRENT_VERSION,
+                    )
+                    continue
                 try:
                     directory = await upgrade.prepare_upgrade(target)
                 except Exception as exc:

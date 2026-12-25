@@ -38,6 +38,28 @@ class RestartAdapter(Exception):
         self.settings = settings
 
 
+def parse_version(raw: str | None) -> tuple[int, int, int] | None:
+    """解析严格三段式版本号 x.y.z，非法值返回 None。"""
+    if not isinstance(raw, str) or len(raw) > 32 or not _VERSION.fullmatch(raw):
+        return None
+    major, minor, patch = raw.split(".")
+    return int(major), int(minor), int(patch)
+
+
+def should_upgrade(target: str | None, *, current: str | None = None) -> bool:
+    """仅当目标版本严格高于当前版本时才执行升级；非法目标版本交由安装阶段显式拒绝。"""
+    if not target:
+        return False
+    active = CURRENT_VERSION if current is None else current
+    if target == active:
+        return False
+    parsed_target = parse_version(target)
+    parsed_current = parse_version(active)
+    if parsed_target is None or parsed_current is None:
+        return True
+    return parsed_target > parsed_current
+
+
 def _install(target: str) -> Path:
     if not isinstance(target, str) or len(target) > 32 or not _VERSION.fullmatch(target):
         raise ValueError("invalid Adapter version")
