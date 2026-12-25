@@ -113,9 +113,9 @@ class DecisionSystemMiddleware:
                 ctx.prompt_slots.system = p.ATOM_PRIVATE_STRUCTURED_SYSTEM
                 ctx.prompt_slots.human = p.ATOM_PRIVATE_STRUCTURED_HUMAN
 
-            ctx.metadata["slots_has_beijing"] = True
-            ctx.metadata["slots_has_no_system_in_thinking"] = True
-            ctx.metadata["slots_has_image_rendering"] = True
+            ctx.metadata["slots_has_beijing"] = self.enable_builtin_prompt
+            ctx.metadata["slots_has_no_system_in_thinking"] = self.enable_builtin_prompt
+            ctx.metadata["slots_has_image_rendering"] = self.enable_builtin_prompt
             next()
             return
 

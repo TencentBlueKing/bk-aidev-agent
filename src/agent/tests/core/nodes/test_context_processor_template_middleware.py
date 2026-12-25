@@ -101,6 +101,8 @@ def _render_prompt_contents(prompt, variables: dict) -> list[str]:
     payload = dict(variables)
     payload.setdefault("history_system_prompt", "")
     payload.setdefault("has_tools", False)
+    # 生产链由 SpecialVariablesMiddleware 恒注入（enable_builtin_prompt 默认 True），此处对齐
+    payload.setdefault("enable_builtin_prompt", True)
     value = prompt.invoke(payload, config={})
     return [m.content for m in value.to_messages()]
 

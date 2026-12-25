@@ -215,3 +215,85 @@ class TestBuiltinPromptPreview:
         preview = get_builtin_prompt_preview()
         for atom in BUILTIN_PROMPT_ATOMS:
             assert atom in preview
+
+
+class TestStructuredChatBuiltinPrompt:
+    """structured_chat 模式（deepseek 类无 function calling 模型）：模板尾部内嵌的防复述/北京时间两段同样受开关控制。
+
+    - flag 默认 True：模板渲染产物与 HEAD 存量构造逐字节一致（{% if %} 包裹不改变 True 分支输出）；
+    - flag False：内嵌两段消失；角色定义/图片渲染本就不在 structured 模板内（存量事实，开关只移除不补加）。
+    """
+
+    _STRUCTURED_VARIABLES = {
+        **_VARIABLES,
+        "enable_parallel_tool_calls": False,
+        "tool_names": "",
+        "tools": "",
+    }
+
+    def _render_system(self, *, enable_builtin_prompt: bool, decision: Decision) -> str:
+        ca = ContextAssembly()
+        ca.add_middleware("template", StructuredChatFormatMiddleware(use_structured_response=True))
+        ca.add_middleware("template", RoleDefinitionMiddleware(enable_builtin_prompt=enable_builtin_prompt))
+        ca.add_middleware(
+            "template",
+            DecisionSystemMiddleware(enable_query_clarification=True, enable_builtin_prompt=enable_builtin_prompt),
+        )
+        ca.add_middleware("template", HistorySystemPromptMiddleware())
+        ca.add_middleware("template", BeijingTimeMiddleware(enable_builtin_prompt=enable_builtin_prompt))
+        ca.add_middleware("template", ImageRenderingMiddleware(enable_builtin_prompt=enable_builtin_prompt))
+        ca.add_middleware("template", NoSystemInThinkingMiddleware(enable_builtin_prompt=enable_builtin_prompt))
+        ctx = ProcessorContext(state={"decision": decision}, config={}, store=None)
+        contents = _render_prompt_contents(
+            ca.get_chat_prompt_template(ctx),
+            {**self._STRUCTURED_VARIABLES, "enable_builtin_prompt": enable_builtin_prompt},
+        )
+        return contents[0]
+
+    def _render_legacy_system(self, *, decision: Decision) -> str:
+        """HEAD 存量构造（中间件不带 flag 参数）；变量口径与生产链对齐（enable_builtin_prompt=True）。"""
+        legacy_ca = ContextAssembly()
+        legacy_ca.add_middleware("template", StructuredChatFormatMiddleware(use_structured_response=True))
+        legacy_ca.add_middleware("template", RoleDefinitionMiddleware())
+        legacy_ca.add_middleware("template", DecisionSystemMiddleware(enable_query_clarification=True))
+        legacy_ca.add_middleware("template", HistorySystemPromptMiddleware())
+        legacy_ca.add_middleware("template", BeijingTimeMiddleware())
+        legacy_ca.add_middleware("template", ImageRenderingMiddleware())
+        legacy_ca.add_middleware("template", NoSystemInThinkingMiddleware())
+        legacy_ctx = ProcessorContext(state={"decision": decision}, config={}, store=None)
+        return _render_prompt_contents(
+            legacy_ca.get_chat_prompt_template(legacy_ctx),
+            {**self._STRUCTURED_VARIABLES, "enable_builtin_prompt": True},
+        )[0]
+
+    def test_structured_general_default_on_matches_head(self):
+        """general structured：flag True 渲染产物与 HEAD 存量构造（变量 True）逐字节一致。"""
+        got = self._render_system(enable_builtin_prompt=True, decision=Decision.GENERAL_QA)
+        legacy = self._render_legacy_system(decision=Decision.GENERAL_QA)
+        assert got == legacy
+
+    def test_structured_private_default_on_matches_head(self):
+        """private structured：flag True 与 HEAD 存量构造（变量 True）逐字节一致。"""
+        got = self._render_system(enable_builtin_prompt=True, decision=Decision.PRIVATE_QA)
+        legacy = self._render_legacy_system(decision=Decision.PRIVATE_QA)
+        assert got == legacy
+
+    def test_structured_general_off_removes_embedded_atoms(self):
+        """general structured flag False：内嵌的防复述/北京时间两段消失。"""
+        system = self._render_system(enable_builtin_prompt=False, decision=Decision.GENERAL_QA)
+        assert "复述system message" not in system
+        assert "北京时间" not in system
+        assert "2026-01-01" not in system
+
+    def test_structured_private_off_removes_embedded_atoms(self):
+        """private structured flag False：内嵌的防复述/北京时间两段消失，模板主体仍在。"""
+        system = self._render_system(enable_builtin_prompt=False, decision=Decision.PRIVATE_QA)
+        assert "复述system message" not in system
+        assert "北京时间" not in system
+        assert "你是一个智能的决策者" in system
+
+    def test_structured_off_keeps_template_body(self):
+        """general structured flag False：四情况决策主体与 $JSON_BLOB 格式要求保留。"""
+        system = self._render_system(enable_builtin_prompt=False, decision=Decision.GENERAL_QA)
+        assert "你只能选择上述4种情况中的1种进行输出" in system
+        assert "Final Answer" in system

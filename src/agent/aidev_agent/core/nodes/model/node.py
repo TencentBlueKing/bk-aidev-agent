@@ -179,6 +179,7 @@ def build_model_node(
             use_general_knowledge_on_miss=node_options.use_general_knowledge_on_miss,
             rejection_message=node_options.rejection_message,
             enable_parallel_tool_calls=enable_parallel_tool_calls,
+            enable_builtin_prompt=enable_builtin_prompt,
         ),
     )
     # 提示词装配侧注入净化：扫描知识库内容与 role_prompts，命中注入即阻断
