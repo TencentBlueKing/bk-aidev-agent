@@ -31,7 +31,7 @@ from langgraph.types import Command
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import INVALID_SPAN, NoOpTracerProvider, set_span_in_context, use_span
+from opentelemetry.trace import INVALID_SPAN, NoOpTracerProvider, StatusCode, set_span_in_context, use_span
 
 from aidev_agent.packages.opentelemetry.callback_handler import (
     AGENT_SDK_VERSION,
@@ -39,6 +39,7 @@ from aidev_agent.packages.opentelemetry.callback_handler import (
     BkAidevAgentInjector,
 )
 from aidev_agent.packages.opentelemetry.span_utils import generation_to_dict
+from aidev_agent.pydantic_models import ExecuteKwargs
 
 
 @pytest.fixture
@@ -1840,6 +1841,8 @@ class TestCreateCustomSpanParentContext:
         assert not errors
         assert spans["compression"].parent.span_id == spans["assembly"].context.span_id
         assert not handler.spans
+
+
 class TestReasoningPartsRegression:
     """AC9: 变更只新增 reasoning part，既有 part 与 llm.* 属性的序列化结果不变。"""
 
@@ -1891,3 +1894,33 @@ class TestReasoningPartsRegression:
         # llm.input / llm.output 仍走 messages_to_dict / generation_to_dict 原样序列化
         assert attrs_with["llm.input"] == json.dumps(messages_to_dict(self._history(with_reasoning=True)))
         assert attrs_with["llm.output"] == json.dumps([generation_to_dict(response.generations[0][0])])
+
+
+class TestEmptyExceptionStatusDescription:
+    def test_empty_message_exception_uses_type_name_for_error_status(self, tracer_and_exporter):
+        """TimeoutError() 等空文案异常在 root / callback / custom span 上均写入非空异常类型描述。"""
+        tracer, exporter = tracer_and_exporter
+
+        injector = BkAidevAgentInjector(tracer=tracer)
+        injector.on_bk_agent_start(inputs=[], execute_kwargs=ExecuteKwargs(), agent_info={})
+        injector.on_bk_agent_end(error=TimeoutError())
+        root_span = exporter.get_finished_spans()[-1]
+        assert root_span.status.status_code == StatusCode.ERROR
+        assert root_span.status.description == "TimeoutError"
+        assert root_span.attributes["agent.error_message"] == "TimeoutError"
+
+        exporter.clear()
+        handler = BkAidevAgentCallbackHandler(tracer=tracer)
+        run_id = uuid4()
+        asyncio.run(handler.on_llm_start(serialized={"name": "test_llm"}, prompts=["hi"], run_id=run_id))
+        asyncio.run(handler.on_llm_error(error=TimeoutError(), run_id=run_id))
+        llm_span = exporter.get_finished_spans()[-1]
+        assert llm_span.status.status_code == StatusCode.ERROR
+        assert llm_span.status.description == "TimeoutError"
+
+        exporter.clear()
+        with pytest.raises(TimeoutError), handler.create_custom_span("custom.timeout"):
+            raise TimeoutError()
+        custom_span = exporter.get_finished_spans()[-1]
+        assert custom_span.status.status_code == StatusCode.ERROR
+        assert custom_span.status.description == "TimeoutError"
