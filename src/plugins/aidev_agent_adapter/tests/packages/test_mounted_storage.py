@@ -27,7 +27,7 @@ def sandbox_layout(settings, tmp_path, monkeypatch):
     monkeypatch.setattr(OpenClawSpec, "agent_dir", agent)
     monkeypatch.setattr(openclaw_spec, "PROJECT_WORKSPACE", project)
     agent_volume = app / ".storage" / "agent"
-    skill_dir = agent_volume / "skills" / "sample" / "2.0"
+    skill_dir = agent_volume / "skills" / "sample"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("---\nname: sample\ndescription: test\n---\nInstruction", encoding="utf-8")
     monkeypatch.setattr(config_sync, "AGENT_VOLUME", agent_volume)

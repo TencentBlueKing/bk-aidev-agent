@@ -49,12 +49,12 @@ async def test_platform_to_native_profile(settings, platform, engine):
     await platform.close()
 
 
-@pytest.mark.parametrize("change", ["version", "permission", "identity", "prompt", "binding"])
+@pytest.mark.parametrize("change", ["skill_code", "permission", "identity", "prompt", "binding"])
 async def test_failed_update_preserves_previous(settings, platform, api_data, change):
     sync = ConfigSynchronizer(settings, platform)
     previous = await sync.sync()
-    if change == "version":
-        api_data["agent"]["skills"][0]["version"] = "missing"
+    if change == "skill_code":
+        api_data["agent"]["skills"][0]["skill_code"] = "missing"
     elif change == "permission":
         api_data["agent"]["allowed_access"] = False
     elif change == "identity":

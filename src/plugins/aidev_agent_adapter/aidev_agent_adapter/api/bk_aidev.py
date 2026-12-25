@@ -40,9 +40,19 @@ class PlatformAPI(AsyncBaseClient):
                 span=span,
             )
 
-    async def download_bound_skill(self, skill_id: int, version: str, agent_version: str, *, span: trace.Span) -> dict:
+    async def download_bound_skill(
+        self,
+        skill_id: int,
+        agent_version: str,
+        *,
+        span: trace.Span,
+        version: str | None = None,
+    ) -> dict:
+        params: dict[str, str] = {"agent_version": agent_version, "download": "true", "download_mode": "url"}
+        if version:
+            params["version"] = version
         return await self.api.retrieve_resource_v1_skill(
-            {"version": version, "agent_version": agent_version, "download": "true", "download_mode": "url"},
+            params,
             path_params={"skill_id": skill_id},
             span=span,
         )

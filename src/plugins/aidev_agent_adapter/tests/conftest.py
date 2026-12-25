@@ -19,7 +19,7 @@ from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     agent_volume = tmp_path / "agent_volume"
-    skill_dir = agent_volume / "skills" / "sample" / "2.0"
+    skill_dir = agent_volume / "skills" / "sample"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("---\nname: sample\ndescription: test\n---\nInstruction", encoding="utf-8")
     (skill_dir / "scripts").mkdir()

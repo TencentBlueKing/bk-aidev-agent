@@ -283,13 +283,8 @@ class PlatformConfigService:
             selected_items = list(related)
         for item in selected_items:
             skill_id = int(item["id"]) if item.get("id") is not None else None
-            expected = (
-                settings.skill_versions.get(skill_id, item.get("version"))
-                if skill_id is not None
-                else item.get("version")
-            )
-            if not isinstance(expected, str) or not expected.strip():
-                raise PlatformError("Skill version must be explicit")
+            raw_version = settings.skill_versions.get(skill_id, "") if skill_id is not None else ""
+            expected = raw_version.strip() if isinstance(raw_version, str) else ""
             skills.append(
                 {
                     "id": skill_id,
@@ -464,9 +459,12 @@ class PlatformConfigService:
         skill_id = skill.get("id")
         if not isinstance(skill_id, int) or skill_id <= 0:
             raise PlatformError("Skill id required for download")
-        detail = await self.api.download_bound_skill(skill_id, skill["version"], self.settings.version, span=span)
-        if any(detail.get(key) != skill[key] for key in ("id", "skill_code", "version")):
+        detail = await self.api.download_bound_skill(skill_id, self.settings.version, span=span)
+        if any(detail.get(key) != skill[key] for key in ("id", "skill_code")):
             raise PlatformError("Skill download identity mismatch")
+        resolved_version = detail.get("version")
+        if isinstance(resolved_version, str) and resolved_version.strip():
+            skill["version"] = resolved_version.strip()
         download_url = detail.get("download_url")
         if isinstance(download_url, str) and download_url.strip():
             content = await self.api.download_temporary_bytes(download_url.strip())

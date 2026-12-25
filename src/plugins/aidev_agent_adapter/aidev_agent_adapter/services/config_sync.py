@@ -33,7 +33,6 @@ from ..telemetry.startup import startup_span
 tracer = trace.get_tracer(__name__)
 AGENT_VOLUME = Path("/app/.storage/agent")
 _ENGINE_RUNTIME_SUBDIRS = all_runtime_subdirs()
-_SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK_SIZE = 65536
 MAX_SKILL_UNPACK_BYTES = 40 * 1024 * 1024 * 10  # 400 MiB，与平台 MAX_ZIP_SIZE * MAX_ZIP_UNCOMPRESSED_RATIO 对齐
 _SECRET_HEADER_NAMES = frozenset({"x-bkapi-authorization", "authorization", "x-api-key", "x-agent-access-token"})
@@ -240,28 +239,29 @@ class ConfigSynchronizer:
                 return self._publish(bundle, packages, shared, volume_skills)
 
     async def _resolve_volume_skills(self, skills: list[dict[str, Any]], scratch: Path) -> list[tuple[dict, Path, str]]:
-        """优先读取只读卷。缺失时在私有暂存目录恢复同一版本，全部就绪后再发布。"""
+        """优先读取只读卷中的最新版本目录（skills/<skill_code>/）；不可见时直接从下载接口安装最新版本。"""
         skills_root = AGENT_VOLUME / "skills"
         seen: set[str] = set()
         resolved: list[tuple[dict, Path, str]] = []
         for skill in skills:
             code = skill.get("skill_code", "")
-            version = skill.get("version", "")
             if not NAME.fullmatch(code) or code in seen:
                 raise PlatformError("invalid or duplicate Skill code")
-            if not _SKILL_VERSION.fullmatch(version) or version in {".", ".."}:
-                raise PlatformError(f"invalid Skill version for {code}")
             seen.add(code)
-            skill_dir = skills_root / code / version
-            attrs = {"aidev.skill.code": code, "aidev.skill.version": version}
+            attrs = {"aidev.skill.code": code}
             with startup_span(tracer, "adapter.skill.visibility", attributes=attrs) as span:
+                visible = False
+                skill_dir = skills_root / code
                 for attempt, delay in enumerate((0, 0.1, 0.3), start=1):
                     if delay:
                         await asyncio.sleep(delay)
                     span.set_attribute("aidev.skill.checks", attempt)
                     if self._skill_visible(skill_dir):
                         span.set_attributes({"aidev.skill.visible": True, "aidev.skill.source": "volume"})
+                        visible = True
                         break
+                if visible:
+                    skill["version"] = self._volume_skill_version(code)
                 else:
                     span.set_attributes({"aidev.skill.visible": False, "aidev.skill.source": "download"})
                     skill_dir = scratch / code
@@ -288,9 +288,20 @@ class ConfigSynchronizer:
         return resolved
 
     @staticmethod
+    def _volume_skill_version(code: str) -> str:
+        versions_root = AGENT_VOLUME / ".skill-versions"
+        marker = versions_root / code
+        if versions_root.is_symlink() or marker.is_symlink():
+            raise PlatformError("unexpected symlink in agent volume skills")
+        try:
+            return marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+        except OSError:
+            return ""
+
+    @staticmethod
     def _skill_visible(directory: Path) -> bool:
         manifest = directory / "SKILL.md"
-        for path in (AGENT_VOLUME, directory.parent.parent, directory.parent, directory, manifest):
+        for path in (AGENT_VOLUME, directory.parent, directory, manifest):
             if path.is_symlink():
                 raise PlatformError("unexpected symlink in agent volume skills")
         try:
