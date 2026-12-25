@@ -7,7 +7,14 @@ import pytest
 import yaml
 from aidev_agent_adapter.api.bk_aidev import PlatformClient
 from aidev_agent_adapter.exceptions import PlatformError
-from aidev_agent_adapter.services.config_sync import ConfigSynchronizer, render_mcp, unpack_skill
+from aidev_agent_adapter.protocols.models import Settings
+from aidev_agent_adapter.services.config_sync import (
+    MAX_SKILL_UNPACK_BYTES,
+    ConfigSynchronizer,
+    render_mcp,
+    unpack_skill,
+)
+from pydantic import ValidationError
 
 
 @pytest.mark.parametrize("engine", ["openclaw", "hermes"])
@@ -158,6 +165,42 @@ def test_archive_rejects_unsafe_content(tmp_path, issue):
             package.writestr("file.txt", "content")
     with pytest.raises(ValueError):
         unpack_skill(output.getvalue(), tmp_path / "skill", 1 if issue == "size" else 10000)
+
+
+def test_unpack_skill_default_limit_400mib_blocks_zip_bomb(tmp_path):
+    assert MAX_SKILL_UNPACK_BYTES == 400 * 1024 * 1024
+    output = io.BytesIO()
+    chunk = b"\x00" * (41 * 1024 * 1024)
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        package.writestr("SKILL.md", "# Skill")
+        for index in range(10):
+            package.writestr(f"blob_{index}.bin", chunk)
+    with pytest.raises(ValueError, match="extraction limits"):
+        unpack_skill(output.getvalue(), tmp_path / "skill")
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected", "should_fail"),
+    [
+        ("OMIT", None, False),
+        (None, None, False),
+        (32 * 1024 * 1024, 32 * 1024 * 1024, False),
+        (0, None, True),
+        (-1, None, True),
+    ],
+)
+def test_settings_max_download_bytes_compatibility(settings, raw_value, expected, should_fail):
+    data = settings.model_dump()
+    data["access_token"] = "test-only-token"
+    if raw_value == "OMIT":
+        data.pop("max_download_bytes", None)
+    else:
+        data["max_download_bytes"] = raw_value
+    if should_fail:
+        with pytest.raises(ValidationError):
+            Settings.model_validate(data)
+    else:
+        assert Settings.model_validate(data).max_download_bytes == expected
 
 
 @pytest.mark.parametrize(

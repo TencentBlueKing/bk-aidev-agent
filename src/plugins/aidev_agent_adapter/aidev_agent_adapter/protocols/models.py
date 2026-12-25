@@ -70,7 +70,8 @@ class Settings(BaseModel):
     include_prompt: bool = True
     download_origins: list[str] = Field(default_factory=list)
     mcp_auth_origins: list[str] = Field(default_factory=list)
-    max_download_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
+    # 兼容历史配置字段：下载链路已取消大小限制，保留字段避免 extra="forbid" 拒绝旧配置。
+    max_download_bytes: int | None = Field(default=None, gt=0)
     max_pending_runs: int = Field(default=32, ge=1)
     poll_seconds: float = Field(default=60, ge=1)
     prompt_timeout: float = Field(default=300, gt=0)

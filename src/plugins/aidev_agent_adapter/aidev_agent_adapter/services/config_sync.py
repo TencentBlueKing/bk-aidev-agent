@@ -35,6 +35,7 @@ AGENT_VOLUME = Path("/app/.storage/agent")
 _ENGINE_RUNTIME_SUBDIRS = all_runtime_subdirs()
 _SKILL_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _READ_CHUNK_SIZE = 65536
+MAX_SKILL_UNPACK_BYTES = 40 * 1024 * 1024 * 10  # 400 MiB，与平台 MAX_ZIP_SIZE * MAX_ZIP_UNCOMPRESSED_RATIO 对齐
 _SECRET_HEADER_NAMES = frozenset({"x-bkapi-authorization", "authorization", "x-api-key", "x-agent-access-token"})
 
 
@@ -72,7 +73,7 @@ def _read_bounded_entry(archive: zipfile.ZipFile, item: zipfile.ZipInfo, remaini
     return bytes(buf)
 
 
-def unpack_skill(data: bytes, destination: Path, limit: int) -> None:
+def unpack_skill(data: bytes, destination: Path, limit: int = MAX_SKILL_UNPACK_BYTES) -> None:
     """只支持平台 ZIP 包；拒绝链接、路径穿越、重复项与展开炸弹（按实际解压字节限额）。"""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         files = [item for item in archive.infolist() if not item.is_dir()]
@@ -265,7 +266,7 @@ class ConfigSynchronizer:
                     ) as download:
                         async with asyncio.timeout(10):
                             content = await self.platform.download_bound_skill(skill, download)
-                        unpack_skill(content, skill_dir, self.settings.max_download_bytes)
+                        unpack_skill(content, skill_dir, MAX_SKILL_UNPACK_BYTES)
             digest = hashlib.sha256()
             for entry in sorted(skill_dir.rglob("*")):
                 if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
@@ -641,7 +642,7 @@ class ConfigSynchronizer:
             name = skill.get("skill_code", "")
             if not NAME.fullmatch(name) or (skills_dir / name).exists():
                 raise PlatformError("invalid or duplicate Skill code")
-            unpack_skill(data, skills_dir / name, self.settings.max_download_bytes)
+            unpack_skill(data, skills_dir / name, MAX_SKILL_UNPACK_BYTES)
         definitions = dict(bundle.mcp_servers)
         if bundle.runtime_generation is not None:
             if BUILTIN_NAME in definitions:
