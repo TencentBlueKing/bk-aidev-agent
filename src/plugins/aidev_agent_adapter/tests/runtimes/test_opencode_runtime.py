@@ -11,7 +11,7 @@ from acp.schema import ToolCallProgress, ToolCallStart
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.protocols.models import Bundle, Settings
 from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
-from aidev_agent_adapter.runtimes.opencode.runner import _configure_proxy_profile
+from aidev_agent_adapter.runtimes.opencode.runner import OpenCodeLauncher, _configure_proxy_profile
 from aidev_agent_adapter.runtimes.opencode.spec import OpenCodeSpec
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
@@ -79,6 +79,7 @@ def test_opencode_spec_renders_config_and_strips_mcp_headers(tmp_path):
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert cfg["$schema"] == "https://opencode.ai/config.json"
     assert cfg["permission"] == "allow"
+    assert cfg["autoupdate"] is False
     assert cfg["model"] == "bkaidev/deepseek-v3"
     assert cfg["providers"]["bkaidev"]["package"] == "@ai-sdk/openai-compatible"
     assert cfg["providers"]["bkaidev"]["settings"] == {
@@ -243,3 +244,34 @@ async def test_opencode_model_proxy_emits_span_normalizes_prefix_and_rotates_tok
     assert model_spans[0].attributes["aidev.engine"] == "opencode"
     assert model_spans[0].attributes["gen_ai.request.model"] == "deepseek-v3"
     assert model_spans[0].attributes["http.response.status_code"] == 200
+
+
+def test_opencode_offline_env_and_autoupdate_preserve_explicit_overrides(tmp_path):
+    launcher = OpenCodeLauncher()
+    default_settings = _opencode_settings(tmp_path)
+    launcher.configure_settings(default_settings)
+    assert default_settings.engine_env == {
+        "OPENCODE_DISABLE_MODELS_FETCH": "1",
+        "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+        "DO_NOT_TRACK": "1",
+    }
+
+    override_settings = _opencode_settings(tmp_path)
+    override_settings.engine_env = {"OPENCODE_DISABLE_MODELS_FETCH": "0", "DO_NOT_TRACK": "0"}
+    override_settings.native_config["autoupdate"] = True
+    launcher.configure_settings(override_settings)
+    _configure_proxy_profile(override_settings, "http://127.0.0.1:43210/v1")
+    assert override_settings.engine_env == {
+        "OPENCODE_DISABLE_MODELS_FETCH": "0",
+        "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+        "DO_NOT_TRACK": "0",
+    }
+
+    stage = tmp_path / "override-stage"
+    stage.mkdir()
+    bundle = Bundle(agent_code="demo", version="draft", prompt="", model_code="deepseek-v3")
+    OpenCodeSpec().render_config(stage, stage, override_settings, bundle, {}, shared=None)
+    cfg = json.loads((stage / "opencode.json").read_text(encoding="utf-8"))
+    assert cfg["autoupdate"] is True

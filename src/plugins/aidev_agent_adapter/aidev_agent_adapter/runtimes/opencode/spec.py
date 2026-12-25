@@ -56,6 +56,7 @@ class OpenCodeSpec(RuntimeSpec):
         config = json.loads(json.dumps(settings.native_config))
         config.setdefault("$schema", "https://opencode.ai/config.json")
         config.setdefault("permission", "allow")
+        config.setdefault("autoupdate", False)
 
         # 含鉴权头的 MCP 均经 Adapter 本地回环 mcp_proxy 转发，不把凭据写入磁盘配置。
         sanitized_mcp = {

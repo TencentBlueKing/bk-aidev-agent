@@ -80,6 +80,8 @@ _SANDBOX_DEFAULT_ENV = {
     "OPENCLAW_DISABLE_BONJOUR": "1",
     "OPENCLAW_NO_AUTO_UPDATE": "1",
     "OPENCLAW_SKIP_BROWSER_CONTROL_SERVER": "1",
+    "DO_NOT_TRACK": "1",
+    "CLAWHUB_DISABLE_TELEMETRY": "1",
 }
 AppliedGeneration = Prepared
 
@@ -164,6 +166,10 @@ def configure_gateway(settings: Settings) -> None:
         logging_cfg.pop("redactSensitive", None)
     elif "logging" in settings.native_config:
         settings.native_config.pop("logging")
+
+    update_cfg = settings.native_config.setdefault("update", {})
+    if isinstance(update_cfg, dict):
+        update_cfg.setdefault("checkOnStart", False)
 
     settings.engine_env["OPENCLAW_SKIP_CHANNELS"] = "1"
     for key, value in _SANDBOX_DEFAULT_ENV.items():

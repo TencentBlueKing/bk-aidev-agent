@@ -150,7 +150,9 @@ DEFAULT_TEMPLATES: tuple[str, ...] = ("builtin", "remote")
 _SAFE_VERSION_RE = re.compile(
     r"^[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|dev|post|\.dev|\.post|-dev\.|-rc\.|-beta\.|-alpha\.)[0-9]+)*$"
 )
-_STRICT_ADAPTER_VERSION_RE = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$")
+_STRICT_ADAPTER_VERSION_RE = re.compile(
+    r"^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?$"
+)
 
 
 def validate_version(version: str) -> str:
@@ -161,7 +163,7 @@ def validate_version(version: str) -> str:
 
 def validate_adapter_version(version: str) -> str:
     if not isinstance(version, str) or len(version) > 32 or not _STRICT_ADAPTER_VERSION_RE.fullmatch(version):
-        raise ValueError(f"Invalid adapter version string (expected strict x.y.z): {version!r}")
+        raise ValueError(f"Invalid adapter version string (expected x.y.z or x.y.z{{a|b|rc}}N): {version!r}")
     return version
 
 

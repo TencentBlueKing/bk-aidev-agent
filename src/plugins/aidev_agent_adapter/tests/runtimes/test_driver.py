@@ -2,11 +2,14 @@
 
 import ast
 import inspect
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aidev_agent_adapter.enums import EngineType
+from aidev_agent_adapter.protocols.models import Bundle, Settings
 from aidev_agent_adapter.runtimes import registry
 from aidev_agent_adapter.runtimes.driver import (
     COMMON_RUNTIME_SUBDIRS,
@@ -24,6 +27,7 @@ from aidev_agent_adapter.runtimes.driver import (
 from aidev_agent_adapter.runtimes.hermes.spec import observer_revision
 from aidev_agent_adapter.services import adapter as adapter_mod
 from aidev_agent_adapter.services import config_sync as config_sync_mod
+from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
 
 
 def test_engine_driver_registry_and_tier_declarations():
@@ -80,10 +84,11 @@ def test_engine_driver_capabilities_and_hooks(tmp_path):
     assert hermes.revision_identity_extras(mounted) == {
         "hermes_observer": observer_revision(),
         "hermes_mcp_schema": 2,
+        "hermes_config_schema": 2,
     }
     assert openclaw.revision_identity_extras(mounted) == {}
-    assert opencode.revision_identity_extras(mounted) == {}
-    assert pi.revision_identity_extras(mounted) == {"pi_mcp_schema": 2}
+    assert opencode.revision_identity_extras(mounted) == {"opencode_config_schema": 2}
+    assert pi.revision_identity_extras(mounted) == {"pi_mcp_schema": 2, "pi_settings_schema": 2}
 
     # 外部 MCP 回环代理判定钩子：仅 Pi 对无鉴权头的启用外部 MCP 也强制走本地回环代理
     plain_mcp = {"url": "https://mcp.example/v1", "headers": {}}
@@ -159,3 +164,51 @@ def test_core_modules_have_no_hardcoded_engine_name_branches(module):
                     and child.value.id == "EngineType"
                 ):
                     pytest.fail(f"{module.__name__} still compares against EngineType.{child.attr}")
+
+
+@pytest.mark.parametrize(
+    ("engine", "legacy_extras", "config_file"),
+    [
+        (EngineType.HERMES, {"hermes_observer": observer_revision(), "hermes_mcp_schema": 2}, "config.yaml"),
+        (EngineType.OPENCODE, {}, "opencode.json"),
+        (EngineType.PI, {"pi_mcp_schema": 2}, "settings.json"),
+    ],
+)
+async def test_offline_defaults_upgrade_legacy_snapshot_and_preserve_tamper_check(
+    tmp_path, monkeypatch, engine, legacy_extras, config_file
+):
+    settings = Settings(
+        endpoint="https://platform.example",
+        agent_code="demo",
+        agent_app_code="demo-app",
+        tenant_id="default",
+        version="1.0.0",
+        engine=engine,
+        access_token="tok-v1",
+        root=tmp_path / "root",
+        mounted_storage=False,
+        native_config={},
+    )
+    bundle = Bundle(agent_code="demo", version="1.0.0", prompt="hello")
+    client = SimpleNamespace(fetch=AsyncMock(return_value=bundle))
+    syncer = ConfigSynchronizer(settings, client)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(syncer.driver, "revision_identity_extras", lambda _s: legacy_extras)
+        legacy_revision = syncer._compute_revision(bundle, [], None)
+    legacy_dir = settings.root / legacy_revision
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / config_file).write_text("legacy-content\n", encoding="utf-8")
+    (legacy_dir / "manifest.json").write_text(json.dumps({"revision": legacy_revision}), encoding="utf-8")
+    (settings.root / "current").symlink_to(legacy_revision, target_is_directory=True)
+
+    upgraded = await syncer.sync()
+    assert upgraded.revision != legacy_revision
+    assert (settings.root / "current").resolve() == upgraded.path.resolve()
+
+    repeated = await syncer.sync()
+    assert repeated.revision == upgraded.revision
+
+    (upgraded.path / config_file).write_text("tampered\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="managed snapshot was modified"):
+        await syncer.sync()

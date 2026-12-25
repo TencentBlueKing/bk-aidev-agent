@@ -7,6 +7,13 @@ from ...enums import EngineType
 from ...protocols.models import Settings
 from ...services.proxies import CredentialStore, PlatformModelProxy
 
+_SANDBOX_DEFAULT_ENV = {
+    "OPENCODE_DISABLE_MODELS_FETCH": "1",
+    "OPENCODE_DISABLE_AUTOUPDATE": "1",
+    "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+    "DO_NOT_TRACK": "1",
+}
+
 
 def _configure_proxy_profile(settings: Settings, address: str) -> None:
     """将 OpenCode 平台模型入口指向本地回环 model_proxy，彻底移除引擎子进程凭据。"""
@@ -30,6 +37,10 @@ class OpenCodeLauncher(BaseRuntimeRunner):
     binary_name = "opencode"
     display_name = "OpenCode"
     prewarm_sessions = True
+
+    def configure_settings(self, settings: Settings) -> None:
+        for key, value in _SANDBOX_DEFAULT_ENV.items():
+            settings.engine_env.setdefault(key, value)
 
     def configure_proxy_profile(self, settings: Settings, address: str) -> None:
         _configure_proxy_profile(settings, address)

@@ -275,9 +275,7 @@ class AsyncBaseClient:
     async def get(self, path: str, params: dict) -> dict:
         return await self.get_openapi("resource/v1/" + path.lstrip("/"), params)
 
-    async def download_bytes(self, url: str) -> bytes:
-        if origin(url) not in self.allowed_origins:
-            raise PlatformError("Skill download origin is not allowed")
+    async def _stream_download_bytes(self, url: str) -> bytes:
         chunks = bytearray()
         try:
             async with self.download_client.stream("GET", url) as response:
@@ -287,3 +285,15 @@ class AsyncBaseClient:
         except httpx.HTTPError:
             raise PlatformError("Skill download failed") from None
         return bytes(chunks)
+
+    async def download_bytes(self, url: str) -> bytes:
+        if origin(url) not in self.allowed_origins:
+            raise PlatformError("Skill download origin is not allowed")
+        return await self._stream_download_bytes(url)
+
+    async def download_temporary_bytes(self, url: str) -> bytes:
+        """从平台已鉴权接口签发的临时 HTTPS 下载地址拉取字节流，拒绝回环/链路本地与非白名单源。"""
+        target_origin = origin(url, allow_http=False, allow_local=False)
+        if self.settings.download_origins and target_origin not in self.allowed_origins:
+            raise PlatformError("Skill download origin is not allowed")
+        return await self._stream_download_bytes(url)
