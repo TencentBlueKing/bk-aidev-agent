@@ -2,7 +2,7 @@
 
 from django.db import models
 
-__all__ = ["Checkpoint", "Write", "EventSubscription", "EventDelivery"]
+__all__ = ["Checkpoint", "Write", "EventSubscription", "EventDelivery", "OutputStreamEvent"]
 
 
 class Checkpoint(models.Model):
@@ -83,3 +83,15 @@ class EventDelivery(models.Model):
             models.UniqueConstraint(fields=["subscription", "event_id"], name="unique_event_delivery"),
         ]
         indexes = [models.Index(fields=["status", "available_at"], name="event_delivery_ready")]
+
+
+class OutputStreamEvent(models.Model):
+    trace_id = models.CharField(max_length=64)
+    sequence = models.PositiveIntegerField()
+    payload = models.JSONField()
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["trace_id", "sequence"], name="unique_output_stream_event"),
+        ]

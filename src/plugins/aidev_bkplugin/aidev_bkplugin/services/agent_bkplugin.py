@@ -44,6 +44,7 @@ from .agent_execution import AgentExecutor, build_execute_kwargs
 from .agent_helpers import AgentHelper
 from .agent_session import SessionManager
 from .background_dispatch import attach_trace_context, capture_trace_context, detach_trace_context
+from .execution_preview import OutputStreamObserver
 from .producer_resources import ProducerResourceManager
 from .tool_popularity import DjangoToolPopularityStore
 from ..enums import PluginPollTaskState
@@ -364,9 +365,10 @@ class BkpluginAgentRunner(ABC):
 class BkpluginChat(BkpluginAgentRunner):
     agent_type = AgentType.CHAT
 
-    def __init__(self, *, chat_history: list[dict], **kwargs):
+    def __init__(self, *, chat_history: list[dict], preview_trace_id: str = "", **kwargs):
         super().__init__(**kwargs)
         self.chat_history = chat_history
+        self.preview_trace_id = preview_trace_id
 
     def _do_execute(self) -> str:
         session_code, turn_id, ek, manager = self._prepare_execution_context()
@@ -395,12 +397,15 @@ class BkpluginChat(BkpluginAgentRunner):
 
     def _do_dispatch_async(self) -> dict:
         session_code, turn_id, ek, _ = self._prepare_execution_context()
-        return self._enqueue_background(
-            session_code,
-            turn_id,
-            self._merge_execute_payload(ek, turn_id),
-            chat_context=self._build_chat_context(),
-        )
+        payload = self._merge_execute_payload(ek, turn_id)
+        # Only the trusted BPF adapter may opt into execution preview.
+        payload.pop("_preview_trace_id", None)
+        if self.preview_trace_id and not ek.resume:
+            payload["_preview_trace_id"] = self.preview_trace_id
+        storage = self._enqueue_background(session_code, turn_id, payload, chat_context=self._build_chat_context())
+        if payload.get("_preview_trace_id"):
+            storage["output_stream_enabled"] = True
+        return storage
 
     def invoke_agent(
         self,
@@ -420,6 +425,8 @@ class BkpluginChat(BkpluginAgentRunner):
                     on_started=lambda session, _: manager.update_session_status(session, SessionsStatus.PENDING.value),
                     publish_to_queue=False,
                 )
+                if self.preview_trace_id:
+                    runner.observer = OutputStreamObserver(self.preview_trace_id)
             resources = ProducerResourceManager(
                 AgentResourceManager(username=self.username) if self.username else resource_manager_factory(), runner
             )
@@ -540,6 +547,7 @@ def build_bkplugin_runner(
     username: str | None = None,
     plugin_context: list | None = None,
     agent_type: AgentType | None = None,
+    preview_trace_id: str = "",
 ) -> BkpluginAgentRunner:
     """构造 Chat / Flow 执行器。
 
@@ -563,7 +571,7 @@ def build_bkplugin_runner(
     )
     if agent_type is AgentType.FLOW:
         return BkpluginFlow(**runner_kwargs)
-    return BkpluginChat(chat_history=chat_history or [], **runner_kwargs)
+    return BkpluginChat(chat_history=chat_history or [], preview_trace_id=preview_trace_id, **runner_kwargs)
 
 
 @shared_task(
@@ -581,7 +589,10 @@ def run_bkplugin_background_agent_task(
 ) -> None:
     token = attach_trace_context(trace_context)
     try:
+        # 预览标识只用于构造 runner，不传给模型。
+        preview_trace_id = execute_payload.pop("_preview_trace_id", "")
         runner = build_bkplugin_runner(
+            preview_trace_id=preview_trace_id,
             execute_kwargs=execute_payload,
             username=username,
             agent_type=AgentType(agent_type_value),
@@ -596,7 +607,7 @@ def run_bkplugin_background_agent_task(
 # ---------------------------------------------------------------------------
 
 
-def build_bkplugin_runner_from_plugin(inputs: Any, context: Any) -> BkpluginAgentRunner:
+def build_bkplugin_runner_from_plugin(inputs: Any, context: Any, *, preview_trace_id: str = "") -> BkpluginAgentRunner:
     """从插件 ``inputs`` / ``context`` 构造 runner。
 
     使用鸭子类型，仅访问以下属性：
@@ -615,6 +626,7 @@ def build_bkplugin_runner_from_plugin(inputs: Any, context: Any) -> BkpluginAgen
         input_text=getattr(inputs, "input", None) or "",
         username=username,
         plugin_context=getattr(inputs, "context", None) or [],
+        preview_trace_id=preview_trace_id,
     )
 
 

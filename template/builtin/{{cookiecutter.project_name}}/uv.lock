@@ -52,10 +52,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aidev-agent", extras = ["opentelemetry"], specifier = "==3.2.0rc304" },
-    { name = "aidev-ai-blueking", specifier = "==3.2.0b7" },
+    { name = "aidev-ai-blueking", specifier = "==3.2.0b11" },
     { name = "aidev-bkplugin", specifier = "==3.2.0rc304" },
     { name = "aidev-wxbot", specifier = "==3.2.0rc304" },
-    { name = "bk-plugin-framework", specifier = "==2.3.15" },
+    { name = "bk-plugin-framework", specifier = "==2.3.16" },
     { name = "bkapi-bk-apigateway", specifier = "==1.0.12" },
     { name = "blueapps", extras = ["opentelemetry"], specifier = "==4.16rc8" },
     { name = "celery", specifier = "==5.4.0" },
@@ -139,15 +139,15 @@ opentelemetry = [
 
 [[package]]
 name = "aidev-ai-blueking"
-version = "3.2.0b7"
+version = "3.2.0b11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aidev-agent" },
     { name = "django" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c6/49/7cb3e6675210d8828b33c07efc9cc113622a3bcf8a0f916e286be0885a86/aidev_ai_blueking-3.2.0b7.tar.gz", hash = "sha256:dcbd9a8e2e8c6b16caf454f7785e068a0e95687347d736320f7f9eb229380cd6", size = 3733199, upload-time = "2026-12-15T11:48:33.603Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bd/3d/2bd72468311b729a0651572d91e0c1eded2cbfd9ed269ba584a6a4d0e92c/aidev_ai_blueking-3.2.0b11.tar.gz", hash = "sha256:1ebd1847240a41c1e24582aa0c91613d0e94a7d3cfa8a1815b1097f14d5d6c46", size = 3741822, upload-time = "2026-12-24T02:50:36.814Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9b/60/8afc71bde60fff76fefc09aa4435ea4757f089477e226768d7f0c3ba250c/aidev_ai_blueking-3.2.0b7-py3-none-any.whl", hash = "sha256:5be5b5acd92c7416602ca1337aa7f8252fa8ea23fc7a59b0b32519f49479bec5", size = 3790959, upload-time = "2026-12-15T11:48:31.966Z" },
+    { url = "https://files.pythonhosted.org/packages/76/e0/7814bd14c2d77e077e5c3246f95911722a203e18f21ab494b710b4784341/aidev_ai_blueking-3.2.0b11-py3-none-any.whl", hash = "sha256:964f187dd9d844b772d26a392cc96d7c8bb28a047201217b782b50ae2b5b120e", size = 3799117, upload-time = "2026-12-24T02:49:29.76Z" },
 ]
 
 [[package]]
@@ -360,7 +360,7 @@ gm = [
 
 [[package]]
 name = "bk-plugin-framework"
-version = "2.3.15"
+version = "2.3.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "apigw-manager" },
@@ -370,9 +370,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "werkzeug" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7f/34/df783d55a583197f1ab259c93a73c4b57bbbac2fcf96db61a61598c6e2a5/bk_plugin_framework-2.3.15.tar.gz", hash = "sha256:0e627fcc2a84c14ee5bd66293481467f9bba0a58938e160a9fdeb30f271d866c", size = 29448, upload-time = "2026-07-01T11:39:10.395Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/ea/7c5d05a8b55435ae3a510461fe00e716ce19da6f1cf600a0270d3e4bb40b/bk_plugin_framework-2.3.16.tar.gz", hash = "sha256:c65911c8ec8b66b4dad9b7a11f72aac3089123c516d7dfdd4f3bd6bc5e7a54e7", size = 31606, upload-time = "2026-12-24T07:30:38.034Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/db/cf/f65cee8f20b542a0ca3111be6b2314d86e4d1f914886319f145bf74e6e4a/bk_plugin_framework-2.3.15-py3-none-any.whl", hash = "sha256:0b50a5b7a4bcb6cea26772034ab056c3039ce80ab60d306dbb77c0419709db7f", size = 82963, upload-time = "2026-07-01T11:39:09.326Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/f9/456656c9555c5f545bb3dee795e71e270c38d7197f7c6aaf2e3fe9efd5e8/bk_plugin_framework-2.3.16-py3-none-any.whl", hash = "sha256:bd1467e134332744f638415e962e044937e2298930d128329c5aeff2ff7304be", size = 87426, upload-time = "2026-12-24T07:30:36.929Z" },
 ]
 
 [[package]]

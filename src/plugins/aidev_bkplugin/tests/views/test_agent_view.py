@@ -1,19 +1,9 @@
 # -*- coding: utf-8 -*-
 
-import sys
-import types
 from types import SimpleNamespace
 
 import pytest
-
-base_mod = types.ModuleType("aidev_bkplugin.views.base")
-base_mod.PluginViewSet = object
-sys.modules.setdefault(base_mod.__name__, base_mod)
-
-from aidev_bkplugin.views import agent as agent_mod  # noqa: E402
-
-if sys.modules.get(base_mod.__name__) is base_mod:
-    del sys.modules[base_mod.__name__]
+from aidev_bkplugin.views import agent as agent_mod
 
 
 def test_agent_info_keeps_role_template_and_variables(mocker):

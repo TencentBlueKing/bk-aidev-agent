@@ -1,18 +1,28 @@
 # -*- coding: utf-8 -*-
 
 from logging import getLogger
+from threading import Lock
 
+from aidev_agent.enums import ChannelType
+from cachetools import TTLCache
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied
+from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from aidev_bkplugin.packages.apigw.permissions import ApigwPermission
+from aidev_bkplugin.packages.drf.renderers import APIRenderer
 from aidev_bkplugin.permissions import AgentPluginPermission
-from aidev_agent.enums import ChannelType
 from aidev_bkplugin.services.agent_helpers import AgentHelper
+from aidev_bkplugin.services.execution_preview import (
+    PREVIEW_ERROR_MESSAGES,
+    get_preview_execution_error,
+    get_turn_reasoning_messages,
+)
 from aidev_bkplugin.views.agent import AgentInfoViewSet
-from aidev_bkplugin.views.base import PluginViewSet
+from aidev_bkplugin.views.base import PluginResourceManager, PluginViewSet
 from aidev_bkplugin.views.chat import ChatCompletionViewSet
 from aidev_bkplugin.views.llm import LLMViewSet
 from aidev_bkplugin.views.session import ChatSessionContentViewSet, ChatSessionViewSet
@@ -21,6 +31,10 @@ from aidev_bkplugin.views.user_operation import UserOperationViewSet
 USER_MODEL = get_user_model()
 
 logger = getLogger(__name__)
+
+# Cache only the filtered turn in this process, never the full conversation.
+_reasoning_cache = TTLCache(maxsize=64, ttl=30)
+_reasoning_lock = Lock()
 
 
 class OpenapiPluginViewSet(PluginViewSet):
@@ -81,6 +95,84 @@ class OpenapiChatSessionContentViewSet(OpenapiPluginViewSet, ChatSessionContentV
     pass
 
 
+class OpenapiPluginExecutionViewSet(PluginViewSet):
+    """标准插件执行的查询接口。"""
+
+    authentication_classes = []
+    # 此接口校验原调用应用和节点执行标识，用户取自执行记录。
+    permission_classes = []
+    renderer_classes = [APIRenderer]
+    http_method_names = ["get"]
+    lookup_field = "trace_id"
+    lookup_value_regex = r"[a-zA-Z0-9_-]{1,64}"
+
+    @staticmethod
+    def _error(reason: str, status_code: int) -> Response:
+        return Response(
+            data={"message": PREVIEW_ERROR_MESSAGES[reason], "reason": reason},
+            status=status_code,
+        )
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        data = response.data if isinstance(response, Response) else None
+        reason = data.get("reason") if isinstance(data, dict) else None
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if reason:
+            response.data["data"] = {"reason": reason}
+        response["Cache-Control"] = "no-store"
+        return response
+
+    @action(["GET"], url_path="reasoning", detail=True)
+    def reasoning(self, request, trace_id: str, **kwargs):
+        """读取本次插件执行所属会话轮次的思考消息。"""
+        # 终态思考只需读取执行记录，不依赖实时事件生产者。
+        from bk_plugin_framework.constants import State
+
+        try:
+            from bk_plugin_framework.kit import execution as execution_api
+        except ImportError:
+            return self._error("unsupported", status.HTTP_404_NOT_FOUND)
+
+        if not execution_api.verified_caller_app_code(request):
+            return self._error("not_found", status.HTTP_404_NOT_FOUND)
+        try:
+            execution = execution_api.get_execution(trace_id)
+            if execution is None:
+                return self._error("not_found", status.HTTP_404_NOT_FOUND)
+            execution_api.require_execution_caller(request, execution)
+        except PermissionDenied:
+            return self._error("not_found", status.HTTP_404_NOT_FOUND)
+        except execution_api.InvalidExecutionRecord:
+            return self._error("unsupported", status.HTTP_409_CONFLICT)
+
+        reason = get_preview_execution_error(execution, request)
+        if reason is not None:
+            return self._error(reason, status.HTTP_404_NOT_FOUND if reason == "not_found" else status.HTTP_409_CONFLICT)
+        if execution.state not in {State.SUCCESS, State.FAIL}:
+            return self._error("not_ready", status.HTTP_409_CONFLICT)
+
+        from aidev_bkplugin.services.agent_session import SessionManager
+
+        storage = execution.storage
+        session_code, turn_id = storage.get("session_code"), storage.get("turn_id")
+        if not session_code or not turn_id:
+            return self._error("unsupported", status.HTTP_409_CONFLICT)
+        tenant_id = storage.get("preview_tenant", {}).get("id", "")
+        username = storage.get("plugin_username") or ""
+        key = (tenant_id, trace_id, session_code, turn_id, username)
+        with _reasoning_lock:
+            messages = _reasoning_cache.get(key)
+        if messages is None:
+            resource_manager = PluginResourceManager(username="", tenant_id=tenant_id) if tenant_id else None
+            contents = SessionManager(username, resource_manager=resource_manager).list_session_contents(session_code)
+            messages = get_turn_reasoning_messages(contents, turn_id)
+            # A terminal execution can precede the final history write.
+            if messages and sum(len(text) for m in messages for text in m["content"]) <= 65536:
+                with _reasoning_lock:
+                    _reasoning_cache[key] = messages
+        return Response(data={"messages": messages})
+
+
 class OpenapiAgentInfoViewSet(OpenapiPluginViewSet, AgentInfoViewSet):
     pass
 
@@ -91,5 +183,3 @@ class OpenapiUserOperationViewSet(OpenapiPluginViewSet, UserOperationViewSet):
 
 class OpenapiLLMViewSet(OpenapiPluginViewSet, LLMViewSet):
     """应用态 LLM 列表接口：供小鲸等已发布智能体入口拉取空间可用模型。"""
-
-    pass
