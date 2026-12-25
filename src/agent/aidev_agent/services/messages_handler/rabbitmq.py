@@ -94,8 +94,7 @@ class RabbitMQControlMixin:
     ) -> str:
         payload = encode_input(run_id, message_id, content, configuration=configuration)
         try:
-            with self._with_channel() as channel:
-                channel.confirm_delivery()
+            with self._with_channel(confirm=True) as channel:
                 channel.basic_publish(
                     exchange="",
                     routing_key=self._get_producer_lock_queue_name(thread_id),
@@ -171,6 +170,7 @@ class _RabbitMQConsumerMixin:
     CONSUMER_QUEUE_PREFIX = QueueNamePrefixes.CONSUMER_CONTROL
     CONSUMER_EXIT_QUEUE_PREFIX = QueueNamePrefixes.CONSUMER_EXIT
     CANCEL_QUEUE_PREFIX = QueueNamePrefixes.CANCEL_SIGNAL
+    CANCEL_EVENTS_EXCHANGE = "aidev_agent.cancel.events"
     STOPPED_QUEUE_PREFIX = QueueNamePrefixes.STOPPED_SIGNAL
     CONSUMER_QUEUE_TTL_MS = QueueTTLConfig.QUEUE_EXPIRE_MS
     CONSUMER_EXIT_MSG_TTL_MS = QueueTTLConfig.CONSUMER_EXIT_MSG_TTL_MS
@@ -179,11 +179,19 @@ class _RabbitMQConsumerMixin:
     WAIT_POLL_INTERVAL = QueueTTLConfig.WAIT_POLL_INTERVAL
 
     @contextlib.contextmanager
-    def _with_channel(self):
-        """获取临时 RabbitMQ channel，并确保用完后关闭。"""
+    def _with_channel(self, *, confirm: bool = False):
+        """获取 RabbitMQ channel；连接池可用时复用长生命周期 channel，并隔离 channel 级异常。"""
+        pool = getattr(self, "_connection_pool", None)
+        if pool is not None and hasattr(pool, "channel"):
+            with pool.channel(confirm=confirm) as channel:
+                yield channel
+            return
+
         with self._with_connection() as connection:
             channel = connection.channel()
             try:
+                if confirm:
+                    channel.confirm_delivery()
                 yield channel
             finally:
                 if getattr(channel, "is_open", False):
@@ -544,8 +552,60 @@ class _RabbitMQConsumerMixin:
             properties=pika.BasicProperties(delivery_mode=2),
         )
 
+    def _publish_cancel_event(self, channel: Any, thread_id: str, run_id: str | None) -> None:
+        """向共享取消事件交换机广播取消通知，供订阅方在内存中零轮询感知。"""
+        declared_pid = getattr(self, "_cancel_exchange_declared_pid", 0)
+        current_pid = os.getpid()
+        if declared_pid != current_pid:
+            channel.exchange_declare(
+                exchange=self.CANCEL_EVENTS_EXCHANGE,
+                exchange_type="fanout",
+                durable=True,
+            )
+            self._cancel_exchange_declared_pid = current_pid
+        event = {"thread_id": thread_id, "run_id": run_id, "cancelled": True, "ts": time.time()}
+        channel.basic_publish(
+            exchange=self.CANCEL_EVENTS_EXCHANGE,
+            routing_key="",
+            body=json.dumps(event).encode(),
+        )
+
+    def _check_durable_cancel_queue(self, thread_id: str, run_id: str | None = None) -> bool:
+        """回查持久化取消队列（用于启动前早到取消与推订阅降级兜底）。"""
+        with self._with_channel() as channel:
+            cancel_queue = self._get_cancel_queue_name(thread_id)
+
+            # 先被动声明检查队列是否存在
+            try:
+                channel.queue_declare(queue=cancel_queue, passive=True)
+            except Exception:
+                # 队列不存在，没有取消信号
+                return False
+
+            # peek：取出后放回
+            method_frame, _, body = channel.basic_get(queue=cancel_queue, auto_ack=False)
+            if not method_frame:
+                return False
+
+            # 放回消息（让后续检查也能看到）
+            channel.basic_reject(delivery_tag=method_frame.delivery_tag, requeue=True)
+
+            try:
+                # 兼容滚动发布中旧 request_cancel() 写入的 session 级信号。
+                if body == b"1":
+                    return True
+                data = json.loads(body)
+                if not isinstance(data, dict):
+                    return False
+                signal_run_id = data.get("run_id")
+                if run_id and signal_run_id and signal_run_id != run_id:
+                    return False
+                return bool(data.get("cancelled", False))
+            except (json.JSONDecodeError, KeyError):
+                return False
+
     def set_cancel_signal(self, thread_id: str, run_id: str | None = None) -> bool:
-        """设置跨进程取消信号（通过 RabbitMQ 队列）
+        """设置跨进程取消信号（双写持久化队列与共享 fanout 交换机）
 
         可以从任意进程调用，生产者/消费者会通过 check_cancel_signal() 检测到取消。
 
@@ -564,20 +624,27 @@ class _RabbitMQConsumerMixin:
                 with self._with_channel() as channel:
                     channel.queue_declare(queue=cancel_queue, passive=True)
                     self._publish_signal(channel, cancel_queue, payload)
+                    self._publish_cancel_event(channel, thread_id, run_id)
             except pika.exceptions.ChannelClosedByBroker as exc:
                 if exc.reply_code != 404:
+                    self._cancel_exchange_declared_pid = 0
                     raise
                 with self._with_channel() as channel:
                     self._declare_signal_queue(channel, cancel_queue, self.CANCEL_SIGNAL_TTL_MS)
                     self._publish_signal(channel, cancel_queue, payload)
+                    self._publish_cancel_event(channel, thread_id, run_id)
+            subscriber = getattr(self, "_cancel_subscriber", None)
+            if subscriber is not None:
+                subscriber.record(thread_id, run_id, remote_queue_exists=True)
             logger.info("Cancel signal set for thread_id=%s run_id=%s", thread_id, run_id)
             return True
         except Exception as e:
+            self._cancel_exchange_declared_pid = 0
             logger.error(f"Failed to set cancel signal for thread_id={thread_id}: {e}")
             return False
 
     def check_cancel_signal(self, thread_id: str, run_id: str | None = None) -> bool:
-        """检查是否存在取消信号（peek 模式，不消费消息）
+        """检查是否存在取消信号（推订阅健康时热路径零轮询，启动首检与断线时回查持久化队列）
 
         用于生产者/消费者定期检查是否需要停止。
 
@@ -588,41 +655,29 @@ class _RabbitMQConsumerMixin:
         Returns:
             True 表示存在取消信号，应该停止
         """
+        subscriber = getattr(self, "_cancel_subscriber", None)
+        healthy_epoch: int | None = None
+        if subscriber is not None:
+            subscriber.ensure_started()
+            if subscriber.is_cancelled(thread_id, run_id):
+                return True
+            if subscriber.is_checked_at_current_epoch(thread_id, run_id):
+                return False
+            # 必须在查询持久化队列前捕获当前健康 epoch，避免查询与建链间隙漏掉取消事件。
+            healthy_epoch = subscriber.healthy_epoch()
+
         try:
-            with self._with_channel() as channel:
-                cancel_queue = self._get_cancel_queue_name(thread_id)
-
-                # 先被动声明检查队列是否存在
-                try:
-                    channel.queue_declare(queue=cancel_queue, passive=True)
-                except Exception:
-                    # 队列不存在，没有取消信号
-                    return False
-
-                # peek：取出后放回
-                method_frame, _, body = channel.basic_get(queue=cancel_queue, auto_ack=False)
-                if not method_frame:
-                    return False
-
-                # 放回消息（让后续检查也能看到）
-                channel.basic_reject(delivery_tag=method_frame.delivery_tag, requeue=True)
-
-                try:
-                    # 兼容滚动发布中旧 request_cancel() 写入的 session 级信号。
-                    if body == b"1":
-                        return True
-                    data = json.loads(body)
-                    if not isinstance(data, dict):
-                        return False
-                    signal_run_id = data.get("run_id")
-                    if run_id and signal_run_id and signal_run_id != run_id:
-                        return False
-                    return bool(data.get("cancelled", False))
-                except (json.JSONDecodeError, KeyError):
-                    return False
+            cancelled = self._check_durable_cancel_queue(thread_id, run_id)
         except Exception as e:
             logger.warning(f"Error checking cancel signal for thread_id={thread_id}: {e}")
             return False
+
+        if subscriber is not None:
+            if cancelled:
+                subscriber.record(thread_id, run_id, remote_queue_exists=True)
+            elif healthy_epoch is not None and subscriber.healthy_epoch() == healthy_epoch:
+                subscriber.mark_checked(thread_id, run_id, healthy_epoch)
+        return cancelled
 
     def clear_cancel_signal(self, thread_id: str, run_id: str | None = None) -> None:
         """清除取消信号（在流结束后调用）
@@ -631,6 +686,13 @@ class _RabbitMQConsumerMixin:
             thread_id: 线程ID / session_code
             run_id: 本轮运行 ID；非空时只清理同一轮或旧版无作用域信号
         """
+        subscriber = getattr(self, "_cancel_subscriber", None)
+        if subscriber is not None:
+            had_cancel, had_remote_hint, was_checked = subscriber.clear(thread_id, run_id)
+            if subscriber.is_healthy() and was_checked and not had_cancel and not had_remote_hint:
+                # 正常会话已通过推订阅确认从未触发取消，跳过远端 passive 检查以消除尾声 404。
+                return
+
         try:
             with self._with_channel() as channel:
                 cancel_queue = self._get_cancel_queue_name(thread_id)
@@ -931,6 +993,269 @@ class _RabbitMQConsumerMixin:
                     channel.close()
 
 
+class _RabbitMQCancelSubscriber:
+    """进程级取消事件推订阅器。
+
+    维护单条独立 RabbitMQ 连接与临时独占队列，订阅共享 fanout 交换机上的取消事件，
+    将热路径 `check_cancel_signal()` 降为进程内 O(1) 内存查询；
+    仅在每个 run 首次检查或推订阅断线重连后新纪元回查一次持久化取消队列，兜底早到取消与断线窗口。
+    """
+
+    _MAX_CACHE_ENTRIES = 4096
+    _RECONNECT_BASE_DELAY = 1.0
+    _RECONNECT_MAX_DELAY = 10.0
+
+    def __init__(
+        self,
+        rabbitmq_url: str,
+        exchange_name: str,
+        *,
+        ttl_seconds: float = QueueTTLConfig.CANCEL_SIGNAL_TTL_MS / 1000.0,
+        connection_timeout: float = 10.0,
+    ) -> None:
+        self._rabbitmq_url = rabbitmq_url
+        self._exchange_name = exchange_name
+        self._ttl_seconds = max(60.0, float(ttl_seconds))
+        self._connection_timeout = connection_timeout
+        self._pid = os.getpid()
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._healthy = False
+        self._epoch = 0
+        self._cancelled: dict[tuple[str, str | None], float] = {}
+        self._checked: dict[tuple[str, str | None], tuple[int, float]] = {}
+        self._remote_hints: dict[str, float] = {}
+
+    def _ensure_process(self) -> None:
+        """子进程 fork 后重置状态，避免继承父进程的失效线程与旧连接。"""
+        current_pid = os.getpid()
+        if current_pid == self._pid:
+            return
+        with self._lock:
+            if current_pid == self._pid:
+                return
+            self._pid = current_pid
+            self._stop_event = threading.Event()
+            self._thread = None
+            self._healthy = False
+            self._epoch = 0
+            self._cancelled = {}
+            self._checked = {}
+            self._remote_hints = {}
+
+    def ensure_started(self) -> None:
+        """惰性启动后台推订阅线程。"""
+        self._ensure_process()
+        with self._lock:
+            if self._stop_event.is_set():
+                return
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name=f"rabbitmq-cancel-sub-{self._pid}",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def _prune_unlocked(self, now: float) -> None:
+        if len(self._cancelled) > self._MAX_CACHE_ENTRIES:
+            self._cancelled = {k: exp for k, exp in self._cancelled.items() if exp > now}
+        if len(self._checked) > self._MAX_CACHE_ENTRIES:
+            self._checked = {k: v for k, v in self._checked.items() if v[1] > now and v[0] == self._epoch}
+        if len(self._remote_hints) > self._MAX_CACHE_ENTRIES:
+            self._remote_hints = {k: exp for k, exp in self._remote_hints.items() if exp > now}
+
+    def is_healthy(self) -> bool:
+        self._ensure_process()
+        with self._lock:
+            return self._healthy
+
+    def healthy_epoch(self) -> int | None:
+        self._ensure_process()
+        with self._lock:
+            return self._epoch if self._healthy else None
+
+    def is_cancelled(self, thread_id: str, run_id: str | None = None) -> bool:
+        self._ensure_process()
+        now = time.monotonic()
+        with self._lock:
+            unscoped_exp = self._cancelled.get((thread_id, None))
+            if unscoped_exp is not None:
+                if unscoped_exp > now:
+                    return True
+                self._cancelled.pop((thread_id, None), None)
+            if run_id is not None:
+                scoped_exp = self._cancelled.get((thread_id, run_id))
+                if scoped_exp is not None:
+                    if scoped_exp > now:
+                        return True
+                    self._cancelled.pop((thread_id, run_id), None)
+                return False
+            expired_keys = []
+            for key, exp in self._cancelled.items():
+                if key[0] != thread_id:
+                    continue
+                if exp > now:
+                    return True
+                expired_keys.append(key)
+            for key in expired_keys:
+                self._cancelled.pop(key, None)
+            return False
+
+    def is_checked_at_current_epoch(self, thread_id: str, run_id: str | None = None) -> bool:
+        self._ensure_process()
+        now = time.monotonic()
+        with self._lock:
+            if not self._healthy:
+                return False
+            entry = self._checked.get((thread_id, run_id))
+            if entry is None:
+                return False
+            epoch, expires_at = entry
+            if epoch == self._epoch and expires_at > now:
+                return True
+            self._checked.pop((thread_id, run_id), None)
+            return False
+
+    def mark_checked(self, thread_id: str, run_id: str | None, epoch: int) -> None:
+        self._ensure_process()
+        now = time.monotonic()
+        with self._lock:
+            if not self._healthy or self._epoch != epoch:
+                return
+            self._prune_unlocked(now)
+            self._checked[(thread_id, run_id)] = (epoch, now + self._ttl_seconds)
+
+    def record(self, thread_id: str, run_id: str | None = None, *, remote_queue_exists: bool = False) -> None:
+        self._ensure_process()
+        now = time.monotonic()
+        expires_at = now + self._ttl_seconds
+        with self._lock:
+            self._prune_unlocked(now)
+            self._cancelled[(thread_id, run_id)] = expires_at
+            if remote_queue_exists:
+                self._remote_hints[thread_id] = expires_at
+
+    def clear(self, thread_id: str, run_id: str | None = None) -> tuple[bool, bool, bool]:
+        """清理本地取消状态，返回 `(had_cancel, had_remote_hint, was_checked_at_current_epoch)`。"""
+        self._ensure_process()
+        now = time.monotonic()
+        with self._lock:
+            had_cancel = False
+            if run_id is None:
+                for key in [k for k in self._cancelled if k[0] == thread_id]:
+                    exp = self._cancelled.pop(key)
+                    if exp > now:
+                        had_cancel = True
+            else:
+                for key in ((thread_id, run_id), (thread_id, None)):
+                    exp = self._cancelled.pop(key, None)
+                    if exp is not None and exp > now:
+                        had_cancel = True
+
+            was_checked = False
+            if run_id is None:
+                for key in [k for k in self._checked if k[0] == thread_id]:
+                    epoch, exp = self._checked.pop(key)
+                    if self._healthy and epoch == self._epoch and exp > now:
+                        was_checked = True
+            else:
+                checked_entry = self._checked.pop((thread_id, run_id), None)
+                if checked_entry is not None:
+                    epoch, exp = checked_entry
+                    was_checked = self._healthy and epoch == self._epoch and exp > now
+
+            hint_exp = self._remote_hints.get(thread_id)
+            had_remote_hint = hint_exp is not None and hint_exp > now
+            has_other_cancel = any(k[0] == thread_id and exp > now for k, exp in self._cancelled.items())
+            if run_id is None or not has_other_cancel:
+                self._remote_hints.pop(thread_id, None)
+
+            return had_cancel, had_remote_hint, was_checked
+
+    def _on_message(self, _channel: Any, _method: Any, _properties: Any, body: bytes) -> None:
+        try:
+            data = json.loads(body)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(data, dict) or not data.get("cancelled", False):
+            return
+        thread_id = data.get("thread_id")
+        if not isinstance(thread_id, str) or not thread_id:
+            return
+        run_id = data.get("run_id")
+        if run_id is not None and not isinstance(run_id, str):
+            run_id = str(run_id)
+        self.record(thread_id, run_id, remote_queue_exists=True)
+
+    def _mark_unhealthy(self) -> None:
+        with self._lock:
+            self._healthy = False
+            self._checked.clear()
+
+    def _mark_healthy(self) -> None:
+        with self._lock:
+            self._epoch += 1
+            self._checked.clear()
+            self._healthy = True
+
+    def _open_connection(self) -> pika.BlockingConnection:
+        params = pika.URLParameters(self._rabbitmq_url)
+        params.heartbeat = 60
+        params.blocked_connection_timeout = self._connection_timeout
+        return pika.BlockingConnection(params)
+
+    def _run_loop(self) -> None:
+        backoff = self._RECONNECT_BASE_DELAY
+        while not self._stop_event.is_set():
+            connection: pika.BlockingConnection | None = None
+            channel: Any = None
+            try:
+                connection = self._open_connection()
+                channel = connection.channel()
+                channel.exchange_declare(
+                    exchange=self._exchange_name,
+                    exchange_type="fanout",
+                    durable=True,
+                )
+                declared = channel.queue_declare(queue="", exclusive=True, auto_delete=True)
+                queue_name = declared.method.queue
+                channel.queue_bind(exchange=self._exchange_name, queue=queue_name)
+                channel.basic_consume(
+                    queue=queue_name,
+                    on_message_callback=self._on_message,
+                    auto_ack=True,
+                )
+                self._mark_healthy()
+                backoff = self._RECONNECT_BASE_DELAY
+                while not self._stop_event.is_set() and connection.is_open and channel.is_open:
+                    connection.process_data_events(time_limit=0.5)
+            except Exception as exc:
+                if not self._stop_event.is_set():
+                    logger.warning("RabbitMQ cancel subscriber disconnected, retrying in %.1fs: %s", backoff, exc)
+            finally:
+                self._mark_unhealthy()
+                if channel is not None and getattr(channel, "is_open", False):
+                    with contextlib.suppress(Exception):
+                        channel.close()
+                if connection is not None and getattr(connection, "is_open", False):
+                    with contextlib.suppress(Exception):
+                        connection.close()
+            if self._stop_event.is_set():
+                break
+            self._stop_event.wait(backoff)
+            backoff = min(backoff * 2.0, self._RECONNECT_MAX_DELAY)
+
+    def close(self) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+        self._mark_unhealthy()
+
+
 class RabbitMQConnectionPool:
     """RabbitMQ 连接池
 
@@ -940,10 +1265,10 @@ class RabbitMQConnectionPool:
     - 连接池大小可配置
     - 自动检测并移除失效连接
     - 线程安全
-    - 支持上下文管理器方式获取连接
+    - 支持上下文管理器方式获取连接与长生命周期 channel
     """
 
-    def __init__(self, rabbitmq_url: str, pool_size: int = 5, connection_timeout: float = 10.0):
+    def __init__(self, rabbitmq_url: str, pool_size: int = 16, connection_timeout: float = 10.0):
         """
         Args:
             rabbitmq_url: RabbitMQ 连接 URL
@@ -969,6 +1294,8 @@ class RabbitMQConnectionPool:
         self._rotation_in_flight = False
         self._connection_generations: dict[int, int] = {}
         self._leases: dict[int, dict[str, Any]] = {}
+        # 每条池连接缓存 1 个非 confirm 长生命周期 channel，消除每次操作的 channel.open/close 往返。
+        self._cached_channels: dict[int, Any] = {}
 
         # 连接池是否已关闭
         self._closed = False
@@ -996,6 +1323,7 @@ class RabbitMQConnectionPool:
             self._rotation_in_flight = False
             self._connection_generations = {}
             self._leases = {}
+            self._cached_channels = {}
             self._closed = False
         logger.info("RabbitMQ connection pool reset after process fork: pid=%d", current_pid)
 
@@ -1024,6 +1352,8 @@ class RabbitMQConnectionPool:
 
     def _discard_connection(self, connection: pika.BlockingConnection) -> None:
         """关闭连接并按 generation 安全更新当前池计数。"""
+        with self._created_lock:
+            self._cached_channels.pop(id(connection), None)
         self._close_connection(connection)
         with self._created_lock:
             connection_generation = self._connection_generations.pop(id(connection), None)
@@ -1236,26 +1566,12 @@ class RabbitMQConnectionPool:
         except Exception as e:
             logger.debug(f"Error closing connection: {e}")
 
-    @contextmanager
-    def connection(self):
-        """上下文管理器方式获取连接
-
-        使用示例：
-            with pool.connection() as conn:
-                channel = conn.channel()
-                # 使用 channel...
-
-        Yields:
-            RabbitMQ 连接
-
-        Raises:
-            pika.exceptions.AMQPConnectionError: 连接失败时抛出
-        """
+    def _acquire_connection_with_retry(self) -> pika.BlockingConnection:
+        """带退避重试地获取池连接，供 connection() 与 channel() 共用。"""
         max_retries = 2  # 最多重试 2 次（共 3 次尝试）
-        conn = None
         for attempt in range(max_retries + 1):
             try:
-                conn = self.get_connection()
+                return self.get_connection()
             except (
                 pika.exceptions.StreamLostError,
                 pika.exceptions.AMQPConnectionError,
@@ -1284,9 +1600,24 @@ class RabbitMQConnectionPool:
                     self._generation,
                     self._lease_snapshot(),
                 )
-                continue
-            break
+        raise RuntimeError("Unreachable connection retry loop")
 
+    @contextmanager
+    def connection(self):
+        """上下文管理器方式获取连接
+
+        使用示例：
+            with pool.connection() as conn:
+                channel = conn.channel()
+                # 使用 channel...
+
+        Yields:
+            RabbitMQ 连接
+
+        Raises:
+            pika.exceptions.AMQPConnectionError: 连接失败时抛出
+        """
+        conn = self._acquire_connection_with_retry()
         try:
             yield conn
         except Exception:
@@ -1299,6 +1630,67 @@ class RabbitMQConnectionPool:
             if conn is not None:
                 self.release_connection(conn)
 
+    @contextmanager
+    def channel(self, *, confirm: bool = False):
+        """获取 AMQP channel；非 confirm 路径复用连接级长生命周期 channel，并隔离 channel 级异常。
+
+        - `confirm=False`：每条池连接缓存 1 个 channel，后续操作复用该 channel，仅在关闭或出错时重建。
+        - `confirm=True`：创建独立短命 confirm channel 并在退出时关闭，避免污染缓存 channel。
+        - 捕获 `ChannelClosedByBroker` / `AMQPChannelError` 时仅丢弃失效 channel，保留健康底层 TCP 连接。
+        """
+        conn = self._acquire_connection_with_retry()
+        conn_id = id(conn)
+        ch = None
+        discard_conn = False
+        reusable = not confirm
+        try:
+            if reusable:
+                with self._created_lock:
+                    ch = self._cached_channels.pop(conn_id, None)
+                if ch is None or not getattr(ch, "is_open", False):
+                    ch = conn.channel()
+            else:
+                ch = conn.channel()
+                ch.confirm_delivery()
+            yield ch
+        except (
+            pika.exceptions.StreamLostError,
+            pika.exceptions.AMQPConnectionError,
+            ConnectionResetError,
+            BrokenPipeError,
+            OSError,
+            TimeoutError,
+        ):
+            discard_conn = True
+            ch = None
+            raise
+        except pika.exceptions.AMQPChannelError:
+            # broker 关闭单个 channel（如 passive 404）不影响同一条 TCP 连接健康，仅丢弃该 channel。
+            if ch is not None and getattr(ch, "is_open", False):
+                with contextlib.suppress(Exception):
+                    ch.close()
+            ch = None
+            raise
+        except Exception:
+            # 业务异常可能遗留未确认消息或中间状态，保守关闭当前 channel，但保留健康连接。
+            if ch is not None and getattr(ch, "is_open", False):
+                with contextlib.suppress(Exception):
+                    ch.close()
+            ch = None
+            raise
+        finally:
+            if discard_conn:
+                self._discard_connection(conn)
+            else:
+                if ch is not None:
+                    if reusable and getattr(ch, "is_open", False):
+                        with self._created_lock:
+                            self._cached_channels[conn_id] = ch
+                    elif getattr(ch, "is_open", False):
+                        with contextlib.suppress(Exception):
+                            ch.close()
+                self.release_connection(conn)
+
     def close(self) -> None:
         """关闭连接池，释放所有连接"""
         with self._created_lock:
@@ -1306,6 +1698,7 @@ class RabbitMQConnectionPool:
             pool = self._pool
             self._generation += 1
             self._created_count = 0
+            self._cached_channels.clear()
 
         # 关闭池中所有连接
         while True:
@@ -1315,6 +1708,7 @@ class RabbitMQConnectionPool:
                 with self._created_lock:
                     self._connection_generations.pop(id(connection), None)
                     self._leases.pop(id(connection), None)
+                    self._cached_channels.pop(id(connection), None)
             except queue.Empty:
                 break
 
@@ -1392,11 +1786,17 @@ class RabbitMQMessageHandler(RabbitMQControlMixin, _RabbitMQConsumerMixin, Repla
         self._rabbitmq_url = self._get_rabbitmq_url()
 
         # 创建连接池
-        pool_size = env.int("RABBITMQ_POOL_SIZE", 5)
+        pool_size = env.int("RABBITMQ_POOL_SIZE", 16)
         connection_timeout = env.float("RABBITMQ_CONNECTION_TIMEOUT", 10.0)
         self._connection_pool = RabbitMQConnectionPool(
             rabbitmq_url=self._rabbitmq_url,
             pool_size=pool_size,
+            connection_timeout=connection_timeout,
+        )
+        self._cancel_subscriber = _RabbitMQCancelSubscriber(
+            rabbitmq_url=self._rabbitmq_url,
+            exchange_name=self.CANCEL_EVENTS_EXCHANGE,
+            ttl_seconds=self.CANCEL_SIGNAL_TTL_MS / 1000.0,
             connection_timeout=connection_timeout,
         )
         logger.info(f"RabbitMQ connection pool initialized with size={pool_size}")
@@ -2351,6 +2751,9 @@ class RabbitMQMessageHandler(RabbitMQControlMixin, _RabbitMQConsumerMixin, Repla
 
         # 清空所有队列
         self._purge_all_queues(thread_id, include_cancel_queue=True)
+        subscriber = getattr(self, "_cancel_subscriber", None)
+        if subscriber is not None:
+            subscriber.clear(thread_id)
 
     def get_cached_count(self, thread_id: str) -> int:
         """获取主队列中的消息数量"""
@@ -2380,6 +2783,9 @@ class RabbitMQMessageHandler(RabbitMQControlMixin, _RabbitMQConsumerMixin, Repla
                         connection.close()
         with contextlib.suppress(Exception):
             self._stop_daemon()
+        with contextlib.suppress(Exception):
+            if hasattr(self, "_cancel_subscriber"):
+                self._cancel_subscriber.close()
         with contextlib.suppress(Exception):
             if hasattr(self, "_connection_pool"):
                 self._connection_pool.close()
