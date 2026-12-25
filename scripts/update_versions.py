@@ -23,8 +23,6 @@ SOURCE_VERSION_RULES: list[tuple[str, str, str]] = [
     ),
     ("src/plugins/aidev_wxbot/aidev_wxbot/__init__.py", r'^__version__ = "[^"]*"$', "wxbot"),
     ("src/plugins/aidev_ai_blueking/pyproject.toml", r'^version = "[^"]*"$', "ai_blueking"),
-    ("src/plugins/aidev_agent_adapter/pyproject.toml", r'^version = "[^"]*"$', "adapter"),
-    ("template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION", r"^.+$", "adapter"),
 ]
 
 TEMPLATE_VERSION_RULES: dict[str, list[tuple[str, str, str]]] = {
@@ -142,8 +140,8 @@ TEMPLATE_VERSION_TARGETS: dict[str, set[Path]] = {
 }
 
 # `make release_versions VERSION=...` 统一版本时不会触达的组件；
-# 这些组件需通过 per-component 参数（如 `aidev_ai_blueking_version=...`、`aidev_agent_adapter_version=...`）单独发布。
-EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking", "adapter"}
+# 这些组件需通过 per-component 参数（如 `aidev_ai_blueking_version=...`）单独发布。
+EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
 
 ADAPTER_PYPROJECT_REL_PATH = Path("src/plugins/aidev_agent_adapter/pyproject.toml")
 ADAPTER_TEMPLATE_VERSION_REL_PATH = Path("template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION")
@@ -239,13 +237,7 @@ def normalize_versions(versions: str | dict[str, str]) -> dict[str, str]:
         safe_version = validate_version(versions)
         components = {component for _, _, component in VERSION_RULES}
         return {component: safe_version for component in components if component not in EXCLUDED_FROM_BULK_UPDATE}
-    normalized: dict[str, str] = {}
-    for component, version in versions.items():
-        if not version:
-            continue
-        validator = validate_adapter_version if component == "adapter" else validate_version
-        normalized[component] = validator(version)
-    return normalized
+    return {component: validate_version(version) for component, version in versions.items() if version}
 
 
 def build_file_rules(
@@ -287,7 +279,12 @@ def update_repo_versions(
 ) -> list[Path]:
     selected_templates = parse_templates(templates)
     file_rules = build_file_rules(repo_root, versions, templates=selected_templates)
-    return apply_file_rules(repo_root, file_rules)
+    adapter_version = read_adapter_version(repo_root)
+    updated_files = apply_file_rules(repo_root, file_rules)
+    _, adapter_path = sync_template_adapter_version(repo_root, adapter_version=adapter_version)
+    if adapter_path not in updated_files:
+        updated_files.append(adapter_path)
+    return updated_files
 
 
 def read_project_version(pyproject_path: Path) -> str:
@@ -315,7 +312,12 @@ def sync_template_sdk_versions(
         repo_root / path for template_name in selected_templates for path in TEMPLATE_VERSION_TARGETS[template_name]
     }
     file_rules = build_file_rules(repo_root, versions, templates=selected_templates, allowed_paths=allowed_paths)
+    adapter_version = read_adapter_version(repo_root) if "remote" in selected_templates else None
     updated_files = apply_file_rules(repo_root, file_rules)
+    if adapter_version is not None:
+        _, adapter_path = sync_template_adapter_version(repo_root, adapter_version=adapter_version)
+        if adapter_path not in updated_files:
+            updated_files.append(adapter_path)
     return versions, updated_files
 
 
@@ -339,8 +341,10 @@ def check_adapter_version_consistency(repo_root: Path) -> str:
     return source_version
 
 
-def sync_template_adapter_version(repo_root: Path) -> tuple[str, Path]:
-    source_version = read_adapter_version(repo_root)
+def sync_template_adapter_version(repo_root: Path, adapter_version: str | None = None) -> tuple[str, Path]:
+    source_version = (
+        read_adapter_version(repo_root) if adapter_version is None else validate_adapter_version(adapter_version)
+    )
     template_version_path = repo_root / ADAPTER_TEMPLATE_VERSION_REL_PATH
     template_version_path.write_text(f"{source_version}\n", encoding="utf-8")
     return source_version, ADAPTER_TEMPLATE_VERSION_REL_PATH
@@ -364,12 +368,6 @@ def parse_args() -> argparse.Namespace:
         dest="aidev_ai_blueking_version",
         default=None,
         help="aidev-ai-blueking version (defaults to aidev-agent version if not set)",
-    )
-    parser.add_argument(
-        "--aidev-agent-adapter-version",
-        dest="aidev_agent_adapter_version",
-        default=None,
-        help="aidev-agent-adapter version (strict x.y.z; updates pyproject.toml and template/remote ADAPTER_VERSION)",
     )
     parser.add_argument("--aidev-template-version", dest="aidev_template_version", help="Template project version")
     parser.add_argument(
@@ -407,7 +405,7 @@ def main() -> int:
     if args.check_adapter_version:
         try:
             adapter_version = check_adapter_version_consistency(args.repo_root)
-        except ValueError as err:
+        except (ValueError, FileNotFoundError) as err:
             print(f"Error: {err}")
             return 1
         print(f"Adapter version consistent: {adapter_version}")
@@ -416,7 +414,7 @@ def main() -> int:
     if args.sync_adapter_version:
         try:
             adapter_version, updated_path = sync_template_adapter_version(args.repo_root)
-        except ValueError as err:
+        except (ValueError, FileNotFoundError) as err:
             print(f"Error: {err}")
             return 1
         print(f"Synced adapter version: {adapter_version}")
@@ -426,10 +424,10 @@ def main() -> int:
     if args.sync_template_sdk_versions:
         try:
             selected_templates = AVAILABLE_TEMPLATES if args.templates is None else parse_templates(args.templates)
-        except ValueError as err:
+            resolved_versions, updated_files = sync_template_sdk_versions(args.repo_root, templates=selected_templates)
+        except (ValueError, FileNotFoundError) as err:
             print(f"Error: {err}")
             return 1
-        resolved_versions, updated_files = sync_template_sdk_versions(args.repo_root, templates=selected_templates)
     else:
         try:
             selected_templates = parse_templates(args.templates)
@@ -443,7 +441,6 @@ def main() -> int:
             "bkplugin": args.aidev_bkplugin_version,
             "wxbot": args.aidev_wxbot_version,
             "ai_blueking": args.aidev_ai_blueking_version,
-            "adapter": args.aidev_agent_adapter_version,
             "template": args.aidev_template_version,
         }
         explicit_versions = {component: version for component, version in partial_versions.items() if version}
@@ -455,7 +452,7 @@ def main() -> int:
                     merged_versions.update(normalize_versions(explicit_versions))
                 resolved_versions = merged_versions
                 updated_files = update_repo_versions(args.repo_root, merged_versions, templates=selected_templates)
-            except ValueError as err:
+            except (ValueError, FileNotFoundError) as err:
                 print(f"Error: {err}")
                 return 1
         else:
@@ -470,7 +467,7 @@ def main() -> int:
             try:
                 resolved_versions = normalize_versions(explicit_versions)
                 updated_files = update_repo_versions(args.repo_root, explicit_versions, templates=selected_templates)
-            except ValueError as err:
+            except (ValueError, FileNotFoundError) as err:
                 print(f"Error: {err}")
                 return 1
     print(f"Templates: {', '.join(selected_templates)}")
