@@ -61,7 +61,7 @@ def _make_snapshot(tmp_path) -> Snapshot:
         agent_name="Benny Agent",
         agent_type="third_party",
         service_catalogue="ops/demo",
-        updated_by="bennychen",
+        updated_by="alice",
         agent_description="demo agent",
         mcp_tool_bindings={
             "job": {
@@ -110,7 +110,7 @@ async def test_four_core_spans_alignment_and_sse_downstream_close_recovery(tmp_p
         json.dumps(
             {
                 "aidev.agent.code": "ai-benny-313-01",
-                "aidev.username": "bennychen",
+                "aidev.username": "alice",
                 "aidev.engine.code": "hermes",
                 "aidev.engine.version": "0.1.0",
                 "aidev.sandbox.id": 43,
@@ -226,9 +226,9 @@ async def test_four_core_spans_alignment_and_sse_downstream_close_recovery(tmp_p
     assert exec_span.attributes["agent.info.name"] == "Benny Agent"
     assert exec_span.attributes["agent.info.type"] == "third_party"
     assert exec_span.attributes["agent.info.service_catalogue"] == "ops/demo"
-    assert exec_span.attributes["agent.info.updated_by"] == "bennychen"
+    assert exec_span.attributes["agent.info.updated_by"] == "alice"
     assert exec_span.attributes["agent.session.session_code"] == "sess-1"
-    assert exec_span.attributes["agent.session.executor"] == "bennychen"
+    assert exec_span.attributes["agent.session.executor"] == "alice"
     assert exec_span.attributes["agent.session.input"] == "查一下作业状态"
     assert exec_span.attributes["agent.session.total_input_tokens"] == 120
     assert exec_span.attributes["agent.session.total_output_tokens"] == 45
