@@ -388,6 +388,17 @@ class GeneratorStreamingHelper:
         return isinstance(chunk, str) and chunk.strip() == "data: [DONE]"
 
     @staticmethod
+    def _is_messages_snapshot_event_chunk(chunk: Any) -> bool:
+        """判断 chunk 是否为 AG-UI MESSAGES_SNAPSHOT 首帧事件（兼容带空格的标准 JSON）。"""
+        if not isinstance(chunk, str) or not chunk.startswith("data:"):
+            return False
+        try:
+            payload = json.loads(chunk.removeprefix("data:").strip())
+        except (TypeError, json.JSONDecodeError):
+            return False
+        return isinstance(payload, dict) and payload.get("type") == EventType.MESSAGES_SNAPSHOT.value
+
+    @staticmethod
     def _is_run_finished_event_chunk(chunk: Any) -> bool:
         """判断 chunk 是否为当前 run 的 AG-UI RUN_FINISHED 事件。"""
         if not isinstance(chunk, str) or not chunk.startswith("data:"):
@@ -1354,6 +1365,7 @@ class GeneratorStreamingHelper:
         draining = False
         done_event_seen = False
         producer_error = ""
+        producer_exception: Exception | None = None
         parent_context = tracing.context_api.get_current() if tracing.context_api is not None else None
         tracer = tracing.get_agent_tracer(__name__)
         span_attributes = {"publish_to_queue": publish_to_queue}
@@ -1502,7 +1514,9 @@ class GeneratorStreamingHelper:
                         # 初始化帧也由后台 producer 写入。RUN_STARTED 到达后立即提交，
                         # 避免等待批量写入周期，同时保持 MESSAGES_SNAPSHOT 在其之前。
                         self.message_handler.flush(self.thread_id)
-                if start_span is not None:
+                # 首帧 MESSAGES_SNAPSHOT 仅进入本地缓冲，保留 start_span 直到 RUN_STARTED 同步 flush 完成
+                # （若流不含 MESSAGES_SNAPSHOT 则在首帧结束后关闭），以完整覆盖首包建流与刷盘耗时及异常。
+                if start_span is not None and not self._is_messages_snapshot_event_chunk(chunk):
                     start_span.end()
                     start_span = None
                 if self.producer_observer is not None:
@@ -1523,6 +1537,7 @@ class GeneratorStreamingHelper:
                 _emit_cancel_and_complete()
             else:
                 producer_error = type(e).__name__
+                producer_exception = e
                 logger.exception(f"Producer error for thread_id={self.thread_id}: {e}")
                 message = (
                     "无法连接会话消息队列，回复传输中断。请稍后重试。"
@@ -1550,9 +1565,8 @@ class GeneratorStreamingHelper:
                     )
         finally:
             if start_span is not None:
-                if producer_error:
-                    start_span.set_status(tracing.trace.StatusCode.ERROR, producer_error)
-                    start_span.set_attribute("producer_error_type", producer_error)
+                if producer_exception is not None:
+                    tracing.record_span_error(start_span, producer_exception, error_type_attr="producer_error_type")
                 start_span.end()
             logger.info(
                 f"[PRODUCER] finally enter thread_id={self.thread_id} "
@@ -1577,9 +1591,8 @@ class GeneratorStreamingHelper:
                 with tracing.recording_span(
                     "bkplugin.chat.producer.write.end", attributes=span_attributes, parent_context=parent_context
                 ) as span:
-                    if producer_error and span.is_recording():
-                        span.set_attribute("producer_error_type", producer_error)
-                        span.set_status(tracing.trace.StatusCode.ERROR, producer_error)
+                    if producer_exception is not None:
+                        tracing.record_span_error(span, producer_exception, error_type_attr="producer_error_type")
                     if not producer_error and not run_finished_seen and _is_cancel_requested(check_cross_process=True):
                         # generator 可能在内部检测取消后直接 StopIteration，生产者循环没有机会看到新 chunk。
                         _emit_cancel_and_complete()

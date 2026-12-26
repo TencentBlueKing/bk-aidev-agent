@@ -115,6 +115,42 @@ def propagated_trace_context(carrier: Any) -> Iterator[None]:
         context_api.detach(token)
 
 
+def format_exception_description(error: BaseException) -> str:
+    """返回非空异常状态描述，避免无文案异常写入空白 Span 状态描述。"""
+    message = str(error).strip()
+    return message or type(error).__name__
+
+
+def record_span_error(
+    span: Any,
+    error: BaseException,
+    *,
+    error_type_attr: str | None = None,
+    preserve_existing_error: bool = False,
+) -> str:
+    """将异常记录到 Span 并设置非空 ERROR 状态；可选保留既有主因状态描述。"""
+    description = format_exception_description(error)
+    if span is None:
+        return description
+    is_recording = getattr(span, "is_recording", None)
+    if callable(is_recording) and not is_recording():
+        return description
+    if error_type_attr:
+        span.set_attribute(error_type_attr, type(error).__name__ or "_OTHER")
+    status_code = getattr(trace, "StatusCode", None)
+    already_error = (
+        preserve_existing_error
+        and status_code is not None
+        and getattr(getattr(span, "status", None), "status_code", None) == status_code.ERROR
+    )
+    if status_code is not None and not already_error:
+        span.set_status(status_code.ERROR, description)
+    record_exception = getattr(span, "record_exception", None)
+    if callable(record_exception):
+        record_exception(error)
+    return description
+
+
 @contextmanager
 def recording_span(
     name: str,
@@ -142,9 +178,12 @@ def recording_span(
         yield _NoOpSpan()
         return
 
-    start_kwargs: dict[str, Any] = {"attributes": attributes or {}}
-    if not record_exception:
-        start_kwargs.update(record_exception=False, set_status_on_exception=False)
+    # 统一由 record_span_error 写入非空异常状态描述，避免 OTel 默认将空文案异常格式化为 "Type: "
+    start_kwargs: dict[str, Any] = {
+        "attributes": attributes or {},
+        "record_exception": False,
+        "set_status_on_exception": False,
+    }
     if kind is not None:
         start_kwargs["kind"] = kind
     if parent_context is not None:
@@ -152,4 +191,11 @@ def recording_span(
     if root and context_api is not None:
         start_kwargs["context"] = context_api.Context()
     with tracer.start_as_current_span(name, **start_kwargs) as span:
-        yield span
+        if not record_exception:
+            yield span
+            return
+        try:
+            yield span
+        except Exception as exc:
+            record_span_error(span, exc, preserve_existing_error=True)
+            raise
