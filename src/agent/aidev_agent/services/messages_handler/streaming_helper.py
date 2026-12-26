@@ -11,6 +11,7 @@ from typing import Any, Callable, Generator
 from ag_ui.core import EventType, RawEvent, RunErrorEvent, RunFinishedEvent
 from ag_ui.encoder import EventEncoder
 from rstream.client import BrokerResolutionMaxRetryError
+from rstream.connection import ConnectionClosed
 
 from aidev_agent.core.ag_ui.types import CustomMessageType, RunFinishedSuccessOutcome, serialize_run_finished_outcome
 from aidev_agent.utils import tracing
@@ -54,6 +55,8 @@ _SSE_HEARTBEAT_EVENT = EventEncoder().encode(
 _RESUME_FILTER_EVENT_TYPES: frozenset[str] = frozenset({"flow_agent_start"})
 # Flow Agent 终态，与 flow.py 的 FLOW_TASK_END_STATES 保持一致（flow.py 依赖本模块，不能反向导入）
 _FLOW_TASK_TERMINAL_STATES: frozenset[str] = frozenset({"FINISHED", "FAILED", "REVOKED"})
+# RUN_STARTED 同步刷盘仅用于降低首帧延迟；瞬时超时或断连时消息已退回缓冲区，交由后台刷盘线程重试。
+_TRANSIENT_START_FLUSH_ERRORS: tuple[type[BaseException], ...] = (OSError, ConnectionClosed)
 
 
 def _get_message_handler_metric_attributes(handler: BaseMessageQueueHandler) -> dict[str, str]:
@@ -110,6 +113,8 @@ class GeneratorStreamingHelper:
 
     # 取消后等待 generator 产出 RUN_FINISHED 的宽限时间（秒）
     CANCEL_DRAIN_TIMEOUT = TimeoutConfig.CANCEL_DRAIN_TIMEOUT
+    # 非推模式或推订阅降级时，跨进程取消检查的最小时间间隔（秒），避免高频流打爆控制面。
+    CROSS_PROCESS_CHECK_MIN_INTERVAL = 1.0
 
     # 生产者结束后延迟清理会话资源的等待时间（秒）。
     # 覆盖最长 60 秒消费者心跳窗口，并为前端重连预留约 30 秒。
@@ -1465,10 +1470,11 @@ class GeneratorStreamingHelper:
                 chunk_count += 1
 
                 current_time = time.time()
+                elapsed_since_check = current_time - last_cross_process_check_time
                 should_check_cross_process = (
                     chunk_count % CROSS_PROCESS_CHECK_INTERVAL == 0
-                    or current_time - last_cross_process_check_time >= HEARTBEAT_INTERVAL
-                )
+                    and elapsed_since_check >= self.CROSS_PROCESS_CHECK_MIN_INTERVAL
+                ) or elapsed_since_check >= HEARTBEAT_INTERVAL
                 if should_check_cross_process:
                     last_cross_process_check_time = current_time
 
@@ -1501,7 +1507,15 @@ class GeneratorStreamingHelper:
                     if isinstance(chunk, str) and '"type":"RUN_STARTED"' in chunk:
                         # 初始化帧也由后台 producer 写入。RUN_STARTED 到达后立即提交，
                         # 避免等待批量写入周期，同时保持 MESSAGES_SNAPSHOT 在其之前。
-                        self.message_handler.flush(self.thread_id)
+                        try:
+                            self.message_handler.flush(self.thread_id)
+                        except _TRANSIENT_START_FLUSH_ERRORS as exc:
+                            logger.warning(
+                                "Transient flush failure on RUN_STARTED; deferring to background flush "
+                                "thread_id=%s error=%r",
+                                self.thread_id,
+                                exc,
+                            )
                 if start_span is not None:
                     start_span.end()
                     start_span = None

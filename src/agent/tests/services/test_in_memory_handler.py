@@ -27,6 +27,7 @@ from aidev_agent.services.messages_handler.constants import EnvVarNames
 from aidev_agent.services.messages_handler.factory import _create_handler, _init_factory
 from aidev_agent.utils.event import RunId, emit_run_finished_event
 from rstream.client import BrokerResolutionMaxRetryError
+from rstream.connection import ConnectionClosed
 
 
 def _event_types(chunks: list[str]) -> list[str]:
@@ -1149,6 +1150,28 @@ class TestInMemoryQueueMessageHandler:
         assert error["message"] == dispatched[0].message == "无法连接会话消息队列，回复传输中断。请稍后重试。"
         assert finished["type"] == "RUN_FINISHED"
 
+    @pytest.mark.parametrize("error", [TimeoutError("confirm timeout"), ConnectionClosed("closed")])
+    def test_run_started_transient_flush_failure_does_not_abort_stream(self, handler, monkeypatch, error):
+        """RUN_STARTED 同步刷盘遇瞬时超时或断连时，只记录告警并交由后续刷盘继续传输。"""
+        helper = GeneratorStreamingHelper(handler, thread_id="run-started-transient-flush")
+        flush = handler.flush
+        flush_attempts = 0
+
+        def fail_first_flush(thread_id):
+            nonlocal flush_attempts
+            flush_attempts += 1
+            monkeypatch.setattr(handler, "flush", flush)
+            raise error
+
+        monkeypatch.setattr(handler, "flush", fail_first_flush)
+        started = 'data: {"type":"RUN_STARTED","runId":"run","threadId":"run-started-transient-flush"}\n\n'
+        finished = emit_run_finished_event(thread_id="run-started-transient-flush", run_id="run")
+        chunks = list(helper.stream(iter([started, "chunk_1", finished])))
+
+        assert flush_attempts == 1
+        assert chunks == [started, "chunk_1", finished]
+        assert "RUN_ERROR" not in _event_types(chunks)
+
     def test_sse_metrics_count_only_events_enqueued_for_delivery(self, handler, monkeypatch):
         recorder = MagicMock()
         monkeypatch.setattr(streaming_helper_module, "get_enabled_agent_metrics", lambda: recorder)
@@ -1273,6 +1296,23 @@ class TestInMemoryQueueMessageHandler:
         helper._producer(iter(["chunk"]), on_complete=lambda: lifecycle.append("complete"))
 
         assert lifecycle == ["complete"]
+
+    def test_producer_throttles_cross_process_cancel_checks_on_fast_stream(self):
+        """高频 chunk 流应受最小时间间隔节流，循环内不重复触发跨进程取消检查。"""
+        handler = ReplayFromStartHandler()
+        check_calls = 0
+
+        def counting_check(_thread_id, run_id=None):
+            nonlocal check_calls
+            check_calls += 1
+            return False
+
+        handler.check_cancel_signal = counting_check
+        helper = GeneratorStreamingHelper(handler, thread_id="test_cancel_throttle")
+        chunks = [f"chunk_{i}" for i in range(50)] + ['data: {"type":"RUN_FINISHED","runId":"r1"}\n\n']
+        helper._producer(iter(chunks))
+
+        assert check_calls == 1
 
     def test_stream_treats_missing_eod_as_error(self, handler, monkeypatch):
         """即使 producer 标记成功，未消费到 EOD 也不能静默判定完成。"""

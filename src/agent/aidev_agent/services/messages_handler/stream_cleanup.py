@@ -3,10 +3,12 @@
 import json
 import logging
 import math
+import os
 import threading
 import time
 
 import pika
+import pika.exceptions
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,7 @@ class StreamCleanupQueue:
         self.stop_event = threading.Event()
         self.thread = None
         self.lock = threading.Lock()
+        self._declared_pid = 0
 
     def start(self):
         with self.lock:
@@ -32,10 +35,26 @@ class StreamCleanupQueue:
     def remember(self, stream):
         if not stream.startswith(self.handler.STREAM_PREFIX) or stream == self.handler.STREAM_PREFIX:
             raise ValueError("Expected a dedicated SDK Stream name")
-        with self.handler._with_channel() as channel:
-            channel.queue_declare(self.queue_name, durable=True)
-            channel.confirm_delivery()
-            self._publish(channel, stream)
+        current_pid = os.getpid()
+        if self._declared_pid != current_pid:
+            with self.handler._with_channel(confirm=True) as channel:
+                channel.queue_declare(self.queue_name, durable=True)
+                self._declared_pid = current_pid
+                self._publish(channel, stream)
+            return
+
+        try:
+            with self.handler._with_channel(confirm=True) as channel:
+                self._publish(channel, stream)
+        except (pika.exceptions.UnroutableError, pika.exceptions.ChannelClosedByBroker) as exc:
+            if isinstance(exc, pika.exceptions.ChannelClosedByBroker) and exc.reply_code != 404:
+                raise
+            # 静态回收队列被外部清理时重置缓存并补声明后重试一次。
+            self._declared_pid = 0
+            with self.handler._with_channel(confirm=True) as channel:
+                channel.queue_declare(self.queue_name, durable=True)
+                self._declared_pid = current_pid
+                self._publish(channel, stream)
 
     def _publish(self, channel, stream):
         due = time.time() + self.handler.QUEUE_TTL_MS / 1000

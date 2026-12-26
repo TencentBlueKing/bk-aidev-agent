@@ -1,4 +1,6 @@
 import contextlib
+import json
+import os
 import pickle
 import threading
 from unittest.mock import MagicMock
@@ -6,7 +8,7 @@ from unittest.mock import MagicMock
 import aidev_agent.services.messages_handler.rabbitmq as rabbitmq_module
 import pytest
 from aidev_agent.services.messages_handler.constants import EOD_CHUNK
-from aidev_agent.services.messages_handler.rabbitmq import RabbitMQMessageHandler
+from aidev_agent.services.messages_handler.rabbitmq import RabbitMQMessageHandler, _RabbitMQCancelSubscriber
 
 
 def _make_handler(message_count: int, messages: list[str]) -> tuple[RabbitMQMessageHandler, MagicMock]:
@@ -88,7 +90,89 @@ def test_cancel_signal_reuses_rolling_release_queue_without_redeclare():
     assert handler.set_cancel_signal("thread-id", run_id="run-current")
 
     channel.queue_declare.assert_called_once_with(queue="aidev_agent.cancel.thread-id", passive=True)
-    channel.basic_publish.assert_called_once()
+    channel.exchange_declare.assert_called_once_with(
+        exchange=handler.CANCEL_EVENTS_EXCHANGE,
+        exchange_type="fanout",
+        durable=True,
+    )
+    assert channel.basic_publish.call_count == 2
+    queue_call, exchange_call = channel.basic_publish.call_args_list
+    assert queue_call.kwargs["routing_key"] == "aidev_agent.cancel.thread-id"
+    assert exchange_call.kwargs["exchange"] == handler.CANCEL_EVENTS_EXCHANGE
+    assert json.loads(exchange_call.kwargs["body"])["thread_id"] == "thread-id"
+    assert json.loads(exchange_call.kwargs["body"])["run_id"] == "run-current"
+
+
+def test_cancel_push_subscriber_eliminates_hot_path_polling_and_tail_404():
+    handler = object.__new__(RabbitMQMessageHandler)
+    channel = MagicMock()
+    channel.queue_declare.side_effect = RuntimeError("404 not found")
+    handler._with_channel = MagicMock(return_value=contextlib.nullcontext(channel))
+    subscriber = _RabbitMQCancelSubscriber("amqp://unused", handler.CANCEL_EVENTS_EXCHANGE)
+    subscriber.ensure_started = MagicMock()
+    subscriber._mark_healthy()
+    handler._cancel_subscriber = subscriber
+
+    # 首检回查一次持久化队列以兜底早到取消，后续热路径完全零 AMQP 调用。
+    assert handler.check_cancel_signal("thread-id", run_id="run-1") is False
+    assert handler._with_channel.call_count == 1
+    for _ in range(20):
+        assert handler.check_cancel_signal("thread-id", run_id="run-1") is False
+    assert handler._with_channel.call_count == 1
+
+    # 正常会话结束且从未收到取消事件时，clear_cancel_signal 直接跳过远端 passive 检查。
+    handler.clear_cancel_signal("thread-id", run_id="run-1")
+    assert handler._with_channel.call_count == 1
+
+
+def test_cancel_push_subscriber_handles_push_event_and_epoch_reconnect():
+    handler = object.__new__(RabbitMQMessageHandler)
+    channel = MagicMock()
+    channel.queue_declare.side_effect = RuntimeError("404 not found")
+    handler._with_channel = MagicMock(return_value=contextlib.nullcontext(channel))
+    subscriber = _RabbitMQCancelSubscriber("amqp://unused", handler.CANCEL_EVENTS_EXCHANGE)
+    subscriber.ensure_started = MagicMock()
+    subscriber._mark_healthy()
+    handler._cancel_subscriber = subscriber
+
+    assert handler.check_cancel_signal("thread-id", run_id="run-1") is False
+    assert handler._with_channel.call_count == 1
+
+    # 推订阅收到远端取消事件后，内存立即命中且不触发 AMQP 轮询，同时隔离其他 run。
+    subscriber._on_message(
+        None,
+        None,
+        None,
+        json.dumps({"thread_id": "thread-id", "run_id": "run-1", "cancelled": True}).encode(),
+    )
+    assert handler.check_cancel_signal("thread-id", run_id="run-1") is True
+    assert handler._with_channel.call_count == 1
+    assert handler.check_cancel_signal("thread-id", run_id="run-2") is False
+    assert handler._with_channel.call_count == 2
+
+    # 收到过取消事件时 clear_cancel_signal 必须清理远端持久化取消队列。
+    handler.clear_cancel_signal("thread-id", run_id="run-1")
+    assert handler._with_channel.call_count == 3
+
+    # 推订阅断线重连进入新纪元后，需重新回查一次持久化队列以兜底断线窗口。
+    subscriber._mark_unhealthy()
+    subscriber._mark_healthy()
+    assert handler.check_cancel_signal("thread-id", run_id="run-2") is False
+    assert handler._with_channel.call_count == 4
+    assert handler.check_cancel_signal("thread-id", run_id="run-2") is False
+    assert handler._with_channel.call_count == 4
+
+
+def test_cancel_push_subscriber_resets_after_fork(monkeypatch):
+    subscriber = _RabbitMQCancelSubscriber("amqp://unused", "aidev_agent.cancel.events")
+    subscriber._mark_healthy()
+    subscriber.record("thread-id", "run-1", remote_queue_exists=True)
+    assert subscriber.is_healthy() is True
+    assert subscriber.is_cancelled("thread-id", "run-1") is True
+
+    monkeypatch.setattr(os, "getpid", lambda: subscriber._pid + 1)
+    assert subscriber.is_healthy() is False
+    assert subscriber.is_cancelled("thread-id", "run-1") is False
 
 
 def test_cancel_signal_reads_legacy_unscoped_payload():
