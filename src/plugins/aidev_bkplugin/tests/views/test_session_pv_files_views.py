@@ -63,8 +63,10 @@ from aidev_agent.services.sandbox_pv_files import (  # noqa: E402
     SandboxFileNotFoundError,
     SandboxFileServerError,
     SandboxVolumeNotFoundError,
+    third_party_session_volume_name,
 )
 from aidev_bkplugin.views import session as session_mod  # noqa: E402
+from blueapps.core.exceptions import ClientBlueException, ServerBlueException  # noqa: E402
 
 
 def _request(
@@ -117,6 +119,8 @@ def _sub_agent_rm(access_token="sub-agent-token"):
     rm = MagicMock()
     rm.app_code = "sub-agent"
     rm.app_secret = "sub-agent-secret"
+    rm.get_agent_code.return_value = "sub-agent"
+    rm.retrieve_agent_config.return_value = {"engine_code": "aidev", "is_third_party_agent": False}
     rm.resolve_access_token.return_value = access_token
     return rm
 
@@ -132,6 +136,11 @@ def _reset_retrieve_chat_session_mock():
     # 标准插件部署下 SaaS 即 Agent，默认 rm 的应用凭证与 settings 一致
     session_mod.PluginResourceManager.return_value.app_code = settings.BK_APP_CODE
     session_mod.PluginResourceManager.return_value.app_secret = settings.BK_APP_SECRET
+    session_mod.PluginResourceManager.return_value.get_agent_code.return_value = settings.BK_APP_CODE
+    session_mod.PluginResourceManager.return_value.retrieve_agent_config.return_value = {
+        "engine_code": "aidev",
+        "is_third_party_agent": False,
+    }
     session_mod.PluginResourceManager.return_value.resolve_access_token.return_value = None
     latest_image = (
         session_mod.PluginResourceManager.return_value.get_client.return_value.api.retrieve_latest_skill_version_image
@@ -651,3 +660,170 @@ class TestExceptionMapping:
         with pytest.raises(ClientBlueException) as excinfo:
             session_mod.ChatSessionViewSet._raise_pv_exc(SandboxFileInvalidRequestError("ir"))
         assert excinfo.value.STATUS_CODE == 400
+
+
+class TestThirdPartyPvRouting:
+    def test_third_party_agent_passes_path_prefix_and_deterministic_volume_name(self, view):
+        rm = MagicMock()
+        rm.app_code = "ai-pi-01"
+        rm.app_secret = "sec"
+        rm.get_agent_code.return_value = "ai-pi-01"
+        rm.resolve_access_token.return_value = "tok"
+        rm.retrieve_agent_config.return_value = {
+            "engine_code": "pi",
+            "is_third_party_agent": True,
+            "tenant_id": "t-demo",
+            "agent_code": "ai-pi-01",
+            "app_code": "ai-pi-01",
+        }
+        view.get_resource_manager = lambda: rm
+
+        with patch.object(session_mod, "SandboxPvFileService") as svc_cls:
+            view._make_pv_file_service(_request(username="alice"), session_code="sess-pi-1")
+
+        call_kwargs = svc_cls.call_args.kwargs
+        assert call_kwargs["path_prefix"] == "sess-pi-1"
+        assert call_kwargs["volume_name"] == third_party_session_volume_name("t-demo", "ai-pi-01", "ai-pi-01", "alice")
+
+    def test_native_agent_keeps_default_pv_service_args(self, view):
+        rm = MagicMock()
+        rm.app_code = "ai-native"
+        rm.app_secret = "sec"
+        rm.get_agent_code.return_value = "ai-native"
+        rm.resolve_access_token.return_value = "tok"
+        rm.retrieve_agent_config.return_value = {
+            "engine_code": "aidev",
+            "is_third_party_agent": False,
+            "tenant_id": "t-demo",
+            "agent_code": "ai-native",
+            "app_code": "ai-native",
+        }
+        view.get_resource_manager = lambda: rm
+
+        with patch.object(session_mod, "SandboxPvFileService") as svc_cls:
+            view._make_pv_file_service(_request(username="alice"), session_code="sess-native-1")
+
+        call_kwargs = svc_cls.call_args.kwargs
+        assert "path_prefix" not in call_kwargs
+        assert "volume_name" not in call_kwargs
+
+    def test_config_lookup_exception_fails_closed_across_pv_actions(self, view):
+        rm = MagicMock()
+        rm.app_code = "ai-pi-01"
+        rm.app_secret = "sec"
+        rm.get_agent_code.return_value = "ai-pi-01"
+        rm.resolve_access_token.return_value = "tok"
+        rm.retrieve_agent_config.side_effect = RuntimeError("platform timeout")
+        view.get_resource_manager = lambda: rm
+
+        uploaded = SimpleUploadedFile("report.txt", b"report", content_type="text/plain")
+        with patch.object(session_mod, "SandboxPvFileService") as svc_cls:
+            with pytest.raises(ServerBlueException):
+                view.pv_files(_request(username="alice"), pk="sess-pi-1")
+            with pytest.raises(ServerBlueException):
+                view.delete_pv_file(_request(username="alice", query_params={"path": "files/a.txt"}), pk="sess-pi-1")
+            with pytest.raises(ServerBlueException):
+                view.pv_files_stat(_request(username="alice", query_params={"path": "files/a.txt"}), pk="sess-pi-1")
+            with pytest.raises(ServerBlueException):
+                view.pv_files_preview(_request(username="alice", query_params={"path": "files/a.txt"}), pk="sess-pi-1")
+            with pytest.raises(ServerBlueException):
+                view.pv_files_download_url(
+                    _request(username="alice", query_params={"path": "files/a.txt"}), pk="sess-pi-1"
+                )
+            with pytest.raises(ServerBlueException):
+                view.pv_files_upload(_request(username="alice", method="POST", files=[uploaded]), pk="sess-pi-1")
+            svc_cls.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "agent_info",
+        [
+            None,
+            [],
+            {},
+            {"engine_code": 123},
+            {"is_third_party_agent": "yes"},
+            {"is_third_party_agent": True, "engine_code": "pi", "tenant_id": "", "agent_code": "ai-pi-01"},
+        ],
+    )
+    def test_ambiguous_or_incomplete_agent_config_fails_closed(self, view, agent_info):
+        rm = MagicMock()
+        rm.app_code = "ai-pi-01"
+        rm.app_secret = "sec"
+        rm.get_agent_code.return_value = "ai-pi-01"
+        rm.resolve_access_token.return_value = "tok"
+        rm.retrieve_agent_config.return_value = agent_info
+        view.get_resource_manager = lambda: rm
+
+        with patch.object(session_mod, "SandboxPvFileService") as svc_cls:
+            with pytest.raises(ServerBlueException):
+                view.pv_files(_request(username="alice"), pk="sess-pi-2")
+            svc_cls.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "bad_pk",
+        [
+            "   ",
+            ".",
+            "..",
+            "sess-pi/sub",
+            " sess-pi ",
+            "sess pi",
+            "$STORAGE_PATH/session/",
+        ],
+    )
+    def test_third_party_rejects_blank_or_invalid_session_pk_across_read_actions(self, view, bad_pk):
+        rm = MagicMock()
+        rm.app_code = "ai-pi-01"
+        rm.app_secret = "sec"
+        rm.get_agent_code.return_value = "ai-pi-01"
+        rm.resolve_access_token.return_value = "tok"
+        rm.retrieve_agent_config.return_value = {
+            "engine_code": "pi",
+            "is_third_party_agent": True,
+            "tenant_id": "t-demo",
+            "agent_code": "ai-pi-01",
+            "app_code": "ai-pi-01",
+        }
+        view.get_resource_manager = lambda: rm
+
+        with patch.object(session_mod, "SandboxPvFileService") as svc_cls:
+            with pytest.raises(ClientBlueException):
+                view.pv_files(_request(username="alice"), pk=bad_pk)
+            with pytest.raises(ClientBlueException):
+                view.pv_files_stat(_request(username="alice", query_params={"path": "files/a.txt"}), pk=bad_pk)
+            with pytest.raises(ClientBlueException):
+                view.pv_files_preview(_request(username="alice", query_params={"path": "files/a.txt"}), pk=bad_pk)
+            with pytest.raises(ClientBlueException):
+                view.pv_files_download_url(_request(username="alice", query_params={"path": "files/a.txt"}), pk=bad_pk)
+            svc_cls.assert_not_called()
+
+    @pytest.mark.parametrize("bad_session_code", ["   ", "sess-pi/sub", "."])
+    def test_content_history_skips_signing_for_blank_or_invalid_session_code(self, bad_session_code):
+        content_view = session_mod.ChatSessionContentViewSet()
+        content_view.client = SimpleNamespace(
+            api=SimpleNamespace(
+                get_chat_session_contents=MagicMock(
+                    return_value={
+                        "data": [{"role": "assistant", "content": "![img](/app/.storage/session/files/a.png)"}]
+                    }
+                )
+            )
+        )
+        rm = MagicMock()
+        rm.app_code = "ai-pi-01"
+        rm.app_secret = "sec"
+        rm.get_agent_code.return_value = "ai-pi-01"
+        rm.resolve_access_token.return_value = "tok"
+        rm.retrieve_agent_config.return_value = {
+            "engine_code": "pi",
+            "is_third_party_agent": True,
+            "tenant_id": "t-demo",
+            "agent_code": "ai-pi-01",
+            "app_code": "ai-pi-01",
+        }
+        content_view.get_resource_manager = lambda: rm
+
+        with patch.object(session_mod, "SandboxPvFileService") as svc_cls:
+            resp = content_view.content(_request(query_params={"session_code": bad_session_code}, username="alice"))
+            assert resp.data[0]["content"] == "![img](/app/.storage/session/files/a.png)"
+            svc_cls.assert_not_called()

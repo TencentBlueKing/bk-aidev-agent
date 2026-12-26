@@ -239,6 +239,27 @@ class PlatformConfigService:
             raise PlatformError("invalid fallback model code")
         return candidate
 
+    @staticmethod
+    def _vision_capabilities(model_data: Any, prompt_setting: Any = None) -> tuple[bool, str | None]:
+        """从 agent_info 的 model（或旧版 prompt_setting）读取主模型视觉能力与兜底视觉模型。"""
+        sources = [src for src in (model_data, prompt_setting) if isinstance(src, dict)]
+        support_vision = False
+        for src in sources:
+            support_upload = src.get("support_upload")
+            if isinstance(support_upload, dict) and "vision" in support_upload:
+                support_vision = bool(support_upload.get("vision"))
+                break
+        fallback_vision_model: str | None = None
+        for src in sources:
+            candidate = src.get("fallback_vision_model")
+            if isinstance(candidate, str) and candidate.strip():
+                cleaned = candidate.strip()
+                if not SAFE_MODEL_CODE.fullmatch(cleaned):
+                    raise PlatformError("invalid fallback vision model code")
+                fallback_vision_model = cleaned
+                break
+        return support_vision, fallback_vision_model
+
     async def draft_fallback(self, primary: str) -> str | None:
         # 单改备选模型不改变草稿世代。仅在主请求失败时查当前草稿，不能跨世代拼装配置。
         data = await self._authorized_agent_info()
@@ -295,9 +316,10 @@ class PlatformConfigService:
         model_code = None
         fallback_model = None
         options = GenerationOptions()
+        model_data = data.get("model") if isinstance(data.get("model"), dict) else {}
+        support_vision, fallback_vision_model = self._vision_capabilities(model_data, data.get("prompt_setting"))
         uses_standard_platform_model = settings.platform_model or settings.hermes_platform_model
         if settings.openclaw_model_provider or uses_standard_platform_model:
-            model_data = data.get("model") or {}
             model_code = model_data.get("llm_code") if isinstance(model_data, dict) else None
             valid_engine = (
                 (settings.engine == EngineType.OPENCLAW and not uses_standard_platform_model)
@@ -348,6 +370,8 @@ class PlatformConfigService:
             else True,
             model_code=model_code,
             fallback_model=fallback_model,
+            support_vision=support_vision,
+            fallback_vision_model=fallback_vision_model,
             generation_options=options,
             agent_code=settings.agent_code,
             agent_id=agent_id,
@@ -411,8 +435,12 @@ class PlatformConfigService:
                 raise PlatformError("platform model selection requires a bound model")
             if not SAFE_MODEL_CODE.fullmatch(model_code):
                 raise PlatformError("invalid platform model code")
+        prompt_setting = data.get("prompt_setting") if isinstance(data.get("prompt_setting"), dict) else {}
+        support_vision, fallback_vision_model = self._vision_capabilities(data.get("model"), prompt_setting)
         return Bundle(
             model_code=model_code,
+            support_vision=support_vision,
+            fallback_vision_model=fallback_vision_model,
             agent_code=settings.agent_code,
             version=settings.version,
             prompt=prompt if settings.include_prompt else None,
