@@ -936,6 +936,8 @@ class ReActAgentBuilder:
                 node_options_kwargs["tool_output_compress_thrd"] = model_context_options.tool_output_compress_thrd
             if model_context_options.enable_judge_response is not None:
                 node_options_kwargs["enable_judge_response"] = model_context_options.enable_judge_response
+            # 内置提示词开关透传
+            node_options_kwargs["enable_builtin_prompt"] = model_context_options.enable_builtin_prompt
             # Handoff 压缩配置透传
             node_options_kwargs["handoff"] = model_context_options.handoff
 

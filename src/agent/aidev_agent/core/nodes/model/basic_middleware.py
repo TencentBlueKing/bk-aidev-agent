@@ -313,11 +313,13 @@ class SpecialVariablesMiddleware:
         use_general_knowledge_on_miss: bool,
         rejection_message: str,
         enable_parallel_tool_calls: bool = DEFAULT_ENABLE_PARALLEL_TOOL_CALLS,
+        enable_builtin_prompt: bool = True,
     ):
         self.use_structured_response = use_structured_response
         self.use_general_knowledge_on_miss = use_general_knowledge_on_miss
         self.rejection_message = rejection_message
         self.enable_parallel_tool_calls = enable_parallel_tool_calls
+        self.enable_builtin_prompt = enable_builtin_prompt
 
     def _get_beijing_now_cached(self, cache: Optional[Dict[str, Any]]) -> tuple[str, int]:
         """从 assembly_cache 获取缓存的 beijing_now / timestamp，超时则刷新。"""
@@ -360,6 +362,7 @@ class SpecialVariablesMiddleware:
             "qa_context": ctx.state.get("knowledge_qa_content"),
             "query": chat_history[-1].content if chat_history else "",
             "use_general_knowledge_on_miss": self.use_general_knowledge_on_miss,
+            "enable_builtin_prompt": self.enable_builtin_prompt,
             "has_tools": bool(ctx.tools),
             "chat_history": history_non_system_messages,
             "history_system_prompt": history_system_prompt,
