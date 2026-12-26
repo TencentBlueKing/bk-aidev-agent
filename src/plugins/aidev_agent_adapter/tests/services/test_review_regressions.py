@@ -90,7 +90,7 @@ async def test_extra_skill_in_existing_snapshot_is_rejected(settings, platform):
 async def test_skill_code_participates_in_revision(settings, platform, api_data, tmp_path):
     sync = ConfigSynchronizer(settings, platform)
     before = await sync.sync()
-    renamed = tmp_path / "agent_volume" / "skills" / "renamed" / "2.0"
+    renamed = tmp_path / "agent_volume" / "skills" / "renamed"
     renamed.mkdir(parents=True)
     (renamed / "SKILL.md").write_text("---\nname: renamed\ndescription: test\n---\nInstruction", encoding="utf-8")
     api_data["agent"]["skills"][0]["skill_code"] = "renamed"
