@@ -482,6 +482,7 @@ class ChannelGatewayServingClient:
         tenant_id: str = "",
         username: str = "",
         language: str = "zh-CN",
+        images: list[dict[str, str]] | None = None,
         otel_targets: list[dict[str, str]] | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         payload: dict[str, Any] = {
@@ -493,6 +494,8 @@ class ChannelGatewayServingClient:
             payload["agent_code"] = agent_code
         if version:
             payload["version"] = version
+        if images:
+            payload["images"] = images
         resolved_otel_targets = collect_caller_otel_targets() if otel_targets is None else otel_targets
         if resolved_otel_targets:
             payload["otel_targets"] = resolved_otel_targets

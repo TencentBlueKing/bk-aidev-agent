@@ -12,13 +12,21 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from acp import PROTOCOL_VERSION, RequestError, connect_to_agent, text_block
+from acp import PROTOCOL_VERSION, RequestError, connect_to_agent, image_block, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
 from opentelemetry import context, metrics, trace
 
 from .builtin_mcp import knowledge_prompt
 from .config_sync import Snapshot
 from .journal import Journal
+from .vision import (
+    PreparedTurnMedia,
+    VisionTurnError,
+    ensure_session_files_readable,
+    fallback_transcribe_turn_images,
+    prepare_turn_images,
+    validate_turn_images,
+)
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
 from ..packages.process import BoundedStderrCollector, spawn_isolated_stdio_transport
 from ..packages.session_code import SessionCodeValidator
@@ -28,6 +36,7 @@ from ..protocols.events import EventMapper
 from ..protocols.models import Settings
 from ..runtimes.acp import EngineExecutionError
 from ..runtimes.driver import EngineDriver, get_engine_driver
+from ..runtimes.openclaw.gateway_client import OpenClawAttachmentsUnsupportedError
 from ..runtimes.specs import create_acp_runtime
 from ..telemetry.startup import runtime_attributes, startup_span
 from ..telemetry.turn_context import TurnTelemetryState, build_trusted_tools_from_snapshot
@@ -125,7 +134,9 @@ class Adapter:
             else engine_writable_directory(SESSION_VOLUME, recursive=False)
         )
         boundary = self.settings.root if self.settings.ephemeral_state else None
-        return engine_writable_directory(root / thread_id, boundary=boundary, recursive=False)
+        session_dir = engine_writable_directory(root / thread_id, boundary=boundary, recursive=False)
+        ensure_session_files_readable(session_dir)
+        return session_dir
 
     async def _reset_dead_connection(self) -> None:
         if self._connection is not None and self._process is not None and self._process.returncode is not None:
@@ -342,6 +353,7 @@ class Adapter:
         *,
         queued_ns: int | None = None,
         session_model: str | None = None,
+        images: list[dict[str, Any]] | None = None,
         require_existing: bool = False,
         remote_session_id: str | None = None,
     ) -> None:
@@ -349,6 +361,7 @@ class Adapter:
             raise RuntimeError("adapter closed")
         if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 1024 * 1024:
             raise ValueError("prompt must be nonempty and at most 1 MiB")
+        validated_images = validate_turn_images(images)
         if remote_session_id is not None and (
             not isinstance(remote_session_id, str)
             or not remote_session_id
@@ -362,6 +375,8 @@ class Adapter:
             "revision": self.snapshot.revision,
             "command": self.settings.command,
         }
+        if validated_images:
+            request["images"] = validated_images
         if session_model is not None:
             if (
                 not self.driver.supports_session_model_for(self.settings)
@@ -392,7 +407,9 @@ class Adapter:
             # create_task 复制当前上下文。立即还原接收循环，防止下一轮或其他会话继承模型。
             token = context.attach(context.set_value(SESSION_MODEL, session_model))
             try:
-                self._tasks[run_id] = asyncio.create_task(self._execute(run_id, thread_id, text, start))
+                self._tasks[run_id] = asyncio.create_task(
+                    self._execute(run_id, thread_id, text, start, images=validated_images)
+                )
             finally:
                 context.detach(token)
             self._tasks[run_id].add_done_callback(lambda task: self._tasks.pop(run_id, None))
@@ -420,7 +437,15 @@ class Adapter:
             if not waiters:
                 self._run_signals.pop(run_id, None)
 
-    async def _execute(self, run_id: str, thread_id: str, text: str, queued_ns: int) -> None:
+    async def _execute(
+        self,
+        run_id: str,
+        thread_id: str,
+        text: str,
+        queued_ns: int,
+        *,
+        images: list[dict[str, str]] | None = None,
+    ) -> None:
         tracer = trace.get_tracer(__name__)
         attributes = {**runtime_attributes(), "aidev.run.id": run_id, "aidev.session.code": thread_id}
         queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes=attributes)
@@ -450,7 +475,7 @@ class Adapter:
                 ) as turn_handle:
                     handle_token = _CURRENT_TURN_HANDLE.set(turn_handle)
                     try:
-                        await self._run_locked(run_id, thread_id, text)
+                        await self._run_locked(run_id, thread_id, text, images=images)
                     finally:
                         _CURRENT_TURN_HANDLE.reset(handle_token)
         except asyncio.CancelledError:
@@ -464,7 +489,14 @@ class Adapter:
             if entry[1] <= 0 and self._thread_locks.get(thread_id) is entry:
                 self._thread_locks.pop(thread_id, None)
 
-    async def _run_locked(self, run_id: str, thread_id: str, text: str) -> None:
+    async def _run_locked(
+        self,
+        run_id: str,
+        thread_id: str,
+        text: str,
+        *,
+        images: list[dict[str, str]] | None = None,
+    ) -> None:
         turn_handle = _CURRENT_TURN_HANDLE.get()
         mapper = EventMapper(self.journal, run_id, thread_id)
         mapping_failed = asyncio.Event()
@@ -482,10 +514,19 @@ class Adapter:
         outcome = "error"
         try:
             async with asyncio.timeout(self.settings.prompt_timeout):
+                base_text = text
+                session_dir = self.session_directory(thread_id)
                 if self.settings.mounted_storage:
                     # ACP 进程由多会话共享，产物目录随本轮请求传递。
-                    artifact_dir = self.session_directory(thread_id)
-                    text = f"[Save this session's output artifacts in {artifact_dir}/]\n\n{text}"
+                    base_text = f"[Save this session's output artifacts in {session_dir}/]\n\n{base_text}"
+                prepared: PreparedTurnMedia = await prepare_turn_images(
+                    self.settings,
+                    self.snapshot,
+                    session_dir,
+                    base_text,
+                    images,
+                )
+                text = prepared.text
                 connection = await self._ensure_connected()
                 # Reconnecting invalidates old in-memory handles; never create a replacement
                 # behind an existing AIDev session ID after a child restart.
@@ -531,7 +572,31 @@ class Adapter:
                 cancel_state = [False]
                 try:
                     with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
-                        response = await self._prompt(connection, session_id, prompt, mapping_failed, cancel_state)
+                        prompt_blocks = [
+                            text_block(prompt),
+                            *(image_block(img.base64_data, img.mime_type) for img in prepared.native_images),
+                        ]
+                        try:
+                            response = await self._prompt(
+                                connection, session_id, prompt_blocks, mapping_failed, cancel_state
+                            )
+                        except OpenClawAttachmentsUnsupportedError:
+                            fallback_text = await fallback_transcribe_turn_images(
+                                self.settings,
+                                self.snapshot,
+                                prepared.loaded_images,
+                                base_text,
+                            )
+                            with knowledge_prompt(
+                                self.snapshot, self.journal, run_id, fallback_text
+                            ) as fallback_prompt:
+                                response = await self._prompt(
+                                    connection,
+                                    session_id,
+                                    [text_block(fallback_prompt)],
+                                    mapping_failed,
+                                    cancel_state,
+                                )
                 finally:
                     cancel_sent = cancel_state[0]
                 mapper.finish(response.stop_reason)
@@ -539,6 +604,11 @@ class Adapter:
                 if turn_handle is not None:
                     turn_handle.mark_completed(outcome=outcome)
                 self._start_standby(connection)
+        except VisionTurnError as exc:
+            outcome = exc.code.lower()
+            if turn_handle is not None:
+                turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message=str(exc))
+            self.journal.abort(run_id, exc.code, str(exc))
         except EngineExecutionError as exc:
             outcome = "engine_execution_failed"
             if turn_handle is not None:
@@ -594,14 +664,14 @@ class Adapter:
         self,
         connection,
         session_id: str,
-        text: str,
+        prompt_blocks: list[Any],
         mapping_failed: asyncio.Event,
         cancel_state: list[bool] | None = None,
     ):
         prompt = asyncio.create_task(
             connection.prompt(
                 session_id=session_id,
-                prompt=[text_block(text)],
+                prompt=prompt_blocks,
                 **self.runtime.prompt_metadata(),
             )
         )

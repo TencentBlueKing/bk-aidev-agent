@@ -132,6 +132,8 @@ class Snapshot:
     # 仅在内存中随快照换代和回滚，不从引擎可写的运行目录读取预期值。
     expected_prompt: str | None = field(default=None, repr=False, compare=False)
     fallback_model: str | None = None
+    support_vision: bool = False
+    fallback_vision_model: str | None = None
     generation_options: GenerationOptions = field(default_factory=GenerationOptions)
     agent_id: str | None = None
     agent_name: str | None = None
@@ -392,6 +394,10 @@ class ConfigSynchronizer:
             identity["generation_options"] = options
         if bundle.fallback_model:
             identity["fallback_model"] = bundle.fallback_model
+        if bundle.support_vision:
+            identity["support_vision"] = True
+        if bundle.fallback_vision_model:
+            identity["fallback_vision_model"] = bundle.fallback_vision_model
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
 
     def _publish(
@@ -453,6 +459,8 @@ class ConfigSynchronizer:
                     routes,
                     expected_prompt=expected_prompt,
                     fallback_model=bundle.fallback_model,
+                    support_vision=bundle.support_vision,
+                    fallback_vision_model=bundle.fallback_vision_model,
                     generation_options=bundle.generation_options,
                     agent_id=bundle.agent_id,
                     agent_name=bundle.agent_name,
@@ -484,6 +492,8 @@ class ConfigSynchronizer:
                 routes,
                 expected_prompt=expected_prompt,
                 fallback_model=bundle.fallback_model,
+                support_vision=bundle.support_vision,
+                fallback_vision_model=bundle.fallback_vision_model,
                 generation_options=bundle.generation_options,
                 agent_id=bundle.agent_id,
                 agent_name=bundle.agent_name,
