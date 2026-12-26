@@ -17,6 +17,8 @@ Service 层职责：
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import posixpath
 import re
@@ -340,6 +342,8 @@ def normalize_session_pv_path(path: str | None, *, required: bool = True) -> str
     mount_prefix = f"{SESSION_VOLUME_PATH}/"
     if normalized.startswith(mount_prefix):
         normalized = normalized[len(mount_prefix) :]
+        if normalized.startswith(("/", "$")):
+            raise _invalid_path(path, "不允许绝对路径")
     elif normalized.startswith(("/", "$")):
         raise _invalid_path(path, "不属于会话 PV")
     if any(ord(char) < 32 for char in normalized):
@@ -349,6 +353,8 @@ def normalize_session_pv_path(path: str | None, *, required: bool = True) -> str
 
     # 只剩卷前缀（normalized 已被剥空）时 normpath 得到 "."，与下面的空值分支一起兜住
     normalized = posixpath.normpath(normalized)
+    if normalized.startswith("/") or ".." in normalized.split("/"):
+        raise _invalid_path(path, "不允许绝对路径")
     if normalized in {"", "."}:
         if required:
             raise _invalid_path(path, "归一化后为空")
@@ -573,6 +579,27 @@ def fill_markdown_pv_image_urls(
     return _MARKDOWN_PV_IMAGE_RE.sub(_sign, text)
 
 
+def third_party_session_volume_name(tenant_id: str, app_code: str, agent_code: str, username: str) -> str:
+    """与 Channel Gateway 一致的第三方框架用户级 session PV 确定性卷名。"""
+    scope = [tenant_id, app_code, agent_code, username]
+    return f"session-{hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:40]}"
+
+
+def normalize_shared_session_prefix(path_prefix: str | None) -> str:
+    """校验共享用户 session PV 的会话目录前缀：必须为非空单段会话标识。"""
+    if not isinstance(path_prefix, str):
+        raise SandboxFileInvalidArgumentError("共享会话 PV 模式要求非空会话目录前缀")
+    raw = path_prefix.strip()
+    if not raw or raw != path_prefix:
+        raise _invalid_path(path_prefix, "共享会话 PV 前缀不能为空或包含首尾空白")
+    if any(ch.isspace() for ch in raw) or "/" in raw or "\\" in raw:
+        raise _invalid_path(path_prefix, "共享会话 PV 前缀必须为单段会话标识")
+    normalized = normalize_session_pv_path(raw, required=True)
+    if "/" in normalized or normalized in {"", ".", ".."}:
+        raise _invalid_path(path_prefix, "共享会话 PV 前缀必须为单段会话标识")
+    return normalized
+
+
 class SandboxPvFileService:
     """会话沙箱 PV 文件业务层。
 
@@ -581,12 +608,94 @@ class SandboxPvFileService:
         - app_code / app_secret：应用凭证（首选）
         - executor：用户名，用于 X-Bkapi-Authorization
         - access_token：可选
+    :param path_prefix: 可选卷内目录前缀（三方共享用户 session PV 传 session_code；原生留空）
+    :param volume_name: 可选确定性卷名（三方共享用户 session PV 传确定性卷名，幂等按名解析/创建）
     """
 
-    def __init__(self, resource_manager: ResourceManagerProtocol, executor_info: dict) -> None:
+    def __init__(
+        self,
+        resource_manager: ResourceManagerProtocol,
+        executor_info: dict,
+        *,
+        path_prefix: str = "",
+        volume_name: str = "",
+    ) -> None:
         self._rm = resource_manager
         self._executor_info = executor_info
         self._volume_id_cache: dict[str, str] = {}
+        self._volume_name = (volume_name or "").strip()
+        if self._volume_name:
+            self._path_prefix = normalize_shared_session_prefix(path_prefix)
+        else:
+            self._path_prefix = normalize_session_pv_path(path_prefix, required=False)
+
+    def _to_volume_path(self, path: str | None, *, required: bool = True) -> str:
+        rel = normalize_session_pv_path(path, required=required)
+        if rel.startswith("/"):
+            raise _invalid_path(path, "不允许绝对路径")
+        if not self._path_prefix:
+            return rel
+        joined = posixpath.join(self._path_prefix, rel) if rel else self._path_prefix
+        if joined != self._path_prefix and not joined.startswith(f"{self._path_prefix}/"):
+            raise _invalid_path(path, "路径越界")
+        return joined
+
+    def _strip_path_prefix(self, raw_path: str) -> str | None:
+        normalized = (raw_path or "").strip().lstrip("/")
+        if not self._path_prefix:
+            return normalized
+        prefix = f"{self._path_prefix}/"
+        if not normalized.startswith(prefix):
+            return None
+        return normalized[len(prefix) :]
+
+    def _find_volume_by_name(self, client, app_code: str) -> str:
+        if not self._volume_name:
+            return ""
+        try:
+            resp = client.list_agent_sandbox_volumes.request(
+                path_params={"app_code": app_code},
+                params=encode_paas_query_params({"name": self._volume_name}),
+            )
+            resp.raise_for_status()
+        except (HTTPResponseError, RequestsHTTPError) as exc:
+            self._raise_mapped_paas_error("list_agent_sandbox_volumes", exc)
+        payload = resp.json() or {}
+        data = payload.get("data") if isinstance(payload, dict) and "data" in payload else payload
+        if isinstance(data, dict) and isinstance(data.get("results"), list):
+            items = data["results"]
+        elif isinstance(data, list):
+            items = data
+        else:
+            items = []
+        for item in items:
+            if isinstance(item, dict) and item.get("name") == self._volume_name and item.get("uuid"):
+                return str(item["uuid"])
+        return ""
+
+    def _ensure_named_volume(self, client, app_code: str) -> str:
+        existing = self._find_volume_by_name(client, app_code)
+        if existing:
+            return existing
+        try:
+            response = client.create_agent_sandbox_volume.request(
+                json={"name": self._volume_name},
+                path_params={"app_code": app_code},
+            )
+        except (HTTPResponseError, RequestsHTTPError) as exc:
+            raced = self._find_volume_by_name(client, app_code)
+            if raced:
+                return raced
+            self._raise_mapped_paas_error("create_agent_sandbox_volume", exc)
+        if not response.ok:
+            raced = self._find_volume_by_name(client, app_code)
+            if raced:
+                return raced
+            raise SandboxFileServerError(f"创建 sandbox PV 失败: HTTP {getattr(response, 'status_code', '')}")
+        created = self._extract_created_volume_id(response.json())
+        if not created:
+            raise SandboxFileServerError("创建 sandbox PV 返回格式异常")
+        return created
 
     # ------------------------------------------------------------------
     # 反查 & Client 构造
@@ -597,15 +706,23 @@ class SandboxPvFileService:
         return self._volume_id_cache.get(session_code)
 
     def _get_volume_id(self, session_code: str) -> str:
-        """从 `ChatSession.session_property.sandbox_pv_id` 读取 volume_id，缺失即报错。
+        """解析会话对应的 volume_id；指定确定性卷名时以确定性卷名为唯一准绳，忽略旧持久化 ID。
 
         volume_id 在会话内不变，按 service 实例缓存：批量签发历史图片 URL 时每张图都会
-        走 `_call_single`，不缓存就等于在循环里反复 `retrieve_chat_session`（平台是 DB 查询，
-        插件是一次 HTTP）。缓存只在实例生命周期内有效，不跨请求。
+        走 `_call_single`，不缓存就等于在循环里反复查卷（平台是 DB 查询，插件是一次 HTTP）。
+        缓存只在实例生命周期内有效，不跨请求。
         """
         cached = self._volume_id_cache.get(session_code)
         if cached:
             return cached
+        if self._volume_name:
+            volume_id = self._find_volume_by_name(self._get_client(), self._executor_info.get("app_code") or "")
+            if not volume_id:
+                raise SandboxVolumeNotFoundError(
+                    f"session {session_code} 未初始化共享沙箱 PersistentVolume（{self._volume_name} 缺失）"
+                )
+            self._volume_id_cache[session_code] = volume_id
+            return volume_id
         session = self._rm.retrieve_chat_session(session_code) or {}
         session_property = session.get("session_property") or {}
         volume_id = session_property.get("sandbox_pv_id")
@@ -686,6 +803,25 @@ class SandboxPvFileService:
 
     def ensure_volume(self, session_code: str) -> str:
         """幂等获取会话 PV；不存在时创建并写回会话。"""
+        if self._volume_name:
+            cached = self._volume_id_cache.get(session_code)
+            if cached:
+                return cached
+            client = self._get_client()
+            app_code = self._executor_info.get("app_code") or ""
+            volume_id = self._ensure_named_volume(client, app_code)
+            try:
+                self._rm.update_chat_session_sandbox_pv_id(session_code, volume_id)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "回写第三方会话共享 sandbox PV ID 失败（忽略旧值并继续使用确定性卷）: session=%s volume_id=%s",
+                    session_code,
+                    volume_id,
+                    exc_info=True,
+                )
+            self._volume_id_cache[session_code] = volume_id
+            return volume_id
+
         try:
             return self._get_volume_id(session_code)
         except SandboxFileNotFoundError:
@@ -693,6 +829,7 @@ class SandboxPvFileService:
 
         client = self._get_client()
         app_code = self._executor_info.get("app_code") or ""
+
         created_volume_id = ""
         try:
             created_volume_id = self._create_volume(client, app_code, session_code)
@@ -996,7 +1133,7 @@ class SandboxPvFileService:
             snapshot_entrypoint=[],
             env_vars={},
         )
-        files_dir = SESSION_FILES_DIR
+        files_dir = posixpath.join(self._path_prefix, SESSION_FILES_DIR) if self._path_prefix else SESSION_FILES_DIR
         absolute_files_dir = posixpath.join(TEMP_UPLOAD_VOLUME_MOUNT_PATH, files_dir)
 
         # 进程内会话锁：串行化同一进程内的 sandbox exec/upload，避免单容器并发冲突
@@ -1065,6 +1202,12 @@ class SandboxPvFileService:
                 created_at=sandbox_created_at,
             )
 
+        if self._path_prefix:
+            for item in results:
+                stripped = self._strip_path_prefix(str(item.get("path") or ""))
+                if stripped is not None:
+                    item["path"] = stripped
+                    item["id"] = stripped
         self._attach_image_download_urls(session_code, results)
         succeeded = sum(item["status"] == "success" for item in results)
         return {
@@ -1125,7 +1268,7 @@ class SandboxPvFileService:
                 "truncated": true,          # 仅在触达 max_pages 上限时附加
             }
         """
-        path = normalize_session_pv_path(path, required=False)
+        path = self._to_volume_path(path, required=False)
         volume_id = self._get_volume_id(session_code)
         client = self._get_client()
 
@@ -1168,7 +1311,21 @@ class SandboxPvFileService:
                 len(all_results),
             )
 
-        files_only = [item for item in all_results if not item.get("is_dir")]
+        files_only: list[dict] = []
+        for item in all_results:
+            if not isinstance(item, dict) or item.get("is_dir"):
+                continue
+            if self._path_prefix:
+                stripped = self._strip_path_prefix(str(item.get("path") or ""))
+                if stripped is None:
+                    continue
+                item = dict(item)
+                item["path"] = stripped
+                if "id" in item and isinstance(item["id"], str):
+                    stripped_id = self._strip_path_prefix(item["id"])
+                    if stripped_id is not None:
+                        item["id"] = stripped_id
+            files_only.append(item)
         result: dict = {"count": len(files_only), "results": files_only}
         if truncated:
             result["truncated"] = True
@@ -1176,25 +1333,25 @@ class SandboxPvFileService:
 
     def delete_file(self, session_code: str, path: str) -> None:
         """删除 PV 内指定文件。文件不存在时由 PaaS 返回 404，HTTP 入口再收成幂等。"""
-        path = normalize_session_pv_path(path, required=True)
+        path = self._to_volume_path(path, required=True)
         self._call_single("delete_file", session_code, {"path": path})
 
     def stat_file(self, session_code: str, path: str) -> dict:
         """查询文件/目录元数据（不存在时 PaaS 返回 `exists=false`，透传）。"""
-        path = normalize_session_pv_path(path, required=True)
+        path = self._to_volume_path(path, required=True)
         resp = self._call_single("stat_file", session_code, {"path": path})
         return resp.json() or {}
 
     def preview_file(self, session_code: str, path: str, max_bytes: int = 65536) -> tuple[bytes, bool]:
         """返回文件前 max_bytes 字节纯文本内容，及是否被截断（`X-Truncated` header）。"""
-        path = normalize_session_pv_path(path, required=True)
+        path = self._to_volume_path(path, required=True)
         resp = self._call_single("preview_file", session_code, {"path": path, "max_bytes": max_bytes})
         truncated = str(resp.headers.get("X-Truncated", "false")).lower() == "true"
         return resp.content, truncated
 
     def get_download_url(self, session_code: str, path: str, expires_in: int = 600) -> dict:
         """签发临时 download_url / preview_url。"""
-        path = normalize_session_pv_path(path, required=True)
+        path = self._to_volume_path(path, required=True)
         resp = self._call_single("get_download_url", session_code, {"path": path, "expires_in": expires_in})
         return resp.json() or {}
 
@@ -1278,6 +1435,8 @@ class SandboxPvFileService:
         需要 ``executor_info["snapshot"]``（file-kit 镜像，带 GNU tar / Python 3 / bash）。
         拷贝失败或超量时先同步销毁临时沙箱再删新卷；成功时后台异步销毁沙箱（TTL 兜底）。
         """
+        if self._volume_name or self._path_prefix:
+            return ""
         try:
             source_volume_id = self._get_volume_id(session_code)
         except SandboxVolumeNotFoundError:
@@ -1349,5 +1508,7 @@ class SandboxPvFileService:
 
     def discard_volume(self, volume_id: str) -> None:
         """删除 ``clone_volume`` 建出、但调用方最终没有用上的 PV；失败只记日志。"""
+        if self._volume_name or self._path_prefix:
+            return
         if volume_id:
             self._delete_volume_quietly(self._get_client(), self._executor_info.get("app_code") or "", volume_id)

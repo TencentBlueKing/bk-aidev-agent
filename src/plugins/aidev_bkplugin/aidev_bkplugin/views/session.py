@@ -7,10 +7,13 @@ from aidev_agent.services.sandbox_pv_files import (
     SandboxFileInvalidArgumentError,
     SandboxFileInvalidRequestError,
     SandboxFileNotFoundError,
+    SandboxFileServerError,
     SandboxPvFileService,
     SandboxVolumeNotFoundError,
     fill_user_image_urls,
     iter_user_images_missing_url,
+    normalize_shared_session_prefix,
+    third_party_session_volume_name,
     validate_session_upload_files,
     validate_session_upload_stats,
 )
@@ -184,7 +187,69 @@ class ChatSessionViewSet(PluginViewSet):
                 )
             raise
 
-    def _make_pv_file_service(self, request) -> SandboxPvFileService:
+    @staticmethod
+    def _resolve_third_party_pv_options(
+        rm,
+        *,
+        session_code: str,
+        app_code: str,
+        username: str,
+        tenant_id: str,
+    ) -> dict[str, str]:
+        """第三方框架智能体复用同用户 session PV 并按 session_code 隔离目录。
+
+        配置查询失败或类型无法确认时 fail-closed，避免已绑定共享卷的会话退回无前缀访问；
+        仅当明确识别为原生智能体时返回空选项走原有路径。
+        """
+        if not session_code or not username:
+            return {}
+        retrieve_cfg = getattr(rm, "retrieve_agent_config", None)
+        if rm is None or not callable(retrieve_cfg):
+            raise SandboxFileServerError("无法获取智能体配置以确定会话 PV 隔离策略")
+        try:
+            get_agent_code = getattr(rm, "get_agent_code", None)
+            raw_agent_code = get_agent_code() if callable(get_agent_code) else ""
+            agent_code_hint = (raw_agent_code.strip() if isinstance(raw_agent_code, str) else "") or (
+                app_code or ""
+            ).strip()
+            if not agent_code_hint:
+                raise SandboxFileServerError("无法确定 agent_code，拒绝访问会话 PV")
+            agent_info = retrieve_cfg(agent_code=agent_code_hint, headers={"X-BKAIDEV-USER": username})
+        except SandboxFileError:
+            raise
+        except Exception as exc:
+            logger.exception("[pv_files] 查询智能体配置失败，拒绝降级无前缀 PV 访问: agent_code=%s", app_code)
+            raise SandboxFileServerError("查询智能体配置失败，请稍后重试") from exc
+
+        if not isinstance(agent_info, dict):
+            raise SandboxFileServerError("智能体配置响应格式异常，拒绝访问会话 PV")
+
+        engine_code = agent_info.get("engine_code")
+        is_third_party_flag = agent_info.get("is_third_party_agent")
+        if is_third_party_flag is not None and not isinstance(is_third_party_flag, bool):
+            raise SandboxFileServerError("智能体配置 is_third_party_agent 格式异常，拒绝访问会话 PV")
+        if engine_code is not None and not isinstance(engine_code, str):
+            raise SandboxFileServerError("智能体配置 engine_code 格式异常，拒绝访问会话 PV")
+
+        normalized_engine = engine_code.strip() if isinstance(engine_code, str) else ""
+        is_third_party = is_third_party_flag is True or normalized_engine not in {"", "aidev"}
+        if is_third_party:
+            resolved_tenant = (tenant_id or str(agent_info.get("tenant_id") or "")).strip()
+            resolved_app = (str(agent_info.get("app_code") or "") or app_code).strip()
+            resolved_agent = (str(agent_info.get("agent_code") or "") or agent_code_hint).strip()
+            if not (resolved_tenant and resolved_app and resolved_agent):
+                raise SandboxFileServerError("第三方智能体 PV 隔离上下文缺失（tenant_id/app_code/agent_code）")
+            validated_prefix = normalize_shared_session_prefix(session_code)
+            return {
+                "path_prefix": validated_prefix,
+                "volume_name": third_party_session_volume_name(resolved_tenant, resolved_app, resolved_agent, username),
+            }
+
+        if is_third_party_flag is False or normalized_engine == "aidev":
+            return {}
+        raise SandboxFileServerError("智能体配置缺少类型标识，拒绝访问会话 PV")
+
+    def _make_pv_file_service(self, request, *, session_code: str = "") -> SandboxPvFileService:
         # username 优先级：request.user.username(apigw请求+前端请求) → X-BKAIDEV-USER header 兜底
         username = request.user.username if hasattr(request, "user") else ""
         if not username:
@@ -236,6 +301,15 @@ class ChatSessionViewSet(PluginViewSet):
                     request.path,
                 )
 
+        pv_options = ChatSessionViewSet._resolve_third_party_pv_options(
+            rm,
+            session_code=session_code,
+            app_code=executor_info["app_code"],
+            username=username,
+            tenant_id=tenant_id,
+        )
+        if pv_options:
+            return SandboxPvFileService(resource_manager=rm, executor_info=executor_info, **pv_options)
         return SandboxPvFileService(resource_manager=rm, executor_info=executor_info)
 
     @staticmethod
@@ -256,8 +330,8 @@ class ChatSessionViewSet(PluginViewSet):
     @action(["GET"], url_path="pv_files", detail=True)
     def pv_files(self, request, pk, **kwargs):
         self._check_session_owner(request, pk, require_access=False)
-        svc = self._make_pv_file_service(request)
         try:
+            svc = self._make_pv_file_service(request, session_code=pk)
             data = svc.list_files(
                 session_code=pk,
                 path=request.query_params.get("path"),
@@ -272,7 +346,9 @@ class ChatSessionViewSet(PluginViewSet):
     def delete_pv_file(self, request, pk, **kwargs):
         self._check_session_owner(request, pk, require_access=True)
         try:
-            self._make_pv_file_service(request).delete_file(session_code=pk, path=request.query_params.get("path"))
+            self._make_pv_file_service(request, session_code=pk).delete_file(
+                session_code=pk, path=request.query_params.get("path")
+            )
         # 幂等只覆盖「文件不存在」；会话根本没有 PV 是真错误，不能当删除成功返回 200
         except SandboxVolumeNotFoundError as exc:
             self._raise_pv_exc(exc)
@@ -286,7 +362,9 @@ class ChatSessionViewSet(PluginViewSet):
     def pv_files_stat(self, request, pk, **kwargs):
         self._check_session_owner(request, pk, require_access=False)
         try:
-            data = self._make_pv_file_service(request).stat_file(session_code=pk, path=request.query_params.get("path"))
+            data = self._make_pv_file_service(request, session_code=pk).stat_file(
+                session_code=pk, path=request.query_params.get("path")
+            )
         except SandboxFileError as exc:
             self._raise_pv_exc(exc)
         return Response(data=data)
@@ -296,7 +374,7 @@ class ChatSessionViewSet(PluginViewSet):
         self._check_session_owner(request, pk, require_access=False)
         max_bytes = _parse_positive_int(request.query_params.get("max_bytes"), 65536)
         try:
-            content, truncated = self._make_pv_file_service(request).preview_file(
+            content, truncated = self._make_pv_file_service(request, session_code=pk).preview_file(
                 session_code=pk, path=request.query_params.get("path"), max_bytes=max_bytes
             )
         except SandboxFileError as exc:
@@ -310,7 +388,7 @@ class ChatSessionViewSet(PluginViewSet):
         self._check_session_owner(request, pk, require_access=False)
         expires_in = _parse_positive_int(request.query_params.get("expires_in"), 600)
         try:
-            data = self._make_pv_file_service(request).get_download_url(
+            data = self._make_pv_file_service(request, session_code=pk).get_download_url(
                 session_code=pk, path=request.query_params.get("path"), expires_in=expires_in
             )
         except SandboxFileError as exc:
@@ -341,11 +419,11 @@ class ChatSessionViewSet(PluginViewSet):
         except SandboxFileError as exc:
             self._raise_pv_exc(exc)
 
-        svc = self._make_pv_file_service(request)
-        snapshot = self._resolve_upload_snapshot(svc._rm)
-        if snapshot:
-            svc._executor_info["snapshot"] = snapshot
         try:
+            svc = self._make_pv_file_service(request, session_code=pk)
+            snapshot = self._resolve_upload_snapshot(svc._rm)
+            if snapshot:
+                svc._executor_info["snapshot"] = snapshot
             data = svc.upload_files(session_code=pk, files=files)
         except SandboxFileError as exc:
             self._raise_pv_exc(exc)
@@ -368,7 +446,14 @@ class ChatSessionContentViewSet(PluginViewSet):
         username = request.user.username
         payload = _copy_session_content_payload(request.data)
         if isinstance(payload, dict) and any(iter_user_images_missing_url(payload)):
-            fill_user_image_urls(ChatSessionViewSet._make_pv_file_service(self, request), payload)
+            session_code = str(payload.get("session_code") or "").strip()
+            try:
+                fill_user_image_urls(
+                    ChatSessionViewSet._make_pv_file_service(self, request, session_code=session_code),
+                    payload,
+                )
+            except SandboxFileError:
+                logger.warning("[pv_files] 构造会话文件服务失败，跳过图片 URL 补签: session=%s", session_code)
         result = self.client.api.create_chat_session_content(json=payload, headers={"X-BKAIDEV-USER": username})
         return Response(data=result["data"])
 
@@ -376,11 +461,15 @@ class ChatSessionContentViewSet(PluginViewSet):
     def content(self, request, **kwargs):
         result = self.client.api.get_chat_session_contents(params=request.query_params)
         data = result["data"]
-        sign_history_markdown_images(
-            data,
-            request.query_params.get("session_code") or "",
-            lambda: ChatSessionViewSet._make_pv_file_service(self, request),
-        )
+        session_code = (request.query_params.get("session_code") or "").strip()
+        try:
+            sign_history_markdown_images(
+                data,
+                session_code,
+                lambda: ChatSessionViewSet._make_pv_file_service(self, request, session_code=session_code),
+            )
+        except SandboxFileError:
+            logger.warning("[pv_files] 构造会话文件服务失败，跳过历史 Markdown 图片签发: session=%s", session_code)
         return Response(data=data)
 
     def destroy(self, request, pk, **kwargs):
