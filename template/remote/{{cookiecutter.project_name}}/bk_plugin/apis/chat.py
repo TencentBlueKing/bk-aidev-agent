@@ -10,6 +10,11 @@ from typing import Any
 from aidev_agent.services.event_handlers.agui_writer import AGUISessionWriter
 from aidev_bkplugin.openapi.views import OpenapiPluginViewSet
 from aidev_bkplugin.packages.apigw.permissions import ApigwPermission
+from aidev_bkplugin.packages.drf.exception import (
+    record_client_error_on_span,
+    record_exception_on_span,
+    sanitize_error_message,
+)
 from aidev_bkplugin.packages.drf.renderers import get_response_trace_id
 from aidev_bkplugin.private.views import PrivatePingViewSet, PrivatePluginViewSet
 from aidev_bkplugin.services.agent_session import SessionManager
@@ -52,8 +57,18 @@ def _is_safe_run_id(value: str) -> bool:
 
 def _client_error_message(exc: ChannelGatewayError) -> str:
     if 400 <= exc.status_code < 500:
-        return str(exc)[:256] or "请求被上游拒绝"
+        return sanitize_error_message(str(exc), max_length=256) or "请求被上游拒绝"
     return "上游服务暂时不可用，请稍后重试"
+
+
+def _error_response(message: str, *, status_code: int, error_type: str = "ClientError") -> Response:
+    record_client_error_on_span(
+        status_code=status_code,
+        message=message,
+        error_type=error_type,
+        result_code=status_code,
+    )
+    return Response({"code": str(status_code), "message": message, "data": None}, status=status_code)
 
 
 def _extract_input_text(data: dict[str, Any]) -> str:
@@ -120,11 +135,11 @@ class CrawChatCompletionViewSet(PluginViewSet):
         raw_thread_id = str(data.get("thread_id") or "").strip()
         if explicit_session_code:
             if not _is_safe_session_code(explicit_session_code):
-                return Response({"error": "invalid session_code"}, status=400)
+                return _error_response("invalid session_code", status_code=400, error_type="ValidationError")
             provided_session_code = explicit_session_code
         elif raw_thread_id:
             if not _is_safe_session_code(raw_thread_id):
-                return Response({"error": "invalid thread_id"}, status=400)
+                return _error_response("invalid thread_id", status_code=400, error_type="ValidationError")
             generator = getattr(SessionManager, "generate_session_code", None)
             provided_session_code = (
                 generator(username, agent_code, raw_thread_id) if callable(generator) else raw_thread_id
@@ -134,7 +149,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
         session_code = provided_session_code or f"session_{uuid.uuid4().hex}"
         run_id = str(execute_kwargs.get("turn_id") or data.get("run_id") or "").strip()
         if run_id and not _is_safe_run_id(run_id):
-            return Response({"error": "invalid run_id"}, status=400)
+            return _error_response("invalid run_id", status_code=400, error_type="ValidationError")
         manager = SessionManager(username=username, agent_code=agent_code, resource_manager=rm)
 
         text = _extract_input_text(data)
@@ -143,7 +158,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
             if not run_id and session_turn_id and _is_safe_run_id(session_turn_id):
                 run_id = session_turn_id
         if not text:
-            return Response({"error": "input is required"}, status=400)
+            return _error_response("input is required", status_code=400, error_type="ValidationError")
         run_id = run_id or uuid.uuid4().hex
 
         version = str(execute_kwargs.get("version") or data.get("version") or "").strip()
@@ -161,7 +176,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
             allow_verified_app_impersonation=self.allow_verified_app_impersonation,
         )
         if not access_token:
-            return Response({"error": "用户凭据不可用，请重新登录"}, status=403)
+            return _error_response("用户凭据不可用，请重新登录", status_code=403, error_type="PermissionDenied")
 
         writer = self._build_session_writer(rm, provided_session_code, username, run_id)
 
@@ -230,7 +245,12 @@ class CrawChatCompletionViewSet(PluginViewSet):
                 logger.warning("Channel Gateway invoke_serving failed: status=%s error=%s", exc.status_code, exc)
                 safe_msg = _client_error_message(exc)
                 _persist_run_error(writer, safe_msg)
-                return Response({"error": safe_msg}, status=exc.status_code)
+                response = Response(
+                    {"code": str(exc.status_code), "message": safe_msg, "data": None},
+                    status=exc.status_code,
+                )
+                record_exception_on_span(exc, response)
+                return response
 
             if writer is not None:
                 pending_tools: dict[str, dict[str, Any]] = {}

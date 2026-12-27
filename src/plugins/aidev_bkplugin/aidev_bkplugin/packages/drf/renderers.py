@@ -63,12 +63,37 @@ class APIRenderer(JSONRenderer):
         errors = response.data
 
         if isinstance(response.data, dict):
-            code = response.data["code"]
-            message = response.data["message"]
-            errors = response.data.get("data")
+            payload = response.data["error"] if isinstance(response.data.get("error"), dict) else response.data
+            has_envelope_code = "code" in payload and not isinstance(payload["code"], (list, dict))
+            has_envelope_message = "message" in payload and not isinstance(payload["message"], list)
+            if has_envelope_code or has_envelope_message:
+                raw_code = payload.get("code") if has_envelope_code else None
+                if raw_code is not None and raw_code != "":
+                    code = raw_code
+                raw_message = payload.get("message")
+                if raw_message is not None:
+                    message = raw_message
+                elif "detail" in payload:
+                    message = payload["detail"]
+                elif "error" in payload:
+                    message = payload["error"]
+                else:
+                    message = payload
+                errors = payload.get("data")
+            elif isinstance(payload.get("error"), str):
+                message = payload["error"]
+                errors = payload.get("data", response.data)
+            elif "detail" in payload and len(payload) == 1:
+                message = payload["detail"]
+                errors = response.data
+
             if isinstance(message, dict):
                 if error_message := message.get("message"):
                     message = error_message
+                elif len(message) == 1 and isinstance(message.get("error"), str) and message["error"]:
+                    message = message["error"]
+                elif len(message) == 1 and isinstance(message.get("detail"), str) and message["detail"]:
+                    message = message["detail"]
                 else:
                     message = self.pretty_dict(json.loads(json.dumps(message, cls=self.encoder_class)))
 
@@ -94,6 +119,6 @@ class APIRenderer(JSONRenderer):
         ignore_keys = ["non_field_errors"]
         for key, value in dict_data.items():
             if isinstance(value, list):
-                value = " ".join(value)
-            res.append(value if key in ignore_keys else f"{key}:{value}")
+                value = " ".join(str(item) for item in value)
+            res.append(str(value) if key in ignore_keys else f"{key}:{value}")
         return "; ".join(res)
