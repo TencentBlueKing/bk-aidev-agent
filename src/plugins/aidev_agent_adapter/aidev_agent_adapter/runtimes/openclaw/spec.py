@@ -92,7 +92,13 @@ class OpenClawSpec(RuntimeSpec):
             if not isinstance(provider, dict) or not provider.get("baseUrl"):
                 raise PlatformError("configure a trusted OpenClaw model provider first")
             provider.setdefault("headers", {})["X-Model-Name"] = bundle.model_code
-            provider["models"] = [{"id": bundle.model_code, "name": bundle.model_code}]
+            provider["models"] = [
+                {
+                    "id": bundle.model_code,
+                    "name": bundle.model_code,
+                    "input": ["text", "image"] if bundle.support_vision else ["text"],
+                }
+            ]
             defaults["model"] = f"{name}/{bundle.model_code}"
         config.setdefault("mcp", {})["servers"] = sanitized_mcp
         write_private(stage / "openclaw.json", json.dumps(config, ensure_ascii=False, indent=2))

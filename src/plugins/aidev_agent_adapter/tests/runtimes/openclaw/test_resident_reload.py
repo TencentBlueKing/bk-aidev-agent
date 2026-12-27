@@ -141,6 +141,8 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
         assert profile["skills"]["load"]["watch"] is False
         assert profile["gateway"]["reload"]["mode"] == "hybrid"
         assert not callbacks
+        inputs = profile["models"]["providers"]["demo"]["models"][0]["input"]
+        assert inputs == (["text"] if len(registrations) == 1 or missing else ["text", "image"])
         if len(registrations) == 1:
             assert proxy.route.model == "one"
             assert proxy.route.expected_prompt == "Old"
@@ -148,6 +150,7 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
                 bundle.skills = [{"skill_code": "missing", "version": "1.0.0", "id": 10}]
             bundle.prompt = "New"
             bundle.model_code = "two"
+            bundle.support_vision = True
             bundle.mcp_servers = {
                 "docs": {"url": "https://mcp.example.test", "headers": {"X-Test": "test-credential-content"}}
             }

@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from acp.schema import ToolCallProgress, ToolCallStart
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.protocols.models import Bundle, Settings
@@ -39,7 +40,8 @@ def _opencode_settings(tmp_path: Path) -> Settings:
     )
 
 
-def test_opencode_spec_renders_config_and_strips_mcp_headers(tmp_path):
+@pytest.mark.parametrize(("vision", "inputs"), [(True, ["text", "image"]), (False, ["text"])])
+def test_opencode_spec_renders_config_and_strips_mcp_headers(tmp_path, vision, inputs):
     settings = _opencode_settings(tmp_path)
     _configure_proxy_profile(settings, "http://127.0.0.1:43210/v1")
 
@@ -69,6 +71,7 @@ def test_opencode_spec_renders_config_and_strips_mcp_headers(tmp_path):
         agent_code="demo",
         version="draft",
         prompt="You are OpenCode.",
+        support_vision=vision,
         model_code="deepseek-v3",
         mcp_servers=rendered_mcp,
     )
@@ -86,7 +89,9 @@ def test_opencode_spec_renders_config_and_strips_mcp_headers(tmp_path):
         "baseURL": "http://127.0.0.1:43210/v1",
         "apiKey": "local-proxy",
     }
-    assert cfg["providers"]["bkaidev"]["models"] == {"deepseek-v3": {"name": "deepseek-v3"}}
+    assert cfg["providers"]["bkaidev"]["models"] == {
+        "deepseek-v3": {"name": "deepseek-v3", "capabilities": {"input": inputs}}
+    }
     assert cfg["instructions"] == [str(final / "AGENTS.md")]
     assert cfg["skills"]["paths"] == [str(final / "skills")]
     assert cfg["mcp"]["servers"]["docs"] == {"type": "remote", "url": "https://mcp.example/v1"}

@@ -237,14 +237,18 @@ async def test_openclaw_uses_platform_model(settings, platform, api_data):
     sync = ConfigSynchronizer(settings, platform)
     try:
         revisions = []
-        for model in ["model-A", "model-B"]:
+        for model, vision in [("model-A", False), ("model-A", True), ("model-B", False)]:
+            api_data["agent"]["model"]["support_upload"] = {"vision": vision}
             api_data["agent"]["model"]["llm_code"] = model
             snapshot = await sync.sync()
             revisions.append(snapshot.revision)
             config = json.loads((snapshot.path / "openclaw.json").read_text())
             assert config["agents"]["defaults"]["model"] == "bkaidev/" + model
             assert config["models"]["providers"]["bkaidev"]["headers"]["X-Model-Name"] == model
-        assert revisions[0] != revisions[1]
+            assert config["models"]["providers"]["bkaidev"]["models"] == [
+                {"id": model, "name": model, "input": ["text", "image"] if vision else ["text"]}
+            ]
+        assert len(set(revisions)) == 3
         del api_data["agent"]["model"]["llm_code"]
         with pytest.raises(PlatformError):
             await sync.sync()

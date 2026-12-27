@@ -106,6 +106,7 @@ class HermesSpec(RuntimeSpec):
             if not isinstance(model_section, dict) or not isinstance(bkaidev_provider, dict):
                 raise ValueError("Hermes platform model requires model and providers.bkaidev configuration")
             model_section["default"] = bundle.model_code
+            model_section["supports_vision"] = bundle.support_vision
             bkaidev_provider["default_model"] = bundle.model_code
         plugins = config.setdefault("plugins", {})
         if isinstance(plugins, dict):
