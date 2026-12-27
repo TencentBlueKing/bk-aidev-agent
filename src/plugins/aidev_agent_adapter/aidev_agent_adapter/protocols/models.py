@@ -159,6 +159,7 @@ class Bundle(BaseModel):
     fallback_model: str | None = None
     support_vision: bool = False
     fallback_vision_model: str | None = None
+    framework_system_prompt: str | None = Field(default=None, repr=False)
     prompt: str | None = None
     mcp_servers: dict[str, dict[str, Any]] = Field(default_factory=dict, repr=False)
     skills: list[dict[str, Any]] = Field(default_factory=list, repr=False)

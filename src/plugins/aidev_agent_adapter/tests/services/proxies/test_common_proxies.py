@@ -4,6 +4,7 @@ import stat
 
 import httpx
 import pytest
+from aidev_agent_adapter.packages.framework_prompt import prompt_context
 from aidev_agent_adapter.runtimes.openclaw.acp import OpenClawACP
 from aidev_agent_adapter.runtimes.openclaw.runner import _configure_proxy_profile, _rewrite_openclaw_mcp_urls
 from aidev_agent_adapter.services.config_sync import Snapshot
@@ -300,7 +301,7 @@ async def test_openclaw_session_model_is_private_to_each_turn(adapter, monkeypat
         seen.append((json.loads(request.content)["model"], request.headers["X-Model-Name"]))
         return httpx.Response(200, json={})
 
-    async def execute(run_id, thread_id, text):
+    async def execute(run_id, thread_id, text, *, images=None):
         with tracer.start_as_current_span(run_id), runtime.turn(thread_id):
             headers = {}
             TraceContextTextMapPropagator().inject(headers)
@@ -340,3 +341,65 @@ async def test_openclaw_session_model_is_private_to_each_turn(adapter, monkeypat
         finally:
             done.set()
             await asyncio.gather(*adapter._tasks.values())
+
+
+async def test_model_proxy_uses_bound_directory_only(adapter, tmp_path):
+    adapter.settings.mounted_storage = True
+    captured = []
+
+    def upstream(request):
+        captured.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={})
+
+    tracer = TracerProvider().get_tracer(__name__)
+    history = [
+        {"role": "assistant", "content": "prior"},
+        {"role": "user", "content": [{"type": "text", "text": "{session_dir}"}]},
+    ]
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions") as (proxy, url),
+        httpx.AsyncClient() as caller,
+    ):
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        with tracer.start_as_current_span("turn"):
+            parents = {sid: prompt_context(adapter.settings, adapter.snapshot, tmp_path / sid) for sid in ("a", "b")}
+            proxy.route = ModelRoute(adapter.settings, "demo", trace_parent=parents.get)
+            for sid in ("a", "b", "unknown"):
+                response = await caller.post(
+                    f"{url}/chat/completions",
+                    json={"model": "demo", "messages": history},
+                    headers={DEFAULT_SESSION_HEADER: sid},
+                )
+                assert response.status_code == (403 if sid == "unknown" else 200)
+    assert captured == [
+        [{"role": "system", "content": f"当前会话文件目录为 {tmp_path / sid}。"}, *history] for sid in ("a", "b")
+    ]
+
+
+@pytest.mark.parametrize(
+    "headers", [{DEFAULT_SESSION_HEADER: "expired"}, {"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01"}]
+)
+async def test_stale_hint_cannot_borrow_current_directory(adapter, tmp_path, headers):
+    adapter.settings.mounted_storage = True
+    captured = []
+
+    def upstream(request):
+        captured.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={})
+
+    history = [{"role": "user", "content": "hi"}]
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url),
+        httpx.AsyncClient() as caller,
+    ):
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        with TracerProvider().get_tracer(__name__).start_as_current_span("turn"):
+            parent = prompt_context(adapter.settings, adapter.snapshot, tmp_path)
+            proxy.route = ModelRoute(adapter.settings, "demo", model_parent=lambda _: parent)
+            response = await caller.post(
+                f"{url}/chat/completions", json={"model": "demo", "messages": history}, headers=headers
+            )
+            assert response.status_code == 200
+    assert captured == [history]

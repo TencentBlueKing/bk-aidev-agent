@@ -9,12 +9,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .hermes.edit_permission import can_edit, has_explicit_denial
 from .hermes.resident import HermesGateway
 from .hermes.spec import observer_revision
 from .openclaw.reload import ResidentGateway
 from ..enums import EngineType
 
 if TYPE_CHECKING:
+    from acp.schema import PermissionOption, ToolCallUpdate
+
     from ..protocols.models import Settings
 
 COMMON_RUNTIME_SUBDIRS: frozenset[str] = frozenset({"engine-home", "sessions"})
@@ -46,6 +49,12 @@ class EngineDriver(ABC):
     tier: EngineTier
     capabilities: EngineCapabilities
     runtime_subdirs: frozenset[str] = frozenset()
+
+    def edit_permission(
+        self, root: Path | None, call: ToolCallUpdate, options: list[PermissionOption], approved: set[str]
+    ) -> str | None:
+        """默认取消审批，仅由识别具体协议的驱动选择选项。"""
+        return None
 
     def reads_snapshot_directly(self, settings: Settings) -> bool:
         """引擎在当前存储布局下是否直接读取 Adapter 快照目录（而非消费独立运行副本）。"""
@@ -143,6 +152,14 @@ class HermesDriver(EngineDriver):
         supports_platform_model=True,
     )
     runtime_subdirs = frozenset({"hermes-runtime", "hermes-tmp", "hermes-cache"})
+
+    def edit_permission(
+        self, root: Path | None, call: ToolCallUpdate, options: list[PermissionOption], approved: set[str]
+    ) -> str | None:
+        if root is not None and can_edit(root, call, options) and call.tool_call_id not in approved:
+            approved.add(call.tool_call_id)
+            return "allow_once"
+        return "deny" if has_explicit_denial(options) else None
 
     def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
         del settings

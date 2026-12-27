@@ -381,6 +381,7 @@ class PlatformConfigService:
             updated_by=updated_by,
             agent_description=agent_description,
             version=settings.version,
+            framework_system_prompt=data.get("framework_system_prompt"),
             prompt=prompt,
             mcp_servers={name: self.prepare_mcp(servers[name]) for name in names},
             skills=skills,

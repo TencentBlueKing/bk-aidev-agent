@@ -574,7 +574,8 @@ async def test_agent_info_collection_prompt_uses_rendered_messages(tmp_path):
         "collection_id": 7,
         "collection_variables": [],
     }
-    bundle = await _fetch_bundle(tmp_path, _agent_info(prompt=prompt))
+    bundle = await _fetch_bundle(tmp_path, _agent_info(prompt=prompt, framework_system_prompt="目录 {session_dir}"))
+    assert bundle.framework_system_prompt == "目录 {session_dir}"
     assert bundle.prompt == "ROLE\n\nRULES"
 
 
