@@ -80,7 +80,12 @@ class OpenCodeSpec(RuntimeSpec):
             if not isinstance(bkaidev, dict):
                 raise ValueError("OpenCode platform model requires providers.bkaidev configuration")
             config["model"] = f"bkaidev/{bundle.model_code}"
-            bkaidev["models"] = {bundle.model_code: {"name": bundle.model_code}}
+            bkaidev["models"] = {
+                bundle.model_code: {
+                    "name": bundle.model_code,
+                    "capabilities": {"input": ["text", "image"] if bundle.support_vision else ["text"]},
+                }
+            }
 
         instructions = list(config.get("instructions") or [])
         prompt_ref = str(final / "AGENTS.md")

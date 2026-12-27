@@ -33,7 +33,8 @@ from opentelemetry import trace
 from pydantic import SecretStr
 
 
-async def test_hermes_platform_profile_renders_bound_model_without_credentials(settings):
+@pytest.mark.parametrize("vision", [True, False])
+async def test_hermes_platform_profile_renders_bound_model_without_credentials(settings, vision):
     settings.engine = "hermes"
     settings.hermes_platform_model = True
     settings.config_source = "agent_info"
@@ -56,7 +57,7 @@ async def test_hermes_platform_profile_renders_bound_model_without_credentials(s
                     "allowed_access": True,
                     "app_code": "app",
                     "code": "agent",
-                    "model": {"llm_code": "bound-code"},
+                    "model": {"llm_code": "bound-code", "support_upload": {"vision": vision}},
                     "prompt": {"type": "inline", "content": ""},
                 },
             },
@@ -70,7 +71,7 @@ async def test_hermes_platform_profile_renders_bound_model_without_credentials(s
     raw = (snapshot.path / "config.yaml").read_text()
     native = yaml.safe_load(raw)
     assert snapshot.model_code == "bound-code"
-    assert native["model"] == {"provider": "custom:bkaidev", "default": "bound-code"}
+    assert native["model"] == {"provider": "custom:bkaidev", "default": "bound-code", "supports_vision": vision}
     assert native["providers"]["bkaidev"]["default_model"] == "bound-code"
     assert native["providers"]["bkaidev"]["session_affinity_header"] == SESSION_HEADER
     assert native["providers"]["bkaidev"]["api"] == "http://127.0.0.1:9876/v1"

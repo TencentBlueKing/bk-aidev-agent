@@ -6,15 +6,31 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 from aidev_agent_adapter.api.bk_aidev import PlatformClient
 from aidev_agent_adapter.exceptions import PlatformAPIError
 from aidev_agent_adapter.protocols.models import Bundle
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.opencode.runner import OpenCodeLauncher
 from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
+from aidev_agent_adapter.services import config_sync
 from aidev_agent_adapter.services.builtin_mcp import BuiltinMCP
 from aidev_agent_adapter.services.proxies import CredentialStore
 from aidev_agent_adapter.services.tool_runtime import BuiltinRoute
+
+
+def _assert_model_input(snapshot, vision):
+    expected = ["text", "image"] if vision else ["text"]
+    if snapshot.engine == "hermes":
+        config = yaml.safe_load((snapshot.path / "config.yaml").read_text())
+        assert config["model"]["supports_vision"] is vision
+    elif snapshot.engine == "opencode":
+        config = json.loads((snapshot.path / "opencode.json").read_text())
+        model = config["providers"]["bkaidev"]["models"][snapshot.model_code]
+        assert model["capabilities"]["input"] == expected
+    else:
+        models = json.loads((snapshot.path / "models.json").read_text())
+        assert models["providers"]["bkaidev"]["models"][0]["input"] == expected
 
 
 @pytest.mark.parametrize("launcher_type", [HermesLauncher, OpenCodeLauncher, PiLauncher])
@@ -26,11 +42,16 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
     settings.platform_model = True
     launcher.configure_proxy_profile(settings, "http://localhost/v1")
     first = Bundle(agent_code="app", version="draft", prompt="before", model_code="one")
+    # 与本地卷中的绑定版本一致，重载测试无需访问下载接口。
+    versions = config_sync.AGENT_VOLUME / ".skill-versions"
+    versions.mkdir(exist_ok=True)
+    (versions / "sample").write_text("2.0", encoding="utf-8")
     second = Bundle(
         agent_code="app",
         version="draft",
         prompt="after",
         model_code="two",
+        support_vision=True,
         skills=[{"id": 1, "skill_code": "sample", "version": "2.0"}],
         mcp_servers={"docs": {"url": "https://mcp.example.test", "headers": {"X-Test": "sample"}}},
     )
@@ -48,6 +69,7 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
         adapter.ready.assert_awaited_once()
         if not kwargs["receipt"]:
             assert proxy.route.model == "one"
+            _assert_model_input(adapter.snapshot, False)
             if settings.engine == "hermes":
                 assert proxy.route.expected_prompt == "before"
             return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}
@@ -57,6 +79,7 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
             assert proxy.route.expected_prompt == "after"
         assert proxy.route.token_provider() == "fresh"
         snapshot = adapter.snapshot
+        _assert_model_input(snapshot, True)
         assert snapshot.mcp_routes.keys() == {"docs"}
         prompt = "SOUL.md" if settings.engine == "hermes" else "AGENTS.md"
         assert (snapshot.path / prompt).read_text() == "after"

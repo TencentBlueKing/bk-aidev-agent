@@ -98,6 +98,10 @@ class OpenClawDriver(EngineDriver):
     )
     runtime_subdirs = frozenset({"openclaw-user", "openclaw-state", "openclaw-tmp", "openclaw-cache"})
 
+    def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
+        del settings
+        return {"openclaw_models_schema": 1}
+
     def supports_session_model_for(self, settings: Settings) -> bool:
         return bool(settings.openclaw_model_provider)
 
@@ -124,7 +128,7 @@ class OpenCodeDriver(EngineDriver):
 
     def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
         del settings
-        return {"opencode_config_schema": 2}
+        return {"opencode_config_schema": 3}
 
 
 class HermesDriver(EngineDriver):
@@ -145,7 +149,7 @@ class HermesDriver(EngineDriver):
         return {
             "hermes_observer": observer_revision(),
             "hermes_mcp_schema": 2,
-            "hermes_config_schema": 2,
+            "hermes_config_schema": 3,
         }
 
     def should_enable_handoff(self, profile: Mapping[str, Any], environ: Mapping[str, str]) -> bool:
@@ -177,7 +181,7 @@ class PiDriver(EngineDriver):
 
     def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
         del settings
-        return {"pi_mcp_schema": 2, "pi_settings_schema": 2}
+        return {"pi_mcp_schema": 2, "pi_settings_schema": 2, "pi_models_schema": 1}
 
     def requires_mcp_proxy(self, server: Mapping[str, Any]) -> bool:
         """Pi 所有启用的外部 MCP 均经本地回环 mcp_proxy 转发，由插件侧严格限制只连回环端点。"""

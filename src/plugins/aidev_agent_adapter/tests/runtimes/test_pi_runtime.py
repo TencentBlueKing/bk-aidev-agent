@@ -113,7 +113,8 @@ def _pi_settings(tmp_path: Path, *, persistent: bool = True) -> Settings:
     )
 
 
-def test_pi_spec_renders_models_settings_and_sanitized_mcp(tmp_path):
+@pytest.mark.parametrize(("support_vision", "expected_input"), [(True, ["text", "image"]), (False, ["text"])])
+def test_pi_spec_renders_models_settings_and_sanitized_mcp(tmp_path, support_vision, expected_input):
     settings = _pi_settings(tmp_path)
     _configure_proxy_profile(settings, "http://127.0.0.1:44444/v1")
 
@@ -147,7 +148,12 @@ def test_pi_spec_renders_models_settings_and_sanitized_mcp(tmp_path):
     stage = tmp_path / "stage"
     stage.mkdir()
     bundle = Bundle(
-        agent_code="demo", version="1.0.0", prompt="You are Pi.", model_code="deepseek-v3", mcp_servers=rendered_mcp
+        agent_code="demo",
+        version="1.0.0",
+        prompt="You are Pi.",
+        model_code="deepseek-v3",
+        support_vision=support_vision,
+        mcp_servers=rendered_mcp,
     )
     spec.render_config(stage, stage, settings, bundle, rendered_mcp, shared=None)
 
@@ -159,7 +165,9 @@ def test_pi_spec_renders_models_settings_and_sanitized_mcp(tmp_path):
     assert models_doc["providers"]["bkaidev"]["baseUrl"] == "http://127.0.0.1:44444/v1"
     assert models_doc["providers"]["bkaidev"]["api"] == "openai-completions"
     assert models_doc["providers"]["bkaidev"]["apiKey"] == "local-proxy"
-    assert models_doc["providers"]["bkaidev"]["models"] == [{"id": "deepseek-v3", "name": "deepseek-v3"}]
+    assert models_doc["providers"]["bkaidev"]["models"] == [
+        {"id": "deepseek-v3", "name": "deepseek-v3", "input": expected_input}
+    ]
     assert settings_doc["defaultProvider"] == "bkaidev"
     assert settings_doc["defaultModel"] == "deepseek-v3"
     assert settings_doc["enableInstallTelemetry"] is False

@@ -82,7 +82,14 @@ class PiSpec(RuntimeSpec):
             bkaidev = providers.get("bkaidev") if isinstance(providers, dict) else None
             if not isinstance(bkaidev, dict) or not bkaidev.get("baseUrl"):
                 raise ValueError("Pi platform model requires models.providers.bkaidev.baseUrl configuration")
-            bkaidev["models"] = [{"id": bundle.model_code, "name": bundle.model_code}]
+            # Pi 未声明 input 时默认为纯文本，会将 RPC 图片替换为占位符。
+            bkaidev["models"] = [
+                {
+                    "id": bundle.model_code,
+                    "name": bundle.model_code,
+                    "input": ["text", "image"] if bundle.support_vision else ["text"],
+                }
+            ]
             settings_doc["defaultProvider"] = "bkaidev"
             settings_doc["defaultModel"] = bundle.model_code
 
