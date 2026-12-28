@@ -90,6 +90,14 @@ class Journal:
         row = self.db.execute("SELECT remote_id FROM acp_sessions WHERE thread=?", (thread,)).fetchone()
         return row[0] if row else None
 
+    def bound_to_other_thread(self, thread: str, remote_id: str) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM acp_sessions WHERE remote_id=? AND thread<>? LIMIT 1", (remote_id, thread)
+            ).fetchone()
+            is not None
+        )
+
     def seed_remote_session(self, thread: str, remote_id: str) -> None:
         """用 Channel 下发的 remote_session_id 播种本地会话映射（仅在本地尚无映射时写入）。"""
         if (

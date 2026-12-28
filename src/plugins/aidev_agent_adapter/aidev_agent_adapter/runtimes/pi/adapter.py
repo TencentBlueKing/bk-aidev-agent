@@ -37,6 +37,7 @@ from opentelemetry.trace import Status, StatusCode
 
 from .spec import PiSpec
 from ..assets import runtime_files
+from ...packages.framework_prompt import prompt_context
 from ...packages.isolation import engine_identity, wrap_engine_command
 from ...packages.process import BoundedStderrCollector, signal_process_group, terminate_process_group
 from ...packages.session_code import SessionCodeValidator
@@ -1248,13 +1249,9 @@ class PiAdapter:
                             turn_telemetry.trusted_tools = _build_pi_trusted_tools(
                                 self.snapshot, self._registered_tools
                             )
-                            turn_ctx = otel_context.get_current()
+                            turn_ctx = prompt_context(self.settings, self.snapshot, session_dir)
                             translator = _PiEventTranslator(
-                                self.journal,
-                                run_id,
-                                thread_id,
-                                turn_ctx,
-                                turn_state=turn_telemetry,
+                                self.journal, run_id, thread_id, turn_ctx, turn_state=turn_telemetry
                             )
                             done = asyncio.Event()
                             self._active_translator = translator

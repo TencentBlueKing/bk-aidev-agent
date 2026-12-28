@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ from .vision import (
     prepare_turn_images,
     validate_turn_images,
 )
+from ..packages.framework_prompt import prompt_context
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
 from ..packages.process import BoundedStderrCollector, spawn_isolated_stdio_transport
 from ..packages.session_code import SessionCodeValidator
@@ -63,6 +64,8 @@ class ActiveTurn:
     mapper: EventMapper
     mapping_failed: asyncio.Event
     turn_telemetry: TurnTelemetryState | None = None
+    edit_root: Path | None = None
+    approved_edits: set[str] = field(default_factory=set)
 
 
 class Adapter:
@@ -310,7 +313,13 @@ class Adapter:
             return self._connection
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
-        # 第一版不提供自动授权；后续由 Channel 接入显式用户确认。
+        active = self._active.get(session_id) if isinstance(session_id, str) and session_id else None
+        if active:
+            root = active.edit_root if self.settings.mounted_storage else None
+            driver = get_engine_driver(self.settings.engine)
+            option = driver.edit_permission(root, tool_call, options, active.approved_edits)
+            if option is not None:
+                return RequestPermissionResponse(outcome={"outcome": "selected", "optionId": option})
         return RequestPermissionResponse(outcome={"outcome": "cancelled"})
 
     async def session_update(self, session_id, update, **kwargs) -> None:
@@ -398,6 +407,12 @@ class Adapter:
             await self._emit_session_bound(thread_id, run_id, saved)
         if claimed:
             if remote_session_id and not self.journal.remote_session(thread_id):
+                # 在写入持久映射前拒绝冲突，避免新线程污染原会话的归属。
+                try:
+                    self._check_session_binding(thread_id, remote_session_id)
+                except RuntimeError:
+                    self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "Invalid ACP session binding")
+                    return
                 self.journal.seed_remote_session(thread_id, remote_session_id)
             if require_existing and not self.journal.remote_session(thread_id):
                 self.journal.abort(run_id, "SESSION_NOT_RECOVERABLE", "The persisted ACP session is missing")
@@ -489,13 +504,18 @@ class Adapter:
             if entry[1] <= 0 and self._thread_locks.get(thread_id) is entry:
                 self._thread_locks.pop(thread_id, None)
 
+    def _check_session_binding(self, thread_id: str, session_id: str) -> None:
+        if self.settings.mounted_storage and (
+            not isinstance(session_id, str)
+            or not session_id.strip()
+            or session_id in self._active
+            or any(sid == session_id and tid != thread_id for tid, sid in self._sessions.items())
+            or (self._persist_sessions and self.journal.bound_to_other_thread(thread_id, session_id))
+        ):
+            raise RuntimeError("Invalid ACP session binding")
+
     async def _run_locked(
-        self,
-        run_id: str,
-        thread_id: str,
-        text: str,
-        *,
-        images: list[dict[str, str]] | None = None,
+        self, run_id: str, thread_id: str, text: str, *, images: list[dict[str, str]] | None = None
     ) -> None:
         turn_handle = _CURRENT_TURN_HANDLE.get()
         mapper = EventMapper(self.journal, run_id, thread_id)
@@ -516,15 +536,8 @@ class Adapter:
             async with asyncio.timeout(self.settings.prompt_timeout):
                 base_text = text
                 session_dir = self.session_directory(thread_id)
-                if self.settings.mounted_storage:
-                    # ACP 进程由多会话共享，产物目录随本轮请求传递。
-                    base_text = f"[Save this session's output artifacts in {session_dir}/]\n\n{base_text}"
                 prepared: PreparedTurnMedia = await prepare_turn_images(
-                    self.settings,
-                    self.snapshot,
-                    session_dir,
-                    base_text,
-                    images,
+                    self.settings, self.snapshot, session_dir, base_text, images
                 )
                 text = prepared.text
                 connection = await self._ensure_connected()
@@ -546,6 +559,7 @@ class Adapter:
                 new_session = None
                 if thread_id not in self._sessions:
                     if saved_session:
+                        self._check_session_binding(thread_id, saved_session)
                         with startup_span(
                             trace.get_tracer(__name__), "adapter.session.load", include_runtime_identity=False
                         ):
@@ -558,16 +572,23 @@ class Adapter:
                         await self.runtime.after_session_load(
                             connection, saved_session, loaded, self.settings, self.snapshot
                         )
+                        self._check_session_binding(thread_id, saved_session)
                         self._sessions[thread_id] = saved_session
                     else:
                         new_session = (thread_id, await self._new_session_id(connection))
                 session_id = new_session[1] if new_session else self._sessions[thread_id]
+                self._check_session_binding(thread_id, session_id)
+                observers.callback(
+                    context.detach, context.attach(prompt_context(self.settings, self.snapshot, session_dir))
+                )
                 observers.enter_context(self.runtime.turn(session_id))
                 self._active[session_id] = entry
                 self.journal.mark_dispatched(run_id, new_session=new_session if self._persist_sessions else None)
                 self._sessions[thread_id] = session_id
                 if new_session is not None:
                     await self._emit_session_bound(thread_id, run_id, new_session[1])
+                if self.settings.mounted_storage:
+                    entry.edit_root = session_dir
                 dispatched = True
                 cancel_state = [False]
                 try:
@@ -591,13 +612,10 @@ class Adapter:
                                 self.snapshot, self.journal, run_id, fallback_text
                             ) as fallback_prompt:
                                 response = await self._prompt(
-                                    connection,
-                                    session_id,
-                                    [text_block(fallback_prompt)],
-                                    mapping_failed,
-                                    cancel_state,
+                                    connection, session_id, [text_block(fallback_prompt)], mapping_failed, cancel_state
                                 )
                 finally:
+                    entry.edit_root = None
                     cancel_sent = cancel_state[0]
                 mapper.finish(response.stop_reason)
                 outcome = "completed"

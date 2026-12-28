@@ -130,6 +130,7 @@ class Snapshot:
     mcp_routes: dict = field(default_factory=dict, repr=False, compare=False)
     skill_versions: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
     # 仅在内存中随快照换代和回滚，不从引擎可写的运行目录读取预期值。
+    framework_system_prompt: str | None = field(default=None, repr=False)
     expected_prompt: str | None = field(default=None, repr=False, compare=False)
     fallback_model: str | None = None
     support_vision: bool = False
@@ -369,6 +370,7 @@ class ConfigSynchronizer:
             "version": bundle.version,
             "tenant": self.settings.tenant_id,
             "engine": self.settings.engine,
+            "framework_system_prompt": bundle.framework_system_prompt,
             "prompt": bundle.prompt,
             "mcp": _sanitize_mcp_for_revision(bundle.mcp_servers, secret_token),
             "native": self.settings.native_config,
@@ -457,6 +459,7 @@ class ConfigSynchronizer:
                     final / self.spec.mounted_config_name if self.mounted_layout else None,
                     bundle.model_code,
                     routes,
+                    framework_system_prompt=bundle.framework_system_prompt,
                     expected_prompt=expected_prompt,
                     fallback_model=bundle.fallback_model,
                     support_vision=bundle.support_vision,
@@ -490,6 +493,7 @@ class ConfigSynchronizer:
                 engine_config,
                 bundle.model_code,
                 routes,
+                framework_system_prompt=bundle.framework_system_prompt,
                 expected_prompt=expected_prompt,
                 fallback_model=bundle.fallback_model,
                 support_vision=bundle.support_vision,

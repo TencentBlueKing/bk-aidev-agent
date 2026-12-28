@@ -18,6 +18,7 @@ from .model_fallback import FALLBACK_CANDIDATE_STATUSES, failure_reason, resolve
 from ...api.base import _is_blocked_local_host
 from ...enums import EngineType
 from ...packages import handoff_v1
+from ...packages.framework_prompt import apply_framework_prompt
 from ...packages.turn_model import SESSION_MODEL
 from ...protocols.models import GenerationOptions, Settings, gateway_headers
 from ...telemetry import otel
@@ -167,6 +168,7 @@ class PlatformModelProxy:
         if requested_model not in allowed_models:
             raise web.HTTPForbidden()
 
+        prompt_bound = True
         if self.session_header:
             if route.trace_parent is None:
                 raise web.HTTPForbidden()
@@ -198,7 +200,17 @@ class PlatformModelProxy:
                 parent = Context()
             if parent is None:
                 hint = _PROPAGATOR.extract({"traceparent": request.headers.get("traceparent", "")}, context=Context())
-                parent = route.model_parent(trace.get_current_span(hint).get_span_context().trace_id)
+                hint_id = trace.get_current_span(hint).get_span_context().trace_id
+                parent = route.model_parent(hint_id)
+                # 代理允许在单轮时归属遥测，但迟到或冲突的标识不能获取另一会话的目录。
+                prompt_bound = not session_hint and (
+                    "traceparent" not in request.headers
+                    or (
+                        parent is not None
+                        and hint_id
+                        and trace.get_current_span(parent).get_span_context().trace_id == hint_id
+                    )
+                )
             if parent is None:
                 # OpenClaw 会把 403 记为供应商鉴权失败，连带冷却下一轮。
                 # 本地缺少可绑定的轮次时仍拒绝请求，不读取凭据或访问上游。
@@ -219,6 +231,8 @@ class PlatformModelProxy:
                 span.set_attribute(
                     "aidev.config.prompt_matched", _system_prompt_matches(body.get("messages"), route.expected_prompt)
                 )
+        if parent is not None and prompt_bound:
+            apply_framework_prompt(body.get("messages"), parent)
         # 引擎只可请求已配置的入口；只从本地活跃轮次取覆盖值，不信任引擎的请求头或模型名。
         selected = get_value(SESSION_MODEL, parent) if route.model_parent and parent is not None else None
         # 同一请求的主备尝试共享入口快照。避免同时发送两种互斥的长度字段。
