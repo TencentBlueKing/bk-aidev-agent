@@ -67,6 +67,7 @@ from aidev_agent.core.nodes.model import build_model_node as std_make_model_node
 from aidev_agent.core.nodes.pv import _PAAS_RUNTIME_PREFIX, add_pv_info, make_pv_node
 from aidev_agent.core.nodes.steering import build_input_gate
 from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
+from aidev_agent.core.nodes.tool.security_wrapper import DerivedResultMiddleware
 from aidev_agent.core.tools.a2a_tools import AgentBackendResolver, get_agent_tools
 from aidev_agent.core.tools.a2a_tools import BkAiBackend as BkAiA2ABackend
 from aidev_agent.core.tools.a2a_tools import LocalBackend as LocalA2ABackend
@@ -97,6 +98,7 @@ from aidev_agent.packages.langchain_core.retrievers.bk_retriever import BkRetrie
 from aidev_agent.packages.langchain_core.tools.dedupe import dedupe_tool_names
 from aidev_agent.packages.langgraph.streaming.streaming_protocol import AgentStreamAdapter
 from aidev_agent.packages.security.command import CommandRiskAssessor
+from aidev_agent.packages.security.redaction.operations import RedactionScope
 from aidev_agent.pydantic_models import (
     AgentExecutorKwargs,
     ExecuteKwargs,
@@ -1116,7 +1118,7 @@ class ReActAgentBuilder:
 
         所有 runtime（含 local）统一经 ``resolver.get_or_create_backend`` 获取/复用。
         模型可见路由名（runtime_name）为 ``{skill_runtime}_{skill_name}``（与 skill 提示/工具 target_runtime 一致）
-        runtime_id 由 resolver 内部 ``compose_runtime_id`` 幂等推导（``{agent_code}:{session_code}:{runtime}_{skill}``）
+        runtime_id 由 resolver 按身份和会话生成。
         """
         registry = SkillRegistry(self._skill_sources or [])
         self._skill_registry = registry
@@ -1168,17 +1170,10 @@ class ReActAgentBuilder:
                 if not resolver.have_runtime_cls("bubblewrap"):
                     resolver.register_runtime_cls("bubblewrap", BubblewrapFilesystemBackend)
                 self._runtime_param_with_skill.setdefault("bubblewrap", _extract_local_params)
-                bwrap_params = {"sandbox_policy": ss.sandbox_policy}
-                # fail-open：bwrap 不可用（未安装 / user namespace 被禁）时降级回
-                # 同进程 FilesystemBackend，避免功能因缺二进制而整体失效。
-                if BubblewrapFilesystemBackend(**bwrap_params).is_available():
-                    params.update(bwrap_params)
-                    effective_runtime = "bubblewrap"
-                else:
-                    logger.warning(
-                        "bwrap 不可用，local skill '%s' 降级为同进程 FilesystemBackend（文件隔离未生效）",
-                        skill_name,
-                    )
+                params.update(sandbox_policy=ss.sandbox_policy, virtual_mode=True)
+                if not BubblewrapFilesystemBackend(**params).is_available():
+                    raise RuntimeError("本地技能要求的沙箱隔离不可用")
+                effective_runtime = "bubblewrap"
         if skill_runtime == "paas_sandbox" and self._resource_manager is not None:
             client = self._resource_manager.get_paas_sbx_client(self._executor_info or {})
             params["client"] = client
@@ -1191,7 +1186,7 @@ class ReActAgentBuilder:
         )
         # 所有 runtime（含 local / bubblewrap）统一走 get_or_create_backend：
         # runtime_name = {runtime}_{skill}（模型可见路由名，注册 _backends 供 target_runtime 解析）；
-        # runtime_id 由 resolver 内部 compose_runtime_id 幂等推导（{agent_code}:{session_code}:{runtime}_{skill}），
+        # runtime_id 由 resolver 按请求身份、会话和规范运行时名生成，
         # resolver 内部按 runtime_cls_name 从 _backend_cls 查类构造实例。
         runtime_name = f"{effective_runtime}_{skill_name}"
         return resolver.get_or_create_backend(
@@ -1293,6 +1288,9 @@ class ReActAgentBuilder:
         hook_runner: HookRunner | None = None,
         programmatic: bool = False,
     ):
+        if not tools:
+            return None
+
         middleware_w_wrap_tool_call = [
             m.wrap_tool_call
             for m in langchain_middleware
@@ -1303,52 +1301,42 @@ class ReActAgentBuilder:
             for m in langchain_middleware
             if m.__class__.awrap_tool_call is not AgentMiddleware.awrap_tool_call
         ]
-        if tools:
-            # 安全配置拆入：SecuritySettings 是安全配置的权威来源，其映射字段
-            # （use_tool_redaction / use_tool_untrusted_sanitize / use_result_limit）
-            # **无条件覆盖** node_options 中的同名值 —— 即便调用方经 ``set_tool_node_options``
-            # 显式传入 ToolNodeSettings，安全开关也不得被遮蔽（与 ModelNode 的做法一致）。
-            # node_options 的**非安全字段**（use_timer / result_limit_thrd /
-            # use_json_repair_on_error）不受影响：缺省时取 ToolNodeSettings 默认，
-            # 显式传入时保留调用方值。
-            # graph 装配层负责把 SecuritySettings 转换成 ToolNodeSettings 的具体字段，
-            # ToolNode / ModelNode 不直接持有 SecuritySettings 对象。
-            #
-            # 但结果脱敏（redaction wrapper）需要脱敏配置本体（已知敏感值 + 掩码阈值
-            # 共 16 个字段）；node 在 wrapper 构建边界取 ``security_settings.redaction``
-            # 投影为小配置，故这里仍注入**总配置**（T-06-24）。
-            security_settings = self._security_settings
-            assert security_settings is not None  # _prepare_agent_options 已校验非空
-            node_options.use_tool_redaction = security_settings.enable_tool_redaction
-            node_options.use_tool_untrusted_sanitize = security_settings.enable_tool_untrusted_sanitize
-            node_options.use_result_limit = security_settings.enable_tool_result_limit
-            if programmatic:
-                # Python consumes full data, rather than model display text.
-                # PTC enforces its own byte/call budgets; redaction stays shared.
-                node_options = node_options.model_copy(
-                    update={
-                        "use_tool_call_proxy": False,
-                        "enable_tool_loop_guard": False,
-                        "use_json_repair_on_error": False,
-                        "use_tool_untrusted_sanitize": False,
-                        "use_result_limit": False,
-                    }
-                )
-            # 位于代理解包和审批之后，按真实工具名去重，PTC 子调用不参与。
-            if node_options.use_tool_call_proxy and self._tool_usage is not None:
-                middleware_w_wrap_tool_call.append(self._tool_usage.wrap)
-                middleware_w_awrap_tool_call.append(self._tool_usage.awrap)
-            return build_tool_node(
-                tools=tools,
-                name=name,
-                tags=tags,
-                wrappers=middleware_w_wrap_tool_call,
-                async_wrappers=middleware_w_awrap_tool_call,
-                node_options=node_options,
-                security_settings=security_settings,
-                **({"hook_runner": hook_runner} if hook_runner is not None else {}),
-            )
-        return None
+
+        # 安全开关由平台统一下发，其他节点选项保留调用方设置。
+        security_settings = self._security_settings
+        assert security_settings is not None  # _prepare_agent_options 已校验非空
+        sanitize = security_settings.enable_tool_untrusted_sanitize
+        node_options.use_tool_pollution_sanitize = sanitize
+        node_options.use_tool_threat_scan = sanitize
+        node_options.use_tool_untrusted_wrap = sanitize
+        node_options.use_tool_redaction = security_settings.enable_tool_redaction
+        node_options.use_result_limit = security_settings.enable_tool_result_limit
+        if programmatic:
+            node_options = node_options.for_programmatic_calls()
+        elif node_options.use_tool_redaction and security_settings.redaction.enable_redact_secrets:
+            # 仅宿主持有作用域。子调用不改写原值，外层普通工具也能保护后续回显。
+            ptc = next((t for t in tools if isinstance(t, ExecutePythonTool)), None)
+            if ptc is not None:
+                scope = ptc.executor.manager.bind_result_finalizer(RedactionScope(security_settings.redaction))
+                tools = [tool.model_copy(update={"finalize": scope}) if tool is ptc else tool for tool in tools]
+                derived = DerivedResultMiddleware(scope.redact)
+                middleware_w_wrap_tool_call.insert(0, derived.wrap)
+                middleware_w_awrap_tool_call.insert(0, derived.awrap)
+
+        # 位于代理解包和审批之后，按真实工具名去重，PTC 子调用不参与。
+        if node_options.use_tool_call_proxy and self._tool_usage is not None:
+            middleware_w_wrap_tool_call.append(self._tool_usage.wrap)
+            middleware_w_awrap_tool_call.append(self._tool_usage.awrap)
+        return build_tool_node(
+            tools=tools,
+            name=name,
+            tags=tags,
+            wrappers=middleware_w_wrap_tool_call,
+            async_wrappers=middleware_w_awrap_tool_call,
+            node_options=node_options,
+            security_settings=security_settings,
+            **({"hook_runner": hook_runner} if hook_runner is not None else {}),
+        )
 
     def _prepare_checkpointer(self, *, checkpointer: BaseCheckpointSaver | None = None):
         if isinstance(checkpointer, BaseCheckpointSaver):

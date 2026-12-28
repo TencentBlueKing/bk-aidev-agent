@@ -10,11 +10,18 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 from unittest import mock
+
+import pytest
 
 from aidev_agent.core.tools.runtime_tools.provider import RuntimeBackendResolver
 from aidev_agent.core.tools.runtime_tools.types import RuntimeBackend
-from aidev_agent.services.agent.chat import ChatCompletionAgent
+from aidev_agent.enums import AgentType
+from aidev_agent.pydantic_models import SecuritySettings
+from aidev_agent.services.agent import chat
+from aidev_agent.services.agent.chat import ChatAgentBuilder, ChatCompletionAgent
+from aidev_agent.services.agent.registry import AgentBuildContext
 
 
 class TestReleaseResources(unittest.TestCase):
@@ -54,6 +61,36 @@ class _CloseTrackingBackend(RuntimeBackend):
 
     def close(self) -> None:  # type: ignore[override]
         self.close_count += 1
+
+
+@pytest.mark.parametrize("field", ["tenant_id", "agent_code", "username", "session_code"])
+def test_chat_sandbox_reuse_requires_matching_identity(monkeypatch, field):
+    manager = mock.Mock()
+    monkeypatch.setattr(chat, "default_runtime_backend_defer_manager", manager)
+    monkeypatch.setattr(chat.settings, "BKAI_RUNTIME_SANDBOX_DEFERRED_DESTROY_ENABLED", True)
+    resource_manager = SimpleNamespace(tenant_id="t")
+    config = SimpleNamespace(security_settings=SecuritySettings())
+    ctx = AgentBuildContext("g", AgentType.CHAT, resource_manager, agent_config=config, username="u", session_code="s")
+
+    def release():
+        resolver = ChatAgentBuilder(ctx).build_runtime_backend_resolver()
+        assert resolver.security_settings is config.security_settings
+        backend = _CloseTrackingBackend()
+        resolver.register_runtime("rt", backend)
+        resolver.close()
+        return backend.close_count
+
+    assert release() == 0
+    direct = RuntimeBackendResolver(tenant_id="t", agent_code="g", username="u", session_code="s")
+    original = {direct.compose_runtime_id("rt")}
+    assert manager.defer.call_args.args[0].keys() == original
+    assert release() == 0 and manager.defer.call_args.args[0].keys() == original
+    source = resource_manager if field == "tenant_id" else ctx
+    setattr(source, field, "other")
+    assert release() == 0 and manager.defer.call_args.args[0].keys() != original
+    setattr(source, field, " ")
+    assert release() == 1
+    assert manager.defer.call_count == 3
 
 
 class TestCloseIdempotent(unittest.TestCase):

@@ -152,7 +152,10 @@ class RuntimeBackendDeferManager:
         for runtime_id, backend in backends.items():
             token = uuid.uuid4().hex
             try:
-                self._store.put(runtime_id, backend.save(), token)
+                payload = backend.save()
+                if runtime_id.startswith("runtime:v2:"):
+                    payload = {"scope": runtime_id, "backend": payload}
+                self._store.put(runtime_id, payload, token)
             except Exception:  # noqa: BLE001
                 # put 失败：记录从未落地，不可能有人挂载/复用，本进程持唯一引用。
                 # 立即 close 真实销毁远端（自吞异常，避免中断循环影响其余 backends 的 defer）。
@@ -183,7 +186,14 @@ class RuntimeBackendDeferManager:
             记录的挂载 payload（``backend.save()`` 产出）。payload 为 ``{}``
             表示原沙箱从未真正拉起过（``backend.load({})`` 应为 no-op）；记录不存在时返回 None。
         """
-        return self._store.get(runtime_id)
+        record = self._store.get(runtime_id)
+        if not runtime_id.startswith("runtime:v2:"):
+            return record
+        # 验证载荷与当前请求的身份摘要一致，再交给 backend.load。
+        if not isinstance(record, dict) or record.get("scope") != runtime_id:
+            return None
+        payload = record.get("backend")
+        return payload if isinstance(payload, dict) else None
 
     def _pop_owned_if_same(self, key: str, entry: _OwnedBackend) -> bool:
         """本地注册表卫生：仅当 ``_owned[key] is entry`` 时移除。

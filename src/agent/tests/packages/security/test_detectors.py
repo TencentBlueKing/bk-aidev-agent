@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import json
 import pathlib
 import re
 import time
@@ -12,6 +13,7 @@ from dataclasses import fields
 from unittest.mock import patch
 
 import pytest
+
 from aidev_agent.packages.security.redaction import detectors, utils
 from aidev_agent.packages.security.redaction.detectors import (
     AssignmentDetector,
@@ -208,43 +210,13 @@ class TestAssignmentNegativeFields:
 
 
 class TestAssignmentEmptyValueCrossesNewline:
-    """``key=`` / ``key:``（空值）后跟换行时，赋值会跨行吃掉下一行的 token —— 过度遮蔽，待修。
+    """键、分隔符与值须在同一行，否则空值会误遮下一行的内容。"""
 
-    根因：``_KEY_VALUE_RE`` 的分隔符两侧用 ``\\s*``，而 ``\\s`` **包含换行**：
-
-        (?<![A-Za-z0-9_-])[0-9]*([A-Za-z_][A-Za-z0-9_-]*)\\s*["']?\\s*(?::=|[=:])\\s*["']?([^"'\\s,;{}&#]+)["']?
-
-    同根因的三个表现面（键名不同，机制完全相同）：
-
-    - ``Password=\\nUser Id=sa`` → 吃掉 ``User``（dsn.md S076 的最简形态；
-      ``jdbc:sqlserver://h;Password=\\nUser Id=sa`` 亦同）。
-    - ``password=\\nCookie: session=x`` → 吃掉下一行的 ``Cookie`` 头名。
-    - ``Authorization:\\n\\nX`` → 吃掉空行后的首个 token；
-      这是 headers.md S064/S065 在**整文件读取**时的表现：``Authorization:`` 后的空行
-      使下一行的分隔块标题 / ``说明：`` 行被整体遮成 ``[REDACTED:credential]``，
-      连带 read_file 的行号前缀也被吞掉（``371\\t======S064======`` → ``[REDACTED:credential]``）。
-
-    **不是**「一行小改」：只把 ``\\s`` 收成 ``[ \\t]`` 会让正则前滑，
-    在 ``Password=\\nUser Id=sa`` 上改中 ``Id=sa`` —— 过度遮蔽只是换了个位置。
-    正确修法是给「分隔符与值必须在键的同一行」加行边界护栏，
-    而 ``_KEY_VALUE_RE`` 是整条 assignment 路径共享的核心正则，回归面大。
-
-    故先以 ``xfail(strict=True)`` 固定预期与边界，待后续处理。
-    """
-
-    @pytest.mark.xfail(
-        strict=True,
-        reason="空值 key= 后跟换行时跨行吃掉下一行 token（_KEY_VALUE_RE 的 \\s* 含换行），待修",
-    )
     def test_empty_value_does_not_eat_next_line(self):
         """``Password=`` 空值不应把下一行的 ``User`` 当作自己的值遮掉。"""
         sample = "Password=\nUser Id=sa"
         assert AssignmentDetector().scan(sample) == []
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="JDBC 串中空 Password= 同样跨行吃掉下一行 token，待修",
-    )
     def test_jdbc_empty_password_does_not_eat_next_line(self):
         """dsn.md S076 变体：``Password=`` 空值 + 换行，下一行首 token 被误遮。"""
         sample = "jdbc:sqlserver://db.internal;databaseName=app;user=sa;Password=\nUser Id=sa"
@@ -262,10 +234,6 @@ class TestAssignmentEmptyValueCrossesNewline:
         """对照组：空值后面没有可吃的 token 时不产生误遮。"""
         assert AssignmentDetector().scan(sample) == []
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="空值后跟换行 + 任意非空白 token 都会被吃，含下一行的其它 header 名，待修",
-    )
     def test_empty_value_does_not_eat_next_line_header(self):
         """``password=`` 空值不应把下一行的 ``Cookie:`` 头名当成自己的值。"""
         sample = "password=\nCookie: session=x"
@@ -290,17 +258,7 @@ class TestAssignmentEmptyValueCrossesNewline:
             "Authorization:\n\nany token here",  # 最简形态
         ],
     )
-    @pytest.mark.xfail(
-        strict=True,
-        reason="裸 header 名（Authorization:）后跟空行时跨行吃掉下一行 token（同一 _KEY_VALUE_RE 根因），待修",
-    )
     def test_bare_header_name_does_not_eat_next_line(self, sample):
-        """裸 ``Authorization:`` 后跟空行，不应把下一行首个 token 当成凭据遮掉。
-
-        与 ``Password=``（dsn.md S076）是**同一根因**的两个表现面：
-        ``_KEY_VALUE_RE`` 中分隔符两侧的 ``\\s*`` 含换行。
-        headers.md S064/S065 在整文件读取时触发（空行分隔的块标题/说明行被误遮）。
-        """
         assert AssignmentDetector().scan(sample) == []
 
 
@@ -1326,6 +1284,20 @@ class TestCookieDetector:
         assert findings[0].priority == 85
         assert sample[findings[0].start : findings[0].end] == "abc123"
 
+    @pytest.mark.parametrize(
+        ("source", "rule"),
+        [
+            ('{"cookies":{"sessionid":"sample-1234"}}', "cookie.pair"),
+            ("Cookie: sessionid=sample-1234; theme=light", "cookie"),
+        ],
+    )
+    def test_structured_and_text_cookies_keep_their_rule_ids(self, source, rule):
+        result = scan_text(
+            source, purpose=RedactionPurpose.MODEL_OUTPUT, settings=SecurityRedactionSettings(known_sensitive_values="")
+        )
+        assert result.redacted_text == source.replace("sample-1234", "[REDACTED:cookie]")
+        assert result.raw_rule_hits == {rule: 1}
+
     def test_set_cookie_expires_comma_survives(self):
         sample = "Set-Cookie: auth_token=xyz; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Secure; HttpOnly"
         findings = CookieDetector().scan(sample)
@@ -1853,7 +1825,7 @@ class TestDigitPrefixedKeys:
         [
             "plain text no delimiter",
             "[A-Za-z_][A-Za-z0-9_-]*",
-            "abpassword=hunter2hunter2",  # 更长标识符，非严格字段名
+            "abpassword_count=123",  # 不以凭据字段结尾
             "token_count=100",
         ],
     )
@@ -3021,15 +2993,9 @@ class TestDetectorConstantEncapsulation:
         expected = frozenset(re.sub(r"[^a-z0-9]", "", name.lower()) for name in AssignmentDetector._STRICT_FIELD_NAMES)
         assert expected == AssignmentDetector._NORMALIZED_STRICT
 
-    def test_password_prefixes_are_normalized_single_tokens(self):
-        """前缀白名单成员须是归一化单段 token（全小写、无分隔符）。
-
-        白名单与归一化后的字段名做精确比较，故成员若含 `_` / 大写会永不命中
-        （`app_password` 归一化为 `apppassword`，前缀段是 `app`）。
-        """
-        prefixes = AssignmentDetector._PASSWORD_PREFIXES
-        assert prefixes
-        assert all(p == re.sub(r"[^a-z0-9]", "", p) for p in prefixes)
+    @pytest.mark.parametrize("key", ["abpassword", "tenantPassword", "custom_pwd", "businessPasswd"])
+    def test_prefixed_fields_share_password_suffixes(self, key):
+        assert AssignmentDetector.field_kind(key, "value") == "credential"
 
     def test_assignment_key_value_re_anchor_and_terminators_intact(self):
         """锚定与 value 终止符不得在搬运中被改掉（CR-P0 后锚定加宽为 token 边界 + 数字前缀消费）。"""
@@ -3240,6 +3206,9 @@ _MODULE_LEVEL_PRIVATE_ALLOWED: frozenset[str] = frozenset(n for n in _OLD_MODULE
 # 这些是**新的共享谓词**，服务于多项 detector —— 放在模块级是有意设计，
 # 不是「类常量被摊平」（那是缺陷；这里从来没有类常量被搬出来）。
 # 每条都登记它有意的归属，防止日后把真正的类常量也混进来。
+_ENTROPY_RANGE_HELPERS = frozenset(
+    {"_PUBLIC_KEY_START_RE", "_CONTAINER_START_RE", "_public_key_ranges", "_container_ranges"}
+)
 _MODULE_LEVEL_PRIVATE_ADDED_20260915: frozenset[str] = frozenset(
     {
         # 占位符形状判据（assignment + entropy 共享）
@@ -3327,8 +3296,8 @@ class TestMergedModuleIntegrity:
         assert len(_MODULE_LEVEL_PRIVATE_ALLOWED) == 28, "模块级私有名允许集基数漂移"
         # 2026-09-15 新增共享判据 + 2026-09-17 未闭合私钥兜底（显式登记，防止「摊平」检测把有意的共享谓词误判）
         assert len(_MODULE_LEVEL_PRIVATE_ADDED_20260915) == 9, "新增模块级私有名计数漂移"
-        allowed = _MODULE_LEVEL_PRIVATE_ALLOWED | _MODULE_LEVEL_PRIVATE_ADDED_20260915
-        # 摊平检测：模块级私有名必须 ⊆ 允许名（pem 10 + entropy 18 + 新增 9）
+        assert actual >= _ENTROPY_RANGE_HELPERS
+        allowed = _MODULE_LEVEL_PRIVATE_ALLOWED | _MODULE_LEVEL_PRIVATE_ADDED_20260915 | _ENTROPY_RANGE_HELPERS
         flattened = sorted(n for n in actual if n.startswith("_") and n not in allowed)
         assert not flattened, f"类体内私有名被摊平到模块级（会静默遮蔽）：{flattened}"
 
@@ -3643,6 +3612,19 @@ class TestPlaceholderValuesNotMasked:
     def test_is_placeholder_value(self, value, expected):
         assert is_placeholder_value(value) is expected
 
+    @pytest.mark.parametrize("value", ["example", "Change Me", "!vault", "!secret", "TODO", "placeholder"])
+    def test_example_values_in_password_fields_are_credentials(self, value):
+        assert utils.is_placeholder_value(value)
+        assert not utils.is_credential_placeholder(value)
+        assert redact_payload({"password": value}, purpose=RedactionPurpose.MODEL_OUTPUT) == {
+            "password": "[REDACTED:credential]"
+        }
+
+    def test_credential_placeholder_preserves_existing_mask(self):
+        mask = "[REDACTED:credential]"
+        assert utils.is_credential_placeholder(mask)
+        assert scan_text(f"password={mask}").redacted_text == f"password={mask}"
+
 
 class TestNonSecretFieldValuesRetained:
     """nonce / salt / iv 保留（用户 2026-09-15 批准；与真实 token 同形，只能靠字段名）。"""
@@ -3842,30 +3824,19 @@ class TestAssignmentCodeReviewRegression:
         """
         assert AssignmentDetector._is_variable_reference(value, "") is expected
 
-    @pytest.mark.parametrize("reference", ["$DB_PASSWORD", "${DB_PASSWORD}"])
-    @pytest.mark.parametrize(
-        "tail",
-        [
-            "",
-            "\n",
-            "\n需要脱敏: 否\n\n====V002===",
-            "\r\nNEXT=1",
-            " trailing text",
-            "\ttrailing text",
-            '"',
-            "'",
-            ", next=1",
-            "; next=1",
-            "&next=1",
-            "# comment",
-        ],
-    )
+    @pytest.mark.parametrize("reference", ["$DB_PASSWORD", "${DB_PASSWORD}", "${db_pass}"])
+    @pytest.mark.parametrize("tail", ["", "\n", "\nNEXT=1", "\r\nNEXT=1", " trailing text"])
     def test_variable_reference_terminator_preserved(self, reference, tail):
         sample = f"password={reference}{tail}"
         assert AssignmentDetector().scan(sample) == []
         assert redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT, preserve_line_breaks=True) == sample
 
-    @pytest.mark.parametrize("reference", ["$DB_PASSWORD", "${DB_PASSWORD}"])
+    @pytest.mark.parametrize("tail", ["\ttext", '"', "'", ", next=1", "; next=1", "&next=1", "# comment", "\u00a0x"])
+    def test_braced_reference_requires_space_or_line_end(self, tail):
+        sample = "password=${db_pass}" + tail
+        assert redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT) == "password=[REDACTED:credential]" + tail
+
+    @pytest.mark.parametrize("reference", ["$DB_PASSWORD", "${DB_PASSWORD}", "${db_pass}"])
     @pytest.mark.parametrize("quote", ['"', "'"])
     @pytest.mark.parametrize("tail", ["", "\nNEXT=1"])
     def test_quoted_variable_reference_preserved(self, reference, quote, tail):
@@ -3899,7 +3870,10 @@ class TestAssignmentCodeReviewRegression:
         findings = AssignmentDetector().scan(sample)
         assert len(findings) == 1
         assert findings[0].rule_id == "assignment.password"
-        assert "[REDACTED:credential]" in redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT)
+        assert sample[findings[0].start : findings[0].end] == value
+        # 单参数表单还会命中更高优先级的 URL 掩码。
+        masked = redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT)
+        assert re.fullmatch(r"password=\[REDACTED:(?:url_)?credential\]" + re.escape(tail), masked)
 
     # --- P2c: f-string 截断 ---------------------------------------------------
 
@@ -4059,7 +4033,7 @@ class TestAssignmentCodeReviewRegression:
 
         缺陷：`apppassword` / `dbpassword` 既不在 `_NORMALIZED_STRICT`，也不以
         key/token/secret 结尾，曾被 `scan()` 的 else 分支无条件跳过 —— 端到端原样泄露。
-        修复：`_is_strict_field` 追加 `<前缀>password` 白名单匹配（支持两段前缀）。
+        文本和结构化字段使用相同的归一化后缀匹配。
         """
         value = sample.split("=", 1)[1]
         assert AssignmentDetector().scan(sample) != []
@@ -4075,20 +4049,9 @@ class TestAssignmentCodeReviewRegression:
             "get_password=call()",
             "default_password=null",
             "missing_password=true",
-            "hashed_password=abc",
-            "encrypted_password=abc",
-            "certificate_password=x",
-            "username_password=x",
         ],
     )
     def test_non_credential_password_fields_still_skipped(self, sample):
-        """非凭据 `*password` 字段不得因白名单而误脱敏。
-
-        仓库语料（排除 .venv）中 `is_` / `has_` / `hide_` / `force_` / `get_` /
-        `default_` / `missing_` / `hashed_` / `encrypted_` / `certificate_` /
-        `username_` 等前缀是布尔标志 / 取值函数 / 已加密摘要，不是明文凭据。
-        这是采用**前缀白名单**（而非通配 `*password` 后缀）的原因 —— 本测试钉住该边界。
-        """
         assert AssignmentDetector().scan(sample) == []
 
     @pytest.mark.parametrize(
@@ -4108,3 +4071,245 @@ class TestAssignmentCodeReviewRegression:
         findings = AssignmentDetector().scan(f"SIGNING_SECRET={_HEX64}")
         assert len(findings) == 1
         assert findings[0].rule_id == "assignment.signingsecret"
+
+
+@pytest.mark.parametrize("key", ["tenant_password", "team_passwd", "custom_pwd", "client_secret"])
+@pytest.mark.parametrize("value", ['"two words, end"', "'two words'", "$mixedCase!", "${lower}suffix", '"$REF tail"'])
+def test_business_credential_values_are_fully_masked(key, value):
+    sample = f"{key}={value}"
+    (finding,) = AssignmentDetector().scan(sample)
+    assert sample[finding.start : finding.end] == value.strip("'\"")
+    assert "REDACTED" in redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT)
+
+
+def test_bkapi_authorization_masks_structured_value_only_on_its_line():
+    sample = 'X-Bkapi-Authorization: {"a": "alpha", "b": "beta"}\nnext-line'
+    masked = redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT, preserve_line_breaks=True)
+    assert "alpha" not in masked and "beta" not in masked and masked.endswith("next-line")
+
+
+def test_repeated_pem_headers_do_not_steal_the_final_end_marker():
+    from aidev_agent.packages.security.redaction.utils import iter_pem_blocks, iter_unterminated_secret_pem_spans
+
+    prefix = "-----BEGIN PRIVATE KEY-----\nbody\n"
+    sample = prefix * 4096 + "-----END PRIVATE KEY-----"
+    (complete,) = iter_pem_blocks(sample)
+    assert complete.start == len(prefix) * 4095
+    assert len(iter_unterminated_secret_pem_spans(sample)) == 4095
+
+
+@pytest.mark.parametrize("key", ["certificate_password", "username_password", "encrypted_password", "hashed_password"])
+@pytest.mark.parametrize("value", ["x", "0", "False", "two words, #; end"])
+def test_password_fields_are_credentials_even_for_short_or_quoted_values(key, value):
+    assert redact_text(f'{key}="{value}"', purpose=RedactionPurpose.MODEL_OUTPUT) == f'{key}="[REDACTED:credential]"'
+
+
+@pytest.mark.parametrize("key", ["pwd", "PWD"])
+@pytest.mark.parametrize("directory", ["/", "/srv/project", "./checkout", "~/src", r"C:\src\app", "/srv/my app"])
+def test_only_directory_fields_can_preserve_paths(key, directory):
+    sample = f'{key}="{directory}"'
+    assert redact_text(sample) == sample
+    assert "[REDACTED:" in redact_text("db_" + sample)
+    assert "[REDACTED:" in redact_text(f"{key}=hunter2")
+
+
+@pytest.mark.parametrize("value", ["0", "1", "True", "False", "null"])
+def test_state_exemptions_need_both_field_and_value(value):
+    assert redact_text(f"has_password={value}") == f"has_password={value}"
+    assert "[REDACTED:" in redact_text("has_password=non-boolean")
+    assert "[REDACTED:" in redact_text(f'password="{value}"')
+    if value != "null":
+        assert "[REDACTED:" in redact_text(f"pwd={value}")
+
+
+@pytest.mark.parametrize("value", ["a${db_pass}b", "${db_pass}-x", "x${db_pass}", "${db_pass}${x}", "${x:-foo}"])
+def test_password_reference_must_cover_the_value(value):
+    sample = f"password={value}"
+    (finding,) = AssignmentDetector().scan(sample)
+    assert sample[finding.start : finding.end] == value
+    assert redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT) == "password=[REDACTED:url_credential]"
+
+
+@pytest.mark.parametrize("value", [r'"a\"b c,#;{}"', r"'a\'b c,#;{}'", '"${db_pass} suffix"', '"a${db_pass}b"'])
+def test_complete_quoted_password_preserves_only_delimiters(value):
+    masked = redact_text(f"PWD={value} next=ok", purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert masked == f"PWD={value[0]}[REDACTED:credential]{value[-1]} next=ok"
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_pem_scanning_scales_with_input_size(closed):
+    """分别覆盖重复起始标记和多个完整块，包含密钥扫描与掩码拼接。"""
+    settings = SecurityRedactionSettings(enable_redact_bare_entropy=True)
+    unit = "-----BEGIN PRIVATE KEY-----\n" + _HIGH_ENTROPY + "\n"
+    if closed:
+        unit += "-----END PRIVATE KEY-----\n"
+
+    def measure(size):
+        text = unit * size
+        times = []
+        for _ in range(3):
+            start = time.process_time()
+            result = scan_text(text, purpose=RedactionPurpose.MODEL_OUTPUT, settings=settings)
+            times.append(time.process_time() - start)
+            assert result.unique_findings == size
+            assert _HIGH_ENTROPY not in result.redacted_text
+        return min(times)
+
+    # 输入放大 4 倍，允许计时波动，拒绝接近平方级的 16 倍增长。
+    small = measure(256)
+    large = measure(1024)
+    assert large < 9 * small, (small, large)
+
+
+@pytest.mark.parametrize("value", ["${db_pass}tail", "${db_pass", "$x}", "prefix${db_pass}"])
+def test_composite_references_are_not_url_or_dsn_exempt(value):
+    assert UrlDetector().scan(f"https://example.invalid/?password={value}")
+    assert DsnDetector().scan(f"mysql://u:{value}@localhost/db")
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_form_overlap_does_not_consume_password_quotes(quote):
+    sample = f"password={quote}alpha;beta&tail{quote}&n=1"
+    assert (
+        redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT)
+        == f"password={quote}[REDACTED:url_credential]{quote}&n=1"
+    )
+
+
+def test_single_long_private_key_body_is_checked_once_per_detector():
+    original = detectors.is_substantive_pem_body
+    with patch.object(detectors, "is_substantive_pem_body", wraps=original) as check:
+        sample = "-----BEGIN PRIVATE KEY-----\n" + (_HIGH_ENTROPY + "\n") * 512 + "-----END PRIVATE KEY-----"
+        assert len(EntropyDetector().scan(sample)) == 512
+        assert check.call_count == 1
+
+
+@pytest.mark.parametrize("key", ["tenantPassword", "tenant_password", "dbPwd", "clientSecret", "password"])
+@pytest.mark.parametrize("value", ["yourPass1234", "!devpass", "changeme", "$2NAME", "${bad-key}", "${x}tail"])
+def test_credential_syntaxes_mask_the_same_literals(key, value):
+    payload = {key: value}
+    assert value not in redact_text(f"{key}={value}")
+    assert value not in redact_text(json.dumps(payload))
+    assert redact_payload(payload)[key] != value
+
+
+@pytest.mark.parametrize("value", ["$mixedCase", "$_credential2", "${_lower}", "${MiXeD_1}"])
+def test_shell_reference_names_are_identical_in_all_formats(value):
+    payload = {"password": value}
+    text = f'password="{value}"'
+    assert redact_text(text) == text
+    assert redact_text(json.dumps(payload)) == json.dumps(payload)
+    assert redact_payload(payload) == payload
+
+
+@pytest.mark.parametrize("key", ["pwd", "Pwd", "PWD"])
+@pytest.mark.parametrize("value", ["/Temp123!", "/Qx7A6+s=", "/srv/secret"])
+def test_pwd_in_a_connection_string_is_never_a_directory(key, value):
+    assert value not in redact_text(f"Server=db;User ID=alice;{key}={value};Database=db")
+    assert value not in redact_text(f"{key}={value};Server=db")
+    assert value not in redact_text(f"Server=db; {key}={value}")
+    assert redact_payload({"credentials": {key: value}})["credentials"][key] != value
+
+
+@pytest.mark.parametrize("value", ["/Temp123!", "/Qx7A6+s=", "/NoContext"])
+def test_pwd_ambiguous_with_a_password(value):
+    assert value not in redact_text(f"pwd={value}")
+    assert value not in redact_text(json.dumps({"pwd": value}))
+    assert redact_payload({"pwd": value})["pwd"] != value
+
+
+@pytest.mark.parametrize("key", ["db_has_password", "dbHasPassword", "has_access_token", "hasApiKey"])
+@pytest.mark.parametrize("value", [False, 1, "true"])
+def test_business_status_needs_both_name_and_state_value(key, value):
+    text = f"{key}={value}"
+    payload = {key: value}
+    assert redact_text(text) == text
+    assert redact_text(json.dumps(payload)) == json.dumps(payload)
+    assert redact_payload(payload) == payload
+    assert "actual-value" not in redact_text(f"{key}=actual-value")
+
+
+@pytest.mark.parametrize("key", ["next_page_token", "pageToken", "previous_page_token"])
+def test_cursor_preserved_except_for_registered_secrets(key):
+    cursor = "the-next-key-1234"
+    payload = {key: cursor}
+    settings = SecurityRedactionSettings(known_sensitive_values=cursor)
+    assert redact_text(f"{key}={cursor}") == f"{key}={cursor}"
+    assert redact_payload(payload) == payload
+    assert redact_text(json.dumps(payload)) == json.dumps(payload)
+    assert cursor not in redact_text(json.dumps(payload), settings=settings)
+    assert cursor not in redact_payload(payload, settings=settings)[key]
+
+
+@pytest.mark.parametrize("value", ["DemoPass#42!", "DemoPass&42!", "$foo#42!", "!vault", "<secretDemoPass>"])
+def test_password_literal_is_not_a_placeholder_or_url(value):
+    assert redact_text(f"password={value}", purpose=RedactionPurpose.MODEL_OUTPUT).split("=", 1)[1] in {
+        "[REDACTED:credential]",
+        "[REDACTED:url_credential]",
+    }
+    assert redact_payload({"password": value})["password"] != value
+
+
+def test_pwd_inside_authentication_and_status_inside_password():
+    obj = {"user": {"pwd": "/srv/work"}, "user_password": {"has_password": True, "is_expired": False, "v": "pw"}}
+    result = redact_payload(obj, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert result == json.loads(redact_text(json.dumps(obj), purpose=RedactionPurpose.MODEL_OUTPUT))
+    assert result["user_password"] == {"has_password": True, "is_expired": False, "v": "[REDACTED:credential]"}
+    assert result["user"]["pwd"] == "[REDACTED:credential]"
+    assert "/srv/work" not in redact_text("username=alice pwd=/srv/work")
+
+
+@pytest.mark.parametrize(
+    ("value", "is_reference"),
+    [("$mixedCase", True), ("${_name2}", True), ("$2name", False), ("${bad-key}", False), ("${a.b}", False)],
+)
+def test_reference_names_match_across_assignments_urls_and_dsn(value, is_reference):
+    for detector, sample in [
+        (AssignmentDetector(), f"password={value}"),
+        (UrlDetector(), f"?token={value}"),
+        (DsnDetector(), f"postgres://user:{value}@db/test"),
+        (DsnJdbcDetector(), f"jdbc:sqlserver://h;Password={value}"),
+    ]:
+        assert (not detector.scan(sample)) is is_reference
+        assert (redact_text(sample) == sample) is is_reference
+
+
+@pytest.mark.parametrize("password", ["!devpass", "yourPass1234", "changeme", "example"])
+def test_credential_literals_in_connection_strings_and_queries(password):
+    assert DsnDetector().scan(f"mysql://user:{password}@db.invalid/test")
+    assert UrlDetector().scan(f"https://host.invalid/path?password={password}")
+
+
+@pytest.mark.parametrize("key", ["downloadKey", "download_key", "download_ticket"])
+def test_download_credential_names_do_not_require_high_entropy(key):
+    assert "grant-17" not in redact_text(f"{key}=grant-17")
+    assert redact_payload({key: "grant-17"})[key] != "grant-17"
+    assert redact_payload({"key": "row-17", "ticket": "issue-17"}) == {"key": "row-17", "ticket": "issue-17"}
+
+
+@pytest.mark.parametrize("outer", ["", "config=", "message: "])
+@pytest.mark.parametrize("secret", ["Demo#42&raw", "Demo#42&123&456", "#hash&more", "&one#two"])
+def test_literal_password_preserves_full_span(outer, secret):
+    sample = outer + "password=" + secret
+    assert [sample[f.start : f.end] for f in AssignmentDetector().scan(sample)] == [secret]
+    assert redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT) in {
+        outer + "password=[REDACTED:credential]",
+        outer + "password=[REDACTED:url_credential]",
+    }
+
+
+@pytest.mark.parametrize(
+    "prefix,tail", [("https://example.test/?", "#section2"), ("", "&next=ok"), ("", "#42&next=ok")]
+)
+def test_literal_password_keeps_url_and_form_boundaries(prefix, tail):
+    sample = prefix + "password=demo" + tail
+    expected = "demo#42" if tail.startswith("#42") else "demo"
+    detector = UrlDetector() if prefix else AssignmentDetector()
+    assert [sample[f.start : f.end] for f in detector.scan(sample)] == [expected]
+    assert expected not in redact_text(sample, purpose=RedactionPurpose.MODEL_OUTPUT)
+
+
+def test_assignment_defers_only_values_covered_by_query_detector():
+    sample = "https://example.test/?token=demo1&next=?password=demo2&download_key=demo3"
+    assert [sample[f.start : f.end] for f in AssignmentDetector().scan(sample)] == ["demo2", "demo3"]
+    assert [sample[f.start : f.end] for f in UrlDetector().scan(sample)] == ["demo1"]

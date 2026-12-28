@@ -43,7 +43,7 @@ from e2b_code_interpreter import Sandbox  # type: ignore
 from langchain_core.runnables import RunnableConfig
 from packaging.version import Version
 
-from aidev_agent.packages.security.file_safety import deny_reason
+from aidev_agent.packages.security.file_safety import get_path_denial_reason, is_sensitive_path
 
 from .types import (
     EditResult,
@@ -56,7 +56,7 @@ from .types import (
     RuntimeBackend,
     WriteResult,
 )
-from .utils import check_empty_content, package_dir, perform_string_replacement
+from .utils import check_empty_content, package_dir, parse_grep_matches, perform_string_replacement, remote_grep_command
 
 logger = logging.getLogger(__name__)
 
@@ -365,12 +365,15 @@ class E2BSandboxBackend(RuntimeBackend):
         Returns:
             skill scripts 在远程沙箱中的路径。
         """
+        if not isinstance(skill_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", skill_name):
+            raise ValueError("Invalid skill name")
         zip_data = package_dir(skill_dir)
         remote_base = "/home/user"
         remote_zip = f"{remote_base}/{skill_name}.zip"
         self.upload_files([(remote_zip, zip_data)])
         remote_dir = f"{remote_base}/{skill_name}"
-        self.execute(f"mkdir -p {remote_dir} && unzip -o {remote_zip} -d {remote_dir}")
+        target = shlex.quote(remote_dir)
+        self.execute(f"mkdir -p {target} && unzip -o {shlex.quote(remote_zip)} -d {target}")
         return f"{remote_dir}/scripts"
 
     def _run(self, command: str, timeout: int | None = None) -> _CommandResult:
@@ -422,20 +425,10 @@ class E2BSandboxBackend(RuntimeBackend):
         """释放 E2B Sandbox 远程资源。"""
         self.kill()
 
-    def _deny_reason(self, path: str) -> str | None:
-        """敏感路径拒绝清单检查，命中返回原因，否则 None。
-
-        拒绝清单无条件生效：``file_deny_list`` 开关已随统一配置收口移除，
-        后端不再读取环境变量（安全配置唯一入口是 ``AgentConfig.security_settings``，
-        而本层是运行时执行内部，不持有该配置）。
-        """
-        return deny_reason(path)
-
     def ls_info(self, path: str, *, config: RunnableConfig | None = None, state: dict | None = None) -> list[FileInfo]:
         """列出目录中的文件和目录（非递归）。"""
 
-        reason = self._deny_reason(path)
-        if reason:
+        if is_sensitive_path(path):
             return []
 
         sandbox = self._ensure_sandbox()
@@ -473,8 +466,7 @@ class E2BSandboxBackend(RuntimeBackend):
         的空行（``"\\n".join(lines)`` 必须能无损还原片段）。
         """
 
-        reason = self._deny_reason(file_path)
-        if reason:
+        if reason := get_path_denial_reason(file_path):
             return f"Error: 拒绝访问敏感路径: {file_path}（{reason}）"
 
         sandbox = self._ensure_sandbox()
@@ -505,8 +497,7 @@ class E2BSandboxBackend(RuntimeBackend):
     ) -> WriteResult:
         """创建新文件并写入内容。"""
 
-        reason = self._deny_reason(file_path)
-        if reason:
+        if reason := get_path_denial_reason(file_path):
             return WriteResult(error=f"拒绝访问敏感路径: {file_path}（{reason}）")
 
         sandbox = self._ensure_sandbox()
@@ -539,8 +530,7 @@ class E2BSandboxBackend(RuntimeBackend):
     ) -> EditResult:
         """通过替换字符串编辑文件。"""
 
-        reason = self._deny_reason(file_path)
-        if reason:
+        if reason := get_path_denial_reason(file_path):
             return EditResult(error=f"拒绝访问敏感路径: {file_path}（{reason}）")
 
         sandbox = self._ensure_sandbox()
@@ -583,42 +573,15 @@ class E2BSandboxBackend(RuntimeBackend):
             return f"Invalid regex pattern: {e}"
 
         base_path = path or "/"
-        reason = self._deny_reason(base_path)
-        if reason:
+        if is_sensitive_path(base_path):
             return []
 
-        qpattern = shlex.quote(pattern)
-        qbase = shlex.quote(base_path)
-
-        parts = [
-            "grep",
-            "-RInE",
-            "--binary-files=without-match",
-        ]
-        if glob:
-            parts.append(f"--include={shlex.quote(glob)}")
-
-        cmd = " ".join(parts) + f" -- {qpattern} {qbase}"
+        cmd = remote_grep_command(pattern, base_path, glob)
         res = self._run(cmd)
         if res.exit_code not in (0, 1, None):
             return []
 
-        matches: list[GrepMatch] = []
-        for line in res.stdout.splitlines():
-            # 期望格式：path:line:text
-            if not line or ":" not in line:
-                continue
-            first, rest = line.split(":", 1)
-            if ":" not in rest:
-                continue
-            line_num_str, text = rest.split(":", 1)
-            try:
-                line_num = int(line_num_str)
-            except ValueError:
-                continue
-            matches.append({"path": first, "line": line_num, "text": text.lstrip()})
-
-        return matches
+        return parse_grep_matches(res.stdout)
 
     def glob_info(
         self, pattern: str, path: str = "/", *, config: RunnableConfig | None = None, state: dict | None = None
@@ -626,6 +589,8 @@ class E2BSandboxBackend(RuntimeBackend):
         """查找匹配 glob 模式的文件（远程执行）。"""
 
         base = path or "/"
+        if is_sensitive_path(base):
+            return []
         qbase = shlex.quote(base)
 
         p = pattern.lstrip("/")
@@ -646,7 +611,7 @@ class E2BSandboxBackend(RuntimeBackend):
 
         results: list[FileInfo] = []
         for line in res.stdout.splitlines():
-            if not line:
+            if not line or is_sensitive_path(line):
                 continue
             results.append({"path": line, "is_dir": False})
 
@@ -666,6 +631,8 @@ class E2BSandboxBackend(RuntimeBackend):
 
         for path, content in files:
             try:
+                if is_sensitive_path(path):
+                    raise PermissionError("受限文件")
                 sandbox.files.write(path, content)
                 responses.append({"path": path, "error": None})
             except Exception as e:  # noqa: BLE001
@@ -686,6 +653,8 @@ class E2BSandboxBackend(RuntimeBackend):
 
         for path in paths:
             try:
+                if is_sensitive_path(path):
+                    raise PermissionError("受限文件")
                 content = sandbox.files.read(path, format="bytes")
                 content_bytes = bytes(content)
                 responses.append({"path": path, "content": content_bytes, "error": None})

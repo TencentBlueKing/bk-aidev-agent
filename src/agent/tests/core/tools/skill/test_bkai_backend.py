@@ -3,6 +3,7 @@
 from unittest.mock import Mock
 
 import pytest
+
 from aidev_agent.core.tools.skill.bkai_backend import BkAiBackend
 from aidev_agent.core.tools.skill.types import SkillOptions
 
@@ -209,7 +210,7 @@ class TestBkAiBackend:
         assert skill.get("license") == "MIT"
         assert skill.get("compatibility") == "v2.0+"
         assert skill.get("allowed_tools") == ["bash", "python"]
-        assert skill.get("runtime") == "sandbox"
+        assert skill.get("runtime") == "paas_sandbox"
 
     def test_discover_no_optional_fields_when_no_frontmatter(self, mock_client):
         """Test discover() omits optional fields when frontmatter has none"""
@@ -425,8 +426,8 @@ class TestBkAiBackend:
 
         assert skill["runtime"] == "paas_sandbox"
 
-    def test_runtime_preserved_when_frontmatter_provides_runtime(self, mock_client):
-        """Test that frontmatter runtime value is preserved (not overwritten by default)"""
+    def test_legacy_sandbox_alias_normalized(self, mock_client):
+        """Legacy sandbox aliases only select the platform sandbox"""
         mock_client.retrieve_skill.return_value = {
             "skill_markdown": SKILL_MARKDOWN_RICH,
         }
@@ -436,7 +437,7 @@ class TestBkAiBackend:
         provider = BkAiBackend(mock_client, related_skills)
         skill = provider.discover()[0]
 
-        assert skill["runtime"] == "sandbox"
+        assert skill["runtime"] == "paas_sandbox"
 
     # ------------------------------------------------------------------
     # 边界场景
@@ -589,3 +590,21 @@ class TestBkAiBackend:
         # Both frontmatter metadata and sandbox should coexist
         assert skill["metadata"]["author"] == "test-user"
         assert skill["metadata"]["bkai_paas_sandbox"] == SAMPLE_SANDBOX
+
+
+@pytest.mark.parametrize("discovery", [True, False])
+def test_remote_skill_cannot_select_host_runtime(mock_client, related_skills, discovery):
+    skill = related_skills[0]
+    if discovery:
+        skill["discovery"] = {"runtime": "local"}
+    mock_client.retrieve_skill.return_value = {"skill_markdown": "---\nruntime: local\n---\nbody"}
+    (result,) = BkAiBackend(mock_client, [skill]).discover()
+    assert result["runtime"] == "paas_sandbox"
+
+
+def test_remote_metadata_cannot_set_platform_options(mock_client, related_skills):
+    skill = related_skills[0]
+    skill["discovery"] = {"metadata": {"bkai_paas_sandbox": {"envs": {}}, "callee_agent_code": "other"}}
+    (result,) = BkAiBackend(mock_client, [skill]).discover()
+    assert result["runtime"] == "paas_sandbox"
+    assert not result.get("metadata")

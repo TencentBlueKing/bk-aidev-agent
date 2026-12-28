@@ -35,11 +35,7 @@ to the current version of the project delivered to anyone in the future.
 该同一性由 ``tests/packages/security/test_detectors.py::TestMergedModuleIntegrity``
 **常驻接管**（CI 每次运行；经 11 组植入实证判别力）。
 
-**共享层模块级私有名全部位于 ``utils.py``**（各 detector 的私有常量一律留在本模块各自类体内，
-不得摊平到模块级）—— ``_VAR_REF_RE`` / ``_HINT_RE`` / ``_is_variable_reference``
-在 ``assignment`` / ``dsn`` / ``url`` 三个 detector 中同名但**字面量 / 实现不同**；
-摊到模块级会静默遮蔽（晚绑定的模块全局），行为漂移且**无报错**。
-类命名空间隔离是「合并前各文件已完成封装」（T-vq0）建立的不变量，**不得回退**。
+字段语义集中在 fields，文本与结构化字段共用同一套值判据。PEM 和熵扫描共用的区间判据位于 utils。
 
 **detector 类的定义顺序是硬约束**（``from __future__ import annotations`` 只延迟注解，
 不延迟类体内的表达式求值）：
@@ -63,11 +59,8 @@ to the current version of the project delivered to anyone in the future.
 ``redaction.operations`` **不再显式调用** ``detector.could_match()``
 （避免同一预筛选跑两遍，也让「新 detector 忘记接入预筛选」不可能因调用方遗漏而复现）。
 
-**门控所有权（组装方独有）**：detector **不持有任何开关状态** ——
-构造参数与实例属性里都没有 ``enabled``。分层开关
-（``enable_redact_*``）的唯一实现方式是
-:func:`redaction.operations._detectors_for_scan` 组装时**整项排除**：
-被关闭的 detector 根本不进返回列表，因而不参与 ``scan_text`` 的循环。
+结构化字段由 operations._Scan._detect_field 按本次配置处理。各检测器实例不保存配置。
+文本检测器由 :func:`redaction.operations._detectors_for_scan` 按开关组装。
 「扫什么」是本模块 detector 的职责，「这轮要不要跑」是组装方的决策 ——
 把门控放在 detector 里会让同一份配置同时拥有「构造时忽略」与「运行期早退」
 两条语义不同的路径，且关闭项仍会被构造、仍会出现在 ``_detectors_for_scan``
@@ -93,12 +86,13 @@ T-urf-03（partial 掩码阈值由 settings 派生）/ D-08（``data:`` / ``;bas
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar, Protocol
 from urllib.parse import unquote
 
+from aidev_agent.packages.security.redaction import fields
 from aidev_agent.packages.security.redaction.findings import Finding
 
 # 共享原语（PEM 解析 / 分类 + 统计工具）已抽取至 ``redaction/utils.py``。
@@ -120,10 +114,14 @@ from aidev_agent.packages.security.redaction.utils import (
     is_repetition,
     is_substantive_pem_body,
     is_uuid_like,
+    iter_entropy_exempt_ranges,
     iter_pem_blocks,
     iter_unterminated_secret_pem_spans,
     normalize_label,
     shannon_entropy,
+)
+from aidev_agent.packages.security.redaction.utils import (
+    is_credential_placeholder as _is_credential_placeholder,
 )
 
 # 显式 re-export 声明：上列名字中部分仅用于对外导入面（本模块自身不引用）。
@@ -227,11 +225,11 @@ class AssignmentDetector:
     1. 严格字段豁免变量引用：严格字段本无评分流程
        password=$DB_PASSWORD / ${DB_PASSWORD} / os.getenv(...) 不被替换：源码配置模板不可被当作真实 secret 破坏
        故在严格路径命中后追加一次变量引用短路
-       同理豁免被 `{` 边界截断的 f-string 前缀（password=f"{x}" → 值 `f`），见 :meth:`_is_fstring_prefix`
+       同理豁免被 `{` 边界截断的 f-string 前缀（password=f"{x}" → 值 `f`），见 :meth:`is_field_exempt`
     2. 优先使用形状判据而非熵：
        排除项的判据是纯 hex + 特定长度这一**形状**，不是熵
        实测 16 位 hex 在本仓库样本上熵可达 4.000 > 无门限 4.2 判据时的残余。
-       但形状豁免是**召回取舍**而非单纯过滤，且**仅作用于歧义路径**（:meth:`_score_ambiguous` 的 -4）：
+       但形状豁免是**召回取舍**而非单纯过滤，且**仅作用于歧义路径**（:meth:`_match_value` 的 -4）：
        那里字段名证据弱，GPG key ID / fingerprint 是主要误报面；
        严格要求字段路径（password / secret / api_key 等）以字段名高置信度为据，不做形状豁免 ——
        否则 password=01234567 这类低熵真值会被整体漏掉（实测 APP_PASSWORD=0123456789abcdef 原样泄露）。
@@ -260,125 +258,37 @@ class AssignmentDetector:
     # 歧义字段触发阈值（DESIGN §3.5 / CONTEXT D-04）
     _SCORE_THRESHOLD: ClassVar[int] = 4
 
-    # 变量引用上下文窗口：取 value 在原文本中**结束之后**的顺延片段（不是重叠窗口），
-    # 用于应对 ${X} / os.getenv('X') 被 _KEY_VALUE_RE 的值边界截断的情形。
-    # 恒拼接（context 非空即拼）不会引入假阳性：_VAR_REF_RE 全部 alternative 以 ^ 锚定在值起点。
+    # 只读取有限后文，判定变量结束符和源码取值表达式。
     _VAR_REF_CONTEXT: ClassVar[int] = 64
 
-    # 路径 A —— 严格凭据字段名（迁移自 redact.py:75-87 的 _HIGH_SIGNAL_TEXT_KEYS）
-    _STRICT_FIELD_NAMES: ClassVar[tuple[str, ...]] = (
-        "password",
-        "passwd",
-        "apikey",
-        "api_key",
-        "access_key",
-        "access_token",
-        "secret",
-        "secret_key",
-        "app_secret",
-        "authorization",
-        "private_key",
+    # 保留既有类访问方式。字段常量与判断函数均直接引用同一份定义。
+    _STRICT_FIELD_NAMES = fields.STRICT_FIELD_NAMES
+    _NORMALIZED_STRICT = fields.NORMALIZED_STRICT
+    _AMBIGUOUS_SUFFIXES = fields.AMBIGUOUS_SUFFIXES
+    is_login_field = staticmethod(fields.is_login_field)
+    is_password_field = staticmethod(fields.is_password_field)
+    is_credential_container = staticmethod(fields.is_credential_container)
+    is_state_field = staticmethod(fields.is_state_field)
+
+    _STATE_VALUES: ClassVar[frozenset[str]] = frozenset({"true", "false", "0", "1", "null"})
+    # 限定普通目录的完整形状。单个 / 前缀也常见于密码，不能据此直接放行。
+    _DIRECTORY_RE: ClassVar[re.Pattern] = re.compile(r"(?:/|[A-Za-z]:[\\/]|\\\\|(?:~|\.\.?)(?:[\\/]|\Z))[\w .\\/-]*")
+    _LOGIN_CONTEXT_RE: ClassVar[re.Pattern] = re.compile(rf"(?:^|[\s,])({fields.LOGIN_FIELD_RE.pattern})\s*[:=]", re.I)
+    _VARIABLE_RE: ClassVar[re.Pattern] = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
+
+    # 先读同一行的键和分隔符，再按需读值。普通字段不吞掉嵌在值中的赋值。
+    _KEY_PREFIX_RE: ClassVar[re.Pattern] = re.compile(
+        r"""(?i)(?<![A-Za-z0-9_-])[0-9]*([A-Za-z_][A-Za-z0-9_-]*)(?:[ \t]*["'])?[ \t]*(?::=|[=:])[ \t]*["']?"""
     )
-
-    # 路径 B —— 歧义字段后缀：归一化后以这些词结尾时参与评分（而非直接命中）
-    _AMBIGUOUS_SUFFIXES: ClassVar[tuple[str, ...]] = ("key", "token", "secret")
-
-    # 负例排除集（必须先于评分判定，命中即跳过该匹配）：
-    # 含 key/token/secret 语义但属业务标识，非凭据 —— T-06-14 三层防线之一
-    _EXCLUDED_FIELD_NAMES: ClassVar[frozenset[str]] = frozenset(
-        re.sub(r"[^a-z0-9]", "", name)
-        for name in (
-            "token_count",
-            "token_type",
-            "tokenizer",
-            "max_tokens",
-            "secret_name",
-            "secret_id",
-            "secret_arn",
-            "key_id",
-            "public_key",
-            "has_password",
-            "authorization_url",
-            # nonce / salt / IV 族：密码学意义上是公开参数（nonce 本就是 "number used once"，salt 与 IV 随密文一同存储），不是凭据。
-            # 实测其值与真实 token 在熵/形状上完全同形，故检测器无法靠取值区分，只能靠字段名保留。
-            "nonce",
-            "salt",
-            "iv",
-            "initialization_vector",
-            "initialisation_vector",
-        )
-    )
-
-    # 严格字段名的归一化形式（去分隔符 + 小写）
-    _NORMALIZED_STRICT: ClassVar[frozenset[str]] = frozenset(
-        re.sub(r"[^a-z0-9]", "", name.lower()) for name in _STRICT_FIELD_NAMES
-    )
-
-    # 路径 A 的后缀族 —— `<前缀>password` 形态的凭据字段名。
-    # `password` 不以 key/token/secret 结尾，进不了路径 B；`apppassword` / `dbpassword`
-    # 又都不在 _NORMALIZED_STRICT，故被 scan() 的 else 分支整体跳过（实测端到端原样泄露）。
-    #
-    # 用**前缀白名单**而非通配 `*password` 后缀：仓库语料（排除 .venv）出现
-    # is_/has_/hide_/force_/get_/missing_/default_/hashed_/encrypted_/certificate_ 等
-    # **非凭据**形态（布尔标志 / 取值函数 / 已加密摘要），通配会把它们一并当凭据脱敏。
-    # 白名单只随显式新增而扩大，维护方向与安全方向一致。
-    _PASSWORD_PREFIXES: ClassVar[frozenset[str]] = frozenset(
-        (
-            "app",
-            "db",
-            "database",
-            "redis",
-            "mysql",
-            "postgres",
-            "mongo",
-            "rabbitmq",
-            "proxy",
-            "ssl",
-            "client",
-            "user",
-            "key",
-            "auth",
-            "sign",
-            "vault",
-            "admin",
-            "service",
-            "api",
-            "master",
-        )
-    )
-
-    # key=value / key: value / "key": "value" 赋值形态；
-    # value 终止于引号 / 空白 / 逗号 /分号 / 大括号 / & / #。
-    # - key 前缀锚定 (?<![A-Za-z0-9_-]) + 捕获组外的 [0-9]* ：
-    #   ① quadratic 的真实根因：原锚定 (?<![A-Za-z_]) 只禁止字母 / 下划线，于是 "1a1a1a..." 中
-    #      每个 a 的前一字符都是数字 1 —— 断言通过，引擎在每个 a 处重启；随后 key 组
-    #      [A-Za-z0-9_-]* 是贪心量词，从该 a 起吞掉余下整段再回溯失败。
-    #      O(n) 个重启点 × O(n) 回溯 = O(n²)。实测 "1a"*n + ":" 严格 4 倍倍增
-    #      （n=2000 0.27s / 4000 1.06s / 8000 4.21s / 16000 16.39s / 32000 64.46s）。
-    #   ② 断言必须禁止数字与连字符：真正的 token 边界是 [A-Za-z0-9_-] 之外。
-    #      禁止数字后，1 与 a 之间不再是「合法起点」，重启次数退化为 O(词数)，恢复线性。
-    #   ③ 但仅有 ② 会让 1password= 完全不匹配（推进到 p 时前字符 1 ∈ [0-9]，断言失败），
-    #      故必须在断言之后显式吃掉 [0-9]*。
-    #   ④ [0-9]* 必须在**捕获组之外**：若并入捕获组（如 ([0-9]*[A-Za-z_]...)），
-    #      1password 会归一化为 "1password"，既不在 _NORMALIZED_STRICT 也不以 key/token/secret 结尾，
-    #      5 个数字前缀键用例会全部从「命中」退化为「漏报」。捕获组内的数字前缀键仍是纯字母开头的键。
-    #   ⑤ 不能用 \b 代替：\b 在「数字后接字母」处无边界（1 与 p 同为 \w），会静默丢弃数字前缀键。
-    #      两者机理不同、并不等价（\b 在 1→p 处根本不会重启）。
-    # - value 组排除 & / #：query string 中它们才是真正的 pair 分隔符， 否则 ?access_token=x&next=/a 的值会吞掉 next=/a
-    #   assignment 的 span 与 url detector 命中重叠后按 priority(85>70) 取 url 元数据， 整个 union 被当作一个 url_credential 替换
-    #   既破坏无关参数保真，又在 LOG/EXPORT 的 head6/tail4 掩码下泄露 ≥32 字符 secret 的首尾
-    # - value 组仍保留 ``{`` 终止符：
-    #   ${VAR} / os.getenv(...) 依赖它把值截断成 $ / os.getenv(，再由 _VAR_REF_RE 的后续上下文识别为变量引用
-    # - 分隔符 (: 族)：``:=`` 分支必须写在 ``[:=]`` **之前**。
-    #   原写法 ``\s*[:=]\s*`` 在 ``password := hunter2hunter2`` 上先匹配 ``:``，
-    #   随后值组 ``[^"'\s,;{}&#]+`` 把 ``=`` 吞成值 → 只遮掉一个 ``=``，
-    #   真实密码 ``hunter2hunter2`` 明文存活（P012 真泄露）。
-    #   改为 alternation 且 ``:=`` 前置，引擎优先整体吃掉两字符。
-    #   ``=`` 与 ``:`` 的既有行为不变：``password==hunter2`` 仍在第一个 ``=`` 处匹配、
-    #   值仍是 ``=hunter2``（P010/P011 用例钉住）；``password: x`` / ``"k": "v"`` 不变。
-    #   注意 alternation 顺序是**语义必需**而非风格：``[=:]`` 在前会重新退化为只吃 ``:``。
     _KEY_VALUE_RE: ClassVar[re.Pattern] = re.compile(
-        r"""(?i)(?<![A-Za-z0-9_-])[0-9]*([A-Za-z_][A-Za-z0-9_-]*)\s*["']?\s*(?::=|[=:])\s*["']?([^"'\s,;{}&#]+)["']?""",
+        _KEY_PREFIX_RE.pattern + r"""([^"'\s,;{}&#$]*\$[^"'\s,;&#]*|[^"'\s,;{}&#]+|(?=[&#])|(?<=["'])(?=[^\r\n"']))"""
+    )
+    # 裸值可能含多个 # 和 &。只在识别出下一对表单字段时切分 &。
+    _LITERAL_TAIL_RE: ClassVar[re.Pattern] = re.compile(
+        r"""(?=[#&][^"'\s,;])(?:[^"'\s,;&]|&(?![A-Za-z0-9_.%+\-]{1,64}=))+"""
+    )
+    _QUOTED_VALUE_RE: ClassVar[re.Pattern] = re.compile(
+        r"""(?<=")(?:\\[^\r\n]|[^"\\\r\n])+(?=")|(?<=')(?:\\[^\r\n]|[^'\\\r\n])+(?=')"""
     )
 
     # f-string 截断形态：`password=f"{x}"` / `password=f'{x}'` / `password=f{x}` 的值被 `{`
@@ -388,41 +298,7 @@ class AssignmentDetector:
     # `password=abc{def}`（值 `abc` 是真实短凭据，`{` 只是字面量），故不用。
     _FSTRING_PREFIX_RE: ClassVar[re.Pattern] = re.compile(r"^[fF]['\"]?\Z")
 
-    # 变量引用形状：$X / ${X} / os.getenv(...) / process.env.X
-    # 注意：${VAR} / os.getenv('X') 这两类形态会被 _KEY_VALUE_RE 的值边界截断
-    # { 是值终止符 → $ / os.getenv；引号也是值终止符 → os.getenv，故变量引用检查必须能作用于「截断后的值 + 其后的原始文本」
-    #
-    # 花括号必须**成对**：原写法 ^\$\{?[A-Za-z_][A-Za-z0-9_]*\}? 两个花括号各自独立 optional，
-    # 于是 ${FOO 与 $FOO} 都被判为合法变量引用（畸形接受），会让形似变量引用的畸形值整体豁免脱敏。
-    # 仅把花括号打包成 (?:\{...\})? 仍不够 —— 见下方「尾部必选 + 终止边界」说明。
-    #
-    # f-string 花括号（^{x}）规则**已删除** —— 它不可达：`{` 在 _KEY_VALUE_RE 的值排除类
-    # [^"'\s,;{}&#] 中，故 password={x} 根本不产生匹配；password=f"{x}" 的值被 `{` 前的 `"` 截断为 `f`，
-    # 而 `f` 不是变量引用形状。f-string 的识别不在本 detector 职责内。
-    #
-    # 全部 alternative 必须锚定：os\.getenv\s*\( / process\.env
-    # 原先未锚定，导致「值之后 64 字符内出现任意 process.env.」都会把前面的**真实 secret**误判为变量引用而跳过
-    # 锚定到两串拼接起点后，只有当变量引用形状出现在值**起始处**（真实 `${X}` / `os.getenv(` 值）时才成立
-    # `os\.getenv\s*\(` 与 `process\.env\.` 均为定长前缀字面量 —— 无回溯、无 ReDoS。
-    #
-    # $-族的变量名 / 成对花括号必须完整，不能回溯为裸 $ 或仅接受引用前缀。
-    # _is_variable_reference 收到「值 + 顺延上下文」，故引用后只检查终止边界，不能要求覆盖整串：
-    # 否则换行、后续文字或闭合引号会让合法引用失去豁免。
-    # 终止符沿用值排除类中的空白、引号、,;&#，但不包含花括号；
-    # $FOO} / ${FOO}} 等畸形引用及 $FOO-tail / ${FOO}tail 等字面量拼接仍不豁免。
-    # os.getenv( / os.environ[ / process.env. 三族**保持前缀锚定**：被 `(` / `[` 截断的值
-    #   拼接后是 "os.getenv(('X')" / "os.environ['X']"，未闭合的括号正是其应有形态，
-    #   不能要求整串匹配。
-    #   `os.environ[` 与 `os.getenv(` 同属「从运行环境取值」的既有豁免族 ——
-    #   原先只列了 os.getenv，导致 password=os.environ['DB_PASSWORD'] 被当真实凭据脱敏，
-    #   破坏源码配置模板（与 $-族 / os.getenv 的豁免意图不一致）。
-    _VAR_REF_RE: ClassVar[re.Pattern] = re.compile(
-        r"""^\$\{[A-Za-z_][A-Za-z0-9_]*\}(?=[\s"',;&#]|\Z)"""
-        r"""|^\$[A-Za-z_][A-Za-z0-9_]*(?=[\s"',;&#]|\Z)"""
-        r"|^os\.getenv\s*\("
-        r"|^os\.environ\s*\["
-        r"|^process\.env\."
-    )
+    _ENV_LOOKUP_RE: ClassVar[re.Pattern] = re.compile(r"os\.getenv\s*\(|os\.environ\s*\[|process\.env\.")
 
     # 廉价预筛选：文本中须出现赋值分隔符（`=` / `:` 是 assignment 的必要子串）
     _HINT_RE: ClassVar[re.Pattern] = re.compile(r"[:=]")
@@ -433,187 +309,148 @@ class AssignmentDetector:
 
     @staticmethod
     def _split_var_ref(value: str, context: str = "") -> str:
-        """把「值 + 其后片段」拼成变量引用形状匹配所需的文本。
+        """源码调用可能在参数引号前截断，拼接有限后文补齐判断。"""
+        return value + context
 
-        语义（缺陷回归防线）：
+    @classmethod
+    def _is_variable_reference(cls, value: str, context: str = "") -> bool:
+        if value.startswith("$"):
+            # 调用方已剥去成对的外层引号。花括号引用后只允许普通空格或行末。
+            return bool(cls._VARIABLE_RE.fullmatch(value)) and (
+                not value.startswith("${") or not context or context[0] in " \r\n"
+            )
+        return bool(cls._ENV_LOOKUP_RE.match(cls._split_var_ref(value, context)))
 
-        1. ``context`` 是 ``value`` 在原文本中**结束之后**的顺延片段
-           （:meth:`scan` 取 ``text[match.end(2) : match.end(2) + 64]``），
-           不是与值重叠的窗口。因此不存在「值长于 64 字符窗口、窗口在值中途截断」的情形 ——
-           原先的 ``len(value) <= len(context)`` 判据建立在「重叠窗口」这一错误前提上，
-           并且会**误杀跨截断的合法变量引用**。故只要 ``context`` 非空即拼接。
-        2. 拼接不引入假阳性：:data:`_VAR_REF_RE` 的全部 alternative 都以 ``^`` 锚定在**值起点**，
-           只有当值本身以变量引用形态起始时才成立；值之后的无关 token（如 ``{Y}``）永远落在
-           ``^`` 之后，不可能被匹配到。
-        3. ``"$" + "{DB_PASSWORD}"`` → ``"${DB_PASSWORD}"`` 依赖恒拼接，
-           这是既有的正确护栏（值被 ``{`` 边界截断成 ``$``，跨边界形态靠拼接还原）。
+    @classmethod
+    def field_kind(cls, key: str, value: str, *, context: str = "", quoted: bool = False, prefix: str = "") -> str:
+        """结构化字段与赋值文本共享相同的预筛和内容判据。"""
+        kind = fields.candidate_kind(_normalize_field_name(key))
+        return cls._match_value(kind, key, value, context=context, quoted=quoted, prefix=prefix)
 
-        Args:
-            value: 值本体（可能已被 `_KEY_VALUE_RE` 的边界截断）
-            context: ``value`` 在原文本中的后续片段（通常取 value 之后若干字符）
+    @classmethod
+    def _match_value(cls, kind: str, key: str, value: str, *, context: str, quoted: bool, prefix: str) -> str:
+        if not kind or cls.is_field_exempt(key, value, context=context, quoted=quoted, prefix=prefix):
+            return ""
+        if kind == "credential":
+            return kind
 
-        Returns:
-            供 :data:`_VAR_REF_RE` 匹配的文本。
-        """
-        if context:
-            return value + context
-        return value
-
-    @staticmethod
-    def _is_variable_reference(value: str, context: str = "") -> bool:
-        """判断值是否为源码变量引用（``$X`` / ``${X}`` / ``os.getenv(...)`` / ``process.env.X``）。
-
-        Args:
-            value: 值本体（可能已被 `_KEY_VALUE_RE` 的边界截断）。
-            context: ``value`` 在原文本中**结束之后**的顺延片段（通常取 value 之后若干字符）。
-                ``${DB_PASSWORD}`` 会被截断成 ``$``、
-                ``os.getenv('X')`` 会被截断成 ``os.getenv(``，
-                故必须在「值 + 后续片段」拼接文本上做形状匹配。
-        """
-        return bool(AssignmentDetector._VAR_REF_RE.match(AssignmentDetector._split_var_ref(value, context)))
-
-    @staticmethod
-    def _is_strict_field(normalized: str) -> bool:
-        """归一化字段名是否属路径 A（严格凭据字段）。
-
-        两类命中：
-
-        1. ``_NORMALIZED_STRICT`` 直接成员（``password`` / ``secret`` / ``api_key`` …）。
-        2. ``<前缀>password`` 形态且前缀在白名单内（``apppassword`` / ``dbpassword`` …）。
-           支持两段前缀（``vaultdbpassword`` ← ``vault_db_password``）。
-
-        短路顺序保证零额外开销：现有成员在第一次 ``in`` 即返回；
-        非 ``password`` 结尾的字段只多一次 ``str.endswith``（~10ns）。
-
-        Args:
-            normalized: 已归一化（去分隔符 + 小写）的字段名。
-        """
-        if normalized in AssignmentDetector._NORMALIZED_STRICT:
-            return True
-        if not normalized.endswith("password"):
-            return False
-        prefix = normalized[: -len("password")]
-        if prefix in AssignmentDetector._PASSWORD_PREFIXES:
-            return True
-        # 两段前缀：vaultdb / rabbitmq 之类本身已在白名单；此处覆盖 <wl><wl> 组合
-        return any(
-            prefix.startswith(head) and prefix[len(head) :] in AssignmentDetector._PASSWORD_PREFIXES
-            for head in AssignmentDetector._PASSWORD_PREFIXES
-            if prefix != head
-        )
-
-    @staticmethod
-    def _is_fstring_prefix(value: str, context: str = "") -> bool:
-        """判断值是否为被 `{` 边界截断的 Python f-string 前缀（``f"{x}"`` → 值 ``f``）。
-
-        `{` 是 ``_KEY_VALUE_RE`` 的值终止符，故 ``password=f"{x}"`` 的值被截断成 ``f``；
-        该 ``f`` 是 f-string 前缀而非凭据，若走 strict 路径会被整体脱敏（P2c）。
-
-        判据要求**值恰为单个 f/F**（大小写均可）且其后紧跟「可选引号 + `{`」。
-        不使用通用形态 ``^[A-Za-z_]+["']?\\{`` —— 它会误伤 ``password=abc{def}``
-        （值 ``abc`` 是真实短凭据，``{`` 只是字面量）。
-
-        Args:
-            value: 值本体（可能已被 `_KEY_VALUE_RE` 的边界截断）。
-            context: ``value`` 在原文本中**结束之后**的顺延片段。
-        """
-        if not AssignmentDetector._FSTRING_PREFIX_RE.match(value):
-            return False
-        return context[:1] == "{" or (context[:1] in ('"', "'") and context[1:2] == "{")
-
-    @staticmethod
-    def _score_ambiguous(key: str, value: str, context: str = "") -> int:
-        """歧义字段的上下文评分（DESIGN §3.5，分值逐条照抄）。"""
-        score = 0
-        if len(value) >= 24:
-            score += 2
-        if shannon_entropy(value) >= 4.2:
-            score += 2
-        if char_class_count(value) >= 3:
-            score += 1
-        if _normalize_field_name(key).endswith(AssignmentDetector._AMBIGUOUS_SUFFIXES):
-            score += 2
-
-        # 减分项：形状判据（不依赖熵）
+        # 歧义字段已在预筛时确认后缀，字段名证据固定为 2 分。
+        score = 2
+        score += 2 * (len(value) >= 24)
+        score += 2 * (shannon_entropy(value) >= 4.2)
+        score += int(char_class_count(value) >= 3)
         if is_uuid_like(value) or is_fixed_hex(value):
             score -= 4
-        if AssignmentDetector._is_variable_reference(value, context):
+        if cls._is_variable_reference(value, context):
             score -= 3
-        return score
+        return kind if score >= cls._SCORE_THRESHOLD else ""
+
+    @classmethod
+    def is_field_exempt(
+        cls, key: str, value: str, *, context: str = "", quoted: bool = False, prefix: str = ""
+    ) -> bool:
+        """仅豁免与字段语义、值形态均吻合的情况。"""
+        if prefix.endswith(("?", "&")) and value.startswith("%24"):
+            # query 中的引用可能经过 URL 编码。只解码变量判定，不改变替换位置。
+            return cls._is_variable_reference(unquote(value), context)
+        if key in {"pwd", "PWD", "oldpwd", "OLDPWD"} and cls._DIRECTORY_RE.fullmatch(value):
+            # 连接串中的 PWD 即使看似路径也属于凭据。
+            if prefix.rstrip().endswith(";") or context.lstrip().startswith(";"):
+                return False
+            if any(
+                cls.is_login_field(match[1], pwd_field=key)
+                for segment in (prefix.rpartition("\n")[2], context.partition("\n")[0])
+                for match in cls._LOGIN_CONTEXT_RE.finditer(segment)
+            ):
+                return False
+            # 小写 pwd 缺少环境变量语义，/xxx 既可能是密码，也可能是单层目录。
+            return key.isupper() or value == "/" or not value.startswith("/") or "/" in value[1:]
+        if value.lower() in cls._STATE_VALUES and cls.is_state_field(key):
+            return True
+        if value.startswith("$"):
+            return cls._is_variable_reference(value, context)
+        if quoted:
+            # 结构化字符串不能单凭常见示例词或 YAML 标签豁免。
+            if value.lower() in {"null", "none", "nil", "undefined", "empty"}:
+                return False
+        else:
+            if re.fullmatch(r"[A-Za-z_]\w*\(\)", value) and _normalize_field_name(key) == "getpassword":
+                return True
+            if cls._is_variable_reference(value, context):
+                return True
+            if cls._FSTRING_PREFIX_RE.match(value) and context.startswith(("{", "'{", '"{')):
+                return True
+        return _is_credential_placeholder(value)
+
+    @classmethod
+    def field_finding(cls, key: str, start: int, end: int, kind: str = "credential") -> Finding:
+        return Finding(
+            start=start,
+            end=end,
+            rule_id=f"assignment.{_normalize_field_name(key)}",
+            kind=kind,
+            confidence="medium",
+            priority=cls._ASSIGNMENT_PRIORITY,
+        )
 
     def could_match(self, text: str) -> bool:
         """廉价预筛选：文本含赋值分隔符 ``=`` 或 ``:`` 即可能命中。"""
-        if not isinstance(text, str) or not text:
-            return False
-        return bool(self._HINT_RE.search(text))
+        return isinstance(text, str) and self._HINT_RE.search(text) is not None
 
     def scan(self, text: str) -> list[Finding]:
         if not self.could_match(text):
             return []
 
         findings: list[Finding] = []
-        for match in self._KEY_VALUE_RE.finditer(text):
-            key, value = match.group(1), match.group(2)
+        consumed = 0
+        query_spans = None
+        for candidate in self._KEY_PREFIX_RE.finditer(text):
+            if candidate.start() < consumed:
+                continue
+            key = candidate.group(1)
+            normalized = _normalize_field_name(key)
+            kind = fields.candidate_kind(normalized)
+            if not kind:
+                continue
+            match = self._KEY_VALUE_RE.match(text, candidate.start())
+            if not match:
+                continue
+            value = match.group(2)
+            start, end = match.span(2)
+            prefix = text[max(0, match.start() - self._VAR_REF_CONTEXT) : match.start()]
+            quoted = self._QUOTED_VALUE_RE.match(text, start)
+            if quoted:
+                value = quoted.group()
+                end = quoted.end()
+            elif value in {"!vault", "!secret"} and text[match.end(1) : start].strip() == ":":
+                continue
+            elif not prefix.endswith(("?", "&", ";")):
+                if tail := self._LITERAL_TAIL_RE.match(text, end):
+                    value = text[start : tail.end()]
+                    end = tail.end()
             if not value:
                 continue
-
-            normalized = _normalize_field_name(key)
-            # 负例排除集先于评分短路（T-06-14）
-            if normalized in self._EXCLUDED_FIELD_NAMES:
-                continue
-
-            # 值之后 64 字符作为变量引用判定上下文（应对 `${X}` / `os.getenv(` 被值边界截断的情形）；
-            # context 非空即拼接 —— 拼接起点受 _VAR_REF_RE 的 ^ 锚定保护，不会伪造变量引用形状
-            context = text[match.end(2) : match.end(2) + self._VAR_REF_CONTEXT]
-
-            # 占位符短路：值本身是「未填 / 已遮蔽」标记时，无论 key 多像凭据都不替换。
-            # 放在 strict 判定**之前**，因为 strict 是「命中即脱敏」，不经过评分，
-            # 故减分项（-3 变量引用）对路径 A 无效 —— 占位符必须在此显式豁免。
-            # 单条覆盖：`password=null` / `password=<REDACTED>` / `password=!vault` / `password={{ vault_db_password }}`
-            if is_placeholder_value(value):
-                continue
-
-            if self._is_strict_field(normalized):
-                # 路径 A：严格字段，但变量引用豁免（源码配置模板不可被破坏）。
-                # 定长 hex 形状豁免**不适用于 strict 路径**：password=01234567 这类是高置信字段的
-                # 真实凭据，形状豁免会把它们整体漏掉（实测 APP_PASSWORD=0123456789abcdef 原样泄露）。
-                # 纯 hex 形状豁免保留在歧义路径（_score_ambiguous 的 -4），
-                # 那里字段名证据弱、GPG key ID / fingerprint 是主要误报面。
-                if self._is_variable_reference(value, context):
-                    continue
-                # f-string 截断豁免：值恰为 `f` / `F` 且其后紧跟（可选引号 +）`{` 时，
-                # 这是 Python f-string 前缀 `f"{x}"` 被 `{` 边界截断的产物，不是凭据。
-                if self._is_fstring_prefix(value, context):
-                    continue
-                # header 结构豁免：`Authorization: Basic ...` 的值是 scheme，由 headers detector 负责真正的凭据；
-                # assignment 不应抢答（否则会把 header 名 `Authorization` 本身替换掉）。
-                # 只列 `authorization`：`Proxy-Authorization` 归一化后**不在** _NORMALIZED_STRICT，
-                # 本分支对其永不可达（原先元组里的第二个 arm 因此是死代码，已删除）。
-                # 该 header 由 HeadersDetector._HEADER_NAMES 处理（authorization_header, priority 90 > assignment 70）。
-                # 不可把 proxy 形态加进 _STRICT_FIELD_NAMES —— 那会让 assignment 与 headers 抢答，
-                # 且 `Proxy-Authorization: Bearer xxx` 的值是 scheme，会把 header 名本身替换掉。
-                if normalized == "authorization" and value.lower() in self._HEADER_SCHEMES:
-                    continue
-                kind = "credential"
-            elif (
-                normalized.endswith(self._AMBIGUOUS_SUFFIXES)
-                and self._score_ambiguous(key, value, context) >= self._SCORE_THRESHOLD
-            ):
-                # 路径 B：歧义字段，评分达标才触发；kind 取归一化字段名（如 gpg_key）
-                kind = normalized or "credential"
-            else:
-                continue
-
-            findings.append(
-                Finding(
-                    start=match.start(2),
-                    end=match.end(2),
-                    rule_id=f"assignment.{normalized}",
-                    kind=kind,
-                    confidence="medium",
-                    priority=self._ASSIGNMENT_PRIORITY,
-                )
+            offset = end + int(quoted is not None)
+            kind = self._match_value(
+                kind,
+                key,
+                value,
+                context=text[offset : offset + self._VAR_REF_CONTEXT],
+                quoted=quoted is not None,
+                prefix=prefix,
             )
+            if not kind:
+                continue
+            if normalized.endswith("authorization") and value.lower() in self._HEADER_SCHEMES:
+                continue
+            consumed = offset
+            # 标准查询参数交由 URL 开关控制。只跳过完全重合的值，嵌套赋值和应用专有字段仍需检测。
+            if prefix.endswith(("?", "&")):
+                if query_spans is None:
+                    query_spans = {(hit.start, hit.end) for hit in UrlDetector()._scan_url_query(text)}
+                if (start, end) in query_spans:
+                    continue
+            findings.append(self.field_finding(key, start, end, kind))
         return findings
 
 
@@ -636,6 +473,8 @@ class CookieDetector:
 
     # cookie 证据强度与 url 同级（85）：结构化但弱于 header/dsn 的完整协议形态
     _COOKIE_PRIORITY: ClassVar[int] = 85
+
+    CONTAINER_NAMES = frozenset({"cookie", "cookies", "setcookie"})
 
     # 敏感 cookie 名（归一化后匹配）
     _SENSITIVE_NAMES: ClassVar[frozenset[str]] = frozenset(
@@ -698,6 +537,16 @@ class CookieDetector:
         re.VERBOSE,
     )
 
+    @classmethod
+    def is_sensitive_name(cls, name: object) -> bool:
+        """同级标签可能缺失或为非字符串，只有字符串能作为 Cookie 名。"""
+        return isinstance(name, str) and _normalize_field_name(name) in cls._SENSITIVE_NAMES
+
+    @classmethod
+    def field_finding(cls, start: int, end: int, *, rule_id: str = "cookie.pair") -> Finding:
+        """结构化 Cookie 与文本头共用命中类型和优先级，保留各自的规则标识。"""
+        return Finding(start, end, rule_id, "cookie", "high", cls._COOKIE_PRIORITY)
+
     def could_match(self, text: str) -> bool:
         """廉价预筛选：文本含 ``cookie``（大小写不敏感）。"""
         if not isinstance(text, str) or not text:
@@ -717,6 +566,10 @@ class CookieDetector:
             findings.extend(self._scan_pairs(payload, base))
 
         return findings
+
+    def scan_header_value(self, value: str) -> list[Finding]:
+        """JSON 结构已经提供 Cookie 头名，直接在原值中定位敏感区间。"""
+        return self._scan_pairs(value, 0)
 
     def _scan_pairs(self, payload: str, base: int) -> list[Finding]:
         """按 ``;`` 切 pair，只对敏感 cookie 名的值产出 finding。
@@ -741,22 +594,16 @@ class CookieDetector:
             value = quoted_value if quoted_value is not None else pair.group("bv")
             if not value:
                 continue
-            if _normalize_field_name(name) not in self._SENSITIVE_NAMES:
+            if not self.is_sensitive_name(name):
                 continue
 
             # span 只覆盖值本体：引号包裹时跳过开引号（qv 的起点），引号保真。
             value_group = "qv" if quoted_value is not None else "bv"
+            # 裸 Cookie 的右方括号是终止符，二次扫描时须识别完整的已有掩码。
+            if value.startswith("[REDACTED") and is_placeholder_value(segment[pair.start(value_group) :].strip()):
+                continue
             value_start = base + segment_start + pair.start(value_group)
-            findings.append(
-                Finding(
-                    start=value_start,
-                    end=value_start + len(value),
-                    rule_id=self.rule_id,
-                    kind="cookie",
-                    confidence="high",
-                    priority=self._COOKIE_PRIORITY,
-                )
-            )
+            findings.append(self.field_finding(value_start, value_start + len(value), rule_id=self.rule_id))
         return findings
 
 
@@ -814,7 +661,7 @@ class DsnDetector:
     )
 
     # 变量引用形状：`${VAR}` / `$VAR` / `{var}`（源码模板例外）
-    _VAR_REF_RE: ClassVar[re.Pattern] = re.compile(r"^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$|^\{[A-Za-z_][A-Za-z0-9_]*\}$")
+    _VAR_REF_RE: ClassVar[re.Pattern] = re.compile(r"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$?\{[A-Za-z_][A-Za-z0-9_]*\})\Z")
 
     # 廉价预筛选：含 `://` 且含某个 scheme 字面量
     _HINT_RE: ClassVar[re.Pattern] = re.compile(r"://", re.IGNORECASE)
@@ -858,7 +705,7 @@ class DsnDetector:
 
         for match in self._DSN_RE.finditer(text):
             password = match.group(3)
-            if not password or self._is_variable_reference(password) or is_placeholder_value(password):
+            if not password or self._is_variable_reference(password) or _is_credential_placeholder(password):
                 continue
             findings.append(
                 Finding(
@@ -919,7 +766,7 @@ class DsnJdbcDetector(DsnDetector):
                 start = attr.start(2)
                 end = min(attr.end(2), start + 512)
                 password = text[start:end]
-                if not password or self._is_variable_reference(password) or is_placeholder_value(password):
+                if not password or self._is_variable_reference(password) or _is_credential_placeholder(password):
                     continue
                 findings.append(
                     Finding(
@@ -1092,31 +939,7 @@ class EntropyDetector:
 
     @staticmethod
     def _is_base64_container_span(text: str, start: int, end: int) -> bool:
-        """D-08 硬排除：命中区间是否落在 ``data:`` / ``;base64,`` 容器载荷内。
-
-        判据是 **span 位置关系**，不是「文本含 data:」——
-        命中区间之前最近的容器前缀与命中起点之间若**不含**空格 / 引号 / 标点等分隔符，
-        则命中确在 data URI 载荷里，返回 True。
-
-        Args:
-            text: 原始文本。
-            start: 命中区间起始偏移（闭）。
-            end: 命中区间结束偏移（开）。
-
-        Returns:
-            True 表示该命中应作为 base64 容器载荷被硬排除。
-        """
-        for marker in EntropyDetector._BASE64_CONTAINERS:
-            idx = text.rfind(marker, 0, start)
-            if idx == -1:
-                continue
-            # 命中区间须在该前缀之后
-            if idx + len(marker) > start:
-                continue
-            gap = text[idx + len(marker) : start]
-            if not EntropyDetector._CONTAINER_GAP_RE.search(gap):
-                return True
-        return False
+        return is_base64_container_span(text, start, end)
 
     def could_match(self, text: str) -> bool:
         """廉价预筛选：文本含长度 >= min_length 的 alnum/base64 段。"""
@@ -1131,14 +954,36 @@ class EntropyDetector:
             return []
 
         findings: list[Finding] = []
+        # 同一拼写的 PEM 块不相交。候选按偏移递增，只需检查各队列中第一个尚未结束的块。
+        spans = []
+        if "BEGIN " in text:
+            for dash in (5, 4):
+                blocks = iter_pem_blocks(text, dash=dash)
+                # 实质私钥不享受公钥豁免。整块只检查一次，避免每行重新读取长正文。
+                spans.append(
+                    deque(
+                        b
+                        for b in blocks
+                        if classify_pem_label(b.label) != "secret" or not is_substantive_pem_body(text, b)
+                    )
+                )
+        ranges = iter_entropy_exempt_ranges(text)
+        current = next(ranges, None)
         for match in self._CANDIDATE_RE.finditer(text):
+            while current and current[1] < match.start():
+                current = next(ranges, None)
+            if current and current[0] <= match.start():
+                continue
             candidate = match.group(0)
             # 占位符短路：与 assignment 共用同一判据（单条定义，两处消费）。
             # 例：`changeme`×多字符 / `IMPORTANT_PLACEHOLDER` 这类长串字符类与熵都可能达标；
             # 值本身是「未填」标记时不该被当秘密（也保证二次脱敏幂等）。
             if is_placeholder_value(candidate):
                 continue
-            alphabet = self._classify_if_secret(candidate, text, match.start())
+            for queue in spans:
+                while queue and queue[0].end <= match.start():
+                    queue.popleft()
+            alphabet = self._classify_if_secret(candidate, text, match.start(), blocks=[q[0] for q in spans if q])
             if alphabet is None:
                 continue
             rule_family = self._ALPHABET_BASE64_FAMILY if alphabet == self._ALPHABET_BASE64_FAMILY else alphabet
@@ -1154,7 +999,9 @@ class EntropyDetector:
             )
         return findings
 
-    def _classify_if_secret(self, candidate: str, text: str, start: int) -> str | None:
+    def _classify_if_secret(
+        self, candidate: str, text: str, start: int, *, blocks: list[PemBlock] | None = None
+    ) -> str | None:
         """判据（短路顺序即判据顺序）；命中返回 alphabet，否则返回 None。"""
         # 1. 长度
         if len(candidate) < self.min_length:
@@ -1184,19 +1031,9 @@ class EntropyDetector:
         threshold = self.base64_threshold if alphabet == self._ALPHABET_BASE64_FAMILY else self.alnum_threshold
         if shannon_entropy(candidate) < threshold:
             return None
-        # 6. data: / ;base64, 容器载荷硬排除（D-08）
-        if self._is_base64_container_span(text, start, start + len(candidate)):
+        # PEM 块和公开参数的排除规则。
+        if is_pem_non_secret_span(text, start, start + len(candidate), blocks=blocks):
             return None
-        # 7. PEM 非秘密块 body 硬排除（缺陷 4）：公钥 / 证书不是秘密。 PemDetector 已用 LABEL 白名单排除它们，但因其不产出 finding，
-        #   裸熵兜底仍会遮掉 base64 body —— 此处以 span 位置谓词补齐（与 D-08 同构）。
-        if is_pem_non_secret_span(text, start, start + len(candidate)):
-            return None
-        # 8. OpenSSH 公钥 body 硬排除（S035）：`ssh-ed25519 <base64>` 无 PEM 包装，
-        #   第 7 步管不到，其 body 熵天然高（4.78）会被兜底遮掉 —— 公钥不是秘密。
-        if is_public_key_span(text, start, start + len(candidate)):
-            return None
-        # 9. 公开密码学参数字段保留（S120/S121）：`nonce=` / `salt=` / `iv=` 的值
-        #   与真实 token 在熵/形状上完全同形，只能靠紧邻字段名保留（用户已批准）。
         if is_non_secret_field_value(text, start):
             return None
         return alphabet
@@ -1235,6 +1072,17 @@ class HeadersDetector:
         "X-API-Token",
         "X-Auth-Token",
         "X-Access-Token",
+    )
+
+    _FIELD_NAMES = frozenset(k.lower() for k in _HEADER_NAMES)
+
+    @classmethod
+    def is_header(cls, key: str) -> bool:
+        return key.lower() in cls._FIELD_NAMES or _normalize_field_name(key) == "xbkapiauthorization"
+
+    # 网关认证值通常为 JSON，不能按空格或逗号拆成多个凭据。
+    _BKAPI_HEADER_RE: ClassVar[re.Pattern] = re.compile(
+        r"""(?i)(?<![\w-])["']?X-Bkapi-Authorization["']?[ \t]*:[ \t]*([^\r\n]+)"""
     )
 
     # 可选 scheme 仅消费同行空白，不能把当前值当 scheme 后吞入下一行 header。
@@ -1287,6 +1135,17 @@ class HeadersDetector:
             return []
 
         findings: list[Finding] = []
+        for match in self._BKAPI_HEADER_RE.finditer(text):
+            findings.append(
+                Finding(
+                    start=match.start(1),
+                    end=match.end(1),
+                    rule_id=self.rule_id,
+                    kind="authorization_header",
+                    confidence="high",
+                    priority=self._HEADERS_PRIORITY,
+                )
+            )
         for match in self._HEADER_RE.finditer(text):
             value = match.group(2)
 
@@ -1561,6 +1420,15 @@ class RegisteredSecretDetector:
             },
         )
 
+    def exact_match(self, text: str) -> Finding | None:
+        """判断完整文档是否为已登记值，不另行扫描文档中的所有子串。"""
+        for item in self._grouped.get(text[:1], ()):
+            if item.value == text:
+                return Finding(
+                    0, len(text), f"registered:{item.kind}", "registered_secret", "exact", self._REGISTERED_PRIORITY
+                )
+        return None
+
     def could_match(self, text: str) -> bool:
         """任一 group 的首字符出现在文本中即 True。"""
         if not isinstance(text, str) or not text:
@@ -1691,10 +1559,8 @@ class UrlDetector:
 
     # 变量引用值：`$X` / `${X}` / `{x}` / `os.getenv(...)` / `process.env.X` —— 源码模板例外（T-06-17）
     #
-    # 与 ``AssignmentDetector._VAR_REF_RE`` 的 alternative 集合**保持同构**：两条路径面对的是同一种「值本就是引用」的语义
-    # 口径不一致会让同一段文本在 `?a=1&` 有无前缀时脱敏结果不同。全部 alternative 锚定在值起始处（缺陷 2 的定论）。
     _VAR_REF_RE: ClassVar[re.Pattern] = re.compile(
-        r"^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"
+        r"^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})\Z"
         r"|^\{[A-Za-z_][A-Za-z0-9_.]*\}"
         r"|^os\.getenv\s*\("
         r"|^os\.environ\s*\["
@@ -1843,7 +1709,7 @@ class UrlDetector:
         # 占位符 / 已脱敏标记保留（与 AssignmentDetector 同一判据）：
         # 本路径没有 `?` / `&` 的外部结构证据，`token=[REDACTED_SECRET]` 会被形状判据当成 form pair
         # 不加此护栏就会把已经脱敏的文本二次污染，破坏 README 的「二次脱敏结果应不变」。
-        if is_placeholder_value(unquote(value)):
+        if _is_credential_placeholder(unquote(value)):
             return []
         return [self._value_finding(match)]
 
@@ -1872,9 +1738,17 @@ class UrlDetector:
         """扫描 form-urlencoded 形态（已确认形状，按 ``&`` / ``;`` 拆 pair）。"""
         findings: list[Finding] = []
         for match in self._FORM_PAIR_RE.finditer(text):
-            if self._is_sensitive(match.group(1)) and not self._is_skippable_value(match.group(2)):
-                finding = self._value_finding(match)
-                # form 路径单独标 `url.form`，便于在 raw_rule_hits 里区分形态来源
+            if not self._is_sensitive(match.group(1)):
+                continue
+            value = match.group(2)
+            finding = self._value_finding(match)
+            # 表单与赋值语法可能重叠。两者均只替换配对引号之间的完整内容。
+            if value.startswith(("'", '"')):
+                quoted = AssignmentDetector._QUOTED_VALUE_RE.match(text, finding.start + 1)
+                if quoted:
+                    value = quoted.group()
+                    finding = replace(finding, start=quoted.start(), end=quoted.end())
+            if not self._is_skippable_value(value):
                 findings.append(replace(finding, rule_id=f"{self.rule_id}.form"))
         return findings
 

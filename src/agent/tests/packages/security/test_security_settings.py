@@ -6,6 +6,9 @@ from __future__ import annotations
 import logging
 
 import pytest
+from pydantic import ValidationError
+from pydantic_core import PydanticUndefined
+
 from aidev_agent.packages.resource_manager.base import BaseResourceManager
 from aidev_agent.pydantic_models import (
     RuleSpecConfig,
@@ -13,8 +16,6 @@ from aidev_agent.pydantic_models import (
     SecurityRedactionSettings,
     SecuritySettings,
 )
-from pydantic import ValidationError
-from pydantic_core import PydanticUndefined
 
 
 class TestSecuritySettingsFieldDefaults:
@@ -35,9 +36,17 @@ class TestSecuritySettingsFieldDefaults:
         monkeypatch.setenv("BKAI_ENABLE_COMMAND_BLOCKLIST", "false")
         assert SecuritySettings().command.enable_command_blocklist is False
 
-    def test_env_disable_dynamic_exec(self, monkeypatch):
-        monkeypatch.setenv("BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_EXEC", "false")
-        assert SecuritySettings().command.enable_command_blocklist_dynamic_exec is False
+    @pytest.mark.parametrize(
+        "kind,default", [("exec", False), ("shell", True), ("stdin", True), ("wrapper", True), ("file_operation", True)]
+    )
+    def test_dynamic_switch_precedence(self, monkeypatch, kind, default):
+        field = f"enable_command_blocklist_dynamic_{kind}"
+        env = "BKAI_" + field.upper()
+        monkeypatch.delenv(env, raising=False)
+        assert getattr(SecuritySettings().command, field) is default
+        monkeypatch.setenv(env, str(not default).lower())
+        assert getattr(SecuritySettings().command, field) is not default
+        assert getattr(SecuritySettings(command={field: default}).command, field) is default
 
     def test_env_disable_unsupported(self, monkeypatch):
         monkeypatch.setenv("BKAI_ENABLE_COMMAND_BLOCKLIST_UNSUPPORTED", "false")
@@ -455,6 +464,10 @@ class TestRedactionNumericFieldReadTiming:
 _COMMAND_FIELD_NAMES = {
     "enable_command_blocklist",
     "enable_command_blocklist_dynamic_exec",
+    "enable_command_blocklist_dynamic_shell",
+    "enable_command_blocklist_dynamic_stdin",
+    "enable_command_blocklist_dynamic_wrapper",
+    "enable_command_blocklist_dynamic_file_operation",
     "enable_command_blocklist_unsupported",
     "enable_command_syntax_rules",
     "enable_command_review_auto",

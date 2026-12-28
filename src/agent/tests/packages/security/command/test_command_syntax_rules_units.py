@@ -2,9 +2,9 @@
 """``command_syntax_rules`` 的**直接单元测试**。
 
 本文件覆盖 10 条 ``syntax:*`` / ``ast:*`` 结构规则的谓词与它们专属的辅助函数
-（``_root_nodes`` / ``_entry_name`` / ``_scan_span`` / ``_delimiter_boundaries`` /
+（``_root_nodes`` / ``_scan_span`` / ``_delimiter_boundaries`` /
 ``_modeled_substitution_offsets`` / ``_redirect_hits`` / ``_brace_expansion_*`` /
-``_unquoted_segments`` / ``_script_operand``）。
+``_unquoted_segments``）。
 
 策略：直接 import 并调用 ``command_syntax_rules`` 内部的函数/谓词，把模块自身的契约
 钉住——这样重构内部实现时这些用例会先红，而不是被上层聚合逻辑掩盖。
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import bashlex
 import pytest
+
 from aidev_agent.packages.security.command import command_parser as cp
 from aidev_agent.packages.security.command import command_syntax_rules as csr
 from aidev_agent.packages.security.command.command_definitions import CommandSource, RuleContext
@@ -271,27 +272,6 @@ class TestRootNodes:
         assert _entry(result).node in roots
 
 
-class TestEntryName:
-    """``_entry_name`` 的节点身份匹配。"""
-
-    def test_entry_name_returns_word_or_none(self):
-        """``_entry_name`` 只对已登记 command 节点返回命令名。"""
-        result = _walk("echo a")
-        assert csr._entry_name(result, _entry(result).node, "echo a") == "echo"
-        assert csr._entry_name(result, object(), "echo a") is None
-
-
-class TestScriptOperand:
-    """``_script_operand`` 只对 shell 返回静态脚本操作数。"""
-
-    def test_script_operand_only_for_shell(self):
-        """``_script_operand`` 只对 shell 返回操作数；非 shell 返回 ``None``。"""
-        shell = _walk("bash /tmp/ok.sh")
-        plain = _walk("echo /tmp/ok.sh")
-        assert csr._script_operand(_entry(shell), shell.source.text) == "/tmp/ok.sh"
-        assert csr._script_operand(_entry(plain), plain.source.text) is None
-
-
 # ========== 谓词统一派发：命令归属 vs 结构明细 ==========
 
 
@@ -349,7 +329,7 @@ class TestEvaluateSyntaxRules:
         assert owned == {}
         assert [f.rule_id for f in structure] == expected
 
-    @pytest.mark.parametrize("name", ["nohup", "setsid", "screen"])
+    @pytest.mark.parametrize("name", ["nohup", "setsid", "screen", "timeout 5 nohup"])
     def test_forbidden_command_is_structure_finding(self, name):
         """无条件禁用命令落结构明细（独立于黑名单开关）。"""
         _, structure = self._run(f"{name} x")
@@ -360,6 +340,10 @@ class TestEvaluateSyntaxRules:
         owned, structure = self._run("bash /etc/x.sh", allowed_script_dirs=["/tmp"])
         assert structure == []
         assert owned == {0: ["syntax:script_path"]}
+
+    def test_script_operand_only_for_shell(self):
+        owned, _ = self._run("echo /tmp/ok.sh && bash /tmp/ok.sh", allowed_script_dirs=["/workspace"])
+        assert owned == {1: ["syntax:script_path"]}
 
     def test_script_path_within_allowed_dir_is_clean(self):
         """允许目录内脚本不产出规则（正向对照，避免无法证伪）。"""

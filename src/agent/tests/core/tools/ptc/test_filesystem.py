@@ -153,3 +153,11 @@ async def test_runner_is_deployed_once_for_multiple_code_executions(filesystem_r
     assert first["execution_id"] != second["execution_id"]
     assert manager.asset == asset
     backend.write.assert_called_once()
+
+
+async def test_changed_runner_is_rejected(filesystem_runtime):
+    backend, _, manager = filesystem_runtime
+    await manager.execute("first", "result = 1", {}, None)
+    (backend.cwd / manager.asset).write_text("# replaced")
+    with pytest.raises(PtcError, match="original PTC Runner"):
+        await manager.exchange({"execution_id": "next", "op": "start"})

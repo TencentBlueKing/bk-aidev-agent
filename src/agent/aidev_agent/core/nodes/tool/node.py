@@ -336,17 +336,18 @@ def build_tool_node(
         sync_wrapper_list.append(build_tool_call_unwrap_sync_wrapper(tools_by_name))
         async_wrapper_list.append(build_tool_call_unwrap_async_wrapper(tools_by_name))
 
-    # tool_pre：位于代理解包之后、不可信净化 / 脱敏 / ITSM 审批之前。
+    # tool_pre 直接返回的内容由 hook 负责，改写请求后按实际工具处理。
     if hook_runner is not None:
         sync_wrapper_list.append(build_tool_pre_sync_wrapper(hook_runner))
         async_wrapper_list.append(build_tool_pre_async_wrapper(hook_runner))
 
-    # 安全防护置于结果出口，作为工具结果进入模型前的最后一道净化闸门。
-    # 两个维度独立开关：不可信净化在外层、结果脱敏在内层 —— 响应流为「内→外」，
-    # 故先脱敏原文、再对不可信结果做原型污染清理 + 扫描 + 包裹（等价拆分前语义）。
-    if node_options.use_tool_untrusted_sanitize:
-        sync_wrapper_list.append(build_untrusted_sanitize_sync_wrapper())
-        async_wrapper_list.append(build_untrusted_sanitize_async_wrapper())
+    sanitize_options = {
+        "clean": node_options.use_tool_pollution_sanitize,
+        "scan": node_options.use_tool_threat_scan,
+        "wrap": node_options.use_tool_untrusted_wrap,
+    }
+    sync_wrapper_list.append(build_untrusted_sanitize_sync_wrapper(**sanitize_options))
+    async_wrapper_list.append(build_untrusted_sanitize_async_wrapper(**sanitize_options))
     if node_options.use_tool_redaction:
         # 脱敏 wrapper 只消费脱敏配置（小模型）本体：要求 ``security_settings`` 及其
         # ``.redaction`` 均非 None。两者任一缺失时**不构造** wrapper（也不回落默认配置），
@@ -360,8 +361,12 @@ def build_tool_node(
                 getattr(security_settings, "redaction", None),
             )
         else:
-            sync_wrapper_list.append(build_redaction_sync_wrapper(settings=redaction_settings))
-            async_wrapper_list.append(build_redaction_async_wrapper(settings=redaction_settings))
+            sync_wrapper_list.append(
+                build_redaction_sync_wrapper(settings=redaction_settings, messages_key=messages_key)
+            )
+            async_wrapper_list.append(
+                build_redaction_async_wrapper(settings=redaction_settings, messages_key=messages_key)
+            )
 
     # ITSM 审批 wrapper（直插函数），ask_user 由工具本体直调 interrupt（D-12）
     sync_wrapper_list.append(itsm_approval_sync_wrapper)

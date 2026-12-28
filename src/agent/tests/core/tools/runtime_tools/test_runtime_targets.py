@@ -18,13 +18,20 @@ def backend():
 
 def test_alias_does_not_duplicate_deferred_ownership(backend):
     manager = MagicMock()
-    resolver = RuntimeBackendResolver(agent_code="agent", session_code="session", defer_manager=manager)
+    resolver = RuntimeBackendResolver(
+        defer_manager=manager,
+        tenant_id="t",
+        agent_code="agent",
+        username="alice",
+        session_code="session",
+    )
     resolver.register_runtime("chosen-file-kit", backend)
     resolver.register_alias("ptc", "chosen-file-kit")
     assert resolver.resolve_backend("ptc") is resolver.resolve_backend("chosen-file-kit")
-    assert resolver.compose_runtime_id("ptc") == "agent:session:chosen-file-kit"
+    key = resolver.compose_runtime_id("chosen-file-kit")
+    assert resolver.compose_runtime_id("ptc") == key
     resolver.close()
-    manager.defer.assert_called_once_with({"agent:session:chosen-file-kit": backend})
+    manager.defer.assert_called_once_with({key: backend})
     backend.close.assert_not_called()
 
 
@@ -60,3 +67,20 @@ def test_invalid_alias_is_rejected(backend, target):
     with pytest.raises(ValueError):
         resolver.register_alias("ptc", target)
     resolver.close()
+
+
+@pytest.mark.parametrize("field", ["tenant_id", "agent_code", "username", "session_code"])
+def test_reuse_requires_complete_matching_identity(field):
+    manager = MagicMock()
+    scope = dict(tenant_id="t", agent_code="g", username="u", session_code="s")
+    first = RuntimeBackendResolver(defer_manager=manager, **scope)
+    scope[field] += ":other"
+    second = RuntimeBackendResolver(defer_manager=manager, **scope)
+    assert first.compose_runtime_id("rt") != second.compose_runtime_id("rt")
+    scope[field] = ""
+    missing = RuntimeBackendResolver(defer_manager=manager, **scope)
+    missing.register_runtime_cls("fake", MagicMock())
+    missing.get_or_create_backend("rt", "fake", {})
+    missing.close()
+    manager.get_runtime.assert_not_called()
+    manager.defer.assert_not_called()

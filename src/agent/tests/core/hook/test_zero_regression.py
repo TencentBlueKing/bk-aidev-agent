@@ -75,7 +75,9 @@ def _build_scenario(fake_llm, build_model_node_with_hooks, hooks=None):
         tools=[echo],
         node_options=ToolNodeSettings(
             use_tool_redaction=False,
-            use_tool_untrusted_sanitize=False,
+            use_tool_pollution_sanitize=False,
+            use_tool_threat_scan=False,
+            use_tool_untrusted_wrap=False,
             use_json_repair_on_error=False,
             enable_tool_loop_guard=False,
         ),

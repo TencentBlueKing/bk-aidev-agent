@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory, gettempdir
 from unittest.mock import patch
 
 import pytest
+
 from aidev_agent.core.tools.runtime_tools.local_backend import FilesystemBackend
 from aidev_agent.core.tools.runtime_tools.types import EditResult, ExecuteResult, ReadResult, WriteResult
 from aidev_agent.core.tools.runtime_tools.utils import LINE_NUMBER_WIDTH, format_content_with_line_numbers
@@ -174,6 +175,18 @@ class TestFilesystemBackendLsInfo:
             assert any("file1.txt" in p for p in paths)
             assert any("file2.py" in p for p in paths)
             assert any("subdir" in p for p in paths)
+
+    def test_ls_info_shows_sensitive_names_and_links_without_granting_access(self, tmp_path):
+        (tmp_path / ".env").write_text("example")
+        (tmp_path / ".ssh").mkdir()
+        (tmp_path / ".ssh" / "config").write_text("example")
+        (tmp_path / "alias").symlink_to(tmp_path / ".env")
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+
+        assert {entry["path"] for entry in backend.ls_info("/")} == {"/.env", "/.ssh/", "/alias"}
+        assert backend.ls_info("/.ssh") == []
+        for path in ("/.env", "/alias"):
+            assert "拒绝访问敏感路径" in backend.read(path)
 
     def test_ls_info_virtual_mode(self):
         """Test ls_info in virtual mode returns virtual paths."""
@@ -788,3 +801,13 @@ class TestLocalBackendHasNoBubblewrapDependency:
             assert not hasattr(backend, "_bwrap")
             assert not hasattr(backend, "_bwrap_ready")
             assert not hasattr(backend, "_sandbox")
+
+
+def test_local_search_and_glob_skip_denied_files(tmp_path, monkeypatch):
+    backend = FilesystemBackend(root_dir=tmp_path)
+    (tmp_path / "visible.txt").write_text("example")
+    (tmp_path / "credentials").write_text("example")
+    (tmp_path / "alias").symlink_to(tmp_path / "credentials")
+    monkeypatch.setattr(backend, "_ripgrep_search", lambda *args: None)
+    for matches in (backend.grep_raw("example"), backend.glob_info("*")):
+        assert [Path(match["path"]).name for match in matches] == ["visible.txt"]

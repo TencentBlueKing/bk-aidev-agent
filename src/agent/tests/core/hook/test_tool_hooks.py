@@ -58,7 +58,9 @@ async def _await_or_call(node, state: dict, config, use_async: bool) -> dict:
 def _build_node(tools, hooks: HookSet, **options):
     node_options = ToolNodeSettings(
         use_tool_redaction=False,
-        use_tool_untrusted_sanitize=False,
+        use_tool_pollution_sanitize=False,
+        use_tool_threat_scan=False,
+        use_tool_untrusted_wrap=False,
         use_json_repair_on_error=False,
         enable_tool_loop_guard=False,
         **options,

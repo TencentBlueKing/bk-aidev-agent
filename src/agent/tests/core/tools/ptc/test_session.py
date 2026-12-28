@@ -1,5 +1,6 @@
 """Runtime execution ledger and lost-response recovery against real processes."""
 
+import asyncio
 import os
 import time
 
@@ -85,3 +86,44 @@ async def test_result_budget_failure_is_cached_without_restarting(bridge, ptc_se
     count = len(bridge.requests)
     assert (await manager.execute("parent", "result = 42", {}, None))["type"] == "failed"
     assert len(bridge.requests) == count
+
+
+async def test_result_policy_lives_with_runtime_and_cannot_replay_raw_data(session_factory, ptc_settings):
+    from aidev_agent.packages.security.redaction.operations import RedactionScope
+    from aidev_agent.pydantic_models import SecurityRedactionSettings
+
+    settings = SecurityRedactionSettings(known_sensitive_values="")
+    manager = session_factory(ptc_settings)
+    code = "result = 'ok'"
+    await manager.execute("one", code, {}, None)
+    with pytest.raises(PtcError, match="policy"):
+        await manager.execute("one", code, {}, None, finalize=RedactionScope(settings))
+    other = session_factory(ptc_settings)
+    policy = other.bind_result_finalizer(RedactionScope(settings))
+    policy.observe([{"password": "sample-credential"}])
+    assert other.bind_result_finalizer(RedactionScope(settings)) is policy
+    assert "sample-credential" not in policy.redact("sample-credential")
+    other.close()
+    assert policy.redact("sample-credential") == "sample-credential"
+
+
+async def test_cancel_preserves_completed_sources_but_clears_execution_state(session_factory, ptc_settings):
+    from aidev_agent.packages.security.redaction.operations import RedactionScope
+    from aidev_agent.pydantic_models import SecurityRedactionSettings
+
+    manager = session_factory(ptc_settings)
+    policy = manager.bind_result_finalizer(RedactionScope(SecurityRedactionSettings(known_sensitive_values="")))
+    ticket = "temporary-download-grant-5032"
+
+    async def invoke(event):
+        if event["name"] == "issue":
+            return {"ok": True, "value": {"download_key": ticket, "password": "prod"}}
+        assert ticket not in policy.redact(ticket)
+        raise asyncio.CancelledError
+
+    code = "from agent_tools import call\ncall('issue', {})\ncall('download', {})"
+    with pytest.raises(asyncio.CancelledError):
+        await manager.execute("parent", code, {}, invoke, finalize=policy)
+    assert not manager._records["parent"].calls
+    assert ticket not in policy.redact(ticket)
+    assert policy({"title": "prod"}, truncated=frozenset()) == {"title": "prod"}

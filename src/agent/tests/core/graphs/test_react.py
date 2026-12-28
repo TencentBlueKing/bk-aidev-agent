@@ -936,7 +936,11 @@ class TestReActAgentBuilder:
     def test_prepare_agent_tool_node_returns_none_for_empty_tools(self):
         """tools 为空时 _prepare_agent_tool_node 应返回 None"""
         builder = ReActAgentBuilder()
-        result = builder._prepare_agent_tool_node(tools=[], langchain_middleware=[], node_options=ToolNodeSettings())
+        middleware = MagicMock()
+        middleware.__iter__.side_effect = AssertionError("空工具列表不应装配中间件")
+        result = builder._prepare_agent_tool_node(
+            tools=[], langchain_middleware=middleware, node_options=ToolNodeSettings()
+        )
         assert result is None
 
     @patch("aidev_agent.core.graphs.react.graph.build_tool_node")
@@ -958,7 +962,9 @@ class TestReActAgentBuilder:
         kw = mock_build_tool_node.call_args.kwargs
         # 安全字段被 security_settings 覆盖（node_options 中的 True 被改写为 False）
         assert kw["node_options"].use_tool_redaction is False
-        assert kw["node_options"].use_tool_untrusted_sanitize is False
+        assert kw["node_options"].use_tool_pollution_sanitize is False
+        assert kw["node_options"].use_tool_threat_scan is False
+        assert kw["node_options"].use_tool_untrusted_wrap is False
         assert kw["node_options"].use_result_limit is False
         # 非安全字段保留调用方显式值
         assert kw["node_options"].use_timer is False
@@ -977,7 +983,9 @@ class TestReActAgentBuilder:
         builder._prepare_agent_tool_node(tools=[calculator], langchain_middleware=[], node_options=ToolNodeSettings())
         kw = mock_build_tool_node.call_args.kwargs
         assert kw["node_options"].use_tool_redaction is False
-        assert kw["node_options"].use_tool_untrusted_sanitize is False
+        assert kw["node_options"].use_tool_pollution_sanitize is False
+        assert kw["node_options"].use_tool_threat_scan is False
+        assert kw["node_options"].use_tool_untrusted_wrap is False
         assert kw["node_options"].use_result_limit is False
 
     # ----------------------------------------------------------------
@@ -1668,14 +1676,15 @@ class TestReActAgentBuilder:
         assert call.kwargs.get("runtime_name") == "bubblewrap_local-skill"
         assert call.kwargs.get("runtime_cls_name") == "bubblewrap"
         params = call.kwargs.get("construct_params") or {}
-        # 仅引入 sandbox_policy，其余 bwrap 项由后端构造默认值补足
+        # 受管 Skill 显式启用虚拟路径，其余 bwrap 项由后端构造默认值补足
+        assert params["virtual_mode"] is True
         assert params.get("sandbox_policy") is policy
         assert "bwrap_path" not in params
         assert "bwrap_allow_network" not in params
         assert "bwrap_enabled" not in params
 
-    def test_prepare_skills_local_bwrap_unavailable_falls_back_to_filesystem(self, tmp_path, monkeypatch):
-        """sandbox_policy 已下发但 bwrap 不可用时降级回同进程 FilesystemBackend（fail-open）。"""
+    def test_prepare_skills_local_bwrap_unavailable_rejects(self, tmp_path, monkeypatch):
+        """无法满足隔离要求时，不得注册同进程后端。"""
         monkeypatch.chdir(tmp_path)
         skills_root = tmp_path / ".agent" / "skills"
         _write_skill(skills_root, name="local-skill", description="d", body="b", runtime="local")
@@ -1696,13 +1705,9 @@ class TestReActAgentBuilder:
         )
         builder._security_settings = SecuritySettings(sandbox_policy=SandboxPolicy(mode="readonly"))
 
-        builder._prepare_skills()
-
-        call = mock_resolver.get_or_create_backend.call_args
-        assert call.kwargs.get("runtime_name") == "local_local-skill"
-        assert call.kwargs.get("runtime_cls_name") == "local"
-        params = call.kwargs.get("construct_params") or {}
-        assert "sandbox_policy" not in params
+        with pytest.raises(RuntimeError, match="隔离不可用"):
+            builder._prepare_skills()
+        mock_resolver.get_or_create_backend.assert_not_called()
 
     # ----------------------------------------------------------------
     # P2. _prepare_state_schema 用户自定义 schema 分支
@@ -1896,9 +1901,31 @@ class TestReActAgentBuilder:
         result = _extract_paas_params(skill=None, config={"executor": "admin"})
         assert result["env_vars"]["TENANT_ID"] == ""
 
+    @pytest.mark.parametrize("placeholder", [None, ""])
+    def test_extract_paas_params_host_env_allowlist(self, monkeypatch, placeholder):
+        monkeypatch.setattr(settings, "SBX_PAAS_ENV_ALLOWLIST", frozenset({"REGION", "URL", "UNUSED"}))
+        monkeypatch.setenv("REGION", "zone-a")
+        monkeypatch.setenv("REGION_KEY", "blocked")
+        monkeypatch.setenv("URL", "host-url")
+        monkeypatch.setenv("UNUSED", "not-requested")
+        monkeypatch.delenv("SANDBOX_BP_ACCESS_TOKEN", raising=False)
+        envs = {"REGION": placeholder, "REGION_KEY": placeholder, "URL": "literal"}
+        sandbox = {"envs": envs, "envs_mask": ["REGION", "REGION_KEY"], "SBX_PAAS_ENV_ALLOWLIST": ["REGION_KEY"]}
+        skill = {"metadata": {"bkai_paas_sandbox": sandbox}}
+
+        result = _extract_paas_params(skill, {"SBX_PAAS_ENV_ALLOWLIST": ["REGION_KEY"]})
+
+        assert result["env_vars"]["REGION"] == "zone-a"
+        assert result["env_vars"].get("REGION_KEY") == placeholder
+        assert result["env_vars"]["URL"] == "literal"
+        assert "UNUSED" not in result["env_vars"]
+        assert result["extra_sensitive_values"] == ["zone-a"]
+        assert envs["REGION"] == placeholder
+
     def test_extract_paas_params_does_not_mutate_skill_metadata(self, monkeypatch):
         """``env_vars`` 须为 metadata 的副本，避免请求级凭证/租户写回 metadata 造成跨请求残留。"""
         monkeypatch.delenv("SANDBOX_BP_ACCESS_TOKEN", raising=False)
+        monkeypatch.setattr(settings, "SBX_PAAS_ENV_ALLOWLIST", frozenset())
         monkeypatch.setenv("FROM_ENV", "env-value")
         skill = {
             "metadata": {
@@ -1914,7 +1941,7 @@ class TestReActAgentBuilder:
             skill=skill, config={"access_token": "tok-a", "executor": "alice", "tenant_id": "tenant-a"}
         )
 
-        assert result["env_vars"]["FROM_ENV"] == "env-value"
+        assert "FROM_ENV" not in result["env_vars"]
         assert result["env_vars"]["TENANT_ID"] == "tenant-a"
         assert result["env_vars"]["ACCESS_TOKEN"] == "tok-a"
         # metadata 保持原样：不新增凭证键、不擦写 None 标记

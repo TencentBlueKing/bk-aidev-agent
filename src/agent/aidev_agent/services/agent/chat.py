@@ -1945,23 +1945,24 @@ class ChatAgentBuilder:
         return list(self._file_resources)
 
     def build_runtime_backend_resolver(self) -> RuntimeBackendResolver:
-        """构造 RuntimeBackendResolver（每会话一个，scoping 归 RuntimeBackendDeferManager，决策 1）。
+        """为当前请求构造 RuntimeBackendResolver。
 
         功能开关 ``BKAI_RUNTIME_SANDBOX_DEFERRED_DESTROY_ENABLED``：
             开启时使用``defer_manager`` 模块的进程级默认单例 ``default_runtime_backend_defer_manager``（延迟销毁 + 会话级复用，start 幂等多请求安全）；
             关闭时构造纯路由 resolver（release 立即销毁）
-        agent_code/session_code 经构造参数注入
-        任一为空时 resolver 内部强制 create-only —— 无 scoping 的复用会命中其他会话/智能体的沙箱，实质导致越权。
+        仅当租户、智能体、用户和会话标识均齐备时复用。
         安全配置经构造注入（``agent_config.security_settings``），工具工厂不再自查。
         """
-        defer_manager = None
-        if settings.BKAI_RUNTIME_SANDBOX_DEFERRED_DESTROY_ENABLED and self.ctx.agent_code and self.ctx.session_code:
-            defer_manager = default_runtime_backend_defer_manager
+        defer_manager = (
+            default_runtime_backend_defer_manager if settings.BKAI_RUNTIME_SANDBOX_DEFERRED_DESTROY_ENABLED else None
+        )
         agent_config = self.ctx.agent_config
         resolver = RuntimeBackendResolver(
             default_runtime="local",
             defer_manager=defer_manager,
+            tenant_id=getattr(self.ctx.resource_manager, "tenant_id", None),
             agent_code=self.ctx.agent_code,
+            username=self.ctx.username,
             session_code=self.ctx.session_code,
             security_settings=agent_config.security_settings if agent_config is not None else None,
         )

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import inspect
+import json
 
 import pytest
+
 from aidev_agent.packages.security.redaction import operations
 from aidev_agent.packages.security.redaction.detectors import EntropyDetector
 from aidev_agent.packages.security.redaction.operations import (
@@ -477,3 +479,394 @@ class TestRedactionLayerSwitches:
         """显式开启裸熵后列表为 11 个：默认集合只少了裸熵一项。"""
 
         assert len(_detectors_for_scan(settings=self._settings(enable_redact_bare_entropy=True))) == 11
+
+
+@pytest.mark.parametrize("purpose", list(RedactionPurpose))
+def test_json_redaction_keeps_duplicate_keys_and_untouched_bytes(purpose):
+    text = ' {\r\n  "password": 123, "password": "a, b\\"c", "next": [null, false, 1.00, "\\u96ea"]\r\n} '
+    result = scan_text(text, purpose=purpose, preserve_line_breaks=True)
+    expected = text.replace("123", '"[REDACTED:credential]"').replace('a, b\\"c', "[REDACTED:credential]")
+    assert result.redacted_text == expected
+    assert result.unique_findings == result.raw_rule_hits["assignment.password"] == 2
+    assert json.loads(expected)["next"] == [None, False, 1, "雪"]
+    assert redact_text(expected, purpose=purpose) == expected
+
+
+@pytest.mark.parametrize("state", [True, False, 0, 1, None, "True", "false", "0", "1", "null"])
+def test_json_and_payload_share_field_policy(state):
+    obj = {
+        "is_password": state,
+        "has_password": "not a flag",
+        "pwd": "/srv/work",
+        "PWD": "s3cret",
+        "db_pwd": "/srv/work",
+        "password": "${db_pass}",
+        "items": [{"username_password": "two words"}, {"password": 1}, {"password": None}],
+    }
+    payload = redact_payload(obj, purpose=RedactionPurpose.MODEL_OUTPUT)
+    encoded = redact_text(json.dumps(obj), purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert json.loads(encoded) == payload
+    assert payload["is_password"] == state and type(payload["is_password"]) is type(state)
+    assert payload["password"] == "${db_pass}" and payload["pwd"] == "/srv/work"
+    for key in ("has_password", "PWD", "db_pwd"):
+        assert payload[key] == "[REDACTED:credential]"
+    assert payload["items"] == [
+        {"username_password": "[REDACTED:credential]"},
+        {"password": "[REDACTED:credential]"},
+        {"password": None},
+    ]
+
+
+def test_json_decodes_escaped_keys_values_and_embedded_assignments():
+    text = r'[{"pa\u0073sword":"a\\\" b","log":"pwd=\"a b\" next=1","plain":"\u0073ensitive"},7]'
+    settings = SecurityRedactionSettings(known_sensitive_values="sensitive")
+    masked = redact_text(text, settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT)
+    data, number = json.loads(masked)
+    assert data["password"] == "[REDACTED:credential]"
+    assert data["log"] == 'pwd="[REDACTED:credential]" next=1'
+    assert "sensitive" not in data["plain"]
+    assert number == 7
+    assert redact_text(text, settings=SecurityRedactionSettings(enable_redact_secrets=False)) == text
+
+
+def test_json_header_preserves_neighbors_and_malformed_input_still_masks():
+    text = '{"X-Bkapi-Authorization":"private","other":42}'
+    assert json.loads(redact_text(text)) == {"X-Bkapi-Authorization": "[REDACTED:credential]", "other": 42}
+    assert "s3cret" not in redact_text('{"password": "s3cret",')
+    disabled = SecurityRedactionSettings(enable_redact_structured_fields=False)
+    assert redact_text('{"password": 123}', settings=disabled) == '{"password": 123}'
+
+
+def test_nested_json_password_lists_and_auth_headers_keep_structure():
+    obj = {
+        "password": ["abc", "def", {"v": "ghi"}],
+        "X-Bkapi-Authorization": {"a": "alpha", "b": "beta"},
+        "credentials": {"user": "alice", "password": "xyz"},
+        "other": [{"name": "keep", "enabled": False}, 1],
+    }
+    masked = redact_payload(obj, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert masked == json.loads(redact_text(json.dumps(obj), purpose=RedactionPurpose.MODEL_OUTPUT))
+    mark = "[REDACTED:credential]"
+    assert masked["password"] == [mark, mark, {"v": mark}]
+    assert masked["X-Bkapi-Authorization"] == {"a": mark, "b": mark}
+    assert masked["credentials"] == {"user": "alice", "password": mark}
+    assert masked["other"] == obj["other"]
+
+
+def test_embedded_json_retains_its_own_value_boundaries():
+    inner = '{"password":0, "items": [1, false, {"pwd": "abc, def"}]}'
+    text = json.dumps({"logs": [inner], "password": inner})
+    result = scan_text(text, purpose=RedactionPurpose.MODEL_OUTPUT)
+    data = json.loads(result.redacted_text)
+    mark = "[REDACTED:credential]"
+    assert json.loads(data["logs"][0]) == {"password": mark, "items": [1, False, {"pwd": mark}]}
+    assert data["password"] == mark
+    assert result.unique_findings == 3
+
+
+def test_jsonl_in_stdout_preserves_line_layout_and_duplicate_fields():
+    lines = '  {"password": 123, "n": 1.00}\r\n\t{"pwd":456,"pwd":789}  \r\n'
+    text = json.dumps({"stdout": lines, "result": True})
+    output = redact_text(text, purpose=RedactionPurpose.MODEL_OUTPUT)
+    mask = '"[REDACTED:credential]"'
+    expected = lines.replace("123", mask).replace("456", mask).replace("789", mask)
+    assert json.loads(output) == {"stdout": expected, "result": True}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_json_string_preserves_escaped_password_quotes(nested):
+    text = json.dumps('password="demo, 42" next=1')
+    if nested:
+        text = json.dumps({"result": text})
+    output = redact_text(text, purpose=RedactionPurpose.MODEL_OUTPUT)
+    value = json.loads(output)
+    if nested:
+        value = json.loads(value["result"])
+    assert value == 'password="[REDACTED:credential]" next=1'
+
+
+def test_json_business_metadata_keeps_types_and_pagination():
+    obj = {
+        "user_password": {"changed": True, "updated_at": "2026-12-30", "password": "demo"},
+        "db_has_password": True,
+        "has_access_token": False,
+        "next_page_token": "page-2",
+    }
+    expected = {**obj, "user_password": {**obj["user_password"], "password": "[REDACTED:credential]"}}
+    assert json.loads(redact_text(json.dumps(obj), purpose=RedactionPurpose.MODEL_OUTPUT)) == expected
+    assert redact_payload(obj, purpose=RedactionPurpose.MODEL_OUTPUT) == expected
+
+
+def test_registered_value_is_masked_only_when_used_as_json_value():
+    settings = SecurityRedactionSettings(known_sensitive_values="demo-secret-42")
+    text = '{"demo-secret-42": 1, "demo-secret-42": "demo-secret-42"}'
+    output = redact_text(text, settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert output == '{"demo-secret-42": 1, "demo-secret-42": "[REDACTED:registered_secret]"}'
+
+
+@pytest.mark.parametrize("login_first", [True, False])
+def test_pwd_uses_only_sibling_login_fields(login_first):
+    row = {"username": "alice", "pwd": "/srv/secret"}
+    if not login_first:
+        row = dict(reversed(list(row.items())))
+    data = [row, {"pwd": "/srv/work"}, {"USER": "alice", "PWD": "/tmp"}]
+    expected = [{**row, "pwd": "[REDACTED:credential]"}, *data[1:]]
+    assert redact_payload(data, purpose=RedactionPurpose.MODEL_OUTPUT) == expected
+    assert json.loads(redact_text(json.dumps(data), purpose=RedactionPurpose.MODEL_OUTPUT)) == expected
+
+
+def test_derived_values_keep_short_matches_scoped_and_preserve_headers_and_jsonl():
+    settings = SecurityRedactionSettings()
+    sources = [
+        {"password": 1, "authorization": "Bearer demo-ticket-42"},
+        {"password": "x", "nested": json.dumps({"dbPassword": 'comma, quote" 17'})},
+    ]
+    value = {
+        "items": ["index.xlsx", 18, "2026-01-17", "alice"],
+        "values": ["x", 1, "demo-ticket-42"],
+        "stdout": json.dumps({"value": 'comma, quote" 17'}) + '\n{"n": 18}\n',
+        "demo-ticket-42": "key preserved",
+    }
+    masked = operations.redact_derived_result(value, sources, settings=settings)
+    assert masked["items"] == value["items"]
+    assert all(v.startswith("[REDACTED:") for v in masked["values"])
+    first, second = map(json.loads, masked["stdout"].splitlines())
+    assert first["value"].startswith("[REDACTED:") and second == {"n": 18}
+    assert masked["demo-ticket-42"] == "key preserved"
+    assert sources[0]["password"] == 1 and value["values"][0] == "x"
+    assert operations.redact_derived_result(value, [], settings=settings) == value
+
+
+@pytest.mark.parametrize("option", ["enable_redact_secrets", "enable_redact_structured_fields"])
+def test_derived_value_detection_follows_configured_detectors(option):
+    settings = SecurityRedactionSettings(**{option: False})
+    result = {"renamed": "dynamic-demo"}
+    assert operations.redact_derived_result(result, [{"pwd": "dynamic-demo"}], settings=settings) == result
+
+
+@pytest.mark.parametrize(("header", "name"), [("Cookie", "sessionid"), ("Set-Cookie", "sid")])
+def test_cookie_field_masks_only_the_ticket_and_protects_its_derived_value(header, name):
+    ticket = "temporary-grant-42"
+    source = {"headers": {header: f"{name}={ticket}; theme=light; Path=/"}}
+    expected = {"headers": {header: f"{name}=[REDACTED:cookie]; theme=light; Path=/"}}
+    settings = SecurityRedactionSettings(enable_redact_cookies=True)
+    text = json.dumps(source)
+    masked = redact_text(text, settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert json.loads(masked) == expected
+    assert redact_payload(source, settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT) == expected
+    assert redact_text(masked, settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT) == masked
+    result = operations.redact_derived_result({"ref": ticket}, [source], settings=settings)
+    assert ticket not in result["ref"]
+    disabled = settings.model_copy(update={"enable_redact_cookies": False})
+    assert redact_text(text, settings=disabled) == text
+    assert redact_payload(source, settings=disabled) == source
+    assert operations.redact_derived_result({"ref": ticket}, [source], settings=disabled) == {"ref": ticket}
+
+
+def test_registered_document_stays_json_and_its_opaque_field_is_masked():
+    secret = '["ReportKey42"]'
+    settings = SecurityRedactionSettings(known_sensitive_values=secret)
+    root = redact_text(secret, settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert json.loads(root) == ["[REDACTED:registered_secret]"]
+    obj = {secret: "public", "description": secret}
+    masked = redact_text(json.dumps(obj), settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert json.loads(masked) == {secret: "public", "description": "[REDACTED:registered_secret]"}
+    assert json.loads(masked) == redact_payload(obj, settings=settings, purpose=RedactionPurpose.MODEL_OUTPUT)
+    disabled = settings.model_copy(update={"enable_redact_registered_secrets": False})
+    assert redact_text(json.dumps(obj), settings=disabled) == json.dumps(obj)
+
+
+@pytest.mark.parametrize("password", [1, "1"])
+def test_derived_values_preserve_numerical_metadata_including_state_fields(password):
+    metadata = {"rows": [0, 1, 2], "has_password": 1, "count": 1, "version": 1, "retry_count": 1}
+    source = {"password": password, **metadata}
+    result = {"ref": password, **metadata}
+    masked = operations.redact_derived_result(result, [source], settings=SecurityRedactionSettings())
+    assert masked.pop("ref").startswith("[REDACTED:")
+    assert masked == metadata
+
+
+def test_derived_pin_uses_decimal_boundaries_and_not_language_boundaries():
+    source = {"password": "987654"}
+    result = {"text": "口令987654失效", "id": "19876540", "error": {"message": "请输入987654后重试"}}
+    out = operations.redact_derived_result(result, [source], settings=SecurityRedactionSettings())
+    assert "987654" not in out["text"] and "987654" not in out["error"]["message"]
+    assert out["id"] == result["id"]
+
+
+def test_field_context_of_embedded_credentials_is_used_for_both_detection_and_replacement():
+    text = 'download_key={"value":"grant-42","expires_in":60}'
+    masked = redact_text(text, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert json.loads(masked.split("=", 1)[1]) == {"value": "[REDACTED:credential]", "expires_in": 60}
+    derived = operations.redact_derived_result(
+        {"ref": "grant-42"}, [{"summary": text}], settings=SecurityRedactionSettings()
+    )
+    assert "grant-42" not in derived["ref"]
+
+
+@pytest.mark.parametrize(
+    "input_data",
+    [
+        {"download_key": {"data": {"value": "grant-42"}}},
+        {"access_token": {"payload": {"value": "grant-42"}}},
+        {"cookies": {"sessionid": "grant-42"}},
+        {"env": [{"name": "DB_PASSWORD", "value": "grant-42"}]},
+        {"env": [{"key": "DB_PASSWORD", "value": "grant-42"}]},
+        {"text": 'report [12 task: {"password":"grant-42"}]'},
+    ],
+)
+def test_identification_and_replacement_share_field_semantics(input_data):
+    settings = SecurityRedactionSettings()
+    snapshot = json.dumps(input_data)
+    for source in (input_data, {"content": snapshot}):
+        identified = operations.identify_sensitive_values([source], settings=settings)
+        assert "grant-42" in identified
+        output = operations.redact_derived_result({"alias": "grant-42"}, [source], settings=settings)
+        assert "grant-42" not in output["alias"]
+    assert "grant-42" not in redact_text(snapshot, purpose=RedactionPurpose.MODEL_OUTPUT)
+    assert json.dumps(input_data) == snapshot
+
+
+@pytest.mark.parametrize("password", [1, 123, "1", "prod", "false"])
+def test_short_values_preserve_metadata_and_identifiers(password):
+    settings = SecurityRedactionSettings()
+    metadata = {
+        "page": 1,
+        "page_size": 1,
+        "total": 123,
+        "count": 123,
+        "status": 1,
+        "files": ["report-1.pdf", "prod-orders.csv", "1.0"],
+        "message": "status=false",
+    }
+    scope = operations.RedactionScope(settings)
+    out = scope({"ref": password, **metadata}, [{"password": password}])
+    assert out.pop("ref").startswith("[REDACTED:")
+    assert out == metadata
+    assert scope.redact({"ref": password}) == {"ref": password}
+
+
+def test_serialized_credential_can_be_unpacked_without_exposing_its_body():
+    source = {"access_token": '{"id":"public","opaque":"grant-42","expires_in":30}'}
+    result = json.loads(source["access_token"])
+    output = operations.redact_derived_result(result, [source], settings=SecurityRedactionSettings())
+    assert output == {**result, "opaque": "[REDACTED:credential]"}
+
+
+@pytest.mark.parametrize("secret", ["abcdefabcdef", "temporary-download-42", "中文凭证样例42"])
+def test_cutoff_and_complete_hits_are_merged_before_masking(secret):
+    scope = operations.RedactionScope(SecurityRedactionSettings(known_sensitive_values=secret))
+    for i in range(1, len(secret) + 1):
+        out = scope({"text": "log " + secret[:i]}, [], truncated=frozenset({("text",)}))
+        assert out["text"].startswith("log [REDACTED:") and out["text"].endswith("]")
+    assert scope({"text": secret[:4]}, []) == {"text": secret[:4]}
+
+
+def test_dynamic_values_do_not_escape_runtime_or_change_shared_settings():
+    settings = SecurityRedactionSettings(known_sensitive_values="")
+    scope = operations.RedactionScope(settings)
+    source = {"password": "sample-key-4502"}
+    result = {"file": "report.csv", "alias": source["password"]}
+    first = scope(result, [source])
+    assert first == scope.redact(result)
+    assert first["file"] == "report.csv" and "sample-key-4502" not in str(first)
+    assert "sample-key-4502" not in repr(scope) and settings.known_sensitive_values == ""
+    assert operations.RedactionScope(settings).redact(result) == result
+    scope.clear()
+    assert scope.redact(result) == result
+
+
+def test_batch_tickets_match_once_per_output_without_scanning_each_value():
+    class Report(str):
+        searches = 0
+
+        def find(self, *args):
+            self.searches += 1
+            return super().find(*args)
+
+    values = [f"ExampleIssued-{i:06d}" for i in range(1000)]
+    report = Report(f"files: {values[0]} / {values[-1]} / ExampleReport-123456")
+    scope = operations.RedactionScope(SecurityRedactionSettings(known_sensitive_values=""))
+    out = scope({"summary": report}, [{"password": values}])
+    assert "ExampleIssued" not in out["summary"]
+    assert "ExampleReport-123456" in out["summary"]
+    assert report.searches < 10
+
+
+@pytest.mark.parametrize("value", ["REDACTED", "credential", "registered_secret"])
+def test_known_values_matching_mask_words_do_not_rewrite_emitted_masks(value):
+    settings = SecurityRedactionSettings(known_sensitive_values=value)
+    text = f"ref={value}"
+    once = redact_text(text, purpose=RedactionPurpose.MODEL_OUTPUT, settings=settings)
+    assert once == "ref=[REDACTED:registered_secret]"
+    assert redact_text(once, purpose=RedactionPurpose.MODEL_OUTPUT, settings=settings) == once
+    out = operations.redact_derived_result({"ref": value, "text": text}, [{"password": value}], settings=settings)
+    assert operations.redact_derived_result(out, [{"password": value}], settings=settings) == out
+    assert "demo-value-42" not in redact_text(
+        "[REDACTED:demo-value-42]", settings=SecurityRedactionSettings(known_sensitive_values="demo-value-42")
+    )
+
+
+@pytest.mark.parametrize("reference_first", [True, False])
+@pytest.mark.parametrize("serialized", [True, False])
+def test_redact_tool_content_scans_source_once(monkeypatch, reference_first, serialized):
+    """先出现的引用也必须被遮盖，补处理引用时不重复运行所有规则。"""
+    ticket = "sample-ticket-734"
+    items = [("note", f"issued {ticket}"), ("download_key", ticket)]
+    data = dict(items if reference_first else reversed(items))
+    content = json.dumps(data) if serialized else data
+    scanned = []
+    scan = operations.AssignmentDetector.scan
+
+    def record(self, text):
+        scanned.append(text)
+        return scan(self, text)
+
+    monkeypatch.setattr(operations.AssignmentDetector, "scan", record)
+    result = operations.redact_tool_content(content, settings=SecurityRedactionSettings(known_sensitive_values=""))
+    assert (json.loads(result) if serialized else result) == {
+        "download_key": "[REDACTED:credential]",
+        "note": "issued [REDACTED:registered_secret]",
+    }
+    assert data["download_key"] == ticket
+    assert scanned.count(ticket) == 1
+
+
+def test_redact_tool_content_collects_nested_values_without_metadata():
+    settings = SecurityRedactionSettings(known_sensitive_values="")
+    inner = json.dumps({"value": "sample-ticket-734", "id": "account-5912"})
+    source = {"password": inner, "copy": "sample-ticket-734", "user": "account-5912"}
+    assert operations.identify_sensitive_values([source], settings=settings) == {inner, source["copy"]}
+    assert operations.redact_tool_content(source, settings=settings) == {
+        "password": "[REDACTED:credential]",
+        "copy": "[REDACTED:credential]",
+        "user": "account-5912",
+    }
+
+
+def test_identify_numeric_credential_preserves_source_type():
+    settings = SecurityRedactionSettings(known_sensitive_values="")
+    source = {"authorization": {"bearer": 9038}}
+    assert operations.identify_sensitive_values([source], settings=settings) == {9038}
+    assert operations.redact_tool_content(source, settings=settings) == {
+        "authorization": {"bearer": "[REDACTED:credential]"}
+    }
+
+
+def test_redact_tool_content_does_not_propagate_unchanged_masks():
+    settings = SecurityRedactionSettings(known_sensitive_values="", enable_redact_structured_fields=False)
+    url = "https://example.test/?password=demo-42"
+    result = operations.redact_tool_content(url, settings=settings)
+    assert result == "https://example.test/?password=[REDACTED:url_credential]"
+    assert operations.redact_tool_content(result, settings=settings) == result
+
+
+@pytest.mark.parametrize("purpose", [None, "unknown"])
+def test_unknown_purpose_still_masks_credentials(purpose):
+    """未知用途沿用严格掩码，不得被解释为只识别。"""
+    settings = SecurityRedactionSettings(known_sensitive_values="")
+    assert redact_payload({"password": 9038}, purpose=purpose, settings=settings) == {
+        "password": "[REDACTED:credential]"
+    }
+    result = scan_text('{"password":"sample-ticket-734"}', purpose=purpose, settings=settings)
+    assert json.loads(result.redacted_text) == {"password": "[REDACTED:credential]"}

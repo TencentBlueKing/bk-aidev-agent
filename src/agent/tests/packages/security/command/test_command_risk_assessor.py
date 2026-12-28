@@ -91,3 +91,18 @@ class TestCommandRiskAssessor:
     def test_text_llm_invalid_json_falls_back_to_approval(self):
         assessor = CommandRiskAssessor(_TextOnlyLLM("not json"))
         assert assessor.assess("ls") == "approval"
+
+
+def test_comments_bypass_model_only_and_messages_are_separate():
+    from unittest.mock import MagicMock
+
+    llm = MagicMock()
+    model = llm.with_structured_output.return_value
+    model.invoke.return_value = RiskAssessment(disposition="block")
+    assessor = CommandRiskAssessor(llm)
+    assert assessor.assess("echo ok # note") == "approval"
+    model.invoke.assert_not_called()
+    assert assessor.assess("echo ok") == "block"
+    system, user = model.invoke.call_args.args[0]
+    assert system["role"] == "system" and "echo ok" not in system["content"]
+    assert user["role"] == "user" and "echo ok" in user["content"]

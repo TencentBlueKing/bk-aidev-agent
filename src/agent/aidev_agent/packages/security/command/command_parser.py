@@ -24,7 +24,7 @@ AST 遍历器、共享预算与有限词法（**不做解析之外的字符串�
   遍历规范子边，填写调用方创建的 :class:`WalkResult`，按节点/深度计费；
 - :class:`WalkBudget` 由调用方（``command_security``）创建并在 root 与全部子脚本文本
   之间**共享**；它不持有、也不调用 parser；
-- :func:`analyze_shell_invocation` 是 bash/sh/zsh 的**有限 argv adapter**，用显式选项表
+- :func:`analyze_command_invocation` 区分查询、包装命令和解释器调用。Shell 使用显式选项表
   定位静态脚本文本 / 静态文件操作数 / 动态或不支持调用——不做「跳过任意 ``-`` 开头参数」
   的猜测，也不因本机未安装某 shell 而改变 SDK 判定策略。
 
@@ -48,7 +48,8 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 import bashlex.ast as bashast
@@ -57,6 +58,7 @@ from .command_definitions import (
     AnalysisFailure,
     CommandSource,
 )
+from .command_wrappers import WRAPPER_NAMES, inner_command_index, is_command_lookup
 
 # 本模块作为数据模块不跑导入期不变量自检：跨模块完备性只能在同时看得见规则全集
 # 与 ``command_definitions`` 文案登记表的聚合点 ``command_security`` 调用
@@ -152,7 +154,7 @@ class WalkBudget:
     - ``used_chars``：累计**未经 strip** 的 source 文本字符数（root + 每个脚本文本）；
     - ``used_nodes``：累计规范子边可达的真实节点数（fd 数字等非节点不计数）；
     - 每 source 的 AST 顶层根深度为 1，子边 +1；
-    - ``reparse_depth``：root 脚本为 0，child = parent + 1（**不与结构深度共用**）。
+    - ``reparse_depth``：根脚本为 0，每层包装和每段内联 Shell 子脚本各增加 1，独立于 AST 深度。
 
     「等于上限」允许，「超过上限」才抛 :class:`CommandBudgetExceeded`。
     """
@@ -164,13 +166,17 @@ class WalkBudget:
     used_chars: int = 0
     used_nodes: int = 0
 
-    def before_parse(self, text: str, reparse_depth: int) -> None:
-        """每次 ``bashlex.parse`` **之前**调用：先查再解析深度，再累计字符。"""
+    def check_reparse_depth(self, reparse_depth: int) -> None:
+        """包装层和脚本共享深度限制，已有参数节点不重复计费。"""
         if reparse_depth > self.max_reparse_depth:
             raise _budget_exceeded(
                 "max_reparse_depth",
                 f"脚本再解析深度 {reparse_depth} 超过上限 {self.max_reparse_depth}",
             )
+
+    def before_parse(self, text: str, reparse_depth: int) -> None:
+        """先查深度，再累计本次解析的脚本文本长度。"""
+        self.check_reparse_depth(reparse_depth)
         self.used_chars += len(text)
         if self.used_chars > self.max_command_length:
             raise _budget_exceeded(
@@ -201,6 +207,18 @@ class CommandEntry:
     argument_words: list[Any] = field(default_factory=list)
     pipeline_id: int | None = None
     pipeline_index: int = 0
+    # 保留各层的原始参数，供外层限制和审计使用。所有层共享同一个 AST 节点和 entry_id。
+    wrappers: tuple[CommandEntry, ...] = ()
+    lookup_name: str | None = None
+
+    @property
+    def layers(self) -> tuple[CommandEntry, ...]:
+        """实际命令在首位，其后保留从外到内的包装层。"""
+        return (self, *self.wrappers)
+
+    @property
+    def original(self) -> CommandEntry:
+        return self.wrappers[0] if self.wrappers else self
 
 
 @dataclass
@@ -232,6 +250,12 @@ class WalkResult:
     entries: list[CommandEntry] = field(default_factory=list)
     syntax_nodes: list[SyntaxNode] = field(default_factory=list)
     pipelines: list[PipelineRecord] = field(default_factory=list)
+    reparse_depth: int = 0  # 当前 source 继承的解析深度，不随同级命令的包装层数改变。
+
+    @cached_property
+    def invocations(self) -> tuple[tuple[CommandEntry, CommandInvocation], ...]:
+        """遍历完成后按 source 解析一次，供各规则和子脚本收集共用。"""
+        return tuple((entry, analyze_command_invocation(entry, source=self.source)) for entry in self.entries)
 
 
 # ========== 遍历 ==========
@@ -318,7 +342,7 @@ def walk_nodes(
                 if stage_key is not None:
                     entry.pipeline_id = stage_key[0]
                     entry.pipeline_index = stage_key[1]
-                result.entries.append(entry)
+                result.entries.append(_unwrap_entry(entry, source.text, budget, result.reparse_depth))
                 in_entry = entry.entry_id
             for part in node.parts:
                 result.syntax_nodes.append(SyntaxNode(source_id=source.source_id, node=part, owner_entry_id=in_entry))
@@ -645,108 +669,63 @@ def _normalize_command_name(raw_name: str) -> str:
     return name
 
 
-# ========== 命令名与参数解析（唯一归一化路径；含 sudo 内层视图）==========
-#
-# 这一组是**纯解析**能力：命令名归一化 + 已建模的 ``sudo`` 内层视图，产出一个
-# 「有效的」名字与参数。它**不认识任何规则**，是危险规则 / 允许列表 / 参数限制共同
-# 消费的底层口径，故归 parser 层。
-
-#: ``sudo`` 中**带一个静态值**的选项（其后一个 word 是选项值，不是内层命令）。
-_SUDO_VALUE_OPTIONS = frozenset({"-u", "--user", "-g", "--group"})
-#: ``sudo`` 中**无值**的选项（只吞自身）。
-_SUDO_NO_VALUE = frozenset({"-n", "--non-interactive"})
+# ========== 命令名与参数解析 ==========
 
 
-def _sudo_argv(entry: CommandEntry, source_text: str) -> list[str] | None:
-    """有限 sudo schema：无选项、``-n``、``-u/--user`` ``-g/--group``（各带一个静态值）、``--``。
-
-    其余选项（含动态值）返回 ``None``，表示「已解析但执行语义未建模」。
-    """
-    words = entry.argument_words
-    index = 0
-    while index < len(words):
-        raw = _word_source(source_text, words[index])
-        if raw == "--":
-            index += 1
+def _unwrap_entry(entry: CommandEntry, source_text: str, budget: WalkBudget, reparse_depth: int) -> CommandEntry:
+    """按 argv 逐层定位实际命令，保留原始 word、管道和来源。无法继续时停在未解析的包装层。"""
+    name = effective_command_name(entry, source_text)
+    if name not in WRAPPER_NAMES or any(part.kind == "assignment" for part in entry.node.parts):
+        return entry
+    values = [classify_word(word, source_text) for word in entry.argument_words]
+    if any(value.kind != "static" for value in values):
+        return entry
+    args = [value.text for value in values]
+    wrappers = []
+    while name in WRAPPER_NAMES:
+        raw = classify_word(entry.name_word, source_text).text
+        if name in {"exec", "command"}:
+            # Shell 内建只在当前 shell 可见，不把外部程序的同名参数当成内建。
+            if raw != name or wrappers:
+                break
+            if is_command_lookup(name, args):
+                return replace(entry, lookup_name=args[1])
+        elif raw not in {name, f"/bin/{name}", f"/usr/bin/{name}"}:
             break
-        if raw in _SUDO_NO_VALUE:
-            index += 1
-            continue
-        if raw in _SUDO_VALUE_OPTIONS:
-            if index + 1 >= len(words):
-                return None
-            value = classify_word(words[index + 1], source_text)
-            if value.kind != "static":
-                return None
-            index += 2
-            continue
-        if raw.startswith("-"):
-            return None
-        break
-    remaining: list[str] = []
-    for word in words[index:]:
-        value = classify_word(word, source_text)
-        if value.kind != "static":
-            return None
-        remaining.append(value.text)
-    return remaining
-
-
-def _sudo_inner_name(entry: CommandEntry, source_text: str) -> str | None:
-    argv = _sudo_argv(entry, source_text)
-    return argv[0] if argv else None
-
-
-def _sudo_inner_args(entry: CommandEntry, source_text: str) -> list[str]:
-    argv = _sudo_argv(entry, source_text)
-    return argv[1:] if argv else []
+        i = inner_command_index(name, args)
+        if i is None:
+            break
+        budget.check_reparse_depth(reparse_depth + len(wrappers) + 1)
+        wrappers.append(entry)
+        words = entry.argument_words
+        entry = replace(entry, name_word=words[i], argument_words=words[i + 1 :])
+        args = args[i + 1 :]
+        name = effective_command_name(entry, source_text)
+    return replace(entry, wrappers=tuple(wrappers)) if wrappers else entry
 
 
 def effective_command_name(entry: CommandEntry, source_text: str) -> str | None:
-    """规范化后的实际命令名（经已建模 sudo 内部视图）。非静态字面名返回 ``None``。
-
-    必须走与允许列表相同的规范化（``/bin/rm`` -> ``rm``），否则路径限定的危险命令
-    会绕过黑名单。
-
-    ``sudo <inner> ...`` 解析为**内层**命令名（``sudo ls`` -> ``ls``）；``_sudo_argv``
-    返回 ``None``（未建模的 sudo 选项形态 / 动态选项值）时保持 ``"sudo"`` —— 该名字不在
-    静态允许列表里，故调用方一律落到 ``review``，属 fail-closed（绝不因内层名而变成 ``allow``）。
-
-    本函数是命令名解析的**唯一真源**：危险规则与允许列表判定共用，避免两套 sudo 视图漂移。
-    """
+    """对当前层的静态命令名做统一归一化。包装层在遍历时已解析。"""
     name = classify_word(entry.name_word, source_text)
     if name.kind != "static":
         return None
-    resolved = name.text
-    if resolved == "sudo":
-        inner = _sudo_inner_name(entry, source_text)
-        if inner is not None:
-            resolved = inner
     try:
-        return _normalize_command_name(resolved)
+        return _normalize_command_name(name.text)
     except ValueError:
         return None
 
 
 def _literal_args(entry: CommandEntry, source_text: str) -> list[str]:
-    """静态字面参数（含 sudo 视图的内层参数）。动态参数不参与谓词。"""
-    args = [
+    """取当前层的静态字面参数，动态参数不参与字面谓词。"""
+    return [
         value.text
         for value in (classify_word(word, source_text) for word in entry.argument_words)
         if value.kind == "static"
     ]
-    if classify_word(entry.name_word, source_text).text == "sudo":
-        return _sudo_inner_args(entry, source_text)
-    return args
 
 
 def effective_command_args(entry: CommandEntry, source_text: str) -> list[str]:
-    """:func:`effective_command_name` 对应的静态字面参数（非 sudo 时为该 entry 自身参数）。
-
-    ``sudo <inner> <args>`` 返回**内层**命令的参数（``sudo df -h`` -> ``["-h"]``）；
-    非 sudo 命令返回自身静态字面参数。参数限制查询必须与本函数配套使用，否则
-    ``sudo`` 视图下的参数限制会失效。
-    """
+    """与 effective_command_name 对应的参数，不混入其他包装层的选项。"""
     return _literal_args(entry, source_text)
 
 
@@ -770,19 +749,39 @@ def _check_script_path_allowed(script_path: str, allowed_dirs: list[str]) -> tup
     return False, f"脚本路径不在允许的目录内（允许: {', '.join(allowed_dirs)}）"
 
 
-# ========== 有限 shell-specific argv adapter ==========
+# ========== 命令调用分析 ==========
 
 SHELL_NAMES: tuple[str, ...] = ("bash", "sh", "zsh")
 
-# 解释器的「内联代码」选项表。``python -c '...'`` / ``perl -e '...'`` 等把一段
-# **内联代码**作为执行内容传入；外层允许列表（``python`` / ``python3`` 属
-# ``_SCRIPT_COMMANDS``）会因此让整条命令落 ``allowlist:allowed``。这里把内联代码
-# 建模为「动态执行内容」（默认 block，可配 review），与 shell ``-c`` 一致。
-# 键为**规范化后**的解释器名（``/usr/bin/python3`` → ``python3``）。
+
+@dataclass(frozen=True)
+class CommandInvocation:
+    """命令调用形态的静态分析结果。
+
+    ``kind`` 取值：
+
+    - ``none``：没有需要额外处理的调用形态；
+    - ``script``：定位到静态脚本文本（**由 validate 排队 parse，adapter 不 parse**）；
+    - ``script_path``：定位到静态脚本文件操作数（走脚本目录政策）；
+    - ``stdin``：shell 无操作数且未用 ``-c``（读标准输入执行，执行源不在本阶段范围）；
+    - ``dynamic``：Shell 脚本或选项值含未知展开；
+    - ``wrapper``：包装命令的内层调用未建模；
+    - ``interpreter_code``：解释器内联代码、标准输入或无法静态确定的参数；
+    - ``unsupported``：调用形态未建模（如紧连 ``-cCONTENT``、缺脚本、缺选项值）。
+    """
+
+    kind: str
+    text: str = ""
+    target: str = ""
+    detail: str = ""
+    script_span: tuple[int, int] | None = None
+
+
+_PYTHON_NAME = re.compile(r"python(?:[23](?:\.\d+)*)?")
+_PYTHON_CODE_FLAGS = frozenset({"-c"})
+_PYTHON_VALUE_OPTIONS = frozenset({"-X", "-W", "--check-hash-based-pycs"})
+_INTERPRETER_QUERY_OPTIONS = frozenset({"--version", "--help", "-V"})
 _INTERPRETER_CODE_FLAGS: dict[str, frozenset[str]] = {
-    "python": frozenset({"-c"}),
-    "python2": frozenset({"-c"}),
-    "python3": frozenset({"-c"}),
     "perl": frozenset({"-e", "-E"}),
     "ruby": frozenset({"-e"}),
     "node": frozenset({"-e", "-p", "--eval", "--print"}),
@@ -793,39 +792,68 @@ _INTERPRETER_CODE_FLAGS: dict[str, frozenset[str]] = {
 }
 
 
-def _match_interpreter_code_flag(name: str, words: list[Any], source_text: str) -> bool:
-    """判断该命令 argv 是否命中「解释器 + 内联代码选项」。
-
-    仅识别**精确的**内联代码选项 word（如 ``-c`` / ``-e`` / ``--eval``）；不带内联
-    代码选项的解释器调用（如 ``python script.py`` / ``perl script.pl``）不受影响，
-    保持静态脚本政策（仍走允许列表/脚本目录政策）。
-    """
+def analyze_command_invocation(entry: CommandEntry, *, source: CommandSource) -> CommandInvocation:
+    """分类当前层调用。动态命令名由命令规则处理，名称查询不会执行查询目标。"""
+    name = effective_command_name(entry, source.text)
+    if not name or entry.lookup_name is not None:
+        return CommandInvocation("none")
+    if name in WRAPPER_NAMES:
+        return CommandInvocation("wrapper")
+    if name in SHELL_NAMES:
+        return _analyze_shell_invocation(name, entry.argument_words, source.text)
+    if _PYTHON_NAME.fullmatch(name):
+        return _analyze_python_invocation(entry.argument_words, source.text)
     flags = _INTERPRETER_CODE_FLAGS.get(name)
-    if flags is None:
-        return False
-    return any(_word_source(source_text, word) in flags for word in words)
+    if flags:
+        return _analyze_interpreter_options(entry.argument_words, source.text, code_flags=flags)
+    return CommandInvocation("none")
 
 
-@dataclass(frozen=True)
-class ShellInvocation:
-    """shell 调用形态的静态分析结果。
+# 保留模块原有入口，已有调用方不需要同步改名。
+ShellInvocation = CommandInvocation
+analyze_shell_invocation = analyze_command_invocation
 
-    ``kind`` 取值：
 
-    - ``none``：不是已建模的 shell 调用（调用方不据此产生规则）；
-    - ``script``：定位到静态脚本文本（**由 validate 排队 parse，adapter 不 parse**）；
-    - ``script_path``：定位到静态脚本文件操作数（走脚本目录政策）；
-    - ``stdin``：shell 无操作数且未用 ``-c``（读标准输入执行，执行源不在本阶段范围）；
-    - ``dynamic``：脚本/选项值含未知展开；
-    - ``interpreter_code``：解释器 + 内联代码选项（``python -c`` / ``perl -e`` 等）
-      ——内联代码内容未知，归类为动态执行内容；
-    - ``unsupported``：调用形态未建模（如紧连 ``-cCONTENT``、缺脚本、缺选项值）。
-    """
+def _analyze_python_invocation(words: list[Any], source_text: str) -> CommandInvocation:
+    """Python 的带值选项会消耗下一个参数，之后才可能出现脚本或内联代码。"""
+    return _analyze_interpreter_options(
+        words, source_text, code_flags=_PYTHON_CODE_FLAGS, value_options=_PYTHON_VALUE_OPTIONS
+    )
 
-    kind: str
-    text: str = ""
-    target: str = ""
-    detail: str = ""
+
+def _analyze_interpreter_options(
+    words: list[Any],
+    source_text: str,
+    *,
+    code_flags: frozenset[str],
+    value_options: frozenset[str] = frozenset(),
+) -> CommandInvocation:
+    """只检查解释器选项，首个脚本操作数之后的参数归脚本自身。"""
+    skip_value = False
+    for word in words:
+        value = classify_word(word, source_text)
+        if value.kind != "static":
+            return CommandInvocation("interpreter_code")
+        if skip_value:
+            skip_value = False
+            continue
+        arg = value.text
+        if arg == "-" or not arg:
+            return CommandInvocation("interpreter_code")
+        if arg == "--":
+            return CommandInvocation("interpreter_code" if word is words[-1] else "none")
+        if not arg.startswith("-") or arg in _INTERPRETER_QUERY_OPTIONS:
+            return CommandInvocation("none")
+        if arg in value_options:
+            skip_value = True
+            continue
+        if arg.startswith("--"):
+            if arg.partition("=")[0] in code_flags:
+                return CommandInvocation("interpreter_code")
+        elif any("-" + char in code_flags for char in arg[1:]):
+            return CommandInvocation("interpreter_code")
+    # 未找到脚本操作数，解释器可能从标准输入读取代码。
+    return CommandInvocation("interpreter_code")
 
 
 # 每个 shell 的显式选项表（不猜测「跳过任意 - 开头参数」）
@@ -854,11 +882,7 @@ _SHELL_OPTIONS: dict[str, dict[str, Any]] = {
 }
 
 
-def analyze_shell_invocation(
-    entry: CommandEntry,
-    *,
-    source: CommandSource,
-) -> ShellInvocation:
+def _analyze_shell_invocation(name: str, words: list[Any], source_text: str) -> CommandInvocation:
     """解析 shell 调用 argv，定位静态脚本文本 / 静态文件操作数 / 动态或不支持形态。
 
     - 带值选项（``-o`` / ``-O`` / ``--options``）精确消耗其后一个 word；
@@ -866,27 +890,8 @@ def analyze_shell_invocation(
     - ``--`` 出现在 ``-c`` 之前时终止选项，后续 ``-c`` 视为文件操作数；
     - 已识别 ``-c`` 但缺少脚本 / 选项缺值 → ``unsupported``；
     - 静态判定用与执行位置相同的有限词法（未引用/引号/转义），**不做**去引号字符串重 parse。
-
-    非 shell 的解释器（``python`` / ``perl`` / ...）若带内联代码选项
-    （``-c`` / ``-e`` / ``--eval`` 等）→ ``interpreter_code``，交由上层归类为动态执行
-    内容；不带该选项时保持 ``none``（静态脚本政策不变）。
     """
-    name = entry.name_word.word
-    if name not in SHELL_NAMES:
-        # 先规范化（``/usr/bin/python3`` → ``python3``），再判定内联代码选项。
-        # 仅在**确有**内联代码选项时改变判定，否则保持 ``none``（不误伤静态脚本调用）。
-        try:
-            normalized = _normalize_command_name(name)
-        except ValueError:
-            return ShellInvocation("none")
-        if _match_interpreter_code_flag(normalized, entry.argument_words, source.text):
-            return ShellInvocation("interpreter_code")
-        return ShellInvocation("none")
-
     spec = _SHELL_OPTIONS[name]
-    words = entry.argument_words
-    source_text = source.text
-
     index = 0
     c_seen = False
     options_terminated = False
@@ -895,6 +900,8 @@ def analyze_shell_invocation(
         word = words[index]
         raw = _word_source(source_text, word)
         literal = classify_word(word, source_text)
+        if literal.kind == "static":
+            raw = literal.text
 
         if not options_terminated and raw == "--":
             options_terminated = True
@@ -904,32 +911,32 @@ def analyze_shell_invocation(
         if options_terminated:
             # ``--`` 之后：第一个静态 word 是文件操作数（`-c` 不再是选项）。
             if literal.kind == "static":
-                return ShellInvocation("script_path", text=literal.text, target=literal.text)
-            return ShellInvocation("dynamic", text=raw, detail="脚本操作数包含未知展开")
+                return CommandInvocation("script_path", text=literal.text, target=literal.text)
+            return CommandInvocation("dynamic", text=raw, detail="脚本操作数包含未知展开")
 
         if raw == "-c":
             c_seen = True
             index += 1
-            if index < len(words) and _word_source(source_text, words[index]) == "--":
+            if index < len(words) and classify_word(words[index], source_text).text == "--":
                 if name == "zsh":
-                    return ShellInvocation("unsupported", detail="zsh 的 `-c --` 形态未建模，无法确定脚本位置")
+                    return CommandInvocation("unsupported", detail="zsh 的 `-c --` 形态未建模，无法确定脚本位置")
                 index += 1
             if index >= len(words):
-                return ShellInvocation("unsupported", detail="-c 缺少要执行的命令内容")
+                return CommandInvocation("unsupported", detail="-c 缺少要执行的命令内容")
             script_word = words[index]
             script = classify_word(script_word, source_text)
             if script.kind != "static":
-                return ShellInvocation(
+                return CommandInvocation(
                     "dynamic", text=_word_source(source_text, script_word), detail="脚本文本包含未知展开"
                 )
-            return ShellInvocation("script", text=script.text, target=script.text)
+            return CommandInvocation("script", text=script.text, target=script.text, script_span=words[index].pos)
 
         if raw in spec["value_options"]:
             if index + 1 >= len(words):
-                return ShellInvocation("unsupported", detail=f"选项 {raw} 缺少取值")
+                return CommandInvocation("unsupported", detail=f"选项 {raw} 缺少取值")
             value = classify_word(words[index + 1], source_text)
             if value.kind != "static":
-                return ShellInvocation("dynamic", text=raw, detail=f"选项 {raw} 的取值包含未知展开")
+                return CommandInvocation("dynamic", text=raw, detail=f"选项 {raw} 的取值包含未知展开")
             index += 2
             continue
 
@@ -944,28 +951,27 @@ def analyze_shell_invocation(
                 c_seen = True
                 index += 1
                 if index >= len(words):
-                    return ShellInvocation("unsupported", detail=f"选项 {raw} 中的 -c 缺少要执行的命令内容")
+                    return CommandInvocation("unsupported", detail=f"选项 {raw} 中的 -c 缺少要执行的命令内容")
                 script = classify_word(words[index], source_text)
                 if script.kind != "static":
-                    return ShellInvocation(
+                    return CommandInvocation(
                         "dynamic", text=_word_source(source_text, words[index]), detail="脚本文本包含未知展开"
                     )
-                return ShellInvocation("script", text=script.text, target=script.text)
+                return CommandInvocation("script", text=script.text, target=script.text, script_span=words[index].pos)
             index += 1
             continue
 
         if raw.startswith("-"):
-            return ShellInvocation("unsupported", detail=f"选项 {raw} 未建模")
+            return CommandInvocation("unsupported", detail=f"选项 {raw} 未建模")
 
         if literal.kind == "static":
-            return ShellInvocation("script_path", text=literal.text, target=literal.text)
-        return ShellInvocation("dynamic", text=raw, detail="脚本操作数包含未知展开")
+            return CommandInvocation("script_path", text=literal.text, target=literal.text)
+        return CommandInvocation("dynamic", text=raw, detail="脚本操作数包含未知展开")
 
     if c_seen:
-        return ShellInvocation("unsupported", detail="-c 缺少要执行的命令内容")
-    # 无操作数、未用 -c 的交互式/标准输入执行：本阶段不建模其执行源（由调用方按策略处理），
-    # 不属「调用形态未建模」，故返回 ``none``（命令自身规则照常运行）。
-    return ShellInvocation("stdin")
+        return CommandInvocation("unsupported", detail="-c 缺少要执行的命令内容")
+    # 输入流的来源不可静态证明，交由动态执行策略处置。
+    return CommandInvocation("stdin")
 
 
 def _is_short_cluster(raw: str, alphabet: frozenset[str]) -> bool:

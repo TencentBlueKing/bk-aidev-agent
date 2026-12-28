@@ -11,15 +11,16 @@ import json
 from typing import Annotated, List, TypedDict
 
 import pytest
-from aidev_agent.config import settings
-from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
-from aidev_agent.core.tools.tool_lazy_loading.catalog import LazyToolCatalog
-from aidev_agent.core.tools.tool_lazy_loading.meta_tools import DESCRIBE_DESCRIPTION, make_meta_tools
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
+
+from aidev_agent.config import settings
+from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
+from aidev_agent.core.tools.tool_lazy_loading.catalog import LazyToolCatalog
+from aidev_agent.core.tools.tool_lazy_loading.meta_tools import DESCRIBE_DESCRIPTION, make_meta_tools
 
 SIDE_EFFECTS: List[str] = []
 MCP_CONNECTIONS: List[str] = []
@@ -66,7 +67,9 @@ def build_node_for(tools, catalog: LazyToolCatalog, *, wrappers=None, call_tool=
             use_result_limit=False,
             use_json_repair_on_error=False,
             use_tool_redaction=False,
-            use_tool_untrusted_sanitize=False,
+            use_tool_pollution_sanitize=False,
+            use_tool_threat_scan=False,
+            use_tool_untrusted_wrap=False,
             use_tool_call_proxy=True,
         ),
         wrappers=wrappers,

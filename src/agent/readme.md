@@ -11,6 +11,55 @@ content 列表在构造 API 请求时沿用原来的文字提取：图文混合�
 旧平台缺少该字段时保持关闭。自定义装配配置的调用方，应在确认目标平台已支持多模态后显式设置该字段。
 该标记只控制 SDK 请求编码，不加入知识查询 API 的请求字段，不增加探测请求或失败重试。
 
+## PaaS 沙箱环境变量
+
+在智能体部署环境中设置 `SBX_PAAS_ENV_ALLOWLIST=REGION,APP_URL`，重启智能体进程后生效。
+默认白名单为空。变量名区分大小写，按完整名称匹配，不支持通配符。
+只有技能在 `bkai_paas_sandbox.envs` 中将对应变量声明为 `null` 或空字符串时，才会读取白名单内的同名宿主变量。
+技能显式填写的非空值优先。白名单外的 `null` 会被忽略，空字符串保持为空。
+
+同一部署中的技能均可请求白名单中的变量，只应开放可共享的配置。需要在工具输出中脱敏的变量名可列入 `envs_mask`。
+`ACCESS_TOKEN`、`SANDBOX_BP_ACCESS_TOKEN`、`BKAI_USERNAME` 和 `TENANT_ID` 不参与白名单读取，继续由平台单独处理。
+
+## 动态命令检查
+
+在 `security_settings.command` 中按执行方式配置。平台未指定的字段读取环境变量，例如
+`BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_SHELL`。环境变量名由 `BKAI_` 和大写字段名组成。
+
+| 规则 | 检查范围 | 配置字段 | 默认检查 |
+| --- | --- | --- | --- |
+| `dynamic:shell` | Shell 脚本或选项含未知展开 | `enable_command_blocklist_dynamic_shell` | 开 |
+| `dynamic:stdin` | Shell 从标准输入读取命令 | `enable_command_blocklist_dynamic_stdin` | 开 |
+| `dynamic:wrapper` | 无法确定执行内容的包装命令，如 `source`、未支持的 `env` 或 `sudo` 参数 | `enable_command_blocklist_dynamic_wrapper` | 开 |
+| `dynamic:file_operation` | 超出简单静态操作范围的 `awk`、`sed`、`tar`、`zip` | `enable_command_blocklist_dynamic_file_operation` | 开 |
+| `dynamic:command_name` | 无法静态确定的命令名 | `enable_command_blocklist_dynamic_exec` | 关 |
+| `dynamic:interpreter` | Python 等解释器的内联代码、标准输入或未知参数 | `enable_command_blocklist_dynamic_exec` | 关 |
+
+旧开关关闭时，普通 `python3 -c` 可按允许列表通过，命令分析器不会检查内联代码的行为。
+如需拦截此类调用，设置 `enable_command_blocklist_dynamic_exec=true`。旧规则 ID
+`dynamic:execution_content` 已拆分，按旧 ID 禁用不会关闭新规则。静态 Shell 脚本内容仍递归检查。
+
+启用的动态规则命中后默认拒绝。设置 `dynamic_execution_policy=review` 后，
+与其他 `review` 共用 `command_review_disposition`，该字段默认值 `allow` 会自动放行。
+如需逐条人工审批，请设置 `command_review_disposition=approval`，配置审批人，并保持
+`enable_command_review_auto=false`。启用智能预分流后，模型可直接放行、拒绝或转人工审批。
+关闭某一项检查后，危险命令、语法、解析失败和其他启用的规则仍独立生效。
+
+### 包装命令
+
+分析器用原始参数节点逐层定位内层命令。每层包装和每段静态 Shell 子脚本都占用一层
+`max_reparse_depth`。包装层的拒绝和审批规则仍然生效，外层允许不能代替内层授权。
+审批和执行使用完整原始命令。
+
+- `env LANG=C timeout 30 python3 report.py` 沿用 `python3 report.py` 的检查。
+  `env` 仅识别 `LANG`、`LC_ALL`、`LC_CTYPE`、`LC_MESSAGES`、`LC_TIME`、`LC_NUMERIC`
+  的静态区域设置，例如 `C`、`C.UTF-8`、`POSIX` 和 `zh_CN.UTF-8`。
+- `nice`、`ionice`、`timeout`、`stdbuf`、`sudo`、`command`、`exec` 仅识别已建模的静态形式。
+  `command -v python3` 和 `command -V python3` 只查询名称，不触发解释器执行检查。
+- 未知选项、动态参数、无内层命令、未识别的程序路径和未支持的环境变量继续由
+  `dynamic:wrapper` 处理。`xargs`、`eval`、`source`、`.`、`su` 和 `builtin` 也走这条规则。
+  关闭它不会关闭已解析内层命令的其他检查。
+
 ## 开发指南
 
 ### 初始化

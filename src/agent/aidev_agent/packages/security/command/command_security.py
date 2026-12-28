@@ -57,7 +57,12 @@ from .command_blocklist import (
     BLOCKLIST_CATEGORIES,
     BLOCKLIST_RULES,
     DYNAMIC_BLOCKLIST_RULES,
-    DYNAMIC_EXECUTION_CONTENT,
+    DYNAMIC_COMMAND_NAME,
+    DYNAMIC_FILE_OPERATION,
+    DYNAMIC_INTERPRETER,
+    DYNAMIC_SHELL,
+    DYNAMIC_STDIN,
+    DYNAMIC_WRAPPER,
     INVOCATION_BLOCKLIST_RULES,
     INVOCATION_UNSUPPORTED,
     _rule_args_of,
@@ -103,12 +108,11 @@ from .command_definitions import (
 )
 from .command_parser import (
     CommandBudgetExceeded,
+    CommandEntry,
     UnsupportedAstError,
     WalkBudget,
     WalkResult,
-    analyze_shell_invocation,
     budget_rule_ids,
-    classify_word,
     walk_nodes,
 )
 from .command_rule_validation import assert_rule_invariants
@@ -130,10 +134,7 @@ AST_UNKNOWN_NODE = AnalysisFailure.AST_UNKNOWN_NODE.value
 # 这是「规则由谁拥有」与「谁需要看全量」的分离：拥有者在各自模块，汇总点在此——
 # 本模块是**唯一**需要全量的地方（平台配置校验与生效规则表构造）。
 #
-# **本模块不拥有任何规则**：四条黑名单形态（``args:restricted`` /
-# ``dynamic:execution_content`` / ``invocation:unsupported``）在 ``command_blocklist``；
-# ``allowlist:allowed`` 在 ``command_allowlist``；``SYNTAX_RULES`` 在 ``command_syntax_rules``。
-# 本模块作为聚合 / 编排层只**汇总**它们。
+# 各规则由 command_blocklist、command_allowlist 和 command_syntax_rules 定义。
 #
 # **``review`` 为何不是规则**：它是「该 entry 未命中任何规则」的**处置结果**，
 # 不是一条判定。规则描述「什么条件命中」，而 review 描述「什么都没命中」——
@@ -156,7 +157,7 @@ RULE_SPECS: Mapping[str, RuleSpec] = MappingProxyType(
         for spec in (
             *ALLOWLIST_RULES,  # 1
             *BLOCKLIST_RULES,  # 16（含 ``args:restricted``）
-            *DYNAMIC_BLOCKLIST_RULES,  # 1
+            *DYNAMIC_BLOCKLIST_RULES,  # 6
             *INVOCATION_BLOCKLIST_RULES,  # 1
             *SYNTAX_RULES,  # 10
         )
@@ -176,7 +177,7 @@ _DATA_PREDICATE_NAMES: frozenset[str] = frozenset({"_predicate", "_union_package
 # 黑名单形态完备性）已收拢到 ``command_rule_validation.assert_rule_invariants``——
 # 它连同「无法判定」类 category 允许清单（``_NON_HAZARD_BLOCK_CATEGORIES``）同居一处。
 # 本模块是**唯一**能看到规则全集的地方，故只在此处注入 ``RULE_SPECS`` 并调用。
-assert_rule_invariants(RULE_SPECS, expected_count=29)
+assert_rule_invariants(RULE_SPECS, expected_count=34)
 
 logger = logging.getLogger(__name__)
 
@@ -453,13 +454,14 @@ def _spec_from_declaration(declaration: Any) -> RuleSpec:
 
 #: 逐条规则开关：``rule_id -> (settings) -> bool``，返回 False 表示该规则本轮不贡献。
 #:
-#: 只登记「category 不在 ``BLOCKLIST_CATEGORIES`` 内、因而不受 ``enable_command_blocklist``
-#: 管辖」的规则 —— 今天恰有两条，各有独立开关（用户要求「各管一条」）。
-#: 按 rule_id 显式列举而非按 category 派生：粒度是「一条规则一个开关」，
-#: category 表达不出这个粒度（``dynamic`` / ``syntax`` 各自只对应一条）。
-#: 消费点是 :func:`_active_specs`。
+#: 无法判定的命令名和解释器内容沿用旧开关，其余动态规则各自独立。
 _PER_RULE_GATES: dict[str, Callable[[Any], bool]] = {
-    DYNAMIC_EXECUTION_CONTENT: lambda s: s.enable_command_blocklist_dynamic_exec,
+    DYNAMIC_COMMAND_NAME: lambda s: s.enable_command_blocklist_dynamic_exec,
+    DYNAMIC_INTERPRETER: lambda s: s.enable_command_blocklist_dynamic_exec,
+    DYNAMIC_SHELL: lambda s: s.enable_command_blocklist_dynamic_shell,
+    DYNAMIC_STDIN: lambda s: s.enable_command_blocklist_dynamic_stdin,
+    DYNAMIC_WRAPPER: lambda s: s.enable_command_blocklist_dynamic_wrapper,
+    DYNAMIC_FILE_OPERATION: lambda s: s.enable_command_blocklist_dynamic_file_operation,
     INVOCATION_UNSUPPORTED: lambda s: s.enable_command_blocklist_unsupported,
 }
 
@@ -475,9 +477,7 @@ def _active_specs(specs: Mapping[str, RuleSpec], settings: Any) -> dict[str, Rul
 
     1. ``enable_command_blocklist`` 整族 —— 按 ``category in BLOCKLIST_CATEGORIES``
        判定，**不是** rule_id 名单。故运行期注入的新危险 spec 同样受开关约束。
-    2. ``_PER_RULE_GATES`` 两条 —— 按 ``rule_id`` 显式映射。它们各自的 category
-       （``dynamic`` / ``invocation``）不在 ``BLOCKLIST_CATEGORIES`` 内，
-       故整族开关管不到它们；粒度是「一条规则一个开关」，category 表达不出。
+    2. _PER_RULE_GATES 通过规则 id 控制不属于黑名单族的单条可选规则。
     3. ``enable_command_syntax_rules`` 整族 —— 按 ``rule_id in SYNTAX_RULE_IDS`` 集合
        划定管辖面，与「哪个模块拥有这些规则」一致。**不用 category**：
        ``invocation:unsupported`` 的调用形态同属解析器能力边界，但由
@@ -486,7 +486,7 @@ def _active_specs(specs: Mapping[str, RuleSpec], settings: Any) -> dict[str, Rul
 
     Args:
         specs: 规则全集（``RuleSet.specs``，含被覆盖内置规则的内容重建结果）。
-        settings: 请求级配置（duck-typing，只读三个开关）。
+        settings: 请求级配置，提供规则开关。
     """
     blacklist_enabled = settings.enable_command_blocklist
     active: dict[str, RuleSpec] = {}
@@ -530,25 +530,16 @@ def _collect_hit(
     )
 
 
-def _script_word_span(entry: Any, source: CommandSource) -> tuple[int, int]:
-    """脚本文本 word 在父 source 中的半开 span（adapter 已保证其为静态单一 word）。"""
-    invocation = analyze_shell_invocation(entry, source=source)
-    for word in entry.argument_words:
-        value = classify_word(word, source.text)
-        if value.kind == "static" and value.text == invocation.text:
-            return word.pos
-    return entry.node.pos
-
-
-def _queue_child_scripts(walked: WalkResult, source: CommandSource, reparse_depth: int, collector: _Collector) -> None:
+def _queue_child_scripts(walked: WalkResult, collector: _Collector) -> None:
     """把可静态解码的 shell 脚本文本作为新来源入 FIFO 队列（**唯一** 的再解析入口）。"""
-    for entry in walked.entries:
-        invocation = analyze_shell_invocation(entry, source=source)
+    for entry, invocation in walked.invocations:
         if invocation.kind != "script":
             continue
-        span = _script_word_span(entry, source)
         collector.register_source(
-            parent_id=source.source_id, origin_span=span, text=invocation.text, depth=reparse_depth + 1
+            parent_id=walked.source.source_id,
+            origin_span=invocation.script_span,
+            text=invocation.text,
+            depth=walked.reparse_depth + len(entry.wrappers) + 1,
         )
 
 
@@ -603,44 +594,34 @@ def _evaluate_rules(
     owned: dict[int, list[RuleResult]] = {}
     source_id = walked.source.source_id
 
-    # ---- 结构类：按 source 跑一次（entry 为 None），产出无 entry 归属的结构明细。
-    # 这些谓词自行遍历 inventory，故与 entry 遍历分开——同一条 spec 只跑一次，不重复。
-    def _context(entry: Any | None, spec: RuleSpec) -> RuleContext:
-        return RuleContext(
-            walked=walked,
-            entry=entry,
-            allowed_script_dirs=tuple(settings.allowed_script_dirs),
-            dynamic_execution_policy=settings.dynamic_execution_policy,
-            spec=spec,
-        )
-
-    # 每条谓词在两种粒度上各跑一轮：source 级（``entry=None``）与每个 entry 级。
-    # 谓词自行决定对哪种粒度产出命中——本层**不需要**维护「这条规则属于哪一族」的名单
-    # （那种名单正是漂移来源：漏登记 = 规则静默失效，且必须随每条新规则手工更新）。
-    #
-    # 去重按 ``(rule_id, owner_entry_id, span)``：同一条规则对同一归属、同一位置只记
-    # 一次，使「两种粒度都会产出」的谓词不会重复计数。
-    #
-    # ``context.spec`` 逐条传入：谓词读**自己的内容**（而非模块级常量快照）。
-    # ⚠ **「读自己的 spec」本身不等于「平台能改内容」**：平台声明要生效，必须经
-    # ``build_rule_set`` 在**构造期**把它落成 ``RuleSet.specs`` 里的 spec
-    # （替换内置 → 重建 pattern + predicate）。只读 spec 而 spec 内容没人替换，
-    # 等于读到的仍是内置值。未经该连线的规则：内容以内置为准，改声明不会改行为。
-    #
-    # 谓词在**构造期已定型**（``build_rule_set`` 统一补齐），故本层直接消费
-    # ``spec.predicate``——这里**不再**派生、也**不再**有「无谓词则跳过」的分支
-    # （跳过等于让一条规则静默失效；无谓词的 spec 根本进不来）。
     seen: set[tuple[str, int | None, tuple[int, int]]] = set()
-    for entry in [None, *walked.entries]:
-        for spec in rule_set.active_specs.values():
-            predicate = spec.predicate
-            assert predicate is not None, f"规则 {spec.rule_id!r} 无谓词（构造期应已补齐）"
-            for hit in predicate(_context(entry, spec)):
-                key = (hit.rule_id, hit.owner_entry_id, hit.span)
-                if key in seen:
+    allowed_script_dirs = tuple(settings.allowed_script_dirs)
+
+    def _collect_rule_hits(spec: RuleSpec, layers: tuple[CommandEntry | None, ...]) -> None:
+        predicate = spec.predicate
+        assert predicate is not None, f"规则 {spec.rule_id!r} 无谓词（构造期应已补齐）"
+        for layer in layers:
+            context = RuleContext(
+                walked=walked,
+                entry=layer,
+                allowed_script_dirs=allowed_script_dirs,
+                dynamic_execution_policy=settings.dynamic_execution_policy,
+                spec=spec,
+            )
+            for hit in predicate(context):
+                # 首层为实际命令。外层的限制仍生效，但不能替内层授权。
+                if layer is not layers[0] and hit.verdict == "allow":
                     continue
-                seen.add(key)
-                _collect_hit(hit, owned, collector, source_id)
+                key = (hit.rule_id, hit.owner_entry_id, hit.span)
+                if key not in seen:
+                    seen.add(key)
+                    _collect_hit(hit, owned, collector, source_id)
+
+    # 结构谓词在 entry=None 时扫描整个 source，命令谓词依次检查实际命令和包装层。
+    for entry in [None, *walked.entries]:
+        layers = entry.layers if entry is not None else (None,)
+        for spec in rule_set.active_specs.values():
+            _collect_rule_hits(spec, layers)
 
     for entry in walked.entries:
         rules = sorted(owned.get(entry.entry_id, ()), key=lambda rule: rule.rule_id)
@@ -649,7 +630,7 @@ def _evaluate_rules(
                 source_id=source_id,
                 entry_id=entry.entry_id,
                 span=entry.node.pos,
-                command_name=entry.name_word.word,
+                command_name=entry.original.name_word.word,
                 # **``review`` 的唯一产出点**：本 entry 未命中任何规则
                 # ——既不在允许列表（allow）、也不在任一黑名单（block）——故交给第三方
                 # （smart 评估器或人工）判断。它不是规则：没有 rule_id、不进
@@ -792,7 +773,7 @@ def _process_source(
             )
         return
 
-    walked = WalkResult(source=source)
+    walked = WalkResult(source=source, reparse_depth=reparse_depth)
     try:
         walk_nodes(nodes, source=source, budget=collector.budget, result=walked)
     except CommandBudgetExceeded as exc:
@@ -828,7 +809,7 @@ def _process_source(
         )
         return
 
-    _queue_child_scripts(walked, source, reparse_depth, collector)
+    _queue_child_scripts(walked, collector)
 
 
 # ========== validate ==========
@@ -1107,9 +1088,8 @@ def enforce_command_security(
     - `allow`：正常返回；
     - `review`：先按 ``command_review_disposition`` 归一化处置档（非法值 fail-closed 为
         ``block``）。**仅当处置档为 ``approval``** 且 ``enable_command_review_auto`` 开启
-        且有评估器时，才用评估器预分流以减少人工审批量（allow 省掉审批 / block 拒绝 /
-        approval 落回审批）。随后单次三档派发：``allow`` 放行 / ``approval`` 对整条原始命令
-        发起一次审批并附 :func:`_build_command_review` 明细 / ``block`` 拒绝
+        且有评估器时，才由评估器预分流。`allow` 直接放行，`block` 拒绝，
+        `approval` 对整条原始命令发起一次审批并附 :func:`_build_command_review` 明细
         （拒绝文案复用 ``report`` 明细，理由不丢失）。
 
     `enforce` 把整个 `security_settings` 对象交给 :func:`validate_command`
@@ -1154,11 +1134,7 @@ def enforce_command_security(
     if disposition not in ("allow", "approval", "block"):
         disposition = "block"
 
-    # 预分流（需求「review 是否在处理前由 smart 预处理」）：其目的是**减少人工审批量**，
-    # 故仅在处置档为 approval 时才值得跑；allow / block 档已能自动决定，跑评估器是纯开销，
-    # 且会覆盖部署的显式选择。仍需开关开启且注入了评估器。
-    # 评估器返回与处置档同一套词汇，故结果直接作为处置：allow 放行（省掉审批）/ block 拒绝；
-    # approval（含评估失败）表示「无法自动判定」，维持审批。
+    # 普通和动态 review 共用处置策略。仅在审批模式且开启预分流时使用评估结果。
     if disposition == "approval" and security_settings.enable_command_review_auto and risk_assessor is not None:
         disposition = risk_assessor.assess(command)
 

@@ -26,30 +26,6 @@ from typing import Any
 UNTRUSTED_START = "<untrusted>"
 UNTRUSTED_END = "</untrusted>"
 
-# 不可信工具前缀 / 关键词（web / mcp / 外部抓取类）
-_UNTRUSTED_TOOL_PREFIXES: tuple[str, ...] = (
-    "web_",
-    "mcp_",
-    "browser_",
-    "http_",
-    "https_",
-    "url_",
-    "fetch_",
-    "scrape_",
-    "crawl_",
-    "search_",
-)
-_UNTRUSTED_TOOL_KEYWORDS: tuple[str, ...] = (
-    "web_search",
-    "web_browse",
-    "browse",
-    "mcp",
-    "http",
-    "fetch",
-    "scrape",
-    "crawl",
-)
-
 # 原型污染 / 属性覆盖危险键（MCP 返回净化，参考 openclaw code-mode-namespaces.ts）
 _POLLUTION_KEYS: frozenset[str] = frozenset(
     {
@@ -268,24 +244,6 @@ def wrap_untrusted_content(content: Any, *, source: str = "untrusted_tool_result
     return f"{UNTRUSTED_START}\n{notice}\n{neutralized}\n{UNTRUSTED_END}"
 
 
-def is_untrusted_tool(tool_name: str, *, metadata: dict | None = None) -> bool:
-    """判断工具是否为不可信来源（web / mcp / 外部抓取类），其返回应被包裹。
-
-    MCP 工具经 ``langchain_mcp_adapters`` 接入后，工具名本身不带 ``mcp_`` 前缀，
-    而是把 ``mcp_name`` 写入 ``tool.metadata``。故这里同时检查元数据中的 ``mcp_name``。
-
-    Args:
-        tool_name: 工具名。
-        metadata: 工具元数据（可选，含 ``mcp_name`` 时视为不可信）。
-    """
-    if isinstance(metadata, dict) and metadata.get("mcp_name"):
-        return True
-    if not isinstance(tool_name, str):
-        return False
-    lowered = tool_name.lower()
-    return lowered.startswith(_UNTRUSTED_TOOL_PREFIXES) or any(kw in lowered for kw in _UNTRUSTED_TOOL_KEYWORDS)
-
-
 def _is_pollution_key(key: Any) -> bool:
     """判断键名是否为原型污染 / 属性覆盖危险键。"""
     if not isinstance(key, str):
@@ -330,6 +288,5 @@ __all__ = [
     "scan_for_threats",
     "wrap_untrusted_content",
     "wrap_untrusted_content_blocks",
-    "is_untrusted_tool",
     "sanitize_pollution_keys",
 ]

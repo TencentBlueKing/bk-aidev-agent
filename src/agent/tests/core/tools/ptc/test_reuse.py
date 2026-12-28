@@ -61,21 +61,28 @@ def test_assembly_binds_configured_runtime(file_kit_backend, runtime_name):
     file_kit_backend.close.assert_called_once()
 
 
-def test_lazy_binding_preserves_pv_and_initializes_once(file_kit_backend):
+async def test_lazy_binding_preserves_pv_and_initializes_once(local_file_kit):
+    backend, _, _ = local_file_kit
+    backend.write = MagicMock(wraps=backend.write)
+    backend.execute = MagicMock(wraps=backend.execute)
     resolver = RuntimeBackendResolver()
-    factory = MagicMock(side_effect=lambda: resolver.register_runtime(FILE_KIT_RUNTIME, file_kit_backend))
+    factory = MagicMock(side_effect=lambda: resolver.register_runtime(FILE_KIT_RUNTIME, backend))
     resolver.register_lazy_backend(FILE_KIT_RUNTIME, factory)
-    manager = assemble(resolver, PtcSettings(enabled=True))
+    manager = assemble(resolver, PtcSettings(enabled=True, wait_seconds=1))
     factory.assert_not_called()
-    pv = [{"type": "paas-sbx-pv", "volume_id": "volume", "mount_path": "session"}]
-    manager.bind_runtime_state({"runtime_paas_sbx_pv": pv, "messages": ["private"]})
-    manager._prepare()
-    manager._prepare()
+    pv = {"type": "paas-sbx-pv", "volume_id": "volume", "mount_path": "session"}
+    state = {"runtime_paas_sbx_pv": [pv.copy()], "messages": ["private"]}
+    try:
+        await manager.execute("first", "result = 1", {}, None, runtime_state=state)
+        state["runtime_paas_sbx_pv"][0]["volume_id"] = "changed"
+        await manager.execute("second", "result = 2", {}, None)
+    finally:
+        manager.close()
+        resolver.close()
     factory.assert_called_once()
-    assert file_kit_backend.write.call_args.kwargs["state"] == {"runtime_paas_sbx_pv": pv}
-    file_kit_backend.write.assert_called_once()
-    manager.close()
-    resolver.close()
+    backend.write.assert_called_once()
+    assert backend.write.call_args.kwargs["state"] == {"runtime_paas_sbx_pv": [pv]}
+    assert all(call.kwargs["state"] == {"runtime_paas_sbx_pv": [pv]} for call in backend.execute.call_args_list)
 
 
 def test_manager_can_precede_skill_registration(file_kit_backend):
@@ -147,7 +154,9 @@ async def test_unsupported_backend_fails_without_switching_type():
     resolver.close()
 
 
-def test_unused_close_does_not_load_skill(file_kit_backend):
+def test_unused_close_does_not_load_skill(file_kit_backend, monkeypatch):
+    resource = MagicMock()
+    monkeypatch.setattr("aidev_agent.core.tools.ptc.session.files", resource)
     resolver = RuntimeBackendResolver()
     factory = MagicMock(side_effect=lambda: resolver.register_runtime(FILE_KIT_RUNTIME, file_kit_backend))
     resolver.register_lazy_backend(FILE_KIT_RUNTIME, factory)
@@ -155,7 +164,9 @@ def test_unused_close_does_not_load_skill(file_kit_backend):
     manager.close()
     resolver.close()
     factory.assert_not_called()
+    resource.assert_not_called()
     assert manager.backend is None
+    assert manager._runner_digest is None
 
 
 async def test_shared_cleanup_only_stops_ptc_and_is_idempotent(file_kit_backend):

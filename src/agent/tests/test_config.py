@@ -1,6 +1,7 @@
 import runpy
 
 import pytest
+
 from aidev_agent import config
 from aidev_agent.config import BKAI_AGENT_QUEUE_METRIC, BKAI_EVENT_DATABASE_ENABLED, settings
 
@@ -12,6 +13,24 @@ def test_database_events_setting_is_registered_in_agent_config():
 def test_metric_queue_name_is_registered_in_agent_config():
     assert BKAI_AGENT_QUEUE_METRIC == "bkai_agent_metric"
     assert settings.BKAI_AGENT_QUEUE_METRIC is BKAI_AGENT_QUEUE_METRIC
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, set()),
+        (
+            " REGION,APP_URL,REGION,*,APP_*,ACCESS_TOKEN,SANDBOX_BP_ACCESS_TOKEN,BKAI_USERNAME,TENANT_ID",
+            {"REGION", "APP_URL"},
+        ),
+    ],
+)
+def test_paas_env_allowlist(monkeypatch, value, expected):
+    name = "SBX_PAAS_ENV_ALLOWLIST"
+    monkeypatch.delenv(name, raising=False)
+    if value is not None:
+        monkeypatch.setenv(name, value)
+    assert runpy.run_path(config.__file__)[name] == expected
 
 
 @pytest.mark.parametrize(

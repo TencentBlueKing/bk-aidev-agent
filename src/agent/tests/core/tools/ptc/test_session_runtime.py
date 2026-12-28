@@ -1,5 +1,7 @@
 """PTC uses ordinary write/execute and retries protocol requests idempotently."""
 
+import hashlib
+import shlex
 from unittest.mock import MagicMock
 
 import pytest
@@ -32,6 +34,78 @@ def manager(ptc_settings):
 
 
 class TestPtcSessionRuntime:
+    def test_execute_preserves_command_arguments_and_timeout(self, manager):
+        manager._prepare()
+        command = ["printf", "%s", "two words", "user's input"]
+        manager._execute(command, timeout=7)
+        call = manager.backend.execute.call_args
+        assert shlex.split(call.args[0])[-len(command) :] == command
+        assert call.kwargs["timeout"] == 7
+
+    async def test_missing_digest_never_launches_runner(self, manager):
+        manager._prepare()
+        manager._runner_digest = None
+        with pytest.raises(PtcError) as error:
+            await manager.exchange({"execution_id": "exec", "op": "start"})
+        assert error.value.code == "EXECUTION_LOST"
+        manager.backend.execute.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "stdout, expected",
+        [
+            ("invalid", "TRANSPORT_UNCERTAIN"),
+            ('{"transport_error":"INVALID_CURSOR"}', "INVALID_CURSOR"),
+            ('{"transport_error":"unknown"}', "PROTOCOL_ERROR"),
+        ],
+    )
+    async def test_exchange_preserves_response_error_classification(self, manager, stdout, expected):
+        manager._prepare()
+        manager.backend.execute.return_value.stdout = stdout
+        with pytest.raises(PtcError) as error:
+            await manager.exchange({"execution_id": "exec", "op": "attach"})
+        assert error.value.code == expected
+
+    @pytest.mark.parametrize("exit_code, stdout", [(1, "{}"), (0, '{"result":"response exceeding limit"}')])
+    async def test_incomplete_responses_are_not_accepted(self, manager, monkeypatch, exit_code, stdout):
+        monkeypatch.setattr("aidev_agent.core.tools.ptc.session.MAX_RESPONSE", 16)
+        manager._prepare()
+        response = manager.backend.execute.return_value
+        response.exit_code, response.stdout = exit_code, stdout
+        with pytest.raises(PtcError) as error:
+            await manager.exchange({"execution_id": "exec", "op": "attach"})
+        assert error.value.code == "TRANSPORT_UNCERTAIN"
+        assert manager.backend.execute.call_args.kwargs["max_output_size"] == 17
+
+    async def test_shutdown_uses_same_verified_runner_as_exchange(self, manager, request_from_command):
+        await manager.exchange({"execution_id": "exec", "op": "start"})
+        manager.close()
+        start, fence, shutdown, cleanup = [call.args[0] for call in manager.backend.execute.call_args_list]
+        digest = hashlib.sha256(manager.backend.write.call_args.args[1].encode()).hexdigest()
+        assert manager._runner_digest == digest
+        for command in (start, fence, shutdown, cleanup):
+            args = shlex.split(command)
+            assert args[args.index("python3") + 1 : args.index("python3") + 3] == ["-I", "-c"]
+        for command in (start, shutdown):
+            args = shlex.split(command)
+            assert args[args.index("exchange") - 2 : args.index("exchange")] == [digest, manager.asset]
+        assert request_from_command(shutdown)["op"] == "shutdown"
+        assert digest not in fence and ".closed" in fence
+        assert digest not in cleanup and "unlink" in cleanup
+
+    async def test_lost_deployment_during_shutdown_does_not_restart(self, manager, request_from_command):
+        for execution_id in ("first", "second"):
+            await manager.exchange({"execution_id": execution_id, "op": "start"})
+
+        def execute(command, **kwargs):
+            lost = request_from_command(command).get("op") == "shutdown"
+            return MagicMock(exit_code=79 if lost else 0)
+
+        manager.backend.execute.side_effect = execute
+        manager.close()
+        manager.close()
+        manager.backend.write.assert_called_once()
+        assert manager.backend.execute.call_count == 4
+
     async def test_existing_write_execute_and_separate_stdout(self, manager, request_from_command):
         request = {"execution_id": "exec", "op": "start"}
         assert await manager.exchange(request) == {"type": "running"}
@@ -58,7 +132,12 @@ class TestPtcSessionRuntime:
         request = {"execution_id": "exec", "op": "start", "op_id": "op", "code": "x" * 60000}
         await manager.exchange(request)
         command = manager.backend.execute.call_args.args[0]
-        assert "exchange-file" in command and len(command) < 1024
+        assert "exchange-file" in command and len(command) < 2048
+        args = shlex.split(command)
+        assert args[args.index("exchange-file") - 2 : args.index("exchange-file")] == [
+            manager._runner_digest,
+            manager.asset,
+        ]
         assert manager.backend.write.call_count == 2
         assert manager.backend.write.call_args.args[1].startswith('{"execution_id"')
 

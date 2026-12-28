@@ -21,8 +21,8 @@ to the current version of the project delivered to anyone in the future.
 （SSH 密钥、云厂商凭据、gnupg、环境变量文件、凭据库等），防止密钥经工具结果
 进入模型上下文或被外泄。
 
-该模块与后端实现解耦，供 FilesystemBackend / PaasSandboxBackend / E2BSandboxBackend
-在路径解析后统一调用 ``deny_reason`` 判定是否放行。
+各运行时后端使用 ``is_sensitive_path`` 过滤路径，需要展示拒绝原因时调用
+``get_path_denial_reason``。
 """
 
 from __future__ import annotations
@@ -95,6 +95,12 @@ def _is_private_key_file(basename: str) -> bool:
 def _match_reason(normalized: str) -> str | None:
     """在规范化绝对路径上匹配拒绝清单，命中返回原因字符串，否则 None。"""
     parts = [p for p in normalized.split(os.sep) if p]
+    if parts and parts[0] in {"proc", "sys", "dev"} and os.path.isabs(normalized):
+        return "受限系统路径"
+    if normalized in {"/etc/shadow", "/etc/gshadow", "/etc/shadow-", "/etc/gshadow-"}:
+        return "受限系统凭据"
+    if (normalized + "/").startswith(("/var/run/secrets/", "/run/secrets/")):
+        return "受限凭据目录"
     for part in parts:
         if part in SENSITIVE_DIRS:
             return f"命中敏感目录 {part}"
@@ -123,7 +129,7 @@ def _match_reason(normalized: str) -> str | None:
     return None
 
 
-def deny_reason(path: str | os.PathLike | Path) -> str | None:
+def get_path_denial_reason(path: str | os.PathLike | Path) -> str | None:
     """判断路径是否命中敏感拒绝清单。
 
     Args:
@@ -138,12 +144,14 @@ def deny_reason(path: str | os.PathLike | Path) -> str | None:
     expanded = os.path.expanduser(raw)
     # normpath 规范化分隔符与冗余段，不 resolve 符号链接（后端另有 O_NOFOLLOW 防跳转）
     normalized = os.path.normpath(expanded)
-    return _match_reason(normalized)
+    if normalized.startswith("//"):
+        normalized = "/" + normalized.lstrip("/")
+    return _match_reason(normalized.lower())
 
 
 def is_sensitive_path(path: str | os.PathLike | Path) -> bool:
     """路径是否命中敏感拒绝清单（布尔判定）。"""
-    return deny_reason(path) is not None
+    return get_path_denial_reason(path) is not None
 
 
 __all__ = [
@@ -151,6 +159,6 @@ __all__ = [
     "SENSITIVE_BASENAMES",
     "SENSITIVE_SUFFIXES",
     "SENSITIVE_KEYWORDS",
-    "deny_reason",
+    "get_path_denial_reason",
     "is_sensitive_path",
 ]

@@ -30,10 +30,15 @@ from __future__ import annotations
 import io
 import os
 import re
+import shlex
 import zipfile
 from typing import Annotated, Callable, Sequence
 
 from typing_extensions import NotRequired, TypedDict
+
+from aidev_agent.packages.security.file_safety import is_sensitive_path
+
+from .types import GrepMatch
 
 # ========== 常量定义 ==========
 
@@ -470,6 +475,49 @@ def package_dir(
 
 # ========== 导出 ==========
 
+
+def remote_grep_command(pattern: str, base_path: str, glob: str | None) -> str:
+    """在远端展开真实搜索根目录，按文件名返回匹配结果，不跟随目录中的链接。"""
+    parts = [
+        "grep",
+        "-rInEHZ",
+        "--binary-files=without-match",
+        "--devices=skip",
+        "--exclude-dir=.ssh",
+        "--exclude-dir=.aws",
+        "--exclude=.env*",
+        "--exclude=*.pem",
+        "--exclude=*.key",
+        "--exclude=shadow",
+        "--exclude=gshadow",
+    ]
+    if base_path == "/":
+        parts.extend(["--exclude-dir=proc", "--exclude-dir=sys", "--exclude-dir=dev", "--exclude-dir=secrets"])
+    if glob:
+        parts.append("--include=" + glob)
+    return shlex.join([*parts, "--", pattern]) + f' "$(realpath -e -- {shlex.quote(base_path)})"'
+
+
+def parse_grep_matches(output: str) -> list[GrepMatch]:
+    """GNU grep -HZ 用 NUL 分隔文件名，保留路径中的冒号、换行等字符。"""
+    matches = []
+    offset = 0
+    while offset < len(output):
+        boundary = output.find("\x00", offset)
+        if boundary < 0:
+            break
+        path = output[offset:boundary]
+        end = output.find("\n", boundary + 1)
+        if end < 0:
+            end = len(output)
+        number, sep, text = output[boundary + 1 : end].partition(":")
+        offset = end + 1
+        if not path or is_sensitive_path(path) or not sep or not number.isdecimal() or len(number) > 18:
+            continue
+        matches.append({"path": path, "line": int(number), "text": text.lstrip()})
+    return matches
+
+
 __all__ = [
     # 常量
     "EMPTY_CONTENT_WARNING",
@@ -490,5 +538,7 @@ __all__ = [
     "perform_string_replacement",
     "truncate_if_too_long",
     "format_grep_matches",
+    "remote_grep_command",
+    "parse_grep_matches",
     "package_dir",
 ]

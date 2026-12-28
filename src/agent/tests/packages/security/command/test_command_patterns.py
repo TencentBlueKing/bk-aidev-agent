@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 
 import pytest
+
 from aidev_agent.packages.security.command.command_definitions import (
     JUSTIFICATION_PARAMS,
     Pattern,
@@ -419,7 +420,7 @@ class TestLoadTimeSelfTest:
             load_time_self_test([spec])
 
     def test_real_import_passes(self):
-        """全 29 条真实规则的自测样例自洽——真实导入不抛。"""
+        """全部真实规则的自测样例自洽——真实导入不抛。"""
         load_time_self_test(RULE_SPECS.values())
 
     def test_second_argument_is_optional_in_signature(self):
@@ -625,7 +626,7 @@ class TestJustificationTemplates:
             assert_justification_templates_are_consistent([_spec(rule_id="never:registered")])
 
     def test_real_registry_is_consistent(self):
-        """全 29 条真实规则的 justification 与声明一致（真实导入时已跑过一次）。"""
+        """全部真实规则的 justification 与声明一致（真实导入时已跑过一次）。"""
 
         assert_justification_templates_are_consistent(RULE_SPECS.values(), complete=True)
 

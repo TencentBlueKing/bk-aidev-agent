@@ -34,7 +34,7 @@ from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
 
-from aidev_agent.packages.security.file_safety import deny_reason
+from aidev_agent.packages.security.file_safety import get_path_denial_reason, is_sensitive_path
 
 from .types import (
     EditResult,
@@ -94,11 +94,11 @@ def resolve_sandbox_path(cwd: Path, virtual_mode: bool, key: str) -> Path:
             raise ValueError(f"路径 {full} 超出根目录范围: {cwd}") from None
     else:
         path = Path(key)
-        full = path if path.is_absolute() else (cwd / path).resolve()
+        full = (cwd / path).resolve()
 
     # 敏感路径拒绝清单（.ssh / .aws / .gnupg / .env / 私钥 / 凭据库等）
     # 无条件生效：file_deny_list 开关已随统一配置收口移除，后端不再读取环境变量。
-    reason = deny_reason(full)
+    reason = get_path_denial_reason(key) or get_path_denial_reason(full)
     if reason:
         raise ValueError(f"拒绝访问敏感路径: {key}（{reason}）")
 
@@ -556,6 +556,8 @@ class FilesystemBackend(RuntimeBackend):
 
         matches: list[GrepMatch] = []
         for fpath, items in results.items():
+            if is_sensitive_path(fpath):
+                continue
             for line_num, line_text in items:
                 matches.append({"path": fpath, "line": int(line_num), "text": line_text})
 
@@ -607,6 +609,8 @@ class FilesystemBackend(RuntimeBackend):
                 continue
 
             p = Path(ftext)
+            if is_sensitive_path(p) or is_sensitive_path(p.resolve()):
+                continue
             if self.virtual_mode:
                 try:
                     virt = "/" + str(p.resolve().relative_to(self.cwd))
@@ -650,9 +654,9 @@ class FilesystemBackend(RuntimeBackend):
         results: dict[str, list[tuple[int, str]]] = {}
         root = base_full if base_full.is_dir() else base_full.parent
 
-        for fp in root.rglob("*"):
+        for fp in root.rglob("*") if base_full.is_dir() else [base_full]:
             try:
-                if not fp.is_file():
+                if fp.is_symlink() or is_sensitive_path(fp) or not fp.is_file():
                     continue
             except (PermissionError, OSError):
                 continue
@@ -703,7 +707,7 @@ class FilesystemBackend(RuntimeBackend):
             pattern = pattern.lstrip("/")
 
         search_path = self.cwd if path == "/" else self._resolve_path(path)
-        if not search_path.exists() or not search_path.is_dir():
+        if ".." in Path(pattern).parts or not search_path.exists() or not search_path.is_dir():
             return []
 
         results: list[FileInfo] = []
@@ -715,9 +719,11 @@ class FilesystemBackend(RuntimeBackend):
                 except (PermissionError, OSError):
                     continue
 
-                if not is_file:
+                if not is_file or matched_path.is_symlink() or is_sensitive_path(matched_path):
                     continue
-
+                resolved = matched_path.resolve()
+                if not resolved.is_relative_to(search_path) or is_sensitive_path(resolved):
+                    continue
                 abs_path = str(matched_path)
 
                 if not self.virtual_mode:

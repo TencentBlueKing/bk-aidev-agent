@@ -6,14 +6,15 @@ from __future__ import annotations
 from typing import Annotated, List, TypedDict
 
 import pytest
-from aidev_agent.config import settings
-from aidev_agent.core.graphs.react.graph import ReActAgentBuilder
-from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
-from aidev_agent.pydantic_models import AgentExecutorKwargs, ExecuteKwargs, SecuritySettings
 from langchain_core.messages import AIMessage, AnyMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+
+from aidev_agent.config import settings
+from aidev_agent.core.graphs.react.graph import ReActAgentBuilder
+from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node
+from aidev_agent.pydantic_models import AgentExecutorKwargs, ExecuteKwargs, SecuritySettings
 
 EXECUTED: List[str] = []
 WRAPPED: List[str] = []
@@ -65,7 +66,9 @@ def build_app(*, deny=()):
         use_result_limit=False,
         use_json_repair_on_error=False,
         use_tool_redaction=False,
-        use_tool_untrusted_sanitize=False,
+        use_tool_pollution_sanitize=False,
+        use_tool_threat_scan=False,
+        use_tool_untrusted_wrap=False,
         use_tool_call_proxy=True,
     )
     node = build_tool_node(tools=tools, node_options=options, wrappers=[wrap], async_wrappers=[awrap])

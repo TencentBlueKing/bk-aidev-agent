@@ -9,17 +9,20 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import math
 import shlex
 import time
 import uuid
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import PurePosixPath
 from threading import Event, Lock, RLock
+from typing import Protocol, runtime_checkable
 
 from aidev_agent.pydantic_models import PtcSettings
 from aidev_agent.utils.tracing import recording_span
@@ -28,7 +31,36 @@ from .protocol import TERMINAL_EVENTS, PtcError, digest, encode, validate_event
 
 logger = logging.getLogger(__name__)
 MAX_RESPONSE = 1024 * 1024
+INLINE_REQUEST_LIMIT = 48 * 1024
 LOST_EXIT_CODE = 79
+
+# The deployment directory is writable. Pin the SDK bytes outside the sandbox,
+# then execute exactly the bytes that were verified, including in child processes.
+_RUNNER_BOOTSTRAP = """import hashlib, sys
+loader, digest = sys.argv[1:3]
+del sys.argv[:3]
+path = sys.argv[0]
+with open(path, "rb") as file:
+    source = file.read(1048577)
+if hashlib.sha256(source).hexdigest() != digest:
+    sys.exit(79)
+exec(compile(source, path, "exec"), dict(__name__="__main__", __file__=path, _loader=loader, _digest=digest))
+"""
+
+
+_EVENT_METADATA = frozenset(
+    {"type", "seq", "protocol_version", "execution_id", "runner_instance_id", "worker_pid", "supervisor_pid"}
+)
+
+
+@runtime_checkable
+class ResultFinalizer(Protocol):
+    """Host policy for one Runtime. Never exposed in the Python environment."""
+
+    def observe(self, sources: Iterable[dict]) -> None: ...
+    def __call__(self, result: dict, *, truncated: frozenset[tuple[str, ...]]) -> dict: ...
+    def finish(self) -> None: ...
+    def clear(self) -> None: ...
 
 
 @dataclass
@@ -51,6 +83,7 @@ class PtcSessionManager:
         self._runtime_state = {}
         self.directory = PurePosixPath(".ptc") / uuid.uuid4().hex
         self.asset = None
+        self._runner_digest: str | None = None
         self._files: set[str] = set()
         self._executions: set[str] = set()
         self._ready = False
@@ -59,10 +92,18 @@ class PtcSessionManager:
         self._records: dict[str, ExecutionRecord] = {}
         self._gate = Lock()
         self._cached_bytes = 0
+        self._finalizer: ResultFinalizer | None = None
 
-    def bind_runtime_state(self, state: dict) -> None:
+    def bind_result_finalizer(self, policy: ResultFinalizer) -> ResultFinalizer:
+        """Graphs rebuilt on one Runtime share the same result policy and its lifetime."""
         with self._lock:
-            self._runtime_state = {"runtime_paas_sbx_pv": deepcopy(state.get("runtime_paas_sbx_pv", []))}
+            if self._closed.is_set():
+                raise PtcError("RUNTIME_CLOSED", "PTC Runtime has ended")
+            if self._finalizer != policy:
+                if self._records:
+                    raise PtcError("START_CONFLICT", "Cannot replace the result policy of an active Runtime")
+                self._finalizer = policy
+            return self._finalizer
 
     def _write(self, path: str, content: str) -> None:
         self._files.add(path)
@@ -83,6 +124,7 @@ class PtcSessionManager:
             # A timed-out write may have succeeded. A new name avoids overwriting it.
             self.asset = str(self.directory / f"runner-{uuid.uuid4().hex[:8]}.py")
             source = files("aidev_agent.core.tools.ptc.sandbox_assets").joinpath("runner.py").read_text()
+            self._runner_digest = hashlib.sha256(source.encode()).hexdigest()
             self._write(self.asset, source)
             self._ready = True
 
@@ -98,6 +140,7 @@ class PtcSessionManager:
             self._files.clear()
 
     def _execute(self, command: list[str], *, timeout: int | None = None):
+        """Run a host-built command against the current deployment."""
         script = shlex.join(command)
         # A normal backend may rebuild a lost sandbox. Never redeploy/restart
         # an active execution there: its unique deployment must still exist.
@@ -113,6 +156,29 @@ class PtcSessionManager:
             raise PtcError("EXECUTION_LOST", "The original PTC Runner no longer exists")
         return result
 
+    def _run_python(self, code: str, *args: str, timeout: int | None = None):
+        """Run fixed SDK code with Python's isolated import path."""
+        return self._execute(["python3", "-I", "-c", code, *args], timeout=timeout)
+
+    def _execute_runner(self, execution_id: str, data: bytes, *, timeout: int | None = None):
+        """All exchanges, including shutdown, execute only the verified Runner bytes."""
+        if not self._ready or self._runner_digest is None:
+            raise PtcError("EXECUTION_LOST", "The original PTC Runner no longer exists")
+        root = str(self.directory / f"ptc-{execution_id}")
+        if len(data) <= INLINE_REQUEST_LIMIT:
+            mode, payload = "exchange", base64.b64encode(data).decode("ascii")
+        else:
+            mode, payload = "exchange-file", str(self.directory / f"payload-{uuid.uuid4().hex}.json")
+            with self._lock:
+                if self._closed.is_set():
+                    raise PtcError("RUNTIME_CLOSED", "PTC Runtime has ended")
+                self._write(payload, data.decode("utf-8"))
+        # The first copy runs here. The second is passed to the supervisor and worker
+        # so both can verify their own bytes without trusting a loader on disk.
+        return self._run_python(
+            _RUNNER_BOOTSTRAP, _RUNNER_BOOTSTRAP, self._runner_digest, self.asset, mode, root, payload, timeout=timeout
+        )
+
     def _exchange_once(self, request: dict, timeout: int | None = None) -> dict:
         try:
             data = encode(request)
@@ -122,17 +188,8 @@ class PtcSessionManager:
                     raise PtcError("RUNTIME_CLOSED", "PTC Runtime has ended")
                 if request["op"] == "start":
                     self._executions.add(request["execution_id"])
-            root = str(self.directory / f"ptc-{request['execution_id']}")
-            if len(data) > 48 * 1024:
-                path = str(self.directory / f"payload-{uuid.uuid4().hex}.json")
-                with self._lock:
-                    if self._closed.is_set():
-                        raise PtcError("RUNTIME_CLOSED", "PTC Runtime has ended")
-                    self._write(path, data.decode("utf-8"))
-                command = ["python3", self.asset, "exchange-file", root, path]
-            else:
-                command = ["python3", self.asset, "exchange", root, base64.b64encode(data).decode("ascii")]
-            result = self._execute(command, timeout=timeout)
+            result = self._execute_runner(request["execution_id"], data, timeout=timeout)
+
             stdout = result.stdout if result.stdout is not None else result.output
             if result.exit_code != 0 or len(stdout.encode("utf-8")) > MAX_RESPONSE + 1:
                 raise PtcError("TRANSPORT_UNCERTAIN", "PTC bridge did not return a complete response")
@@ -170,58 +227,52 @@ class PtcSessionManager:
         # The worker thread cannot be cancelled; the HTTP timeout is what bounds it.
         return await asyncio.to_thread(self._exchange_once, request, timeout)
 
+    def _shutdown_executions(self, deadline: float) -> None:
+        unconfirmed = []
+        # Losing the runtime invalidates the live set. Keep the shutdown snapshot stable.
+        for execution_id in tuple(self._executions):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not self._ready:
+                unconfirmed.append(execution_id)
+                continue
+            request = {"protocol_version": 1, "execution_id": execution_id, "op": "shutdown", "wait_seconds": 0}
+            try:
+                result = self._execute_runner(execution_id, encode(request), timeout=min(5, math.ceil(remaining)))
+                if result.exit_code != 0:
+                    unconfirmed.append(execution_id)
+            except Exception:
+                logger.debug("PTC execution %s cleanup failed", execution_id, exc_info=True)
+                unconfirmed.append(execution_id)
+        if unconfirmed:
+            logger.warning(
+                "PTC cleanup unconfirmed for %d execution(s); supervisors exit via the close fence: %s",
+                len(unconfirmed),
+                ", ".join(unconfirmed),
+            )
+
     def close(self):
         with self._lock:
             if self._closed.is_set():
                 return
             self._closed.set()
+            if self._finalizer is not None:
+                self._finalizer.clear()
             if self.backend is None or not self._ready:
                 return
             deadline = time.monotonic() + 10
-            fence = str(self.directory / ".closed")
-            # Supervisors watch this fence and exit on their own, covering any shutdown below that fails.
+            # Supervisors watch the fence even when shutdown cannot be delivered.
             with contextlib.suppress(Exception):
-                self._execute(
-                    ["python3", "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", fence], timeout=2
+                self._run_python(
+                    "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", str(self.directory / ".closed"), timeout=2
                 )
-            unconfirmed = []
-            for execution_id in self._executions:
-                if time.monotonic() >= deadline:
-                    unconfirmed.append(execution_id)
-                    continue
-                request = {"protocol_version": 1, "execution_id": execution_id, "op": "shutdown", "wait_seconds": 0}
-                try:
-                    result = self._execute(
-                        [
-                            "python3",
-                            self.asset,
-                            "exchange",
-                            str(self.directory / f"ptc-{execution_id}"),
-                            base64.b64encode(encode(request)).decode("ascii"),
-                        ],
-                        timeout=max(1, min(5, math.ceil(deadline - time.monotonic()))),
-                    )
-                    if result.exit_code != 0:
-                        unconfirmed.append(execution_id)
-                except Exception:
-                    logger.debug("PTC execution %s cleanup failed", execution_id, exc_info=True)
-                    unconfirmed.append(execution_id)
-            if unconfirmed:
-                logger.warning(
-                    "PTC cleanup unconfirmed for %d execution(s); supervisors exit via the close fence: %s",
-                    len(unconfirmed),
-                    ", ".join(unconfirmed),
-                )
-            with contextlib.suppress(Exception):
-                self._execute(
-                    [
-                        "python3",
-                        "-c",
+            self._shutdown_executions(deadline)
+            if self._ready:
+                with contextlib.suppress(Exception):
+                    self._run_python(
                         "import pathlib,sys; [pathlib.Path(p).unlink(missing_ok=True) for p in sys.argv[1:]]",
                         *sorted(self._files),
-                    ],
-                    timeout=2,
-                )
+                        timeout=2,
+                    )
 
     def _charge_result(self, value):
         size = len(encode(value))
@@ -249,7 +300,10 @@ class PtcSessionManager:
             if remaining <= 0:
                 raise PtcError("EXECUTION_TIMEOUT", "PTC execution deadline exceeded")
             # Bound the bridge wait and the HTTP request by the remaining execution budget.
-            request = {**request, "wait_seconds": max(0, min(request.get("wait_seconds", self.settings.wait_seconds), remaining - 1))}
+            request = {
+                **request,
+                "wait_seconds": max(0, min(request.get("wait_seconds", self.settings.wait_seconds), remaining - 1)),
+            }
             timeout = max(1, min(self.settings.http_timeout, math.ceil(remaining)))
             try:
                 return await self.exchange(request, timeout)
@@ -291,7 +345,16 @@ class PtcSessionManager:
             **fields,
         }
 
-    async def execute(self, key: str, code: str, inputs: dict, invoke_tool, *, runtime_state: dict | None = None):
+    async def execute(
+        self,
+        key: str,
+        code: str,
+        inputs: dict,
+        invoke_tool,
+        *,
+        runtime_state: dict | None = None,
+        finalize: ResultFinalizer | None = None,
+    ):
         if not self._gate.acquire(blocking=False):
             raise PtcError("EXECUTION_BUSY", "Only one PTC execution may run in this Runtime")
         record = None
@@ -299,9 +362,16 @@ class PtcSessionManager:
             if self._closed.is_set():
                 raise PtcError("RUNTIME_CLOSED", "PTC Runtime has ended")
             if runtime_state is not None:
-                self.bind_runtime_state(runtime_state)
+                with self._lock:
+                    self._runtime_state = {
+                        "runtime_paas_sbx_pv": deepcopy(runtime_state.get("runtime_paas_sbx_pv", []))
+                    }
             if len(code.encode("utf-8")) > self.settings.max_code_bytes:
                 raise PtcError("CODE_TOO_LARGE", "PTC code exceeds its byte limit")
+            # A replay must never return a result produced under a different policy.
+            if self._records and finalize is not self._finalizer:
+                raise PtcError("START_CONFLICT", "PTC result policy changed")
+            self._finalizer = finalize
             identity = digest({"code": code, "inputs": inputs})
             record = self._records.get(key)
             if record is not None:
@@ -313,11 +383,36 @@ class PtcSessionManager:
             if len(self._records) >= self.settings.max_executions:
                 raise PtcError("EXECUTION_BUDGET_EXCEEDED", "PTC Runtime execution budget exceeded")
             record = self._records[key] = ExecutionRecord(uuid.uuid4().hex, identity)
-            return await self._run(record, code, inputs, invoke_tool)
+            return await self._run(record, code, inputs, invoke_tool, finalize)
         finally:
             self._gate.release()
 
-    async def _run(self, record, code, inputs, invoke_tool):
+    def _observe_call(self, event, response, finalize):
+        # Register before resuming the Runner. Later calls can fail or time out without a terminal event.
+        sources = [response]
+        if response.get("ok") is True:
+            sources.append({event["name"]: event["arguments"]})
+        with self._lock:
+            if self._closed.is_set():
+                raise PtcError("RUNTIME_CLOSED", "PTC Runtime has ended")
+            finalize.observe(sources)
+
+    def _finalize_result(self, event, finalize):
+        # Runner caps stdout in bytes and exception messages in characters.
+        # Keep the transport details here. The host policy only needs the affected paths.
+        truncated = set()
+        if event.get("stdout_truncated"):
+            truncated.add(("stdout",))
+        error = event.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str) and len(error["message"]) == 4096:
+            truncated.add(("error", "message"))
+        data = {k: v for k, v in event.items() if k not in _EVENT_METADATA}
+        with self._lock:
+            if self._closed.is_set():
+                raise PtcError("RUNTIME_CLOSED", "PTC Runtime has ended")
+            event.update(finalize(data, truncated=frozenset(truncated)))
+
+    async def _run(self, record, code, inputs, invoke_tool, finalize):
         deadline = time.monotonic() + self.settings.execution_seconds
         request = self._request(
             record,
@@ -347,6 +442,9 @@ class PtcSessionManager:
                     if kind == "finished":
                         encode(event.get("result"), self.settings.max_result_bytes)
                     encode(event, self.settings.max_result_bytes + 32 * 1024)
+                    # 子调用原值只供当前执行和协议重试使用；终态回放只读取处理后的结果。
+                    if finalize is not None:
+                        self._finalize_result(event, finalize)
                     self._charge_result(event)
                     record.result = event
                     return event
@@ -375,6 +473,8 @@ class PtcSessionManager:
                     except TimeoutError:
                         raise PtcError("TOOL_TIMEOUT", "PTC tool timed out; outcome may be uncertain") from None
                     encode(response, self.settings.max_result_bytes)
+                    if finalize is not None:
+                        self._observe_call(event, response, finalize)
                     self._charge_result(response)
                     record.calls[call_id] = (identity, response)
                 acknowledged = event["seq"]
@@ -395,3 +495,9 @@ class PtcSessionManager:
                         self.exchange(self._request(record, "cancel", after_seq=acknowledged)), timeout=5
                     )
             raise
+        finally:
+            record.calls.clear()
+            if finalize is not None:
+                with self._lock, contextlib.suppress(Exception):
+                    if not self._closed.is_set():
+                        finalize.finish()

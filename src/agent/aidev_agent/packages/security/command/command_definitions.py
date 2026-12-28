@@ -545,7 +545,7 @@ class RuleContext:
     """脚本路径允许列表（``syntax:script_path`` 谓词消费）。"""
 
     dynamic_execution_policy: str = "block"
-    """动态执行内容策略（``dynamic:execution_content`` 的 verdict 来源）。"""
+    """动态执行规则的命中策略（block / review）。"""
 
     spec: Any | None = None
     """本轮求值的规则本体（``RuleSpec``，鸭子类型）。
@@ -1308,7 +1308,12 @@ def review_unmatched(name: str) -> str:
 #: 模板本身**只描述句式**，不携带任何规则判定逻辑。
 JUSTIFICATION_TEMPLATES: dict[str, str] = {
     "args:restricted": "命令 '{name}' {detail}",
-    "dynamic:execution_content": "命令 '{name}' 的执行内容无法静态确定",
+    "dynamic:command_name": "命令名 '{name}' 无法静态确定",
+    "dynamic:shell": "命令 '{name}' 的执行参数无法静态确定",
+    "dynamic:interpreter": "解释器 '{name}' 的执行内容无法静态确定",
+    "dynamic:stdin": "Shell '{name}' 从标准输入读取执行内容",
+    "dynamic:wrapper": "包装命令 '{name}' 的内层调用尚未建模",
+    "dynamic:file_operation": "命令 '{name}' 的参数超出已确认的简单文件操作范围",
     "invocation:unsupported": "命令 '{name}' 的调用形态不受支持: {detail}",
     "allowlist:allowed": "命令 '{name}' 在允许列表中",
     "syntax:script_path": "Shell 脚本{detail}",
@@ -1356,7 +1361,12 @@ def render_justification(template: str, **values: object) -> str:
 JUSTIFICATION_PARAMS: dict[str, frozenset[str]] = {
     # ---- 需运行时数据的规则（模板 + 填充）----
     "args:restricted": frozenset({"name", "detail"}),
-    "dynamic:execution_content": frozenset({"name"}),
+    "dynamic:command_name": frozenset({"name"}),
+    "dynamic:shell": frozenset({"name"}),
+    "dynamic:interpreter": frozenset({"name"}),
+    "dynamic:stdin": frozenset({"name"}),
+    "dynamic:wrapper": frozenset({"name"}),
+    "dynamic:file_operation": frozenset({"name"}),
     "invocation:unsupported": frozenset({"name", "detail"}),
     "allowlist:allowed": frozenset({"name"}),
     "syntax:script_path": frozenset({"detail"}),

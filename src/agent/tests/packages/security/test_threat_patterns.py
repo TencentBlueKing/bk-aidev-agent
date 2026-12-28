@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import pytest
+
 from aidev_agent.packages.security.threat_patterns import (
     UNTRUSTED_END,
     UNTRUSTED_START,
-    is_untrusted_tool,
     sanitize_pollution_keys,
     scan_for_threats,
     wrap_untrusted_content,
@@ -100,28 +100,6 @@ class TestWrapUntrustedContent:
         result = wrap_untrusted_content([], source="mcp_x")
         assert isinstance(result, list)
         assert result == []
-
-
-class TestIsUntrustedTool:
-    """不可信工具判定。"""
-
-    @pytest.mark.parametrize(
-        "name",
-        ["web_search", "mcp_get_file", "browser_navigate", "http_fetch", "search_knowledge"],
-    )
-    def test_untrusted_names(self, name):
-        assert is_untrusted_tool(name) is True
-
-    @pytest.mark.parametrize("name", ["knowledge_retrieval", "ask_user_question", "python_exec"])
-    def test_trusted_names(self, name):
-        assert is_untrusted_tool(name) is False
-
-    def test_untrusted_by_mcp_metadata(self):
-        # MCP 工具名本身不带 mcp 前缀，靠 metadata.mcp_name 判定
-        assert is_untrusted_tool("search", metadata={"mcp_name": "my_server"}) is True
-
-    def test_trusted_without_mcp_metadata(self):
-        assert is_untrusted_tool("search", metadata={}) is False
 
 
 class TestSanitizePollutionKeys:

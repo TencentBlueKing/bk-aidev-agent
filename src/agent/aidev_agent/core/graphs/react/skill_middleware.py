@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any
 
 from aidev_agent.config import settings
 from aidev_agent.core.nodes.model.pydantic_models import NextFunction, ProcessorContext
@@ -60,28 +59,24 @@ def _extract_paas_params(skill: SkillOptions, config: dict) -> dict:
     app_code = config.get("app_code") or settings.APP_CODE
 
     # 从 skill metadata 中获取 paas sandbox 配置
-    paas_sandbox = {}
-    env_vars: dict[Any, Any] = {}
-    if skill:
-        paas_sandbox = skill.get("metadata", {}).get("bkai_paas_sandbox", {})
-        # 必须拷贝：下面会写入请求级凭证，直接引用会写回 skill metadata，
-        # 复用 SkillProviderBackend 时造成跨请求/跨租户残留
-        env_vars = dict(paas_sandbox.get("envs") or {})
-
-    # 特殊规则：如果值是 None，则从环境变量中获取
-    for key, value in env_vars.items():
-        if value is None or value == "":
-            env_vars[key] = os.getenv(key, "")
+    paas_sandbox = (skill or {}).get("metadata", {}).get("bkai_paas_sandbox", {})
+    # 仅对技能声明的空值按部署白名单取宿主变量。每次新建字典，避免凭证写回共享 metadata。
+    env_vars = {}
+    for key, value in (paas_sandbox.get("envs") or {}).items():
+        if (value is None or value == "") and key in settings.SBX_PAAS_ENV_ALLOWLIST:
+            value = os.getenv(key, "")
+        if value is not None:
+            env_vars[key] = value
 
     # 优先使用 executor_info 中传入的 access_token（由平台测试页通过 oauth_client 生成），
     # 其次回退到环境变量 SANDBOX_BP_ACCESS_TOKEN。
     # 不使用全局 resource_manager().resolve_access_token()，因为全局单例会默认使用平台的 app_code=bkaidev，
     # 其签发的 token 会导致沙箱内 MCP 调用 403（appCode[bkaidev] 无权限）。
     _token_from_config = config.get("access_token")
-    _token_from_env = os.getenv("SANDBOX_BP_ACCESS_TOKEN", "")
+    _token_from_env = "" if _token_from_config else os.getenv("SANDBOX_BP_ACCESS_TOKEN", "")
     access_token = _token_from_config or _token_from_env
 
-    env_vars["ACCESS_TOKEN"] = access_token or os.getenv("SANDBOX_BP_ACCESS_TOKEN", "")
+    env_vars["ACCESS_TOKEN"] = access_token
     env_vars["BKAI_USERNAME"] = config.get("executor") or os.getenv("BKAI_USERNAME", "")
     # 多租户：沙箱内调用蓝鲸网关需租户 ID，由 plugin 层解析后经 executor_info 透传
     env_vars["TENANT_ID"] = config.get("tenant_id") or os.getenv("TENANT_ID", "")
