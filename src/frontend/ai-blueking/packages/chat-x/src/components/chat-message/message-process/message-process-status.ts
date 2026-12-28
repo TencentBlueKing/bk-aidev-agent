@@ -23,9 +23,15 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import type { InjectionKey, Ref } from 'vue';
+
 import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
 
 import type { Message } from '../../../ag-ui/types';
+
+export const MESSAGE_GROUP_GENERATING_TOKEN: InjectionKey<Readonly<Ref<boolean>>> = Symbol(
+  'MESSAGE_GROUP_GENERATING_TOKEN',
+);
 
 /** 会话仍在生成；「停止生成」按钮与过程状态栏共用这一判断 */
 const GENERATING_MESSAGE_STATUSES = new Set<MessageStatus>([

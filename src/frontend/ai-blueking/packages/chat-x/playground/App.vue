@@ -12,20 +12,37 @@
     >
       Image
     </button>
+    <button
+      :class="{ active: page === 'run-initialization' }"
+      @click="page = 'run-initialization'"
+    >
+      初始化进度
+    </button>
   </div>
   <!-- <ChatBot v-if="page === 'chat'" /> -->
   <chatBotNew v-if="page === 'chat'" />
   <ImageDemo v-else-if="page === 'image'" />
+  <RunInitializationDemo v-else />
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import { defineAsyncComponent, ref, watch } from 'vue';
 
   import chatBotNew from './chat-bot-new.vue';
   // import ChatBot from './chat-bot.vue';
   import ImageDemo from './image-play/index.vue';
 
-  const page = ref<'chat' | 'image'>('chat');
+  const RunInitializationDemo = defineAsyncComponent(() => import('./run-initialization.vue'));
+  const url = new URL(window.location.href);
+  const demo = url.searchParams.get('demo');
+  const page = ref<'chat' | 'image' | 'run-initialization'>(
+    demo === 'image' || demo === 'run-initialization' ? demo : 'chat',
+  );
+  watch(page, value => {
+    if (value === 'chat') url.searchParams.delete('demo');
+    else url.searchParams.set('demo', value);
+    history.replaceState(history.state, '', url);
+  });
 </script>
 
 <style>

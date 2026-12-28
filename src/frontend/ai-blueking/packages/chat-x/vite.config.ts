@@ -47,7 +47,7 @@ const isExternal = (id: string) => {
   return externals.some(dep => id === dep || id.startsWith(`${dep}/`));
 };
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   return {
     plugins: [
       vitePluginHighlightGithubDarkScope(),
@@ -55,6 +55,8 @@ export default defineConfig(({ mode }) => {
       mode === 'preview' ? unstableRolldownAdapter(analyzer()) : undefined,
     ].filter(Boolean),
     root: resolve('./playground'),
+    // Playground 直接回放同一分支的协议事件，避免依赖 chat-helper 上一次的本地构建。
+    resolve: command === 'serve' ? { alias: { '@blueking/chat-helper': resolve('../chat-helper/src') } } : undefined,
     css: {
       preprocessorOptions: {
         scss: {

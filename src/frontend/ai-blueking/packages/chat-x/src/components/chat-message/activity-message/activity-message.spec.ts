@@ -29,8 +29,12 @@ import { defineComponent, h } from 'vue';
 import { type VueWrapper, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MessageStatus } from '../../../ag-ui/types/constants';
+import { MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
+import MessageProcessList from '../message-process/message-process-list.vue';
+import MessageRender from '../message-render/message-render.vue';
 import ActivityMessage from './activity-message.vue';
+
+import type { ActivityMessage as ActivityMessageProps } from '../../../ag-ui/types/messages';
 
 vi.mock('../../../icons/content', () => ({
   DocumentIcon: defineComponent({
@@ -149,7 +153,29 @@ describe('ActivityMessage', () => {
       message: '  正在启动 <b>沙箱</b> **请稍候**  ',
     } as const;
 
-    it('用同一条加载消息展示原始文本，成功和失败时停止动画', async () => {
+    it('初始化成功后继续转圈，直到本轮无正文结束', async () => {
+      const ready: ActivityMessageProps = {
+        id: '',
+        messageId: '',
+        role: MessageRole.Activity,
+        activityType: 'run.initialization',
+        status: MessageStatus.Complete,
+        content: { ...content, status: 'succeeded', message: '沙箱已就绪' },
+      };
+      wrapper = mount(MessageProcessList, {
+        props: { messages: [ready], generating: true },
+        slots: { message: ({ message }) => h(MessageRender, { message }) },
+      });
+
+      const loading = wrapper.get('.ai-loading-message');
+      expect(loading.text()).toBe('沙箱已就绪');
+      expect(loading.get('.ai-loading').classes()).not.toContain('ai-loading-stopped');
+
+      await wrapper.setProps({ generating: false });
+      expect(loading.get('.ai-loading').classes()).toContain('ai-loading-stopped');
+    });
+
+    it('独立渲染时用同一条加载消息展示原始文本，成功和失败时停止动画', async () => {
       wrapper = mount(ActivityMessage, {
         props: { activityType: 'run.initialization', content, status: MessageStatus.Streaming },
       });
@@ -158,7 +184,10 @@ describe('ActivityMessage', () => {
       expect(loading.find('b').exists()).toBe(false);
       expect(loading.get('.ai-loading').classes()).not.toContain('ai-loading-stopped');
 
-      await wrapper.setProps({ status: 'complete', content: { ...content, status: 'succeeded', message: '沙箱已就绪' } });
+      await wrapper.setProps({
+        status: 'complete',
+        content: { ...content, status: 'succeeded', message: '沙箱已就绪' },
+      });
       expect(loading.text()).toBe('沙箱已就绪');
       expect(loading.get('.ai-loading').classes()).toContain('ai-loading-stopped');
 
@@ -188,7 +217,11 @@ describe('ActivityMessage', () => {
 
     it('没有可显示的进度文案时保留默认加载提示', () => {
       wrapper = mount(ActivityMessage, {
-        props: { activityType: 'run.initialization', content: { ...content, message: ' ' }, status: MessageStatus.Streaming },
+        props: {
+          activityType: 'run.initialization',
+          content: { ...content, message: ' ' },
+          status: MessageStatus.Streaming,
+        },
       });
       expect(wrapper.text()).toBe('请求中...');
     });
