@@ -25,11 +25,15 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, shallowRef, watch } from 'vue';
+  import { computed, provide, shallowRef, toRef, watch } from 'vue';
 
   import { t } from '../../../lang/lang';
   import MessageProcessHeader from './message-process-header.vue';
-  import { resolveProcessCollapseIndex, resolveProcessLabelKey } from './message-process-status';
+  import {
+    MESSAGE_GROUP_GENERATING_TOKEN,
+    resolveProcessCollapseIndex,
+    resolveProcessLabelKey,
+  } from './message-process-status';
   import { resolveLatestCreatedAt, toTimestamp } from './resolve-process-elapsed';
 
   import type { Message } from '../../../ag-ui/types';
@@ -53,6 +57,9 @@
   defineSlots<{
     message: (props: { message: Message }) => unknown;
   }>();
+
+  // 默认渲染和自定义消息插槽共享本组生成状态，无需改写单条消息的协议状态。
+  provide(MESSAGE_GROUP_GENERATING_TOKEN, toRef(props, 'generating'));
 
   const expanded = shallowRef(false);
   const collapseIndex = computed(() => resolveProcessCollapseIndex(props.messages, props.generating));

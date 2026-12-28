@@ -87,7 +87,7 @@ exportStatus: internal
 
 ## 单轮初始化进度
 
-`chat-helper` 将 `CUSTOM run.initialization` 事件转换为 `role: 'activity'` 消息。将消息列表交给 `ChatContainer` 即可。自定义 `#message` 插槽时，保留原始消息并交给 `MessageRender` 渲染。
+`chat-helper` 将 `CUSTOM run.initialization` 事件转换为 `role: 'activity'` 消息。将消息列表和会话级 `messageStatus` 一起传给 `ChatContainer`。自定义 `#message` 插槽时，保留原始消息并交给 `MessageRender` 渲染。
 
 <div class="demo">
   <ActivityMessageComp
@@ -100,7 +100,7 @@ exportStatus: internal
 | `content.status` | 消息 `status` | 加载行 |
 | --- | --- | --- |
 | `started` | `streaming` | 显示动画和服务端文案，文案为空时显示「请求中...」 |
-| `succeeded` | `complete` | 暂停动画，显示成功文案 |
+| `succeeded` | `complete` | 显示成功文案。会话仍在生成时继续转圈，首条响应到达后移除加载行。若会话直接结束，动画停止 |
 | `failed` | `error` | 暂停动画，显示失败文案 |
 
 冷启动（`cold_start`）、适配器升级（`adapter_upgrade`）和配置重载（`config_reload`）共用同一行。连续事件原地更新，HTML 和 Markdown 按纯文本展示。下一条消息到达后，加载行消失。分享预览和回答复制都不包含这条进度。
