@@ -22,7 +22,7 @@ from . import upgrade
 from .adapter import Adapter
 from ..protocols.models import ReloadConfiguration
 from ..telemetry import progress
-from ..telemetry.otel import drain_relay_spans, relay_enabled, restore_relay_spans
+from ..telemetry.otel import SERVING_PARENT, drain_relay_spans, relay_enabled, restore_relay_spans
 from ..telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,19 @@ EVENT_ACK_WINDOW = 64
 EVENT_ACK_TIMEOUT = 30.0
 _PROPAGATOR = TraceContextTextMapPropagator()
 _WS_DEFAULT_PORTS = {"ws": 80, "wss": 443}
+
+
+def _turn_context(frame: dict, run_id: str) -> context.Context:
+    parent = _PROPAGATOR.extract(frame, context=context.Context())
+    raw = frame.get("serving_trace")
+    if not isinstance(raw, dict) or not isinstance(raw.get("traceparent"), str):
+        return parent
+    remote = _PROPAGATOR.extract({"traceparent": raw["traceparent"]}, context=context.Context())
+    client = trace.get_current_span(remote).get_span_context()
+    relay = trace.get_current_span(parent).get_span_context()
+    if client.is_valid and client.trace_id == relay.trace_id and client.span_id != relay.span_id:
+        return context.set_value(SERVING_PARENT, (run_id, relay, client), parent)
+    return parent
 
 
 def _reconnect_sleep_seconds(delay: float) -> float:
@@ -386,7 +399,7 @@ async def _serve_multiplexed_runner(
                 )
                 continue
             if kind == "chat.submit":
-                parent = _PROPAGATOR.extract(frame)
+                parent = _turn_context(frame, run_id)
                 token = context.attach(parent)
                 try:
                     submit_kwargs: dict[str, Any] = {}

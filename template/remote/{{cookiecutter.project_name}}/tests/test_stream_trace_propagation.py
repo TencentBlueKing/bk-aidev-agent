@@ -18,7 +18,11 @@ from bk_plugin.services import channel_gateway
 from bk_plugin.services.agui_persistence import encode_agui_sse
 from bk_plugin.services.channel_gateway import ChannelGatewayError, HeartbeatStreamBridge
 from django.http import StreamingHttpResponse
+from opentelemetry import trace
+from opentelemetry.instrumentation.utils import is_http_instrumentation_enabled
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from urllib3.response import HTTPResponse
 
@@ -493,3 +497,164 @@ class TestCrawChatCompletionStreamingTracePropagation:
         assert traces["update_session"] == [expected_trace, expected_trace]
         assert statuses == ["running", "finished"]
         assert get_current_trace_id() is None
+
+
+@pytest.mark.parametrize(
+    "mode", ["normal", "early", "unused", "error", "abort", "request_error", "run_error", "400", "502"]
+)
+def test_client_lifetime_matches_consumption(monkeypatch, mode):
+    provider = TracerProvider()
+    exported = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exported))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(channel_gateway.trace, "get_tracer", lambda _: tracer)
+    headers = {}
+    status = int(mode) if mode.isdigit() else 200
+    events = _TEXT_STREAM_EVENTS[:1] if mode == "error" else _TEXT_STREAM_EVENTS
+    if mode == "run_error":
+        events = [*_TEXT_STREAM_EVENTS[:1], {"type": "RUN_ERROR"}]
+    response = _FakeNdjsonResponse(status, events)
+    response.json = lambda: {"message": "private"}
+
+    def post(*args, **kwargs):
+        assert not is_http_instrumentation_enabled()
+        headers.update(kwargs["headers"])
+        if mode == "request_error":
+            raise requests.ConnectionError("private")
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    client = channel_gateway.ChannelGatewayServingClient()
+    with tracer.start_as_current_span("entry", kind=trace.SpanKind.SERVER) as entry:
+        try:
+            stream = client.stream_serving(
+                session_code="sess-trace", run_id="run-trace", text="private", access_token="fake"
+            )
+        except ChannelGatewayError as exc:
+            assert mode in {"request_error", "400", "502"}
+            if status != 200:
+                assert response.closed and exc.status_code == status
+        else:
+            assert not exported.get_finished_spans()
+            if mode != "unused":
+                next(stream)
+                assert not exported.get_finished_spans()
+            if mode == "error":
+                with pytest.raises(ChannelGatewayError):
+                    list(stream)
+            elif mode == "run_error":
+                assert list(stream) == [{"type": "RUN_ERROR"}]
+            elif mode == "normal":
+                assert list(stream)[-1]["type"] == "RUN_FINISHED"
+            elif mode == "abort":
+                stream.abort()
+            stream.close()
+            stream.close()
+            assert response.closed
+        assert is_http_instrumentation_enabled()
+        assert trace.get_current_span() is entry
+        (client_span,) = exported.get_finished_spans()
+        assert client_span.kind == trace.SpanKind.CLIENT
+        assert client_span.parent == entry.get_span_context()
+        assert (
+            headers["X-Aidev-Serving-Span"]
+            == headers["traceparent"].split("-")[2]
+            == trace.format_span_id(client_span.context.span_id)
+        )
+        assert "private" not in client_span.to_json()
+        if mode != "request_error":
+            assert client_span.attributes["http.response.status_code"] == status
+        assert (client_span.status.status_code == trace.StatusCode.ERROR) == (
+            mode in {"request_error", "error", "400", "502", "run_error"}
+        )
+
+
+@pytest.mark.parametrize("consume", [False, True])
+def test_response_body_span_is_lazy_and_scoped(monkeypatch, consume):
+    provider = TracerProvider()
+    exported = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exported))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(trace, "get_tracer", lambda _: tracer)
+
+    def post(*args, **kwargs):
+        return _FakeNdjsonResponse(200, _TEXT_STREAM_EVENTS)
+
+    monkeypatch.setattr(requests, "post", post)
+    platform_client, _, _, _ = _make_trace_recording_writer()
+    view = _setup_streaming_view(monkeypatch, platform_client)
+    with tracer.start_as_current_span("entry", kind=trace.SpanKind.SERVER) as server:
+        response = view.create(_make_streaming_request())
+    assert len(exported.get_finished_spans()) == 1
+    if consume:
+        list(response.streaming_content)
+    response.close()
+    spans = exported.get_finished_spans()
+    if consume:
+        entry, client, body = spans
+        assert body.name == "chat.response.stream"
+        assert body.parent == server.get_span_context()
+        assert client.parent == body.context
+        assert entry.end_time <= body.start_time <= client.start_time <= client.end_time <= body.end_time
+    else:
+        assert len(spans) == 1
+    assert get_current_trace_id() is None
+
+
+def test_noop_tracer_omits_client_marker(monkeypatch):
+    headers = {}
+
+    def post(*args, **kwargs):
+        headers.update(kwargs["headers"])
+        return _FakeNdjsonResponse(200, _TEXT_STREAM_EVENTS)
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(trace, "get_tracer", lambda _: trace.NoOpTracer())
+    stream = channel_gateway.ChannelGatewayServingClient().stream_serving(
+        session_code="sess-trace", run_id="run-trace", text="hello", access_token="fake"
+    )
+    stream.close()
+    assert "X-Aidev-Serving-Span" not in headers
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_body_closes_active_client_on_disconnect_or_encoder_failure(monkeypatch, fail):
+    provider = TracerProvider()
+    exported = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exported))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(trace, "get_tracer", lambda _: tracer)
+    upstream = _FakeNdjsonResponse(200, _TEXT_STREAM_EVENTS)
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: upstream)
+    if fail:
+
+        def broken(events, **kwargs):
+            try:
+                next(events)
+                next(events)
+                yield b"partial"
+                raise ValueError("encoder failed")
+            finally:
+                events.close()
+
+        monkeypatch.setattr(chat_api, "_encode_agui_sse", broken)
+    platform, _, _, _ = _make_trace_recording_writer()
+    with tracer.start_as_current_span("entry", kind=trace.SpanKind.SERVER):
+        response = _setup_streaming_view(monkeypatch, platform).create(_make_streaming_request())
+    content = iter(response.streaming_content)
+    if fail:
+        assert next(content) == b"partial"
+        with pytest.raises(ValueError, match="encoder failed"):
+            next(content)
+    else:
+        next(content)
+        next(content)
+        assert len(exported.get_finished_spans()) == 1
+    response.close()
+    assert upstream.closed
+    entry, client, body = exported.get_finished_spans()
+    assert client.kind == trace.SpanKind.CLIENT and client.parent == body.context
+    assert body.name == "chat.response.stream" and body.parent == entry.context
+    assert body.status.status_code == (trace.StatusCode.ERROR if fail else trace.StatusCode.UNSET)
+    assert client.status.status_code == trace.StatusCode.UNSET
+    assert get_current_trace_id() is None

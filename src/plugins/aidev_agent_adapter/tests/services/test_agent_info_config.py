@@ -493,7 +493,7 @@ async def test_openclaw_run_routes_model_through_local_proxy_without_engine_cred
     monkeypatch.setattr(runner.sys, "platform", "linux")
     monkeypatch.setattr(runner.Path, "cwd", staticmethod(lambda: Path("/app/workspace")))
     monkeypatch.setattr(runner.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(runner, "configure_relay_otel", lambda: ())
+    monkeypatch.setattr(runner, "configure_relay_otel", lambda app_code: ())
 
     @asynccontextmanager
     async def noop_receiver(_settings, *, suppress_tool_spans):

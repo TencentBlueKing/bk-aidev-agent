@@ -470,9 +470,9 @@ def test_openclaw_telemetry_modes(monkeypatch, prompt, provider, endpoint, expec
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     if endpoint:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
-    monkeypatch.setattr(openclaw_runner, "configure_relay_otel", lambda: "relay")
+    monkeypatch.setattr(openclaw_runner, "configure_relay_otel", lambda app_code: "relay")
     monkeypatch.setattr(openclaw_runner, "configure_otel", lambda *_: "direct")
-    settings = SimpleNamespace(openclaw_model_provider=provider)
+    settings = SimpleNamespace(openclaw_model_provider=provider, agent_app_code="demo")
     assert OpenClawLauncher().configure_telemetry(settings, prompt) == expected
 
 

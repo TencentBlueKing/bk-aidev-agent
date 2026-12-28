@@ -105,9 +105,9 @@ class BaseRuntimeRunner(RuntimeLauncher):
 
     def configure_telemetry(self, settings: Settings, prompt: str | None):
         if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
-            return configure_adapter_otel()
+            return configure_adapter_otel(settings.agent_app_code)
         if prompt is None or self.uses_platform_model(settings):
-            return configure_relay_otel()
+            return configure_relay_otel(settings.agent_app_code)
         return None
 
     def prepare_environment(self, settings: Settings, binary: str) -> None:
@@ -524,7 +524,9 @@ class BaseRuntimeRunner(RuntimeLauncher):
         async with AsyncExitStack() as stack:
             for provider in otel_providers or ():
                 stack.callback(provider.shutdown)
-            await stack.enter_async_context(extra_otel_export(extra_otel_targets, provider=tracer_provider))
+            await stack.enter_async_context(
+                extra_otel_export(extra_otel_targets, provider=tracer_provider, app_code=settings.agent_app_code)
+            )
             proxy = await self.setup_model_proxy(stack, settings)
             await self.setup_runtime_services(stack, settings, prompt)
             credential_store = CredentialStore(settings.access_token.get_secret_value())

@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
+from opentelemetry import trace
+from opentelemetry.instrumentation.utils import suppress_http_instrumentation
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from urllib3.exceptions import HTTPError
 
@@ -227,7 +229,11 @@ def _heartbeat_event() -> dict[str, Any]:
 class _ServingEventStream:
     """可安全中止底层 HTTP 响应的 NDJSON 事件流包装器，避免客户端断连后阻塞线程池或跨线程竞态关闭。"""
 
-    def __init__(self, response: Any, iterator: Generator[dict[str, Any], None, None]) -> None:
+    def __init__(
+        self, response: Any, iterator: Generator[dict[str, Any], None, None], span: trace.Span = trace.INVALID_SPAN
+    ) -> None:
+        self._span = span
+        self._end_lock = Lock()
         self._response = response
         self._iterator = iterator
         self._aborted = ThreadEvent()
@@ -238,7 +244,28 @@ class _ServingEventStream:
     def __next__(self) -> dict[str, Any]:
         if self._aborted.is_set():
             raise StopIteration
-        return next(self._iterator)
+        try:
+            event = next(self._iterator)
+        except StopIteration:
+            self._finish()
+            raise
+        except BaseException:
+            self._finish(error=True)
+            raise
+        if event["type"] == "RUN_ERROR":
+            with self._end_lock:
+                if self._span is not None:
+                    self._span.set_status(trace.StatusCode.ERROR)
+        return event
+
+    def _finish(self, *, error: bool = False) -> None:
+        with self._end_lock:
+            if self._span is None:
+                return
+            span, self._span = self._span, None
+        if error:
+            span.set_status(trace.StatusCode.ERROR)
+        span.end()
 
     def _shutdown_underlying_socket(self) -> bool:
         raw = getattr(self._response, "raw", None)
@@ -259,12 +286,14 @@ class _ServingEventStream:
         if self._aborted.is_set():
             return
         self._aborted.set()
+        self._finish()
         if not self._shutdown_underlying_socket():
             with suppress(Exception):
                 self._response.close()
 
     def close(self) -> None:
         self._aborted.set()
+        self._finish()
         with suppress(Exception):
             self._iterator.close()
         with suppress(Exception):
@@ -502,19 +531,39 @@ class ChannelGatewayServingClient:
 
         headers = self.build_headers(access_token=access_token, tenant_id=tenant_id, username=username)
         headers["Accept-Language"] = language
+        span = trace.get_tracer(__name__).start_span(
+            "POST " + _SERVING_PATH,
+            kind=trace.SpanKind.CLIENT,
+            attributes={"http.request.method": "POST", "url.path": _SERVING_PATH},
+        )
         try:
-            response = requests.post(
-                self.serving_url(),
-                json=payload,
-                headers=headers,
-                stream=True,
-                allow_redirects=False,
-                timeout=(10, self.timeout),
-            )
+            ctx = trace.set_span_in_context(span)
+            _PROPAGATOR.inject(headers, context=ctx)
+            client = span.get_span_context()
+            if client.is_valid and client != trace.get_current_span().get_span_context():
+                headers["X-Aidev-Serving-Span"] = trace.format_span_id(client.span_id)
+            return self._open_stream(payload, headers, session_code, run_id, span)
+        except BaseException:
+            span.set_status(trace.StatusCode.ERROR)
+            span.end()
+            raise
+
+    def _open_stream(self, payload, headers, session_code, run_id, span):
+        try:
+            with suppress_http_instrumentation():
+                response = requests.post(
+                    self.serving_url(),
+                    json=payload,
+                    headers=headers,
+                    stream=True,
+                    allow_redirects=False,
+                    timeout=(10, self.timeout),
+                )
         except requests.RequestException as exc:
             logger.warning("Channel Gateway request failed: %s", type(exc).__name__)
             raise ChannelGatewayError("调用 Channel Gateway 失败", status_code=502) from exc
 
+        span.set_attribute("http.response.status_code", response.status_code)
         if not 200 <= response.status_code < 300:
             try:
                 detail = ""
@@ -535,7 +584,7 @@ class ChannelGatewayServingClient:
                 response.close()
 
         return _ServingEventStream(
-            response, self._iter_serving_events(response, session_code=session_code, run_id=run_id)
+            response, self._iter_serving_events(response, session_code=session_code, run_id=run_id), span
         )
 
     def _iter_serving_events(
