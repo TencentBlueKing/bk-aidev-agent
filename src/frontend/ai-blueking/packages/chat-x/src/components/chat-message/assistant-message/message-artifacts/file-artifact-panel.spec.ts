@@ -131,10 +131,15 @@ describe('FileArtifactPanel', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { headers: { 'Content-Type': 'text/html' } })),
+    );
   });
 
   afterEach(() => {
     wrapper?.unmount();
+    vi.unstubAllGlobals();
   });
 
   it('应该渲染文件列表与数量', () => {
@@ -193,8 +198,8 @@ describe('FileArtifactPanel', () => {
     expect(wrapper.find('.ai-artifact-url-iframe-preview').exists()).toBe(false);
   });
 
-  it('pdf 文件应异步取链后用 iframe src 展示 preview_url', async () => {
-    const fetchSpy = vi.fn();
+  it('PDF 在线阅读页需使用 preview_url 并隔离，不能把下载地址当预览地址', async () => {
+    const fetchSpy = vi.fn(async () => new Response('', { headers: { 'Content-Type': 'text/html' } }));
     vi.stubGlobal('fetch', fetchSpy);
     const resolveArtifactUrls = vi.fn().mockResolvedValue({
       download_url: 'https://example.com/download.pdf',
@@ -206,7 +211,8 @@ describe('FileArtifactPanel', () => {
 
     const iframe = wrapper.find('.ai-artifact-url-iframe-preview');
     expect(iframe.attributes('src')).toBe('https://example.com/x.pdf');
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(iframe.attributes('sandbox')).toBe('allow-scripts');
+    expect(fetchSpy).toHaveBeenCalledExactlyOnceWith('https://example.com/x.pdf', expect.any(Object));
     expect(resolveArtifactUrls).toHaveBeenCalledTimes(1);
     expect(resolveArtifactUrls).toHaveBeenCalledWith(artifact);
     vi.unstubAllGlobals();
@@ -228,7 +234,10 @@ describe('FileArtifactPanel', () => {
 
     expect(fetchSpy).toHaveBeenCalledWith('https://example.com/page.html', expect.any(Object));
     const iframe = wrapper.find('.ai-artifact-html-preview');
-    expect(iframe.attributes('srcdoc')).toBe('<h1>hi</h1>');
+    expect(iframe.attributes('srcdoc')).toContain('<h1>hi</h1>');
+    expect(iframe.attributes('sandbox')).toBe('allow-scripts');
+    await wrapper.get('.ai-file-artifact-panel-preview-header-action').trigger('click');
+    expect(copyMock).toHaveBeenCalledWith('<h1>hi</h1>');
     vi.unstubAllGlobals();
   });
 
@@ -350,11 +359,9 @@ describe('FileArtifactPanel', () => {
     it('有输入框上下文时预览头展示引用，点击后按 outputId 插入', async () => {
       const insertMention = vi.fn();
       const artifact = createArtifact({ type: 'pdf', outputId: 'o1', name: '项目立项书.pdf' });
-      wrapper = mountPanel(
-        { activeId: artifact.outputId, artifacts: [artifact] },
-        undefined,
-        { [INPUT_MENTION_TOKEN]: { insertMention } },
-      ).wrapper;
+      wrapper = mountPanel({ activeId: artifact.outputId, artifacts: [artifact] }, undefined, {
+        [INPUT_MENTION_TOKEN]: { insertMention },
+      }).wrapper;
       await flushPromises();
 
       const actions = wrapper.findAll('.ai-file-artifact-panel-preview-header-action');

@@ -9,7 +9,7 @@ aiSummary: >
   useArtifactPreviewProvider 维护 activeArtifactId（值为 outputId），openPreview 命中文件并触发 onOpen 打开侧栏 Tab；
   并通过 getOnArtifactClick 封装 resolveArtifactUrls（每次重新取链，并发去重）；
   useArtifactPreviewConsumer 在后代注入同一套 API。SessionArtifact 即 AIFileInfo，会话内以 outputId 为唯一键。
-  正文加载与分类型渲染不在本 composable，由 FileArtifactPanel 内 ArtifactPreviewHost 完成（重载键 outputId:type）。
+  FileArtifactPanel 使用 download_url 预览文本类文件和图片，使用可 fetch 的 preview_url 预览 PDF 和在线阅读页。跨域读取需配置 CORS。
   FILE_ARTIFACT_TAB_NAME 标识固定「文件产物」Tab。
 relatedComponents:
   - slug: chat-container
@@ -30,7 +30,7 @@ Provider/Consumer 模式的文件产物预览状态管理。Provider 在 `ChatCo
 **职责边界**：
 
 - **本 composable**：向后代提供传入的 `artifacts` 列表，维护「命中文件」与「URL 解析」（每次重新取链 + 并发去重）；打开侧栏 Tab（`addCustomTab`）由容器通过 `onOpen` 注入
-- **不在本 composable**：聚合会话文件列表、渲染预览面板、按类型 fetch 正文 / iframe 展示 —— 分别由 `useMessageGroup.sessionArtifacts`、`FileArtifactPanel`、内部 `ArtifactPreviewHost` + `useArtifactPreviewLoader` 承担（预览重载键为 `outputId:type`）
+- `useMessageGroup.sessionArtifacts` 聚合会话文件列表，`FileArtifactPanel` 按文件类型加载和展示预览。切换 `outputId` 或 `type` 时重新加载。
 
 ## 函数签名
 
@@ -152,7 +152,10 @@ const handleCardClick = () => {
 
 ### 业务侧取链（ChatContainer `onArtifactClick`）
 
-文本类预览需要可 `fetch` 的 `download_url`；iframe 类需要 `preview_url`（一般为后台转好的 PDF）：
+按文件类型返回预览所需的链接。若要支持下载原文件，请提供 `download_url`。
+
+- 代码、Markdown、HTML 和纯文本通过 `fetch` 读取 `download_url`。HTML 在沙箱内显示，复制保留原文。图片直接使用 `download_url`。
+- PDF、Office 等文档预览只需 `preview_url`。请返回绝对 HTTP(S) 地址或以单个 `/` 开头的站内路径，确保浏览器可以 `fetch` 该地址，跨域时需配置 CORS。服务可提供 PDF 文件或 `text/html` 在线阅读页。
 
 ```typescript
 const onArtifactClick = async (file: AIFileInfo) => {
@@ -214,7 +217,9 @@ type SessionArtifact = AIFileInfo;
 
 /** onArtifactClick 返回值（snake_case） */
 type ArtifactUrlResult = {
+  /** 下载原文件，也用于文本类文件和图片预览 */
   download_url?: string;
+  /** 可 fetch 的 PDF 或在线阅读页地址 */
   preview_url?: string;
 };
 ```
@@ -250,7 +255,7 @@ sessionArtifacts 变化
 
 ## 设计特点
 
-- **职责单一**：composable 不直接调用 `useCustomTab`，侧栏 Tab 打开逻辑由 `onOpen` 注入；也不做正文 fetch / iframe 渲染
+- **职责单一**：`onOpen` 控制侧栏 Tab 的打开方式，面板负责加载和渲染预览
 - **ShallowRef 优先**：`activeArtifactId` 使用 `shallowRef`，避免不必要的深层响应式开销
 - **Consumer 兜底**：`useArtifactPreviewConsumer` 无 Provider 时返回 `undefined`，文件卡片在无容器上下文时自动不可点击
 - **与 useCustomTab 协作**：点击卡片走 `addCustomTab`（展开 + 选中）；容器初始化时通过 `defaultTab` 常驻挂载（不展开；`order: -1` 排在首位），无产物也不移除，由面板展示空态

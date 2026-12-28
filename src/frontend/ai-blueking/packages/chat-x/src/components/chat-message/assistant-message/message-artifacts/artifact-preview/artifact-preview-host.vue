@@ -48,8 +48,17 @@
       :name="file?.name"
       :url="downloadUrl"
     />
+    <object
+      v-else-if="renderer === 'pdf'"
+      :aria-label="file.name"
+      class="ai-artifact-preview-host-pdf"
+      :data="previewUrl"
+      type="application/pdf"
+    >
+      {{ t('预览加载失败') }}
+    </object>
     <UrlIframePreview
-      v-else
+      v-else-if="renderer === 'urlIframe'"
       :url="previewUrl"
     />
   </div>
@@ -103,6 +112,12 @@
     width: 100%;
     height: 100%;
     font-size: var(--ai-font-size, 12px);
+
+    &-pdf {
+      width: 100%;
+      height: 100%;
+      border: none;
+    }
 
     &-loading {
       display: flex;

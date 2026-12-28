@@ -79,7 +79,7 @@ describe('preview-strategy', () => {
     }
   });
 
-  it('二进制文档与未知类型统一走 preview_url iframe', () => {
+  it('二进制文档与未知类型都使用 preview_url，实际渲染方式取决于响应类型', () => {
     for (const type of ['pdf', 'docx', 'xlsx', 'pptx', 'csv', 'unknown-ext']) {
       expect(getArtifactPreviewStrategy(type)).toEqual({
         load: 'preview_url',

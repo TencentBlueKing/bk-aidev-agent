@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-28 20:28:08
+
+修复普通会话和分享页预览文件产物时，脚本可能访问宿主页面的问题。
+
+### Fixed
+
+- HTML 文件和在线阅读页在沙箱中运行，保留脚本交互，禁止访问宿主页面的 DOM 和存储。在线阅读页仅接受 HTTP(S) 地址或以单个 `/` 开头的站内路径。
+
+### Changed
+
+- **HTML 报告**限制外部资源加载和接口请求。请将脚本和样式内联到文件中，图片和字体使用 `data:` 地址嵌入。
+- **PDF 和 Office 文档**预览会先通过 `fetch` 读取 `onArtifactClick` 返回的 `preview_url`。跨域时，预览服务需配置 CORS。返回在线阅读页（`text/html`）时，链接还需支持重复访问和 iframe 嵌入。
+- **PDF 文件**（含 Office 转码结果）完整读取并校验后，由浏览器内置阅读器展示。请确认浏览器已启用 PDF 预览，且宿主页面的内容安全策略（CSP）允许 `object` 加载 `blob:` 地址。
+
+详见[文件产物预览接入说明](./wikis/components/message/file-artifact-panel.md#预览机制)。
+
 ## 2026-12-21 17:38:22
 
 ### Breaking Changes · ChatContainer 统一使用 features

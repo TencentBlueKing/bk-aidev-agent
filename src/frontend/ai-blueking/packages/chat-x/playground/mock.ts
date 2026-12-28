@@ -214,7 +214,7 @@ export const MOCK_SHORTCUTS = [
 // ---------------------------------------------------------------------------
 // 文件产物 Mock（元信息 + 正文；download_url / preview_url 由 onArtifactClick 异步返回）
 // txt / markdown / html：Blob URL，供前端 fetch 后原生渲染
-// pdf / jpg：仍走 preview_url iframe（后台转 pdf 的模拟）
+// PDF 模拟后台转码后的 preview_url，图片通过 download_url 展示原图
 // ---------------------------------------------------------------------------
 
 /** txt：纯文本预览正文 */
@@ -258,11 +258,12 @@ export const MOCK_ARTIFACT_MARKDOWN_CONTENT = `# 蓝鲸可观测 · 系统配置
 
 | 文件类型 | 加载方式 | 渲染 |
 | --- | --- | --- |
-| \`html\` | \`download_url\` → fetch | iframe \`srcdoc\` |
+| \`html\` | \`download_url\` → fetch | 沙箱内的 HTML 预览 |
 | \`txt\` | \`download_url\` → fetch | 浏览器纯文本（\`pre\`） |
 | \`markdown\` / \`md\` | \`download_url\` → fetch | 项目 \`MarkdownContent\` |
 | \`json\` | \`download_url\` → fetch | 纯文本（同 txt） |
-| \`pdf\` / \`jpg\` | \`preview_url\` | iframe（后台转 PDF） |
+| \`pdf\` | \`preview_url\` → fetch | 浏览器内置 PDF 阅读器 |
+| \`jpg\` | \`download_url\` | 原图 |
 
 ## 3. 接入示例
 
@@ -678,7 +679,7 @@ const MOCK_EXTENDED_ARTIFACTS: AIFileInfo[] = [
     size: 2_097_152,
     type: 'pptx',
   },
-  // 未登记扩展名：预期落 unknown 图标 + preview_url iframe 兜底
+  // 未登记扩展名：展示 unknown 图标，预览后台转码的 PDF
   {
     name: '巡检原始数据包.zip',
     outputId: 'artifact-zip',
@@ -742,7 +743,7 @@ const MOCK_ARTIFACT_STATIC_URL: Record<string, MockArtifactUrl> = {
     preview_url: MOCK_PDF_PREVIEW_URL,
   },
   'artifact-json': {},
-  // 图片类走 <img src=preview_url>，preview_url 必须是真实图片而非转码 PDF
+  // 图片使用 download_url 展示原图
   'artifact-jpg': {
     download_url: 'https://picsum.photos/seed/bk-observe/1200/800.jpg',
     preview_url: 'https://picsum.photos/seed/bk-observe/1200/800.jpg',

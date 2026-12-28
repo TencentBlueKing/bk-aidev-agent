@@ -27,7 +27,7 @@ import { type AIFileKind, resolveFileKind } from '../../../../../utils/file-type
 
 export type ArtifactPreviewLoadStrategy = 'preview_url' | 'text_from_download';
 
-export type ArtifactPreviewRendererKind = 'code' | 'html' | 'image' | 'markdown' | 'txt' | 'urlIframe';
+export type ArtifactPreviewRendererKind = 'code' | 'html' | 'image' | 'markdown' | 'pdf' | 'txt' | 'urlIframe';
 
 export type ArtifactPreviewStrategy = {
   load: ArtifactPreviewLoadStrategy;
@@ -44,6 +44,6 @@ const KIND_STRATEGY_MAP: Record<AIFileKind, ArtifactPreviewStrategy> = {
   text: { load: 'text_from_download', renderer: 'txt' },
 };
 
-/** 按文件类型解析预览加载策略与渲染器；未登记的类型默认 preview_url iframe */
+/** 未登记的类型也由后端提供 preview_url，加载响应后再区分网页与 PDF。 */
 export const getArtifactPreviewStrategy = (type?: string, name?: string): ArtifactPreviewStrategy =>
   KIND_STRATEGY_MAP[resolveFileKind(type, name)];
