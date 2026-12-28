@@ -41,6 +41,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 from aidev_agent.config import BKAI_AGENT_MAX_INPUT_ATTRIBUTE_LENGTH, BKAI_AGENT_MAX_OUTPUT_ATTRIBUTE_LENGTH
 from aidev_agent.pydantic_models import ExecuteKwargs
 from aidev_agent.utils.tool_result import is_error_content
+from aidev_agent.utils.tracing import record_span_error
 
 from .metrics import AgentMetrics, get_agent_metrics
 from .resilience import (
@@ -234,10 +235,9 @@ class BkAidevAgentInjector:
 
         if error is not None:
             # 执行过程中发生异常，标记为失败
+            error_description = record_span_error(self.root_span, error)
             _set_span_attribute(self.root_span, "agent.status", "failed")
-            _set_span_attribute(self.root_span, "agent.error_message", str(error))
-            self.root_span.set_status(Status(StatusCode.ERROR, str(error)))
-            self.root_span.record_exception(error)
+            _set_span_attribute(self.root_span, "agent.error_message", error_description)
         else:
             # 正常结束，标记为成功
             _set_span_attribute(self.root_span, "agent.status", "completed")
@@ -700,9 +700,7 @@ class BkAidevAgentCallbackHandler(AsyncCallbackHandler):
             return
         span = self.spans[run_id].span
         # 错误类型恒写（gen_ai 语义键）：异常类名，取不到时兜底 _OTHER
-        _set_span_attribute(span, "error.type", type(error).__name__ or "_OTHER")
-        span.set_status(Status(StatusCode.ERROR, str(error)))
-        span.record_exception(error)
+        record_span_error(span, error, error_type_attr="error.type")
         self._end_span(span, run_id)
 
     def _create_llm_span(
@@ -771,9 +769,7 @@ class BkAidevAgentCallbackHandler(AsyncCallbackHandler):
         except BaseException as e:
             if span is not None:
                 with suppress(Exception):
-                    span.set_status(Status(StatusCode.ERROR, str(e)))
-                with suppress(Exception):
-                    span.record_exception(e)
+                    record_span_error(span, e)
             raise
         finally:
             if span is not None:
