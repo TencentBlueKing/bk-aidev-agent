@@ -26,13 +26,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
-RELOAD_TIMEOUT = 15.0
+RELOAD_TIMEOUT = 60.0
 
 
 def _reload_timeout() -> float:
     """Adapter 环境变量 AIDEV_OPENCLAW_RELOAD_TIMEOUT_SECONDS=5 可恢复旧预算。
 
-    默认 15 秒，覆盖连接至断开的整个确认过程。外层启动超时和各 RPC 自身的限制仍可提前终止等待。
+    默认 60 秒，覆盖连接至断开的整个确认过程。外层启动超时和各 RPC 自身的限制仍可提前终止等待。
     """
     try:
         value = float(os.environ.get("AIDEV_OPENCLAW_RELOAD_TIMEOUT_SECONDS", RELOAD_TIMEOUT))

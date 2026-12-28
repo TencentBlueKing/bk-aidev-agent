@@ -34,6 +34,7 @@ def test_runtime_spec_and_launcher_registry():
     assert isinstance(registry.get_runtime_launcher(EngineType.HERMES), HermesLauncher)
     assert isinstance(registry.get_runtime_launcher(EngineType.OPENCODE), OpenCodeLauncher)
     assert isinstance(registry.get_runtime_launcher(EngineType.PI), PiLauncher)
+    assert OpenClawLauncher.ready_timeout == compat_openclaw.GATEWAY_READY_TIMEOUT == 120
     assert HermesLauncher.ready_timeout == 60.0
     assert HermesLauncher.prewarm_sessions is True
     assert OpenCodeLauncher.prewarm_sessions is True
