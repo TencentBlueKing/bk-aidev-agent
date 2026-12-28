@@ -9,7 +9,7 @@ aiSummary: >
   通过 features 控制引导、停止、消息工具、输入、折叠和定位器。透传 models / selectedModel；支持 welcomeTitle 与 #welcome。
   侧栏展开/折叠由外部 v-model:asideCollapsed 严格受控（传入后以外部值为准，内部展开动作仅发 update 事件），不再依赖执行数据或文件产物有无；无数据时侧栏照常展开并展示空态。
   侧栏固定从右侧展开（无 placement prop），且不再内置折叠按钮。
-  「文件产物」Tab 常驻挂载。
+  「文件产物」Tab 通过 onArtifactClick 获取链接。文本类文件和图片用 download_url，其他文档用可 fetch 的 preview_url，跨域需配置 CORS。
   features.messageMinimap（默认 true）把内部消息定位器挂在主栏左侧；提问超过 4 条且未替换默认消息槽时展示，hover 预览问答，点击只滚动消息列表。
   源码位置：src/components/chat-container/chat-container.vue。
 relatedComponents:
@@ -707,7 +707,10 @@ ai-chat-container（:data-ai-size="size"）
 - **主动打开**：点击 AI 回复中的文件卡片（[ArtifactFileCard](/components/message/assistant-message)）时，容器通过 `useArtifactPreviewProvider` 以 `outputId` 命中该文件，再 `addCustomTab` 展开侧栏并选中「文件产物」
 - **排序 / 关闭**：`order: -1` 排在缺省权重 `100` 的自定义 Tab 之前，`closable: false` 隐藏默认关闭按钮
 - **命中态维护**：产物列表为空时清空命中；命中项已不在列表时回落到第一个 `outputId`
-- **内容**：`loadOnSelect: false`，由 `data.component` 中的 [FileArtifactPanel](/components/message/file-artifact-panel) 消费 Provider，无需 `onCustomTabChange`。预览委托内部 `ArtifactPreviewHost`：代码 / Markdown / HTML / 文本拉取 `download_url` 正文，图片使用 `preview_url` 展示，其余二进制文件用 `preview_url` iframe（一般为后台转好的 PDF）
+- [FileArtifactPanel](/components/message/file-artifact-panel) 通过 `onArtifactClick` 获取链接，无需配置 `onCustomTabChange`。
+  - 代码、Markdown、HTML 和纯文本通过 `fetch` 读取 `download_url`，图片直接展示 `download_url`。HTML 在沙箱中运行，支持内联脚本、内联样式及 `data:` 图片和字体。外部请求受限，复制保留原文。
+  - 其他文档预览只需 `preview_url`，可用绝对 HTTP(S) 地址或以单个 `/` 开头的站内路径。地址须支持 `fetch`，跨域时需配置 CORS。PDF（含 Office 转码结果）由浏览器内置阅读器展示，`text/html` 在线阅读页在沙箱中打开。
+  - 预览加载失败时可重试。要支持下载原文件，请同时提供 `download_url`。
 - **状态管理**：命中、切换与 URL 解析由 [useArtifactPreview](/composables/use-artifact-preview) 提供（每次重新取链，不缓存结果；同文件进行中的请求去重）；正文加载与分类型渲染由 Host 内部完成
 - **未传 `onArtifactClick`**：下载按钮隐藏，预览区展示无数据
 
@@ -762,7 +765,7 @@ ai-chat-container（:data-ai-size="size"）
     },
   ])
 
-  /** 文本类预览依赖 download_url；iframe 类依赖 preview_url */
+  /** 文本类和图片用 download_url，PDF 和 Office 文档用可 fetch 的 preview_url */
   const onArtifactClick = async (file: AIFileInfo) => {
     const res = await api.getArtifactUrls(file.outputId)
     return {
@@ -1326,7 +1329,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 | timezone                  | `string`                                                                                 | —         | 消息时间展示所用的 IANA 时区名（如 `Asia/Shanghai`）；经 `useGlobalConfig` 注入，未配置时按浏览器时区展示，详见 [MessageTime](/components/feedback/message-time) |
 | welcomeTitle              | `string`                                                                                 | —         | 欢迎页标题；未传时默认展示「你好，我是小鲸」                                                                                         |
 | onCustomTabChange         | `(tab: CustomTab) => Promise<any>`                                                       | —         | 自定义 Tab 切换回调，返回值作为 Tab 组件 props                                                                                       |
-| onArtifactClick           | `(file: AIFileInfo) => Promise<{ download_url?: string; preview_url?: string }>`          | —         | 异步获取下载 / 预览链接（每次调用重新获取，无缓存；同文件并发去重）。文本类预览依赖 `download_url`，iframe 类依赖 `preview_url`；未传则隐藏下载、预览无数据 |
+| onArtifactClick           | `(file: AIFileInfo) => Promise<{ download_url?: string; preview_url?: string }>`          | —         | 每次重新获取链接，同一文件的并发请求合并。文本类文件和图片用 `download_url`，其他文档用可 `fetch` 的 `preview_url`。未传回调时隐藏下载按钮，预览区展示空态 |
 
 > 分支会话：AI 消息工具栏内置「新建分支会话」（`tool.id === 'fork'`，经 `onAgentAction` 通知业务方调用接口并切换会话，返回未决 `Promise` 期间按钮自动展示 loading 并保持工具栏可见）；分支会话中的「从其他会话中继续」分隔线点击经继承自 MessageContainer 的 `onForkSourceClick(forkInfo, message)` 回调（支持返回 `Promise` 自动展示分隔线 loading），容器透传给默认 `MessageContainer`，自定义 `#default` 时也在作用域里提供。
 

@@ -126,7 +126,7 @@ const doubled = computed(() => count.value * 2);
   ];
 
   // 文件产物（AIFileInfo 元信息；下载/预览链路由 ChatContainer.onArtifactClick 异步获取）
-  // 侧栏按类型分派：html / markdown|md / txt / json → download_url 正文；pdf / jpg → preview_url iframe
+  // 文本类和图片使用 download_url，PDF 等文档使用支持 fetch 的 preview_url
   const artifactsProperty = {
     artifacts: [
       { name: '监控大盘周报.html', outputId: 'output-html', size: 10240, type: 'html' },
@@ -642,10 +642,10 @@ AI 可在一次回复中发起多个工具调用，组件依次渲染：
 | ---- | --------- | -------- | ---- |
 | 源码 / 配置 | `py` / `ts` / `json` / `yaml` / `Dockerfile` | `download_url` | highlight.js 高亮 |
 | Markdown | `md` / `markdown` | `download_url` | MarkdownContent 富文本 |
-| HTML | `html` / `htm` | `download_url` | `<iframe srcdoc>` 真实渲染 |
+| HTML | `html` / `htm` | `download_url` | 沙箱内展示自包含的交互报告 |
 | 纯文本 | `txt` / `rst` | `download_url` | `<pre>` |
-| 图片 | `png` / `jpg` / `svg` | `preview_url` | `<img>` |
-| 其余（含未知类型） | `pdf` / `docx` / `xlsx` | `preview_url` | iframe（一般为后台转好的 PDF） |
+| 图片 | `png` / `jpg` / `svg` | `download_url` | `<img>` |
+| 其余（含未知类型） | `pdf` / `docx` / `xlsx` | 可 `fetch` 的 `preview_url` | 原生 PDF 阅读器或沙箱内的在线阅读页 |
 
 `type` 为扩展名字符串（大小写不敏感），缺省时回退文件名推断；`md` 与 `markdown` 等价。预览重载、重试与取链约定见 [FileArtifactPanel 预览机制](/components/message/file-artifact-panel#预览机制)。
 

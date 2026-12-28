@@ -25,6 +25,7 @@
  */
 import { onBeforeUnmount, shallowRef } from 'vue';
 
+import { loadDocumentPreview } from './preview-security';
 import { getArtifactPreviewStrategy } from './preview-strategy';
 
 import type { AIFileInfo, ArtifactUrlResult } from '../../../../../ag-ui/types/file';
@@ -54,6 +55,9 @@ export const useArtifactPreviewLoader = (options: {
   let loadSeq = 0;
 
   const resetPayload = () => {
+    if (renderer.value === 'pdf' && previewUrl.value) {
+      URL.revokeObjectURL(previewUrl.value);
+    }
     content.value = '';
     previewUrl.value = '';
     downloadUrl.value = '';
@@ -63,16 +67,15 @@ export const useArtifactPreviewLoader = (options: {
     const seq = ++loadSeq;
     abortController?.abort();
     abortController = undefined;
+    resetPayload();
 
     const file = options.getFile();
     if (!file || !options.canResolve()) {
       status.value = 'empty';
-      resetPayload();
       return;
     }
 
     status.value = 'loading';
-    resetPayload();
 
     const strategy = getArtifactPreviewStrategy(file.type, file.name);
     renderer.value = strategy.renderer;
@@ -105,7 +108,7 @@ export const useArtifactPreviewLoader = (options: {
         return;
       }
 
-      // 图片由前端 img 直出，需原始文件地址；其余交给后端预览页 iframe
+      // 图片由前端 img 直出，需原始文件地址。
       if (strategy.renderer === 'image') {
         if (!urls.download_url) {
           status.value = 'empty';
@@ -120,12 +123,19 @@ export const useArtifactPreviewLoader = (options: {
         status.value = 'empty';
         return;
       }
-      previewUrl.value = urls.preview_url;
+      const controller = new AbortController();
+      abortController = controller;
+      const result = await loadDocumentPreview(urls.preview_url, urls.download_url, controller.signal);
+      if (controller.signal.aborted || seq !== loadSeq) return;
+      renderer.value = result.renderer;
+      previewUrl.value = result.renderer === 'pdf' ? URL.createObjectURL(result.file) : result.url;
       status.value = 'ready';
     } catch {
       if (seq !== loadSeq || abortController?.signal.aborted) {
         return;
       }
+      // 收到响应头即可判定部分预览不可用，及时停止读取剩余文件。
+      abortController?.abort();
       status.value = 'error';
     }
   };
@@ -133,6 +143,7 @@ export const useArtifactPreviewLoader = (options: {
   const dispose = () => {
     loadSeq += 1;
     abortController?.abort();
+    resetPayload();
   };
 
   onBeforeUnmount(dispose);

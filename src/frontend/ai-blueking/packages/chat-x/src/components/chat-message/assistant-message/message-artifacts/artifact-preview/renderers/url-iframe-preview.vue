@@ -1,11 +1,19 @@
 <template>
   <iframe
+    v-if="previewUrl"
     class="ai-artifact-url-iframe-preview"
-    :src="url"
+    referrerpolicy="no-referrer"
+    sandbox="allow-scripts"
+    :src="previewUrl"
   />
 </template>
 <script setup lang="ts">
-  defineProps<{ url: string }>();
+  import { computed } from 'vue';
+
+  import { resolvePreviewUrl } from '../preview-security';
+
+  const props = defineProps<{ url: string }>();
+  const previewUrl = computed(() => resolvePreviewUrl(props.url));
 </script>
 <style lang="scss">
   .ai-artifact-url-iframe-preview {

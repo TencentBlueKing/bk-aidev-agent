@@ -1,10 +1,14 @@
 <template>
   <iframe
     class="ai-artifact-html-preview"
-    :srcdoc="content"
+    referrerpolicy="no-referrer"
+    sandbox="allow-scripts"
+    :srcdoc="buildHtmlPreviewDocument(content)"
   />
 </template>
 <script setup lang="ts">
+  import { buildHtmlPreviewDocument } from '../preview-security';
+
   defineProps<{ content: string }>();
 </script>
 <style lang="scss">

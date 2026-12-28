@@ -6,10 +6,9 @@ domain: message
 description: 汇总当前会话全部文件产物，支持搜索、选中与分类型预览，挂载在 ChatContainer 侧栏「文件产物」Tab。
 aiSummary: >
   汇总当前会话的 AI 文件产物、用户附件及输入区已上传待发送文件（按 outputId 去重），支持关键词搜索、列表选中、复制、引用到输入框与下载；
-  预览区委托 ArtifactPreviewHost：由 resolveFileKind 把扩展名归入 code / markdown / html / text / image / binary 六类，
-  前四类走 text_from_download 拉正文（code 交给 highlight.js 高亮），image / binary 走 preview_url；
-  download_url / preview_url 经 onArtifactClick 每次异步获取（无 URL 缓存，并发去重）；
-  预览重载键为 outputId:type；重试再次调用 load() 重新取链。
+  代码、Markdown、HTML、纯文本和图片使用 download_url。HTML 在沙箱中预览，复制保留原文。
+  其余文件使用可 fetch 的 preview_url，跨域需配置 CORS。在线阅读页在沙箱中打开，PDF 由浏览器内置阅读器展示。
+  onArtifactClick 每次重新获取链接，同一文件的并发请求合并。切换 outputId 或 type、点击重试时重新加载。
   源码位置：src/components/chat-message/assistant-message/message-artifacts/file-artifact-panel.vue。
 relatedComponents:
   - slug: assistant-message
@@ -99,7 +98,7 @@ exportStatus: internal
   const { setActiveArtifactId } = useArtifactPreviewProvider({
     artifacts: computed(() => sessionArtifacts),
     getOnArtifactClick: () => async file => {
-      // 文本类返回可 fetch 的 download_url；iframe 类返回 preview_url
+      // 文本类和图片用 download_url，PDF 和 Office 文档用可 fetch 的 preview_url
       const res = await api.getArtifactUrls(file.outputId)
       return { download_url: res.download_url, preview_url: res.preview_url }
     },
@@ -110,7 +109,7 @@ exportStatus: internal
 </script>
 ```
 
-**渲染效果**（点击左侧列表切换类型；文本类直渲染，PDF 走 iframe。Mock 取链约 600ms）
+**渲染效果**（点击左侧列表切换文件，PDF 使用浏览器内置阅读器）
 
 <div class="demo">
   <div style="height: 480px; border: 1px solid #dcdee5; border-radius: 8px; overflow: hidden;">
@@ -196,7 +195,7 @@ ArtifactFileCard（点击文件卡片）
                       ├─ 下载 → resolveArtifactUrls + triggerArtifactDownload
                       └─ ArtifactPreviewHost
                            ├─ useArtifactPreviewLoader（策略 + fetch / 取链，防竞态）
-                           └─ CodePreview | HtmlPreview | ImagePreview | MarkdownPreview | TxtPreview | UrlIframePreview
+                           └─ CodePreview | HtmlPreview | ImagePreview | MarkdownPreview | TxtPreview | UrlIframePreview | 原生 PDF 阅读器
 
 容器初始化
   └─ useCustomTabProvider({ defaultTab: FILE_ARTIFACT_TAB }) 常驻挂载（不展开侧栏）；order:-1 排在首位，
@@ -232,23 +231,29 @@ ArtifactFileCard（点击文件卡片）
 
 ## 预览机制
 
-预览分两步：先由 `resolveFileKind(type, name)`（`src/utils/file-type.ts`）把扩展名归入六个**分类**，再由 `getArtifactPreviewStrategy` 查表得到 **加载方式** 与 **渲染器**。面板与 Host 都不写死具体扩展名分支，后台新增文件类型时只需在分类表里补一行。
+面板根据文件扩展名选择预览方式。`onArtifactClick` 按下表返回预览所需的地址。要支持下载原文件，请同时提供 `download_url`。
 
-| 分类 | 覆盖扩展名 | load | 取链字段 | renderer |
-| ---- | ---------- | ---- | -------- | -------- |
-| `code` | `py` `js` `mjs` `cjs` `ts` `tsx` `jsx` `vue` `go` `rs` `rb` `java` `kt` `swift` `c` `h` `cpp` `hpp` `cs` `php` `lua` `r` `scala` `dart` `sh` `bash` `zsh` `ps1` `sql` `css` `scss` `less` `json` `jsonc` `yaml` `yml` `toml` `ini` `cfg` `conf` `env` `xml` `tex` `Dockerfile` `Makefile` `gitignore` `dockerignore` `editorconfig` | `text_from_download` | `download_url` → `fetch` 正文 | `CodePreview`（highlight.js 高亮） |
-| `markdown` | `md` `markdown` | `text_from_download` | 同上 | `MarkdownPreview`（`MarkdownContent`） |
-| `html` | `html` `htm` | `text_from_download` | 同上 | `HtmlPreview`（`<iframe srcdoc>`） |
-| `text` | `txt` `rst` | `text_from_download` | 同上 | `TxtPreview`（`<pre>`） |
-| `image` | `png` `jpg` `jpeg` `svg` | `preview_url` | `preview_url` | `ImagePreview`（`<img>`，`object-fit: contain`） |
-| `binary` | `pdf` `docx` `xlsx` `xlsm` `xls` `pptx` `csv` `tsv`，以及**所有未登记的扩展名** | `preview_url` | `preview_url` | `UrlIframePreview`（`<iframe src>`，一般为后台转好的 PDF） |
+| 分类 | 覆盖扩展名 | 预览所需字段 | 展示方式 |
+| ---- | ---------- | ------------ | -------- |
+| `code` | `py` `js` `mjs` `cjs` `ts` `tsx` `jsx` `vue` `go` `rs` `rb` `java` `kt` `swift` `c` `h` `cpp` `hpp` `cs` `php` `lua` `r` `scala` `dart` `sh` `bash` `zsh` `ps1` `sql` `css` `scss` `less` `json` `jsonc` `yaml` `yml` `toml` `ini` `cfg` `conf` `env` `xml` `tex` `Dockerfile` `Makefile` `gitignore` `dockerignore` `editorconfig` | `download_url` | highlight.js 代码高亮 |
+| `markdown` | `md` `markdown` | `download_url` | Markdown 富文本 |
+| `html` | `html` `htm` | `download_url` | 沙箱内展示 HTML，复制时保留原文 |
+| `text` | `txt` `rst` | `download_url` | 纯文本 |
+| `image` | `png` `jpg` `jpeg` `svg` | `download_url` | 原图等比缩放 |
+| `binary` | `pdf` `docx` `xlsx` `xlsm` `xls` `pptx` `csv` `tsv` 及未登记的扩展名 | `preview_url` | 浏览器内置 PDF 阅读器或沙箱内的在线阅读页 |
+
+**HTML 报告**通过 `fetch` 读取正文。请把脚本和样式内联到 HTML 中，图片和字体用 `data:` 地址嵌入。外部资源加载和接口请求受限，内联脚本还需符合宿主页面的内容安全策略（CSP）。
+
+**PDF 和 Office 等文档**的 `preview_url` 应来自可信的预览服务。可使用绝对 HTTP(S) 地址或以单个 `/` 开头的站内路径。地址须允许浏览器 `fetch`，跨域时预览服务需配置 CORS。
+
+- **PDF 文件**（含 Office 转码结果）建议返回 `Content-Type: application/pdf`。面板读取完整文件，校验响应类型和 PDF 文件头后，使用浏览器内置阅读器展示。浏览器需启用 PDF 预览，宿主 CSP 需允许 `object` 加载 `blob:` 地址。
+- **在线阅读页**应返回 `Content-Type: text/html`。面板先读取响应类型，再用隔离的 iframe 打开同一地址。请确保链接允许重复访问并支持嵌入。
 
 关于类型解析：
 
 - `AIFileInfo.type` 为**扩展名字符串**（如 `'pdf'` / `'py'`）或无扩展名的文件名（如 `'Dockerfile'`），大小写不敏感
 - `type` 缺省时回退 `name` 推断；`报告.final.xlsx` 取 `xlsx`，`.gitignore` 取 `gitignore`
 - `md` 为后台扩展名别名，与 `markdown` 等价，共用 Markdown 直渲染
-- 未登记的扩展名一律落入 `binary` 走后台预览，前端不会因为新类型报错
 
 `CodePreview` 的语言由扩展名映射到 highlight.js（`vue → xml`、`tsx → typescript`、`env / cfg / conf → ini` 等，其余交给 hljs 自身别名表，识别不了则按 `plaintext` 转义输出）。单文件超过 300KB 时跳过高亮直接转义，避免同步解析阻塞主线程。
 
@@ -259,7 +264,7 @@ ArtifactFileCard（点击文件卡片）
 | `loading` | 预览区 [MessageLoading](/components/helper/message-loading) |
 | `ready` | 对应 renderer 渲染 |
 | `empty` | 「暂无可预览的文件」（无文件 / 未传 `onArtifactClick` / 缺所需 URL） |
-| `error` | 「预览加载失败」+ 重试按钮 |
+| `error` | 显示「预览加载失败」，可点击「重试」。若已提供 `download_url`，也可从预览区顶部下载原文件 |
 
 ### 重载与取链约定
 
@@ -277,6 +282,7 @@ message-artifacts/
 ├── file-artifact-panel.vue          # 列表 + 下载头 + 挂载 Host
 └── artifact-preview/
     ├── artifact-preview-host.vue    # 状态机 UI + 分派 renderer
+    ├── preview-security.ts          # HTML 沙箱策略、预览地址与 PDF 校验
     ├── preview-strategy.ts          # getArtifactPreviewStrategy（分类 → 策略查表）
     ├── use-artifact-preview-loader.ts
     └── renderers/
