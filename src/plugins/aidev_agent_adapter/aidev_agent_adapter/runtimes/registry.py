@@ -7,24 +7,13 @@ from pathlib import Path
 
 from .base import RuntimeLauncher
 from .driver import EngineDriver, get_engine_driver
-from .hermes.runner import HermesLauncher
-from .openclaw.runner import OpenClawLauncher
-from .opencode.runner import OpenCodeLauncher
-from .pi.runner import PiLauncher
-from ..enums import EngineType
+from .launchers import _LAUNCHERS
 from ..packages import handoff_v1
 from ..packages.isolation import clear_runner_ticket, harden_process, store_runner_ticket
 from ..packages.storage import write_private
 from ..protocols.models import load_settings
 from ..services import upgrade
 from ..telemetry import progress
-
-_LAUNCHERS: dict[str, RuntimeLauncher] = {
-    EngineType.OPENCLAW: OpenClawLauncher(),
-    EngineType.HERMES: HermesLauncher(),
-    EngineType.OPENCODE: OpenCodeLauncher(),
-    EngineType.PI: PiLauncher(),
-}
 
 
 def get_runtime_launcher(engine: str) -> RuntimeLauncher:
@@ -76,6 +65,22 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
             profile.update(
                 version=settings.version, source_revision=settings.source_revision, generation=settings.generation
             )
+        environment["AIDEV_UPGRADE_PREPARED_NS"] = str(change.prepared_at)
+        environment.pop("AIDEV_RELOAD_PROOF", None)
+        if change.reload:
+            environment["AIDEV_RELOAD_PROOF"] = change.reload["proof"]
+            if settings.config_source != "agent_info":
+                environment["AIDEV_PREVIEW_CONFIG"] = json.dumps({"mcp_server_config": change.reload["mcp"]})
+            profile["engine_env"] = {
+                k: v
+                for k, v in profile.get("engine_env", {}).items()
+                if not k.startswith("AIDEV_MCP_") and k != "AIDEV_ACCESS_TOKEN"
+            }
+        for field in ("traceparent", "tracestate"):
+            name = "AIDEV_STARTUP_" + field.upper()
+            environment.pop(name, None)
+            if field in change.carrier:
+                environment[name] = change.carrier[field]
         environment["AIDEV_ADAPTER_CONFIG"] = json.dumps(profile)
         environment["AIDEV_ACCESS_TOKEN"] = settings.access_token.get_secret_value()
         environment.pop("AIDEV_STARTUP_PROGRESS_URL", None)

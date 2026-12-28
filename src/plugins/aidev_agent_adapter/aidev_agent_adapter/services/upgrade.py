@@ -7,12 +7,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from contextvars import ContextVar
 from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..protocols.models import Settings
 
+TIMINGS: ContextVar[dict | None] = ContextVar("upgrade_timings", default=None)
 PACKAGE = "aidev-agent-adapter"
 CURRENT_VERSION = version(PACKAGE)
 _VERSION = re.compile(
@@ -21,14 +24,42 @@ _VERSION = re.compile(
 )
 _PRE_RANK = {"a": 0, "b": 1, "rc": 2}
 _PROBE = """
+import ast
 import sys
-from importlib.metadata import version
+from importlib.metadata import distribution, version
+from importlib.util import find_spec
 from pathlib import Path
-from aidev_agent_adapter import cli
-from aidev_agent_adapter.services.upgrade import CURRENT_VERSION
-if CURRENT_VERSION != sys.argv[1] or version("aidev-agent-adapter") != sys.argv[1]:
+try:
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+except ImportError:
+    from pip._vendor.packaging.requirements import Requirement
+    from pip._vendor.packaging.specifiers import SpecifierSet
+
+root = Path(sys.argv[2]).resolve()
+dist = distribution("aidev-agent-adapter")
+package = root / "aidev_agent_adapter"
+if dist.name != "aidev-agent-adapter" or dist.version != sys.argv[1] or dist.locate_file("").resolve() != root:
     sys.exit(1)
-if not Path(cli.__file__).is_relative_to(sys.argv[2]):
+if Path(find_spec("aidev_agent_adapter").origin).resolve() != package / "__init__.py":
+    sys.exit(1)
+if not any(ep.group == "console_scripts" and ep.name == dist.name and ep.value == "aidev_agent_adapter.cli:main"
+           for ep in dist.entry_points):
+    sys.exit(1)
+if not SpecifierSet(dist.metadata.get("Requires-Python","")).contains(".".join(map(str,sys.version_info[:3]))):
+    sys.exit(1)
+for raw in dist.requires or ():
+    req = Requirement(raw)
+    if (not req.marker or req.marker.evaluate({"extra":""})) and not req.specifier.contains(version(req.name),prereleases=True):
+        sys.exit(1)
+for required in ("cli.py","services/upgrade.py","runtimes/registry.py","services/runner.py"):
+    if not (package/required).is_file():
+        sys.exit(1)
+for source in package.rglob("*.py"):
+    if not source.resolve().is_relative_to(package):
+        sys.exit(1)
+    compile(source.read_bytes(),str(source),"exec")
+if not any(isinstance(node,ast.FunctionDef) and node.name=="main" for node in ast.parse((package/"cli.py").read_bytes()).body):
     sys.exit(1)
 """
 
@@ -36,10 +67,13 @@ if not Path(cli.__file__).is_relative_to(sys.argv[2]):
 class RestartAdapter(Exception):
     """退出引擎及代理上下文后再替换进程，凭据不进入异常文本。"""
 
-    def __init__(self, directory: Path, settings: Settings):
+    def __init__(self, directory: Path, settings: Settings, reload=None, carrier=None):
         super().__init__("Adapter upgrade prepared")
+        self.prepared_at = time.monotonic_ns()
         self.directory = directory
         self.settings = settings
+        self.reload = reload
+        self.carrier = carrier or {}
 
 
 def parse_version(raw: str | None) -> tuple[int, int, int, int, int] | None:
@@ -81,6 +115,9 @@ def _install(target: str) -> Path:
     directory = Path(tempfile.mkdtemp(prefix="aidev-wheel-", dir="/tmp"))
     # 不继承业务票据、用户 pip 配置、全局 extra-index 或工作目录的模块搜索路径。
     env = {"PIP_CONFIG_FILE": os.devnull, "HOME": str(directory), "PATH": os.defpath}
+    timings = TIMINGS.get()
+    started = time.monotonic()
+    stage = "install"
     try:
         subprocess.run(
             [
@@ -109,6 +146,10 @@ def _install(target: str) -> Path:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        if timings is not None:
+            timings["install_ms"] = int((time.monotonic() - started) * 1000)
+        stage = "verify"
+        started = time.monotonic()
         subprocess.run(
             [sys.executable, "-P", "-s", "-c", _PROBE, target, str(directory)],
             cwd=directory,
@@ -118,7 +159,12 @@ def _install(target: str) -> Path:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        if timings is not None:
+            timings["verify_ms"] = int((time.monotonic() - started) * 1000)
     except BaseException:
+        if timings is not None:
+            timings["failed_stage"] = stage
+            timings[stage + "_ms"] = int((time.monotonic() - started) * 1000)
         shutil.rmtree(directory, ignore_errors=True)
         raise
     return directory
@@ -132,6 +178,8 @@ def restart(directory: Path, environment: dict[str, str]) -> None:
     # -P 禁止从可写 workspace 加载 Python 模块，-s 禁止用户 site-packages。
     env = {**environment, "PYTHONPATH": str(directory)}
     env.pop("AIDEV_TARGET_ADAPTER_VERSION", None)
+    if "AIDEV_UPGRADE_PREPARED_NS" in env:
+        env["AIDEV_UPGRADE_EXEC_NS"] = str(time.monotonic_ns())
     os.execve(
         sys.executable,
         [sys.executable, "-P", "-s", "-c", "from aidev_agent_adapter.cli import main; main()", "serve", "--runner"],

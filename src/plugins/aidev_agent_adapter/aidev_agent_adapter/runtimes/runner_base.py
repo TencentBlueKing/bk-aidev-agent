@@ -389,7 +389,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
         generation_fn=None,
     ) -> None:
         store = credential_store or CredentialStore(settings.access_token.get_secret_value())
-        receipt: dict = {}
+        proof = os.environ.pop("AIDEV_RELOAD_PROOF", None)
+        receipt: dict = {"reload_proof": proof} if proof else {}
         previous: tuple[Settings, dict | None] | None = None
         applied: Prepared | None = None
         failed_requested_generation: int | None = None
@@ -428,7 +429,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         restore=applied if receipt.get("reload_failed") else None,
                         **extra_kwargs,
                     )
-                except RestartAdapter:
+                except RestartAdapter as restart:
+                    if restart.reload:
+                        _, _, restart.settings, _ = self.apply_reload_change(
+                            settings, preview, restart.reload, store, model_proxy
+                        )
                     raise
                 except Exception as exc:
                     if (
