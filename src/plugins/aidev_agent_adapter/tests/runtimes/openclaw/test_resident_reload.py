@@ -214,7 +214,7 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
 @pytest.mark.parametrize("raw", ["", "bad", "0", "-0.1", "NaN", "inf", "-inf", "1e999"])
 def test_invalid_reload_timeout(monkeypatch, raw):
     monkeypatch.setenv("AIDEV_OPENCLAW_RELOAD_TIMEOUT_SECONDS", raw)
-    assert reload._reload_timeout() == 15
+    assert reload._reload_timeout() == 60
 
 
 @pytest.mark.parametrize("scenario", ["slow", "timeout", "error", "cancel", "process_exited"])
@@ -223,7 +223,7 @@ async def test_reload_budget_and_safe_diagnostics(tmp_path, monkeypatch, caplog,
     monkeypatch.setenv(key, "5")
     assert reload._reload_timeout() == 5
     monkeypatch.delenv(key)
-    assert reload._reload_timeout() == 15
+    assert reload._reload_timeout() == 60
     profile = tmp_path / "openclaw.json"
     profile.write_text("private-content")
     live = reload.ResidentGateway(tmp_path, 18789)
@@ -292,7 +292,7 @@ async def test_reload_budget_and_safe_diagnostics(tmp_path, monkeypatch, caplog,
         attrs = attempt["attributes"]
         assert "aidev.reload.skip_reason" not in attrs
         assert "aidev.reload.config" not in attrs
-        assert attrs["aidev.reload.timeout_seconds"] == (0.25 if scenario == "timeout" else 15)
+        assert attrs["aidev.reload.timeout_seconds"] == (0.25 if scenario == "timeout" else 60)
         assert attempt["status"] == ("UNSET" if scenario in {"slow", "cancel"} else "ERROR")
         if scenario == "slow":
             assert attrs["aidev.reload.result"] == "success"
