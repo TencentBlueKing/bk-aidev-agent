@@ -102,7 +102,11 @@ OpenClaw 调试镜像通过 `pip install aidev-agent-adapter==0.2.50` 安装，�
 | MCP | 重新生成本代的工具过滤规则与回环代理地址。只将代理改写完成的配置原子发布给 Gateway，避免引擎读取中间地址。 |
 | Skill | 比对技能编码、版本和文件摘要。变更后调用 `skills.status` 并传 `refresh=true`，核对返回的工作区。关闭目录监听，避免双 UID 替换目录时因权限变化导致引擎退出。 |
 
-Gateway 监听 Adapter 私有运行目录中的只读配置副本。原生配置有变化时，`config.get` 返回的 `configRevisionHash` 和 `appliedConfigHash` 必须一致且区别于上一代。确认成功后，`adapter.prepare` 的 `aidev.config.mode` 为 `hot_reload`。进程已退出、环境变化、RPC 不支持或 5 秒内无法确认时，先停止旧进程，再走常规启动。新配置启动失败则恢复 Adapter 保存的上一份快照，沿用最新凭据。双 UID 下 OpenClaw 自行备份只读配置时可能提示 `last-known-good promotion failed`，回滚使用 Adapter 的独立快照。
+Gateway 监听 Adapter 私有运行目录中的只读配置副本。原生配置有变化时，`config.get` 返回的 `configRevisionHash` 和 `appliedConfigHash` 必须一致且区别于上一代。确认成功后，`adapter.prepare` 的 `aidev.config.mode` 为 `hot_reload`。进程已退出、环境变化、RPC 不支持或在热重载预算内未能确认时，先停止旧进程，再走常规启动。新配置启动失败则恢复 Adapter 保存的上一份快照，沿用最新凭据。双 UID 下 OpenClaw 自行备份只读配置时可能提示 `last-known-good promotion failed`，回滚使用 Adapter 的独立快照。
+
+OpenClaw 热重载默认共用 **15 秒**，从连接 Gateway 到断开连接，包含首次 `config.get`、等待配置生效和按需刷新 Skill。可在 Adapter 进程环境设置 `AIDEV_OPENCLAW_RELOAD_TIMEOUT_SECONDS=5` 恢复原预算。单位为秒，支持正的有限小数，未设置、非法、非正或非有限值均回退到 15 秒。各 RPC 与外层启动超时仍独立生效，增加热重载预算不会延长它们。若超时后需要重启，重载等待会占用外层剩余时间。
+
+排查时先查看 `OpenClaw reload` 日志中的阶段、耗时及结果。配置未变或 Skill 未变时，相应步骤会标为跳过。轮询等待只记录阶段总耗时。跳过进程复用时检查进程状态、回滚标志和环境变化。
 
 Hermes、OpenCode 和 Pi 从 `agent.info` 解析 Prompt、模型和 MCP，在 Adapter 私有目录 `<root>/runtime` 生成原生配置。Skill 按绑定版本从 `/app/.storage/agent/skills/<code>/<version>/` 复制，卷内不可见时仍按原逻辑下载同版本。Hermes 观测插件随 Adapter 提供。三者不使用 `/app/agent` 作为挂载点，也不依赖旧的 `current` 软链接。
 
