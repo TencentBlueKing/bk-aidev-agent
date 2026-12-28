@@ -51,9 +51,8 @@ def _record_producer_before_stop(message_handler, session_code: str, run_id: str
 
 
 def _build_platform_stop_payload(request_data: dict | None, producer_active: bool | None) -> dict:
-    """组装平台 stop_content 请求体（run_id 仅用于本进程流控制）。"""
+    """组装平台 stop_content 请求体，保留第三方沙箱轮次标识。"""
     payload = request_data.dict() if hasattr(request_data, "dict") else dict(request_data or {})
-    payload.pop("run_id", None)
     if producer_active is not None:
         payload["producer_active"] = producer_active
     return payload

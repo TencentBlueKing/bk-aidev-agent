@@ -730,3 +730,41 @@ async def test_runner_does_not_downgrade_wss_to_ws_on_failure(adapter, tmp_path,
         await asyncio.wait_for(serve_runner(adapter, "wss://channel.example/runner", ticket, "wss-no-downgrade"), 1)
 
     assert attempted_urls == ["wss://channel.example/runner"] * 3
+
+
+async def test_chat_cancel_reaches_acp_and_same_session_can_continue(adapter, tmp_path, monkeypatch):
+    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+    ticket = tmp_path / "ticket"
+    ticket.write_text("runner-test")
+    connections = asyncio.Queue()
+
+    async def accept(ws):
+        await connections.put(ws)
+        await ws.wait_closed()
+
+    async def next_event(ws, run, kinds):
+        while True:
+            frame = json.loads(await ws.recv())
+            if frame["type"] == "session.event" and frame["runId"] == run and frame["event"]["type"] in kinds:
+                return frame["event"]
+
+    async with serve(accept, "127.0.0.1", 0) as server:
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/runner"
+        task = asyncio.create_task(serve_runner(adapter, url, ticket, "instance"))
+        try:
+            async with asyncio.timeout(8):
+                ws = await connections.get()
+                assert json.loads(await ws.recv())["type"] == "runner.register"
+                await send_frame(ws, "runner.ready", epoch=1, session_multiplex=True)
+                await send_frame(ws, "chat.submit", epoch=1, session_code="s", run_id="r1", text="wait-for-cancel")
+                await next_event(ws, "r1", {"TEXT_MESSAGE_CONTENT"})
+                await send_frame(ws, "chat.cancel", epoch=1, session_code="s", run_id="r1")
+                terminal = await next_event(ws, "r1", {"RUN_ERROR", "RUN_FINISHED"})
+                assert terminal["code"] == "CANCELLED"
+                await send_frame(ws, "chat.submit", epoch=1, session_code="s", run_id="r2", text="next")
+                await send_frame(ws, "chat.cancel", epoch=1, session_code="s", run_id="r1")
+                terminal = await next_event(ws, "r2", {"RUN_ERROR", "RUN_FINISHED"})
+                assert terminal["type"] == "RUN_FINISHED"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
