@@ -158,7 +158,7 @@ requires-dist = [
     { name = "pytz", specifier = ">=2025.2,<2026.0" },
     { name = "redis", specifier = ">=5.3.1,<6.0.0" },
     { name = "requests", specifier = ">=2.28.0" },
-    { name = "rstream", specifier = ">=0.40.1,<1.0.0" },
+    { name = "rstream", specifier = ">=1.1.2,<2.0.0" },
     { name = "typing-extensions", specifier = ">=4.0.0" },
     { name = "urllib3", specifier = ">=2.6.3" },
     { name = "werkzeug", specifier = ">=3.1.3,<4.0.0" },
@@ -2042,15 +2042,15 @@ wheels = [
 
 [[package]]
 name = "rstream"
-version = "0.40.1"
+version = "1.1.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mmh3" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/cc/2ae84fc5c2875058baa83821ee3980c000c7e67a2f7406743eef34cfbcff/rstream-0.40.1.tar.gz", hash = "sha256:33015d543b2598837933e0959265a98d8ce0a41ef8906a9c7b62d1a526d5f993", size = 67465, upload-time = "2026-01-22T07:58:37.745Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2e/72/d28139e5f026e7eff28872053eacf38c38d6d7d2408d66dcd3c4d09b752f/rstream-1.1.2.tar.gz", hash = "sha256:094ae432e2735102a7e6ab5c5f898ded4479e2eb2e6046a9d06454c2ebb431b5", size = 69816, upload-time = "2026-12-14T10:56:23.653Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/ac/af9c24335469492820ea4dbf1e30a4b85058dd05ff70ce0f108623c01713/rstream-0.40.1-py3-none-any.whl", hash = "sha256:7e7d0ea9070b152ad0e4cfb2f55c471ea5c7812ab9f5c2f28d94c6283a4570cc", size = 75106, upload-time = "2026-01-22T07:58:36.86Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/b1/31aa5a4a92832d8992d672b909d57d7e5db000bcdb8006ed061da059871a/rstream-1.1.2-py3-none-any.whl", hash = "sha256:6d9faac5ff1f01f81b1c7cfe8627393de10e66dffdb44dd1d884c3e09bd4ebd7", size = 77226, upload-time = "2026-12-14T10:56:22.566Z" },
 ]
 
 [[package]]

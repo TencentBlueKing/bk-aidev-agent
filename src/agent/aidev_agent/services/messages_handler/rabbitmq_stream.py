@@ -337,6 +337,9 @@ class _RabbitMQStreamRuntime:
             failed_expected = expected.intersection(failed)
             if failed_expected:
                 details = {message_id: failed[message_id] for message_id in failed_expected}
+                # rstream 用 -1 表示确认前断连。批次中有服务端明确拒绝时保留原异常，避免误重试。
+                if all(code == -1 for code in details.values()):
+                    raise ConnectionClosed("RabbitMQ Stream connection lost before publish confirmation")
                 raise RuntimeError(f"RabbitMQ Stream publish was rejected: {details}")
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
