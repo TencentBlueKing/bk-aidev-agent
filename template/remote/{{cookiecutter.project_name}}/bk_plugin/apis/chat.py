@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import posixpath
 import uuid
+from contextvars import copy_context
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -31,6 +32,7 @@ from aidev_bkplugin.views.base import IgnoreClientContentNegotiation, PluginView
 from bkoauth.client import oauth_client
 from django.conf import settings
 from django.http import StreamingHttpResponse
+from opentelemetry import trace
 from rest_framework.response import Response
 
 from bk_plugin.services.agui_persistence import (
@@ -43,6 +45,7 @@ from bk_plugin.services.auth import resolve_user_access_token as _resolve_user_a
 from bk_plugin.services.channel_gateway import (
     ChannelGatewayError,
     ChannelGatewayServingClient,
+    iter_in_context,
     with_first_chunk_heartbeat,
 )
 from bk_plugin.services.session_validator import SAFE_RUN_ID_RE, SAFE_SESSION_CODE_RE, SessionCodeValidator
@@ -427,14 +430,25 @@ class CrawChatCompletionViewSet(PluginViewSet):
                     kwargs["images"] = images
                 return client.stream_serving(**kwargs)
 
+            def _stream_response():
+                # Django 在返回响应头时结束 SERVER。延迟到首轮消费再记录响应体，未消费时无需收尾。
+                with trace.get_tracer(__name__).start_as_current_span(
+                    "chat.response.stream", record_exception=False, set_status_on_exception=False
+                ) as span:
+                    try:
+                        yield from _encode_agui_sse(
+                            with_first_chunk_heartbeat(_open_serving_stream),
+                            run_id=run_id,
+                            session_code=session_code,
+                            writer=writer,
+                            on_complete=_persist_reply,
+                        )
+                    except Exception:
+                        span.set_status(trace.StatusCode.ERROR)
+                        raise
+
             response = StreamingHttpResponse(
-                _encode_agui_sse(
-                    with_first_chunk_heartbeat(_open_serving_stream),
-                    run_id=run_id,
-                    session_code=session_code,
-                    writer=writer,
-                    on_complete=_persist_reply,
-                ),
+                iter_in_context(_stream_response(), copy_context()),
                 content_type="text/event-stream",
             )
             response["Cache-Control"] = "no-cache"

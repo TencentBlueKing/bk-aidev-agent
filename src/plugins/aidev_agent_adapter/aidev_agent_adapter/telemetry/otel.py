@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from opentelemetry import context as otel_context
 from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -179,7 +180,25 @@ def _span_record(
     }
 
 
-def _engine_span(record: dict, *, capture_content: bool = False) -> ReadableSpan | None:
+SERVING_PARENT = otel_context.create_key("serving_parent")
+
+
+def _application_record(record: dict) -> dict:
+    """仅本轮直接挂在 relay 下的两个入口可跨过平台中间层。"""
+    turn = otel_context.get_value(SERVING_PARENT)
+    if turn and record["name"] in {"turn.queue", AGENT_EXECUTION_SPAN_NAME}:
+        run_id, relay, client = turn
+        if (
+            record["attributes"].get("aidev.run.id") == run_id
+            and record["trace_id"] == format_trace_id(client.trace_id)
+            and record["parent_span_id"] == format_span_id(relay.span_id)
+            and record["span_id"] != format_span_id(client.span_id)
+        ):
+            return {**record, "parent_span_id": format_span_id(client.span_id)}
+    return record
+
+
+def _engine_span(record: dict, *, app_code: str = "", capture_content: bool = False) -> ReadableSpan | None:
     attrs = _record_attributes_for_target(record, capture_content=capture_content)
     resource = resolve_engine_resource(record["name"], attrs)
     if resource is None:
@@ -195,7 +214,7 @@ def _engine_span(record: dict, *, capture_content: bool = False) -> ReadableSpan
         name=record["name"],
         context=SpanContext(trace_id, span_id, is_remote=False, trace_flags=sampled),
         parent=parent,
-        resource=resource,
+        resource=resource.merge(Resource({"service.name": app_code})) if app_code else resource,
         attributes=attrs,
         kind=SpanKind[record["kind"]],
         status=status,
@@ -205,7 +224,7 @@ def _engine_span(record: dict, *, capture_content: bool = False) -> ReadableSpan
     )
 
 
-def _adapter_span(record: dict) -> ReadableSpan:
+def _adapter_span(record: dict, app_code: str = "") -> ReadableSpan:
     trace_id, span_id = int(record["trace_id"], 16), int(record["span_id"], 16)
     parent_id = int(record["parent_span_id"], 16) if record.get("parent_span_id") else 0
     sampled = TraceFlags(TraceFlags.SAMPLED)
@@ -217,7 +236,9 @@ def _adapter_span(record: dict) -> ReadableSpan:
         name=record["name"],
         context=SpanContext(trace_id, span_id, is_remote=False, trace_flags=sampled),
         parent=parent,
-        resource=_ADAPTER_RESOURCE,
+        resource=_ADAPTER_RESOURCE.merge(Resource({"service.name": app_code}))
+        if app_code and record["name"] == "turn.queue"
+        else _ADAPTER_RESOURCE,
         attributes=record["attributes"],
         kind=SpanKind[record["kind"]],
         status=status,
@@ -250,7 +271,10 @@ class _PlatformEngineProcessor(BatchSpanProcessor):
 
         def publish(spans: Sequence[ReadableSpan], status: EngineExportStatus) -> None:
             try:
-                mirror(spans, status)
+                # 队列在 on_end 已交给 Channel，批量回执仅镜像引擎 Span。
+                engines = [span for span in spans if span.name != "turn.queue"]
+                if engines:
+                    mirror(engines, status)
             finally:
                 pending.release(len(spans))
 
@@ -279,11 +303,13 @@ class _ExtraOtelProcessor(BatchSpanProcessor):
         primary: SpanExporter,
         *,
         target_key: tuple[str, str, str],
+        app_code: str = "",
         capacity: int = RELAY_BUFFER_SIZE,
         capture_content: bool = False,
     ):
         pending = threading.BoundedSemaphore(capacity)
         self._pending = pending
+        self.app_code = app_code
         self.target_key = target_key
         self.capture_content = capture_content
         super().__init__(
@@ -308,13 +334,32 @@ class _ExtraOtelProcessor(BatchSpanProcessor):
 
     def on_end(self, span: ReadableSpan) -> None:
         # Direct provider callbacks and relayed spans share one bounded queue.
+        engine = is_standard_engine_span(span.name, dict(span.attributes or {}))
+        if span.name == "turn.queue" or engine:
+            record = _application_record(
+                _span_record(
+                    span,
+                    allowed=STANDARD_ENGINE_METADATA_KEYS | CONTENT_ATTRIBUTE_KEYS if engine else RELAY_ATTRIBUTE_KEYS,
+                    include_status=True,
+                    capture_content=self.capture_content,
+                )
+            )
+            projected = (
+                _engine_span(record, app_code=self.app_code, capture_content=self.capture_content)
+                if engine
+                else _adapter_span(record, self.app_code)
+            )
+            if projected is not None:
+                self.try_submit(projected)
+            return
         self.try_submit(span)
 
 
 class RelaySpanProcessor(SpanProcessor):
     """缓存已结束的阶段 Span，保留原始 trace_id / span_id / parent_span_id，由 Channel 代为导出。"""
 
-    def __init__(self, maxlen: int = RELAY_BUFFER_SIZE):
+    def __init__(self, maxlen: int = RELAY_BUFFER_SIZE, *, app_code: str = ""):
+        self.app_code = app_code
         self._spans: deque[dict] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._run_traces: deque[str] = deque(maxlen=maxlen)
@@ -377,7 +422,7 @@ class RelaySpanProcessor(SpanProcessor):
                 # 也不得回落到同身份、内容策略更宽松的附加处理器重复投递。
                 if platform.target_key is not None:
                     handled_keys.add(platform.target_key)
-                direct_span = _engine_span(record, capture_content=platform.capture_content)
+                direct_span = _engine_span(record, app_code=self.app_code, capture_content=platform.capture_content)
                 if direct_span is None:
                     return
                 if not platform.try_submit(direct_span):
@@ -388,7 +433,7 @@ class RelaySpanProcessor(SpanProcessor):
             if processor.target_key in handled_keys:
                 continue
             handled_keys.add(processor.target_key)
-            extra_span = _engine_span(record, capture_content=processor.capture_content)
+            extra_span = _engine_span(record, app_code=self.app_code, capture_content=processor.capture_content)
             if extra_span is not None:
                 processor.try_submit(extra_span)
         # 所有已配置的平台目标身份（包含构造初始化失败的目标）均不得由同身份应用处理器绕过内容策略重投。
@@ -397,7 +442,9 @@ class RelaySpanProcessor(SpanProcessor):
             if processor.target_key in handled_keys:
                 continue
             handled_keys.add(processor.target_key)
-            extra_span = _engine_span(record, capture_content=processor.capture_content)
+            extra_span = _engine_span(
+                _application_record(record), app_code=self.app_code, capture_content=processor.capture_content
+            )
             if extra_span is not None:
                 processor.try_submit(extra_span)
 
@@ -430,15 +477,24 @@ class RelaySpanProcessor(SpanProcessor):
             record = _span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True)
             with self._lock:
                 self._spans.append(record)
-                extra = (*self._secondary_platforms, *self._extra_processors)
-            if extra:
-                adapter_span = _adapter_span(record)
-                seen_keys: set[tuple[str, str, str]] = set()
-                for processor in extra:
-                    if processor.target_key in seen_keys:
-                        continue
-                    seen_keys.add(processor.target_key)
-                    processor.try_submit(adapter_span)
+                secondary = self._secondary_platforms
+                extra = self._extra_processors
+                reserved = self._reserved_platform_keys
+                primary = self._platform
+            seen = set()
+            if primary is not None and span.name == "turn.queue":
+                primary.try_submit(_adapter_span(record, self.app_code))
+                seen.add(primary.target_key)
+            for processor in secondary:
+                if processor.target_key not in seen:
+                    seen.add(processor.target_key)
+                    processor.try_submit(_adapter_span(record, self.app_code))
+            if span.name == "turn.queue":
+                seen.update(reserved)
+            for processor in extra:
+                if processor.target_key not in seen:
+                    seen.add(processor.target_key)
+                    processor.try_submit(_adapter_span(_application_record(record), self.app_code))
 
     def append(self, record: dict) -> None:
         with self._lock:
@@ -461,10 +517,10 @@ class RelaySpanProcessor(SpanProcessor):
         return True
 
 
-def configure_relay_otel() -> tuple[TracerProvider]:
+def configure_relay_otel(app_code: str = "") -> tuple[TracerProvider]:
     """无 OTLP 出口时启用记录型 Span，阶段 Span 由启动进度回调和 Runner 连接转交 Channel。"""
     global _relay
-    processor = RelaySpanProcessor()
+    processor = RelaySpanProcessor(app_code=app_code)
     provider = TracerProvider(
         resource=Resource.create({"service.name": "aidev-agent-adapter"}), sampler=ParentBased(ALWAYS_ON)
     )
@@ -534,6 +590,7 @@ async def extra_otel_export(
     targets: Sequence[PlatformTraceTarget],
     *,
     provider: TracerProvider | None = None,
+    app_code: str = "",
 ):
     """Attach caller-forwarded OTLP exporters for the sandbox lifetime without replacing global tracing."""
     valid_targets = [target for target in targets if isinstance(target, PlatformTraceTarget)]
@@ -542,7 +599,12 @@ async def extra_otel_export(
         return
     relay = _relay
     processors: list[_ExtraOtelProcessor] = []
+    seen_keys = set()
     for target in valid_targets:
+        key = target_identity(target)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
         try:
             primary = create_platform_exporter(target)
         except Exception:
@@ -551,8 +613,9 @@ async def extra_otel_export(
         processors.append(
             _ExtraOtelProcessor(
                 primary,
-                target_key=target_identity(target),
+                target_key=key,
                 capture_content=target.capture_content,
+                app_code=app_code,
             )
         )
     if not processors:
@@ -596,11 +659,44 @@ def restore_relay_spans(records: list[dict]) -> None:
         _relay.restore(records)
 
 
-def configure_adapter_otel() -> tuple[TracerProvider, MeterProvider]:
+class _DirectTraceProcessor(BatchSpanProcessor):
+    """只为直报的队列和引擎 Span 构造资源副本，不改变共享 Span 或指标身份。"""
+
+    def __init__(self, exporter: SpanExporter, app_code: str):
+        super().__init__(exporter)
+        self.app_code = app_code
+
+    def on_end(self, span: ReadableSpan) -> None:
+        service = ""
+        if span.name == "turn.queue":
+            service = self.app_code
+        elif is_standard_engine_span(span.name, span.attributes or {}):
+            engine = resolve_engine_resource(span.name, span.attributes)
+            if engine is not None:
+                service = self.app_code or engine.attributes["service.name"]
+        if service:
+            span = ReadableSpan(
+                name=span.name,
+                context=span.context,
+                parent=span.parent,
+                resource=span.resource.merge(Resource({"service.name": service})),
+                attributes=span.attributes,
+                events=span.events,
+                links=span.links,
+                kind=span.kind,
+                status=span.status,
+                start_time=span.start_time,
+                end_time=span.end_time,
+                instrumentation_scope=span.instrumentation_scope,
+            )
+        super().on_end(span)
+
+
+def configure_adapter_otel(app_code: str = "") -> tuple[TracerProvider, MeterProvider]:
     """初始化 Adapter 进程自身的 OTel TracerProvider 与 MeterProvider。"""
     resource = Resource.create({"service.name": "aidev-agent-adapter"})
     provider = TracerProvider(resource=resource)
-    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+    provider.add_span_processor(_DirectTraceProcessor(OTLPSpanExporter(), app_code))
     trace.set_tracer_provider(provider)
     meter_provider = MeterProvider(
         resource=resource,
@@ -611,7 +707,7 @@ def configure_adapter_otel() -> tuple[TracerProvider, MeterProvider]:
 
 
 def configure_otel(settings: Settings, endpoint: str) -> tuple[TracerProvider, MeterProvider]:
-    provider, meter_provider = configure_adapter_otel()
+    provider, meter_provider = configure_adapter_otel(getattr(settings, "agent_app_code", ""))
     configure_engine_otel(settings, endpoint, metrics_enabled=True)
     return provider, meter_provider
 

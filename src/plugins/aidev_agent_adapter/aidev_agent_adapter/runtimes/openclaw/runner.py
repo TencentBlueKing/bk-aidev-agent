@@ -400,7 +400,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
         if endpoint:
             return configure_otel(settings, endpoint)
         if prompt is None or self.uses_platform_model(settings):
-            return configure_relay_otel()
+            return configure_relay_otel(settings.agent_app_code)
         return None
 
     def prepare_environment(self, settings: Settings, binary: str) -> None:
