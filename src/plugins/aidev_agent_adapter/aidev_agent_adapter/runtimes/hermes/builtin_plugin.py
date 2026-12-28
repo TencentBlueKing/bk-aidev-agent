@@ -48,7 +48,8 @@ def _rpc(endpoint, method, params, session_id=None):
         client.close()
 
 
-def _call(endpoint, session_id, name, args, **kwargs):
+# Hermes 会在调用时注入 session_id，预绑定的 MCP 参数只接受位置传参。
+def _call(endpoint, session_id, name, /, args, **kwargs):
     result = _rpc(endpoint, "tools/call", {"name": name, "arguments": args}, session_id)
     if result.get("isError"):
         return json.dumps({"error": "Adapter MCP tool failed"})

@@ -1,6 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -472,6 +473,35 @@ def test_direct_path_policy(segment):
     )
     with pytest.raises(PlatformError):
         _direct_parameters({**target, "url": "https://localhost/admin"}, schema, {})
+
+
+@pytest.mark.parametrize("context", [{}, {"session_id": "hermes-session"}], ids=["legacy", "hermes"])
+def test_hermes_handler_uses_mcp_session(monkeypatch, context):
+    endpoint = "http://127.0.0.1:12345/" + "a" * 32
+    monkeypatch.setenv(builtin_plugin.ENDPOINT_ENV, endpoint)
+    name = "httpbin_random_uuid"
+    rpc = Mock(
+        side_effect=[
+            "mcp-session",
+            None,
+            {"tools": [definition(name), definition()]},
+            {"content": [{"type": "text", "text": "ok"}]},
+        ]
+    )
+    monkeypatch.setattr(builtin_plugin, "_rpc", rpc)
+    tools = {}
+    ctx = SimpleNamespace(register_tool=lambda **kw: tools.update({kw["name"]: kw}))
+    builtin_plugin.register(ctx)
+
+    rpc.reset_mock()
+    args = {"query__ip": "demo", "session_id": "tool-argument"}
+    assert tools[name]["handler"](args, **context) == "ok"
+    rpc.assert_called_once_with(
+        endpoint,
+        "tools/call",
+        {"name": name, "arguments": {"query__ip": "demo", "session_id": "tool-argument"}},
+        "mcp-session",
+    )
 
 
 async def test_hermes_plugin_uses_real_mcp_loopback(settings, monkeypatch):
