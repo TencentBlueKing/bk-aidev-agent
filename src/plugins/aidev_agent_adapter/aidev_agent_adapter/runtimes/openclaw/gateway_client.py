@@ -508,24 +508,27 @@ class OpenClawGatewayClient:
             if turn.future.done() and not turn.future.cancelled():
                 turn.future.exception()
 
-    async def _send_abort(self, turn: _PendingTurn, *, timeout: float = 5.0) -> None:
+    async def _send_abort(self, turn: _PendingTurn, *, timeout: float = 5.0) -> bool:
         if turn.abort_sent or self._ws is None or self._closed or self.process_handle.returncode is not None:
-            return
+            return False
         turn.abort_sent = True
         with suppress(Exception):
-            await self._request(
+            result = await self._request(
                 "chat.abort",
                 {"sessionKey": turn.session_key, "runId": turn.idempotency_key},
                 timeout=timeout,
             )
+            return result.get("aborted") is True
+        return False
 
-    async def cancel(self, *, session_id: str) -> None:
+    async def cancel(self, *, session_id: str) -> bool:
         session = self._sessions.get(session_id)
         turn = self._pending_turns.get(session_id)
         if session is None or turn is None:
-            return
+            return False
         self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
-        await self._send_abort(turn, timeout=5.0)
+        # 本地结束 future 只用于唤醒 prompt，不能替代服务端终止回执。
+        return await self._send_abort(turn, timeout=5.0)
 
     def _resolve_turn(self, turn: _PendingTurn, response: PromptResponse) -> None:
         if self._pending_turns.get(turn.session_id) is turn:
