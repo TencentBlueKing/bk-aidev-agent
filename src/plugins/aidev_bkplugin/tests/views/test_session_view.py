@@ -259,7 +259,7 @@ def test_stop_clears_stale_notification_before_sending_cancel(monkeypatch, run_i
         ("wait", session_code, run_id),
     ]
     api.stop_chat_session_content.assert_called_once_with(
-        json={"session_code": session_code, "producer_active": False},
+        json={**request_data, "producer_active": False},
         headers={"X-BKAIDEV-USER": "alice"},
     )
     handler.mark_stopped.assert_not_called()

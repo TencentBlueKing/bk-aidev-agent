@@ -72,7 +72,7 @@ for raw in sys.stdin:
     elif cmd == "prompt":
         msg = req.get("message", "")
         emit({"id": req_id, "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
-        if msg == "hang":
+        if msg in ("hang", "silent", "finish-race", "error-race"):
             continue
         emit({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "plan"}})
         if msg == "thinking_only":
@@ -92,6 +92,13 @@ for raw in sys.stdin:
         emit({"type": "agent_end"})
         emit({"type": "agent_settled"})
     elif cmd == "abort":
+        if msg in ("finish-race", "error-race"):
+            reason = "stop" if msg == "finish-race" else "error"
+            emit({"type": "message_end", "message": {"role": "assistant", "stopReason": reason, "errorMessage": "quota"}})
+            emit({"type": "agent_end"})
+        elif msg == "hang":
+            emit({"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}})
+            emit({"type":"agent_end"})
         emit({"id": req_id, "type": "response", "command": "abort", "success": True})
 """
 
@@ -289,12 +296,50 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
             assert events_err[-1]["code"] == "pi_model_error"
             assert "quota exceeded" in events_err[-1]["message"]
 
+            # abort 到达时引擎已经自行结束，后续轮次仍可复用原会话。
+            for race in ("finish-race", "error-race"):
+                await adapter.submit(race, "thread-a", race)
+                async with asyncio.timeout(3):
+                    while adapter._active_run_id != race:
+                        await asyncio.sleep(0.01)
+                await adapter.cancel(race)
+                terminal = adapter.journal.replay(race)[-1]["event"]
+                if race == "finish-race":
+                    assert terminal["type"] == "RUN_FINISHED"
+                else:
+                    assert terminal["code"] == "pi_model_error"
+                following_id = f"after-{race}"
+                await adapter.submit(following_id, "thread-a", "thinking_only")
+                following = [item["event"] async for item in adapter.events(following_id)]
+                assert following[-1]["type"] == "RUN_FINISHED"
+
             # 验证取消（abort）
             await adapter.submit("run-cancel", "thread-a", "hang")
-            await adapter.cancel("run-cancel")
+            async with asyncio.timeout(3):
+                while adapter._active_run_id != "run-cancel":
+                    await asyncio.sleep(0.01)
+            await asyncio.gather(adapter.cancel("run-cancel"), adapter.cancel("run-cancel"))
             events_cancel = [item["event"] async for item in adapter.events("run-cancel")]
             assert events_cancel[-1]["type"] == "RUN_ERROR"
-            assert events_cancel[-1]["code"] == "cancelled"
+            assert events_cancel[-1]["code"] == "CANCELLED"
+            await adapter.submit("after-stop", "thread-a", "thinking_only")
+            await adapter.cancel("run-cancel")
+            following = [item["event"] async for item in adapter.events("after-stop")]
+            assert following[-1]["type"] == "RUN_FINISHED"
+
+            await adapter.submit("queued", "thread-a", "hang")
+            await adapter.cancel("queued")
+            assert adapter.journal.replay("queued")[-1]["event"]["code"] == "CANCELLED_BEFORE_DISPATCH"
+
+            await adapter.submit("silent", "thread-a", "silent")
+            async with asyncio.timeout(3):
+                while adapter._active_run_id != "silent":
+                    await asyncio.sleep(0.01)
+            await adapter.cancel("silent")
+            assert adapter.journal.replay("silent")[-1]["event"]["code"] == "EXECUTION_UNKNOWN"
+            await adapter.submit("blocked", "thread-a", "thinking_only")
+            blocked = [item["event"] async for item in adapter.events("blocked")]
+            assert blocked[-1]["code"] == "SESSION_NOT_RECOVERABLE"
     finally:
         pi_adapter_mod.tracer = previous_tracer
 
@@ -308,6 +353,9 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
 
     exec_by_run = {s.attributes["aidev.run.id"]: s for s in finished if s.name == "agent.execution"}
     invoke_by_run = {s.attributes["aidev.run.id"]: s for s in finished if s.name.startswith("invoke_agent")}
+
+    assert exec_by_run["finish-race"].attributes["aidev.run.outcome"] == "completed"
+    assert exec_by_run["error-race"].attributes["aidev.run.outcome"] == "pi_model_error"
 
     # 正常完成轮次：两层均为 OK 且 agent.status=completed
     assert exec_by_run["run-agent-end"].status.status_code == trace.StatusCode.OK

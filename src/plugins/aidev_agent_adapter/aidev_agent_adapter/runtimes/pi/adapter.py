@@ -553,7 +553,7 @@ class _PiEventTranslator:
             if isinstance(message, dict) and message.get("role", "assistant") == "assistant":
                 reason = message.get("stopReason")
                 if reason == "aborted":
-                    self.finish(error="cancelled", error_message="Pi turn aborted")
+                    self.finish(error="CANCELLED", error_message="Pi turn aborted")
                     return True
                 self.stop_reason = "max_tokens" if reason in ("length", "max_tokens") else "end_turn"
             return False
@@ -647,7 +647,7 @@ class _PiEventTranslator:
             return
         self._close_message()
         close_error_type = safe_error_type(
-            "TimeoutError" if error == "timeout" else ("CancelledError" if error == "cancelled" else error),
+            "TimeoutError" if error == "timeout" else ("CancelledError" if error == "CANCELLED" else error),
             default="MissingToolTerminal",
         )
         for source_id, state in self.tools.items():
@@ -1284,16 +1284,16 @@ class PiAdapter:
                                 await asyncio.wait_for(done.wait(), timeout=self.settings.prompt_timeout)
                                 if not translator.done:
                                     translator.finish(stop_reason="end_turn")
-                                if translator.error_code is not None:
-                                    outcome = translator.error_code
-                                    turn_handle.mark_failed(
-                                        outcome=outcome,
-                                        error_type=translator.error_code,
-                                        error_message=translator.error_message,
-                                    )
-                                else:
-                                    outcome = "completed"
-                                    turn_handle.mark_completed(outcome=outcome)
+                            except asyncio.CancelledError:
+                                # abort 针对整个进程，必须在持有当前轮次锁期间发送并等候终态。
+                                if not translator.done:
+                                    with suppress(Exception):
+                                        async with asyncio.timeout(2):
+                                            await self._send_command("abort")
+                                            await done.wait()
+                                # 正常完成或模型报错也可能先于 abort 回执，只有缺少终态才隔离会话。
+                                if not translator.done:
+                                    raise
                             except TimeoutError as exc:
                                 outcome = "timeout"
                                 turn_handle.mark_failed(
@@ -1302,10 +1302,22 @@ class PiAdapter:
                                 with suppress(Exception):
                                     await self._send_command("abort")
                                 translator.finish(error="timeout", error_message="Pi turn timed out")
+                                return
                             finally:
                                 self._active_translator = None
                                 self._active_done = None
                                 self._active_run_id = None
+                            if translator.error_code is None:
+                                outcome = "completed"
+                                turn_handle.mark_completed(outcome=outcome)
+                            else:
+                                cancelled = translator.error_code == "CANCELLED"
+                                outcome = "cancelled" if cancelled else translator.error_code
+                                turn_handle.mark_failed(
+                                    outcome=outcome,
+                                    error_type="CancelledError" if cancelled else translator.error_code,
+                                    error_message=translator.error_message,
+                                )
                         except _SessionUnrecoverableError as exc:
                             outcome = "unrecoverable"
                             turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message=str(exc))
@@ -1350,15 +1362,12 @@ class PiAdapter:
             _PI_RUN_DURATION.record(time.monotonic() - started, {**attrs, "outcome": outcome})
 
     async def cancel(self, run_id: str) -> None:
-        if self._active_run_id == run_id and self._process is not None and self._process.returncode is None:
-            with suppress(Exception):
-                await self._send_command("abort")
         task = self._tasks.get(run_id)
         if task is not None and not task.done():
-            task.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await task
-        self.journal.abort(run_id, "cancelled", "Turn cancelled")
+            if not task.cancelling():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
 
     async def events(self, run_id: str, after: int = 0):
         signal = asyncio.Event()

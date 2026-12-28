@@ -424,3 +424,58 @@ async def test_published_agent_loads_existing_acp_session_after_adapter_restart(
         assert connection.load_session.await_count == 2
         assert connection.load_session.call_args.kwargs["session_id"] == original
         assert connection.load_session.call_args.kwargs["_meta"]["requireExisting"] is True
+
+
+async def test_cancel_confirmed_by_engine_preserves_next_turn(adapter, controlled_connection):
+    connection = controlled_connection
+
+    async def prompt(**kwargs):
+        connection.first_started.set()
+        await connection.cancel_entered.wait()
+        return SimpleNamespace(stop_reason="cancelled")
+
+    connection.prompt = AsyncMock(side_effect=prompt)
+    connection.cancel = AsyncMock(wraps=connection.cancel)
+    connection.finish_cancel.set()
+    await adapter.submit("r1", "t1", "first")
+    await asyncio.wait_for(connection.first_started.wait(), 1)
+    await asyncio.gather(adapter.cancel("r1"), adapter.cancel("r1"))
+    connection.cancel.assert_awaited_once_with(session_id="controlled-session")
+    terminal = adapter.journal.replay("r1")
+    assert terminal[-1]["event"]["code"] == "CANCELLED"
+    await adapter.session_update(
+        "controlled-session",
+        ToolCallStart(sessionUpdate="tool_call", toolCallId="late", title="pwd", status="pending", kind="execute"),
+    )
+    # 断线重投已取消的同一轮，只能回放终态，不能再次向引擎发起 prompt。
+    assert await collect(adapter, run_id="r1", text="first") == terminal
+    connection.prompt.assert_awaited_once()
+    connection.prompt = AsyncMock(return_value=SimpleNamespace(stop_reason="end_turn"))
+    events = await collect(adapter, run_id="r2")
+    assert events[-1]["event"]["type"] == "RUN_FINISHED"
+    connection.prompt.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("receipt", "reason"), [(False, "cancelled"), (True, "end_turn")])
+async def test_unconfirmed_cancel_blocks_followup_prompt(adapter, controlled_connection, receipt, reason):
+    connection = controlled_connection
+
+    async def prompt(**kwargs):
+        connection.first_started.set()
+        await connection.cancel_entered.wait()
+        return SimpleNamespace(stop_reason=reason)
+
+    async def cancel(**kwargs):
+        connection.cancel_entered.set()
+        return receipt
+
+    connection.prompt = AsyncMock(side_effect=prompt)
+    connection.cancel = AsyncMock(side_effect=cancel)
+    await adapter.submit("r1", "t1", "first")
+    await asyncio.wait_for(connection.first_started.wait(), 1)
+    await adapter.cancel("r1")
+    assert adapter.journal.replay("r1")[-1]["event"]["code"] == "EXECUTION_UNKNOWN"
+    events = await collect(adapter, run_id="r2")
+    assert events[-1]["event"]["code"] == "SESSION_NOT_RECOVERABLE"
+    connection.cancel.assert_awaited_once()
+    connection.prompt.assert_awaited_once()

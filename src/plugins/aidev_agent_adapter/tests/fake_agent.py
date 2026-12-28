@@ -58,6 +58,13 @@ for line in sys.stdin:
         params = request["params"]
         session = params["sessionId"]
         text = params["prompt"][0]["text"]
+        if text == "wait-for-cancel":
+            update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "started"}})
+            cancellation = json.loads(next(sys.stdin))
+            assert cancellation["method"] == "session/cancel"
+            assert cancellation["params"]["sessionId"] == session
+            send({"id": request_id, "result": {"stopReason": "cancelled"}})
+            continue
         if text == "crash":
             sys.exit(7)
         if text == "timeout":

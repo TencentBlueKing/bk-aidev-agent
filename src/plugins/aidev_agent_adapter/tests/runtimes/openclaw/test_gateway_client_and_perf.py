@@ -476,7 +476,7 @@ def test_openclaw_telemetry_modes(monkeypatch, prompt, provider, endpoint, expec
     assert OpenClawLauncher().configure_telemetry(settings, prompt) == expected
 
 
-@pytest.mark.parametrize("mode", ["cancel", "timeout"])
+@pytest.mark.parametrize("mode", ["cancel", "confirmed", "timeout"])
 async def test_adapter_openclaw_cancel_and_timeout_send_chat_abort(adapter, mode):
     """OPT-06: 主动取消与 prompt_timeout 超时路径都必须向 OpenClaw Gateway 发送 chat.abort。"""
     sent_turns: list[tuple[str, str]] = []
@@ -498,7 +498,8 @@ async def test_adapter_openclaw_cancel_and_timeout_send_chat_abort(adapter, mode
                 turn_started.set()
             elif method == "chat.abort":
                 aborted.append(req["params"])
-                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+                payload = {"aborted": True} if mode == "confirmed" else {}
+                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": payload}))
 
     async with ws_serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
@@ -510,14 +511,14 @@ async def test_adapter_openclaw_cancel_and_timeout_send_chat_abort(adapter, mode
 
         await adapter.submit("r-abort", "t-abort", "hang forever")
         await asyncio.wait_for(turn_started.wait(), timeout=2.0)
-        if mode == "cancel":
+        if mode != "timeout":
             await adapter.cancel("r-abort")
 
         async with asyncio.timeout(3.0):
             events = [item async for item in adapter.events("r-abort")]
 
         assert events[-1]["event"]["type"] == "RUN_ERROR"
-        assert events[-1]["event"]["code"] == "EXECUTION_UNKNOWN"
+        assert events[-1]["event"]["code"] == ("CANCELLED" if mode == "confirmed" else "EXECUTION_UNKNOWN")
         assert len(sent_turns) == 1
         assert len(aborted) == 1
         assert aborted[0] == {"sessionKey": sent_turns[0][0], "runId": sent_turns[0][1]}

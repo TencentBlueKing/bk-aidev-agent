@@ -60,6 +60,12 @@ _CURRENT_TURN_HANDLE: ContextVar[TurnSpanHandle | None] = ContextVar("aidev_curr
 
 
 @dataclass
+class PromptCancellation:
+    sent: bool = False
+    confirmed: bool = False
+
+
+@dataclass
 class ActiveTurn:
     mapper: EventMapper
     mapping_failed: asyncio.Event
@@ -530,7 +536,7 @@ class Adapter:
         session_id = None
         started = time.monotonic()
         dispatched = False
-        cancel_sent = False
+        cancellation = PromptCancellation()
         outcome = "error"
         try:
             async with asyncio.timeout(self.settings.prompt_timeout):
@@ -590,7 +596,6 @@ class Adapter:
                 if self.settings.mounted_storage:
                     entry.edit_root = session_dir
                 dispatched = True
-                cancel_state = [False]
                 try:
                     with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
                         prompt_blocks = [
@@ -599,7 +604,7 @@ class Adapter:
                         ]
                         try:
                             response = await self._prompt(
-                                connection, session_id, prompt_blocks, mapping_failed, cancel_state
+                                connection, session_id, prompt_blocks, mapping_failed, cancellation
                             )
                         except OpenClawAttachmentsUnsupportedError:
                             fallback_text = await fallback_transcribe_turn_images(
@@ -612,11 +617,10 @@ class Adapter:
                                 self.snapshot, self.journal, run_id, fallback_text
                             ) as fallback_prompt:
                                 response = await self._prompt(
-                                    connection, session_id, [text_block(fallback_prompt)], mapping_failed, cancel_state
+                                    connection, session_id, [text_block(fallback_prompt)], mapping_failed, cancellation
                                 )
                 finally:
                     entry.edit_root = None
-                    cancel_sent = cancel_state[0]
                 mapper.finish(response.stop_reason)
                 outcome = "completed"
                 if turn_handle is not None:
@@ -638,7 +642,9 @@ class Adapter:
             outcome = "cancelled"
             if turn_handle is not None:
                 turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message="ACP execution cancelled")
-            if dispatched:
+            if cancellation.confirmed:
+                self.journal.abort(run_id, "CANCELLED", "ACP execution cancelled")
+            elif dispatched:
                 self._unrecoverable.add(thread_id)
                 self.journal.abort(run_id, "EXECUTION_UNKNOWN", "ACP execution cancelled; outcome unknown")
             else:
@@ -670,7 +676,7 @@ class Adapter:
                 if self._active.get(session_id) is entry:
                     self._active.pop(session_id, None)
                 if (
-                    not cancel_sent
+                    not cancellation.sent
                     and thread_id in self._unrecoverable
                     and connection is not None
                     and connection is self._connection
@@ -684,7 +690,7 @@ class Adapter:
         session_id: str,
         prompt_blocks: list[Any],
         mapping_failed: asyncio.Event,
-        cancel_state: list[bool] | None = None,
+        cancellation: PromptCancellation,
     ):
         prompt = asyncio.create_task(
             connection.prompt(
@@ -702,10 +708,16 @@ class Adapter:
         finally:
             # 在取消内部 prompt 任务之前先向引擎发 cancel，确保 OpenClaw 等维护活跃 turn 表的客户端能命中并发送 chat.abort。
             if not prompt.done() and connection is self._connection:
-                if cancel_state is not None:
-                    cancel_state[0] = True
+                cancellation.sent = True
                 with suppress(Exception):
-                    await asyncio.wait_for(asyncio.shield(connection.cancel(session_id=session_id)), timeout=2)
+                    receipt = await asyncio.wait_for(
+                        asyncio.shield(connection.cancel(session_id=session_id)), timeout=2
+                    )
+                    # session/cancel 是通知。只有原 prompt 回报 cancelled 才能安全复用会话。
+                    if receipt is not False and not mapping_failed.is_set():
+                        done, _ = await asyncio.wait({prompt}, timeout=0.5)
+                        if done and not prompt.cancelled():
+                            cancellation.confirmed = prompt.result().stop_reason == "cancelled"
             for task in (prompt, failed):
                 if not task.done():
                     task.cancel()
@@ -715,7 +727,8 @@ class Adapter:
         task = self._tasks.get(run_id)
         if task and not task.done():
             # 只取消目标任务；由持有串行锁的任务向 ACP 发送 cancel。
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
 
