@@ -80,6 +80,7 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
                     "sandbox_id": "instance",
                     "session_multiplex": True,
                     "adapter_version": runner_module.upgrade.CURRENT_VERSION,
+                    "combined_update": True,
                     "agent_version": "1.0.0",
                     "ticket": "runner-test",
                     "gateway_ready_ms": 1234,
@@ -209,6 +210,9 @@ async def test_runner_relays_spans_only_when_channel_supports_it(tmp_path, monke
 
 
 async def test_runner_exits_on_registration_policy_rejection(adapter, tmp_path, monkeypatch):
+    monkeypatch.setenv("AIDEV_UPGRADE_PREPARED_NS", "1000000")
+    monkeypatch.setenv("AIDEV_UPGRADE_EXEC_NS", "2000000")
+
     class Rejected:
         async def __aenter__(self):
             raise ConnectionClosedError(Close(1008, ""), None)

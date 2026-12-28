@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import random
 import time
 from collections.abc import Callable
@@ -76,6 +77,7 @@ class _MultiplexWriter:
 
     def __init__(self, socket, *, event_queue_size: int = MULTIPLEX_EVENT_QUEUE_SIZE):
         self._socket = socket
+        self._prepared_sent = asyncio.Event()
         self._control: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         self._events: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=event_queue_size)
         self._wakeup = asyncio.Event()
@@ -83,6 +85,14 @@ class _MultiplexWriter:
     async def send_control(self, kind: str, **fields: Any) -> None:
         self._control.put_nowait((kind, fields))
         self._wakeup.set()
+
+    async def report_prepared(self, **fields: Any) -> None:
+        # 交由唯一写协程发送。断连、背压或写协程已退出时，仍须执行已准备好的升级。
+        await self.send_control("adapter.prepared", **fields)
+        try:
+            await asyncio.wait_for(self._prepared_sent.wait(), timeout=1)
+        except TimeoutError:
+            logger.warning("Adapter preparation notice timed out")
 
     async def send_event(self, kind: str, **fields: Any) -> None:
         await self._events.put((kind, fields))
@@ -106,6 +116,8 @@ class _MultiplexWriter:
                 while not self._control.empty():
                     current_control = self._control.get_nowait()
                     await send_frame(self._socket, current_control[0], **current_control[1])
+                    if current_control[0] == "adapter.prepared":
+                        self._prepared_sent.set()
                     current_control = None
                 if not self._events.empty():
                     kind, fields = self._events.get_nowait()
@@ -117,6 +129,8 @@ class _MultiplexWriter:
         except BaseException:
             self.restore_unsent_spans(current_control)
             raise
+        finally:
+            self._prepared_sent.set()
 
 
 async def _send_relay_spans_multiplex(writer: _MultiplexWriter, epoch: int) -> None:
@@ -286,13 +300,29 @@ async def _serve_multiplexed_runner(
                         upgrade.CURRENT_VERSION,
                     )
                     continue
+                timings = {}
+                timing_token = upgrade.TIMINGS.set(timings)
                 try:
+                    reload = None
+                    source = frame.get("reload", frame)
+                    if "reload" in frame:
+                        if isinstance(source, dict):
+                            timings["generation"] = source.get("generation")
+                        reload = ReloadConfiguration.model_validate(source).for_runner(adapter.settings.version)
+                        if not adapter.settings.source_revision or reload["generation"] <= adapter.settings.generation:
+                            raise ValueError("stale update")
+                    carrier = {}
+                    _PROPAGATOR.inject(carrier, context=_PROPAGATOR.extract(source))
                     directory = await upgrade.prepare_upgrade(target)
                 except Exception as exc:
                     logger.warning("Adapter upgrade failed: %s", type(exc).__name__)
-                    await writer.send_control("adapter.upgrade_failed", epoch=epoch)
+                    await writer.send_control("adapter.upgrade_failed", epoch=epoch, **timings)
                     continue
-                raise upgrade.RestartAdapter(directory, adapter.settings)
+                finally:
+                    upgrade.TIMINGS.reset(timing_token)
+                if reload or frame.get("report_upgrade"):
+                    await writer.report_prepared(epoch=epoch, **timings)
+                raise upgrade.RestartAdapter(directory, adapter.settings, reload, carrier)
             if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
                 try:
                     change = ReloadConfiguration.model_validate(frame).for_runner(adapter.settings.version)
@@ -408,6 +438,18 @@ async def _serve_multiplexed_runner(
         writer.restore_unsent_spans()
 
 
+def _restart_timings():
+    """仅用于首次注册的观测字段，不能参与配置回执重放判断。"""
+    prepared = os.environ.pop("AIDEV_UPGRADE_PREPARED_NS", "")
+    executed = os.environ.pop("AIDEV_UPGRADE_EXEC_NS", "")
+    if not all(value.isdecimal() and len(value) <= 20 for value in (prepared, executed)):
+        return {}
+    start, end, now = int(prepared), int(executed), time.monotonic_ns()
+    if not start <= end <= now:
+        return {}
+    return {"exit_ms": (end - start) // 1_000_000, "restart_ms": (now - end) // 1_000_000}
+
+
 async def serve_runner(
     adapter: Adapter,
     url: str,
@@ -420,6 +462,7 @@ async def serve_runner(
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict | None:
     receipt = receipt if receipt is not None else {}
+    restart_timings = _restart_timings()
     send_receipt = True
     origin(url)
     if urlsplit(url).scheme == "ws":
@@ -470,6 +513,7 @@ async def serve_runner(
                             sandbox_id=sandbox_id,
                             session_multiplex=True,
                             adapter_version=upgrade.CURRENT_VERSION,
+                            combined_update=True,
                             agent_version=adapter.settings.version,
                             **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                             **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
@@ -483,6 +527,7 @@ async def serve_runner(
                                 else {}
                             ),
                             **grant,
+                            **restart_timings,
                             **({"gateway_ready_ms": gateway_ready_ms} if gateway_ready_ms is not None else {}),
                             **({"reconnect_ms": reconnect_ms} if reconnect_ms is not None else {}),
                             **carrier,
@@ -497,6 +542,7 @@ async def serve_runner(
                     disconnected_at = None
                     gateway_ready_ms = None
                     receipt.clear()
+                    restart_timings.clear()
                     startup_trace = None
                     epoch = ready["epoch"]
                     relay = relay_enabled() and ready.get("span_relay") is True
