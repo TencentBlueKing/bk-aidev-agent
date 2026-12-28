@@ -67,6 +67,7 @@ RELAY_SPAN_NAMES = frozenset(
         "adapter.skill.visibility",
         "adapter.skill.download",
         "openclaw.lock_recover",
+        "openclaw.gateway.reload",
         "openclaw.gateway.start",
         "openclaw.gateway.wait_ready",
         "engine.start",
@@ -87,6 +88,15 @@ RELAY_ATTRIBUTE_KEYS = frozenset(
         "aidev.engine.code",
         "aidev.engine.version",
         "aidev.reason",
+        "aidev.reload.result",
+        "aidev.reload.skip_reason",
+        "aidev.reload.failed_stage",
+        "aidev.reload.timeout_seconds",
+        *(
+            f"aidev.reload.{stage}.{field}"
+            for stage in ("connect", "config_get", "wait_applied", "skills_status", "disconnect", "process_check")
+            for field in ("duration_ms", "result")
+        ),
         "aidev.run.id",
         "aidev.run.outcome",
         "aidev.sandbox.agent_volume.read_only",

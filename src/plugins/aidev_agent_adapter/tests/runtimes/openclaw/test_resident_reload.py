@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,8 +12,12 @@ from aidev_agent_adapter.protocols.models import Bundle, published_revision
 from aidev_agent_adapter.runtimes.openclaw import reload, runner
 from aidev_agent_adapter.runtimes.openclaw.gateway_client import OpenClawGatewayClient
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
+from aidev_agent_adapter.services import runner as runner_service
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore
+from aidev_agent_adapter.telemetry import otel
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
 
 
 def control_client(monkeypatch):
@@ -25,7 +30,8 @@ def applied(revision, *, valid=True):
     return {"valid": valid, "configRevisionHash": revision, "appliedConfigHash": revision}
 
 
-async def test_wait_for_current_config_and_refresh_skill_versions(tmp_path, monkeypatch):
+async def test_wait_for_current_config_and_refresh_skill_versions(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=reload.__name__)
     live = reload.ResidentGateway(tmp_path, 18789)
     profile = tmp_path / "openclaw.json"
     profile.write_text("old")
@@ -59,10 +65,14 @@ async def test_wait_for_current_config_and_refresh_skill_versions(tmp_path, monk
     assert [call.args for call in client._request.await_args_list].count(("skills.status", {"refresh": True})) == 3
     await live.close()
     assert not watched.exists()
+    assert caplog.text.count("stage=wait_applied result=success") == 1
+    assert caplog.text.count("stage=wait_applied result=skipped_unchanged") == 2
+    assert caplog.text.count("stage=skills_status result=success") == 3
 
 
 @pytest.mark.parametrize("reason", ["rollback", "exit", "env", "missing", "invalid", "timeout", "skills"])
-async def test_unconfirmed_reload_releases_old_process_before_restart(tmp_path, monkeypatch, reason):
+async def test_unconfirmed_reload_releases_old_process_before_restart(tmp_path, monkeypatch, reason, caplog):
+    caplog.set_level(logging.INFO, logger=reload.__name__)
     profile = tmp_path / "openclaw.json"
     profile.write_text("old")
     live = reload.ResidentGateway(tmp_path, 18789)
@@ -85,9 +95,19 @@ async def test_unconfirmed_reload_releases_old_process_before_restart(tmp_path, 
         snapshot = Snapshot(tmp_path, "r2", "openclaw", profile, skill_versions=(("docs", "1", "sha"),))
     if reason == "timeout":
         profile.write_text("changed")
-        monkeypatch.setattr(reload, "RELOAD_TIMEOUT", 0.01)
+        monkeypatch.setenv("AIDEV_OPENCLAW_RELOAD_TIMEOUT_SECONDS", "0.01")
     assert not await live.prepare(snapshot, env, rollback=reason == "rollback")
     stopped.assert_called_once()
+    expected = {
+        "rollback": "skipped reason=rollback",
+        "exit": "skipped reason=process_exited",
+        "env": "skipped reason=environment_changed",
+        "missing": "stage=config_get result=error",
+        "invalid": "stage=config_get result=error",
+        "timeout": "stage=wait_applied result=timeout",
+        "skills": "stage=skills_status result=error",
+    }
+    assert expected[reason] in caplog.text
     if reason in {"rollback", "exit", "env"}:
         client._request.assert_not_awaited()
     assert Path(env["OPENCLAW_CONFIG_PATH"]).read_text() == profile.read_text()
@@ -189,3 +209,111 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
     assert proxy.route is None
     runner.wait_for_gateway.assert_awaited_once()
     runner.recover_stale_gateway_lock.assert_awaited_once()
+
+
+@pytest.mark.parametrize("raw", ["", "bad", "0", "-0.1", "NaN", "inf", "-inf", "1e999"])
+def test_invalid_reload_timeout(monkeypatch, raw):
+    monkeypatch.setenv("AIDEV_OPENCLAW_RELOAD_TIMEOUT_SECONDS", raw)
+    assert reload._reload_timeout() == 15
+
+
+@pytest.mark.parametrize("scenario", ["slow", "timeout", "error", "cancel", "process_exited"])
+async def test_reload_budget_and_safe_diagnostics(tmp_path, monkeypatch, caplog, scenario):
+    key = "AIDEV_OPENCLAW_RELOAD_TIMEOUT_SECONDS"
+    monkeypatch.setenv(key, "5")
+    assert reload._reload_timeout() == 5
+    monkeypatch.delenv(key)
+    assert reload._reload_timeout() == 15
+    profile = tmp_path / "openclaw.json"
+    profile.write_text("private-content")
+    live = reload.ResidentGateway(tmp_path, 18789)
+    snapshot = Snapshot(tmp_path, "r1", "openclaw", profile)
+    env = {"OPENCLAW_GATEWAY_TOKEN": "private-token"}
+    provider = TracerProvider()
+    relay = otel.RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(otel, "_relay", relay)
+    monkeypatch.setattr(reload, "tracer", provider.get_tracer(__name__))
+    caplog.set_level(logging.INFO, logger=reload.__name__)
+    assert not await live.prepare(snapshot, env.copy(), rollback=False)
+    assert "skipped reason=no_process" in caplog.text
+    live.process = SimpleNamespace(returncode=None)
+    connected = asyncio.Event()
+    client = Mock()
+
+    async def query():
+        if scenario == "timeout":
+            await asyncio.sleep(0.15)
+        return "private-hash"
+
+    client.applied_config_hash = query
+
+    @asynccontextmanager
+    async def connection(**kwargs):
+        trace.get_current_span().set_attribute("aidev.reload.config", "private-config")
+        connected.set()
+        if scenario == "slow":
+            await asyncio.sleep(5.1)
+        elif scenario == "timeout":
+            await asyncio.sleep(0.15)
+        elif scenario == "error":
+            raise RuntimeError(f"private-error {profile}")
+        elif scenario == "cancel":
+            await asyncio.Event().wait()
+        yield client, None
+        if scenario == "process_exited":
+            live.process.returncode = 1
+
+    monkeypatch.setattr(reload, "open_gateway_connection", connection)
+    if scenario == "timeout":
+        monkeypatch.setenv(key, "0.25")
+    try:
+        task = asyncio.create_task(live.prepare(snapshot, env.copy(), rollback=False))
+        if scenario == "cancel":
+            await asyncio.wait_for(connected.wait(), 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert live.live
+        else:
+            assert await task is (scenario == "slow")
+            assert live.live is (scenario == "slow")
+        writer = AsyncMock()
+        await runner_service._send_relay_spans_multiplex(writer, 1)
+        writer.send_control.assert_awaited_once()
+        assert writer.send_control.await_args.args == ("runner.spans",)
+        records = writer.send_control.await_args.kwargs["spans"]
+        skipped, attempt = records
+        assert skipped["name"] == attempt["name"] == "openclaw.gateway.reload"
+        assert skipped["span_id"] != attempt["span_id"]
+        assert skipped["attributes"]["aidev.reload.result"] == "skipped"
+        assert skipped["attributes"]["aidev.reload.skip_reason"] == "no_process"
+        assert skipped["status"] == "UNSET"
+        attrs = attempt["attributes"]
+        assert "aidev.reload.skip_reason" not in attrs
+        assert "aidev.reload.config" not in attrs
+        assert attrs["aidev.reload.timeout_seconds"] == (0.25 if scenario == "timeout" else 15)
+        assert attempt["status"] == ("UNSET" if scenario in {"slow", "cancel"} else "ERROR")
+        if scenario == "slow":
+            assert attrs["aidev.reload.result"] == "success"
+            assert "aidev.reload.failed_stage" not in attrs
+            for stage in ("connect", "config_get", "wait_applied", "skills_status", "disconnect"):
+                assert attrs[f"aidev.reload.{stage}.duration_ms"] >= 0
+                expected = "skipped_unchanged" if stage in {"wait_applied", "skills_status"} else "success"
+                assert attrs[f"aidev.reload.{stage}.result"] == expected
+            assert attrs["aidev.reload.connect.duration_ms"] >= 5000
+            client.refresh_skills.assert_not_called()
+        else:
+            stage = {"timeout": "config_get", "process_exited": "process_check"}.get(scenario, "connect")
+            assert attrs["aidev.reload.failed_stage"] == stage
+            result = "cancelled" if scenario == "cancel" else scenario
+            assert attrs[f"aidev.reload.{stage}.duration_ms"] >= 0
+            assert attrs[f"aidev.reload.{stage}.result"] == result
+            assert attrs["aidev.reload.result"] == result
+            assert f"stage={stage} result={result} duration_ms=" in caplog.text
+        diagnostics = caplog.text + json.dumps(records)
+        assert "private-" not in diagnostics
+        assert str(tmp_path) not in diagnostics
+    finally:
+        await live.close()
+        provider.shutdown()
