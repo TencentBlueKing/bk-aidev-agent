@@ -448,8 +448,9 @@ async def test_hermes_stop_racing_prompt_result(adapter, controlled_connection, 
     assert not controlled_connection.cancel_entered.is_set()
 
 
-async def test_hermes_late_stop_keeps_session_and_serializes_turns(adapter, controlled_connection):
-    adapter.settings.engine = EngineType.HERMES
+@pytest.mark.parametrize("engine", [EngineType.HERMES, EngineType.OPENCODE, EngineType.OPENCLAW])
+async def test_acp_late_stop_keeps_session_and_serializes_turns(adapter, engine, controlled_connection):
+    adapter.settings.engine = engine
     connection = controlled_connection
     connection.finish_cancel.set()
 
@@ -485,10 +486,11 @@ async def test_hermes_late_stop_keeps_session_and_serializes_turns(adapter, cont
 
 
 @pytest.mark.parametrize("replace_connection", [False, True])
-async def test_hermes_disconnected_stop_waiter_does_not_cancel_prompt(
-    adapter, controlled_connection, monkeypatch, replace_connection
+@pytest.mark.parametrize("engine", [EngineType.HERMES, EngineType.OPENCODE, EngineType.OPENCLAW])
+async def test_acp_disconnected_stop_waiter_does_not_cancel_prompt(
+    adapter, engine, controlled_connection, monkeypatch, replace_connection
 ):
-    adapter.settings.engine = EngineType.HERMES
+    adapter.settings.engine = engine
     connection = controlled_connection
     connection.finish_cancel.set()
     driver = Mock()
@@ -531,9 +533,10 @@ async def test_hermes_prompt_timeout_does_not_use_user_stop_grace(adapter, contr
     assert events[-1]["event"]["code"] == "EXECUTION_UNKNOWN"
 
 
-async def test_hermes_stop_without_terminal_stays_unknown(adapter, controlled_connection, monkeypatch):
-    adapter.settings.engine = EngineType.HERMES
-    monkeypatch.setattr(adapter_service, "_HERMES_CANCEL_GRACE", 0.01)
+@pytest.mark.parametrize("engine", [EngineType.HERMES, EngineType.OPENCODE, EngineType.OPENCLAW])
+async def test_acp_stop_without_terminal_stays_unknown(adapter, engine, controlled_connection, monkeypatch):
+    adapter.settings.engine = engine
+    monkeypatch.setattr(adapter_service, "_USER_CANCEL_GRACE", 0.01)
     controlled_connection.finish_cancel.set()
     await adapter.submit("r1", "t1", "first")
     await asyncio.wait_for(controlled_connection.first_started.wait(), 1)

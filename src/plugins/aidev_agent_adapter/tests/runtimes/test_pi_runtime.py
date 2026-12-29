@@ -6,6 +6,7 @@ import stat
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -25,7 +26,7 @@ from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
 from aidev_agent_adapter.services.proxies import model_proxy as proxy_mod
 from aidev_agent_adapter.telemetry.otel import RelaySpanProcessor
-from opentelemetry import trace
+from opentelemetry import context, trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -33,6 +34,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 _FAKE_PI_RPC_SCRIPT = r"""
 import json
 import os
+import time
 import sys
 from urllib.request import Request, urlopen
 from pathlib import Path
@@ -84,6 +86,10 @@ for raw in sys.stdin:
         if msg in ("hang", "silent", "finish-race", "error-race"):
             continue
         emit({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "plan"}})
+        if msg.startswith("continue-"):
+            emit({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":f"{current_session.name}:{msg}"}})
+            emit({"type":"agent_end"})
+            continue
         if msg == "thinking_only":
             emit({"type": "message_end", "message": {"role": "assistant", "stopReason": "length"}})
             emit({"type": "agent_end"})
@@ -106,8 +112,13 @@ for raw in sys.stdin:
             emit({"type": "message_end", "message": {"role": "assistant", "stopReason": reason, "errorMessage": "quota"}})
             emit({"type": "agent_end"})
         elif msg == "hang":
+            emit({"id": req_id, "type": "response", "command": "abort", "success": True})
+            emit({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"stale"}})
+            time.sleep(2.1)
             emit({"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}})
+            time.sleep(0.1)
             emit({"type":"agent_end"})
+            continue
         emit({"id": req_id, "type": "response", "command": "abort", "success": True})
 """
 
@@ -205,7 +216,21 @@ def test_pi_spec_renders_models_settings_and_sanitized_mcp(tmp_path, support_vis
     assert "secret-tok" not in (stage / "mcp.json").read_text(encoding="utf-8")
 
 
-async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_records_spans(tmp_path):
+@pytest.mark.parametrize("terminal", ["agent_end", "agent_settled"])
+def test_pi_aborted_message_waits_for_turn_terminal(terminal):
+    journal = Mock()
+    translator = pi_adapter_mod._PiEventTranslator(journal, "run", "thread", context.get_current())
+    translator.stopping = True
+    assert not translator.handle_record({"type": "message_end", "message": {"stopReason": "aborted"}})
+    assert not translator.done
+    journal.append.assert_not_called()
+    assert translator.handle_record({"type": terminal})
+    assert translator.error_code == "CANCELLED"
+    assert translator.handle_record({"type": "agent_settled"})
+    journal.append.assert_called_once()
+
+
+async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_records_spans(tmp_path, monkeypatch):
     fake_pi = tmp_path / "fake_pi.py"
     fake_pi.write_text(_FAKE_PI_RPC_SCRIPT, encoding="utf-8")
 
@@ -327,14 +352,28 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
             async with asyncio.timeout(3):
                 while adapter._active_run_id != "run-cancel":
                     await asyncio.sleep(0.01)
+            waiter = asyncio.create_task(adapter.cancel("run-cancel"))
+            async with asyncio.timeout(1):
+                while not adapter._active_translator.stopping:
+                    await asyncio.sleep(0.01)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
             await asyncio.gather(adapter.cancel("run-cancel"), adapter.cancel("run-cancel"))
             events_cancel = [item["event"] async for item in adapter.events("run-cancel")]
             assert events_cancel[-1]["type"] == "RUN_ERROR"
             assert events_cancel[-1]["code"] == "CANCELLED"
-            await adapter.submit("after-stop", "thread-a", "thinking_only")
-            await adapter.cancel("run-cancel")
-            following = [item["event"] async for item in adapter.events("after-stop")]
-            assert following[-1]["type"] == "RUN_FINISHED"
+            assert not any(event["type"] == "TEXT_MESSAGE_CONTENT" for event in events_cancel)
+            for run_id in ("continue-1", "continue-2"):
+                await adapter.submit(run_id, "thread-a", run_id)
+                await adapter.cancel("run-cancel")
+                following = [item["event"] async for item in adapter.events(run_id)]
+                assert following[-1]["type"] == "RUN_FINISHED"
+                assert [e["delta"] for e in following if e["type"] == "TEXT_MESSAGE_CONTENT"] == [
+                    f"session-1.jsonl:{run_id}"
+                ]
+            commands = [json.loads(line)["cmd"] for line in (pi_home / "rpc_trace.jsonl").read_text().splitlines()]
+            assert commands.count("abort") == 3  # 两次终态竞态和一次主动停止
 
             await adapter.submit("queued", "thread-a", "hang")
             await adapter.cancel("queued")
@@ -344,7 +383,9 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
             async with asyncio.timeout(3):
                 while adapter._active_run_id != "silent":
                     await asyncio.sleep(0.01)
+            monkeypatch.setattr(pi_adapter_mod, "_USER_CANCEL_GRACE", 0.1)
             await adapter.cancel("silent")
+            assert adapter._process is None
             assert adapter.journal.replay("silent")[-1]["event"]["code"] == "EXECUTION_UNKNOWN"
             await adapter.submit("blocked", "thread-a", "thinking_only")
             blocked = [item["event"] async for item in adapter.events("blocked")]

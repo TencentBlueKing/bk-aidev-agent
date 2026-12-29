@@ -27,7 +27,6 @@ from .vision import (
     prepare_turn_images,
     validate_turn_images,
 )
-from ..enums import EngineType
 from ..packages.framework_prompt import prompt_context
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
 from ..packages.process import BoundedStderrCollector, spawn_isolated_stdio_transport
@@ -45,7 +44,7 @@ from ..telemetry.turn_context import TurnTelemetryState, build_trusted_tools_fro
 from ..telemetry.turn_spans import TurnSpanHandle, open_turn_spans
 
 logger = logging.getLogger(__name__)
-_HERMES_CANCEL_GRACE = 30.0
+_USER_CANCEL_GRACE = 30.0
 SESSION_VOLUME = Path("/app/.storage/session")
 _METER = metrics.get_meter(__name__)
 _ACP_RUNS = _METER.create_counter(
@@ -733,7 +732,7 @@ class Adapter:
         finally:
             # 在取消内部 prompt 任务之前先向引擎发 cancel，确保 OpenClaw 等维护活跃 turn 表的客户端能命中并发送 chat.abort。
             try:
-                user_stop = self.settings.engine == EngineType.HERMES and asyncio.current_task() in self._stop_requests
+                user_stop = asyncio.current_task() in self._stop_requests
                 if user_stop and prompt.done() and not prompt.cancelled() and connection is self._connection:
                     # Stop 与原 prompt 完成同时到达时，不再发送可能误伤下一轮的通知。
                     cancellation.handled = True
@@ -741,18 +740,24 @@ class Adapter:
                         cancellation.confirmed = prompt.result().stop_reason == "cancelled"
                 elif not prompt.done() and connection is self._connection:
                     cancellation.handled = True
-                    # Hermes 停止工具和模型可能晚于 HTTP 受理。持有原轮锁，停止接收更新和权限请求。
+                    # 引擎停止工具和模型可能晚于 HTTP 受理。持有原轮锁，停止接收更新和权限请求。
                     grace = 0.5
                     if user_stop:
                         self._active[session_id].stopping = True
-                        grace = _HERMES_CANCEL_GRACE
+                        grace = _USER_CANCEL_GRACE
                     with suppress(Exception):
-                        receipt = await asyncio.wait_for(
-                            asyncio.shield(connection.cancel(session_id=session_id)), timeout=2
+                        # 等待终态的取消 RPC 和原轮 prompt共用一个预算，不能让迟到的 RPC 脱离轮次锁。
+                        waits_for_terminal = (
+                            user_stop and getattr(connection, "cancel_waits_for_terminal", False) is True
                         )
-                        # session/cancel 是通知，只有同一连接的原 prompt 终态可确认取消。
+                        deadline = asyncio.get_running_loop().time() + grace
+                        receipt = await asyncio.wait_for(
+                            connection.cancel(session_id=session_id), timeout=grace if waits_for_terminal else 2
+                        )
+                        # OpenClaw 还可能独立收到 aborted 事件。ACP 通知本身不能证明取消。
                         if receipt is not False and not mapping_failed.is_set():
-                            done, _ = await asyncio.wait({prompt}, timeout=grace)
+                            remaining = deadline - asyncio.get_running_loop().time() if waits_for_terminal else grace
+                            done, _ = await asyncio.wait({prompt}, timeout=max(0, remaining))
                             if done and not prompt.cancelled() and connection is self._connection:
                                 cancellation.confirmed = (
                                     not mapping_failed.is_set() and prompt.result().stop_reason == "cancelled"

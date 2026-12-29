@@ -232,6 +232,8 @@ def _extract_content_field(message: dict[str, Any], block_type: str, field_name:
 class OpenClawGatewayClient:
     """实现 Adapter 所需 ACP Connection 协议的 OpenClaw Gateway 直连客户端。"""
 
+    cancel_waits_for_terminal = True
+
     def __init__(
         self,
         *,
@@ -481,12 +483,23 @@ class OpenClawGatewayClient:
             params["attachments"] = attachments
         try:
             try:
-                ack = await self._request(
-                    "chat.send",
-                    params,
-                    traceparent=effective_traceparent if isinstance(effective_traceparent, str) else None,
-                    timeout=None,
+                sending = asyncio.create_task(
+                    self._request(
+                        "chat.send",
+                        params,
+                        traceparent=effective_traceparent if isinstance(effective_traceparent, str) else None,
+                        timeout=None,
+                    )
                 )
+                try:
+                    # 快速 Stop 可能先收到终态，不能再依赖 chat.send 的 ACK 唤醒本轮。
+                    await asyncio.wait({sending, turn.future}, return_when=asyncio.FIRST_COMPLETED)
+                    if turn.future.done():
+                        return turn.future.result()
+                    ack = sending.result()
+                finally:
+                    sending.cancel()
+                    await asyncio.gather(sending, return_exceptions=True)
             except RuntimeError as exc:
                 if attachments and _is_attachments_unsupported_error(exc):
                     raise OpenClawAttachmentsUnsupportedError(str(exc)) from exc
@@ -518,7 +531,9 @@ class OpenClawGatewayClient:
                 {"sessionKey": turn.session_key, "runId": turn.idempotency_key},
                 timeout=timeout,
             )
-            return result.get("aborted") is True
+            run_ids = result.get("runIds")
+            # Gateway 也会把子任务中止计入 aborted，必须核对当前轮。
+            return result.get("aborted") is True and isinstance(run_ids, list) and turn.idempotency_key in run_ids
         return False
 
     async def cancel(self, *, session_id: str) -> bool:
@@ -526,9 +541,22 @@ class OpenClawGatewayClient:
         turn = self._pending_turns.get(session_id)
         if session is None or turn is None:
             return False
-        self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
-        # 本地结束 future 只用于唤醒 prompt，不能替代服务端终止回执。
-        return await self._send_abort(turn, timeout=5.0)
+        # 未确认时保留原轮，让独立到达的 aborted 事件仍能按 runId 匹配。
+        if turn.abort_sent:
+            return False
+        abort = asyncio.create_task(self._send_abort(turn, timeout=DEFAULT_REQUEST_TIMEOUT))
+        try:
+            async with asyncio.timeout(DEFAULT_REQUEST_TIMEOUT):
+                await asyncio.wait({abort, turn.future}, return_when=asyncio.FIRST_COMPLETED)
+                if not turn.future.done() and abort.result():
+                    self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
+                response = await asyncio.shield(turn.future)
+                return response.stop_reason == "cancelled"
+        except TimeoutError:
+            return False
+        finally:
+            abort.cancel()
+            await asyncio.gather(abort, return_exceptions=True)
 
     def _resolve_turn(self, turn: _PendingTurn, response: PromptResponse) -> None:
         if self._pending_turns.get(turn.session_id) is turn:
@@ -649,6 +677,8 @@ class OpenClawGatewayClient:
         stop_max = payload.get("stopReason") in {"length", "max_tokens"}
         if state == "final":
             self._resolve_turn(turn, PromptResponse(stop_reason="max_tokens" if stop_max else "end_turn"))
+            return
+        if state == "aborted" and run_id != turn.idempotency_key:
             return
         if state == "aborted" and not payload.get("errorMessage"):
             self._resolve_turn(turn, PromptResponse(stop_reason="cancelled"))
