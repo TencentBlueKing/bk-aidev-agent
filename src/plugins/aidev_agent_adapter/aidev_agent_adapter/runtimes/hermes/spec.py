@@ -25,6 +25,7 @@ _PLUGIN_MANIFEST = {
     "provides_hooks": ["pre_api_request", "post_api_request", "api_request_error"],
 }
 _HERMES_OFFLINE_DEFAULTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
+    (("model_catalog",), {"enabled": False}),
     (("models_dev",), {"url": "http://127.0.0.1:1/models.dev"}),
     (("updates",), {"check": False}),
     (("telemetry", "shared_metrics"), {"enabled": False, "send": False}),

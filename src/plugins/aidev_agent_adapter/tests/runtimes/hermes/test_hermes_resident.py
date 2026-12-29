@@ -55,12 +55,14 @@ async def test_prompt_update_reuses_gateway_and_refreshes_existing_sessions(runt
     assert history == [("start", 100), ("close", 100)]
 
 
-@pytest.mark.parametrize("change", ["model", "mcp", "skills", "environment", "dead", "timeout"])
+@pytest.mark.parametrize("change", ["model", "catalog", "mcp", "skills", "environment", "dead", "timeout"])
 async def test_incompatible_gateway_reaped_before_start(runtime, change):
     obj, args, history, _, check = runtime
     first = await obj.prepare(*args)
     if change == "model":
         (args[1] / "config.yaml").write_text("model: b")
+    elif change == "catalog":
+        (args[1] / "config.yaml").write_text("model: a\nmodel_catalog: {enabled: false}")
     elif change == "mcp":
         args[-1].mcp_routes = {"server": {}}
     elif change == "skills":

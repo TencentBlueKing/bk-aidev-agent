@@ -33,6 +33,8 @@ def report_model_attempts(session):
         "error": {"message": "test-only secret"},
         "model": "test-only model ID",
     }
+    hooks["pre_api_request"](task_id=session, started_at=end, request=parameters["request"])
+    hooks["pre_api_request"](task_id=session, started_at=time.time())
     hooks["post_api_request"](task_id=session, api_request_id="success", **parameters)
     hooks["post_api_request"](task_id=session, api_request_id="success", **parameters)
     hooks["api_request_error"](task_id=session, api_request_id="retryable", **parameters)

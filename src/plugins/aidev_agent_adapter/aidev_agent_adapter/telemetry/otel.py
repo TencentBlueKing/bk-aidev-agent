@@ -62,6 +62,10 @@ RELAY_SPAN_NAMES = frozenset(
         "hermes.prompt.refresh",
         "hermes.gateway.ready",
         "hermes.acp.initialize",
+        "hermes.acp.new_session",
+        "hermes.acp.prewarm.wait",
+        "hermes.acp.prompt.prepare",
+        "hermes.acp.prompt_to_first_api_request",
         "hermes.model.rebind",
         "agent.info",
         "adapter.skill.visibility",
@@ -78,6 +82,9 @@ RELAY_SPAN_NAMES = frozenset(
 )
 RELAY_ATTRIBUTE_KEYS = frozenset(
     {
+        "aidev.hermes.prewarm.trace_id",
+        "aidev.hermes.prewarm.span_id",
+        "aidev.hermes.prewarm.enabled",
         "aidev.agent.code",
         "gen_ai.request.model",
         "aidev.api.error_code",

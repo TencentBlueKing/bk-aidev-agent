@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,6 +8,7 @@ import pytest
 from acp.schema import AgentMessageChunk, TextContentBlock, ToolCallProgress, ToolCallStart
 from aidev_agent_adapter.protocols import models
 from aidev_agent_adapter.protocols.events import EventMapper
+from aidev_agent_adapter.runtimes.hermes.acp import HermesACP
 from aidev_agent_adapter.services import adapter as adapter_service
 from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.journal import Journal
@@ -479,3 +481,172 @@ async def test_unconfirmed_cancel_blocks_followup_prompt(adapter, controlled_con
     assert events[-1]["event"]["code"] == "SESSION_NOT_RECOVERABLE"
     connection.cancel.assert_awaited_once()
     connection.prompt.assert_awaited_once()
+
+
+@pytest.fixture
+def phase_trace(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    relay = RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(trace, "get_tracer", lambda name: tracer)
+    return tracer, exporter, relay
+
+
+async def test_hermes_replenished_session_is_independent_of_previous_turn(adapter, phase_trace):
+    tracer, exporter, relay = phase_trace
+    adapter.settings.engine = "hermes"
+    with tracer.start_as_current_span("startup") as startup:
+        await adapter.ready(prewarm_sessions=True)
+        assert await adapter._standby_session
+    for index in range(2):
+        with tracer.start_as_current_span("relay"):
+            events = await collect(adapter, run_id=f"r{index}", thread_id=f"t{index}")
+            assert events[-1]["event"]["type"] == "RUN_FINISHED"
+            assert await adapter._standby_session
+
+    spans = exporter.get_finished_spans()
+    initial, replacement, pending = [s for s in spans if s.name == "hermes.acp.new_session"]
+    turns = [s for s in spans if s.name.startswith("invoke_agent ")]
+    waits = [s for s in spans if s.name == "hermes.acp.prewarm.wait"]
+    assert initial.parent == startup.get_span_context()
+    assert replacement.parent is pending.parent is None
+    assert len(turns) == len(waits) == 2
+    for turn, wait, source in zip(turns, waits, (initial, replacement), strict=True):
+        assert wait.parent == turn.context
+        assert wait.links[0].context == source.context
+        assert source.attributes["aidev.hermes.prewarm.enabled"] is True
+    records = relay.drain(100)
+    assert any(
+        r["span_id"] == trace.format_span_id(replacement.context.span_id) and not r["parent_span_id"] for r in records
+    )
+    assert all("aidev.hermes.prewarm" not in r["attributes"] for r in records)
+
+
+async def test_hermes_first_request_and_reuse(adapter, phase_trace):
+    tracer, exporter, relay = phase_trace
+    adapter.settings.engine = "hermes"
+    with tracer.start_as_current_span("relay"):
+        assert (await collect(adapter, text="hermes-model"))[-1]["event"]["type"] == "RUN_FINISHED"
+        assert (await collect(adapter, run_id="reuse"))[-1]["event"]["type"] == "RUN_FINISHED"
+    spans = exporter.get_finished_spans()
+    (created,) = [s for s in spans if s.name == "hermes.acp.new_session"]
+    first, second = [s for s in spans if s.name == "hermes.acp.prompt.prepare"]
+    (request,) = [s for s in spans if s.name == "hermes.acp.prompt_to_first_api_request"]
+    invoke, reuse = [s for s in spans if s.name.startswith("invoke_agent ")]
+    assert created.attributes["aidev.hermes.prewarm.enabled"] is False
+    assert created.parent == first.parent == request.parent == invoke.context
+    assert second.parent == reuse.context
+    assert (
+        created.end_time
+        <= first.start_time
+        <= first.end_time
+        <= request.start_time
+        <= request.end_time
+        < invoke.end_time
+    )
+    records = [r for r in relay.drain(100) if r["name"].startswith("hermes.acp.")]
+    assert {r["span_id"] for r in records} >= {
+        trace.format_span_id(s.context.span_id) for s in (created, first, second, request)
+    }
+    assert "test-only" not in str(records)
+    assert all(not s.events for s in (created, first, second, request))
+
+
+@pytest.mark.parametrize("mode", ["ready", "inflight", "failed", "cancelled"])
+async def test_hermes_prewarm_producer_and_consumer(adapter, phase_trace, mode):
+    tracer, exporter, relay = phase_trace
+    adapter.settings.engine = "hermes"
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def create(**kwargs):
+        started.set()
+        await release.wait()
+        if mode == "failed":
+            raise ValueError("private-payload")
+        return SimpleNamespace(session_id="private-session")
+
+    conn = SimpleNamespace(new_session=AsyncMock(side_effect=create))
+    adapter._connection = conn
+    adapter._prewarm_sessions = True
+    with tracer.start_as_current_span("startup") as startup:
+        adapter._start_standby(conn)
+        await started.wait()
+        if mode == "ready":
+            release.set()
+            await adapter._standby_session
+    with tracer.start_as_current_span("turn") as turn:
+        task = asyncio.create_task(adapter._new_session_id(conn))
+        await asyncio.sleep(0)
+        if mode == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            release.set()
+            if mode == "failed":
+                with pytest.raises(ValueError):
+                    await task
+            else:
+                assert await task == "private-session"
+    adapter._connection = None
+    spans = exporter.get_finished_spans()
+    created = [s for s in spans if s.name == "hermes.acp.new_session"]
+    (wait,) = [s for s in spans if s.name == "hermes.acp.prewarm.wait"]
+    assert len(created) == (2 if mode == "failed" else 1)
+    assert created[0].parent == startup.get_span_context()
+    assert wait.parent == turn.get_span_context()
+    assert wait.links[0].context == created[0].context
+    assert (created[0].end_time <= wait.start_time) == (mode == "ready")
+    if mode == "failed":
+        assert created[1].parent == wait.parent and created[1].start_time >= wait.end_time
+    for span in [*created, wait]:
+        assert (span.status.status_code == trace.StatusCode.ERROR) == (mode in {"failed", "cancelled"})
+        assert not span.events and "private" not in span.to_json()
+    records = relay.drain(100)
+    (record,) = [r for r in records if r["name"] == wait.name]
+    assert record["attributes"]["aidev.hermes.prewarm.span_id"] == trace.format_span_id(created[0].context.span_id)
+    assert record["attributes"]["aidev.hermes.prewarm.trace_id"] == trace.format_trace_id(created[0].context.trace_id)
+
+
+async def test_other_engine_emits_no_hermes_phases(adapter, phase_trace):
+    _, exporter, _ = phase_trace
+    assert (await collect(adapter))[-1]["event"]["type"] == "RUN_FINISHED"
+    assert not any(s.name.startswith("hermes.") for s in exporter.get_finished_spans())
+
+
+async def test_hermes_interleaved_native_hooks_use_dispatch_parent_and_first_timestamp(phase_trace):
+    tracer, exporter, _ = phase_trace
+    runtime = HermesACP()
+    ready = asyncio.Barrier(3)
+    finished = asyncio.Event()
+
+    async def run(session):
+        with tracer.start_as_current_span(session) as parent, runtime.turn(session):
+            runtime.prompt_dispatched(session)
+            await ready.wait()
+            await finished.wait()
+            return parent.get_span_context()
+
+    tasks = [asyncio.create_task(run(session)) for session in ("a", "b")]
+    await ready.wait()
+    runtime._associate_affinity("a", None, 1)
+    runtime._associate_affinity("b", None, time.time_ns() + 10**12)
+    runtime._associate_affinity("unknown", None, time.time_ns())
+    ends = {}
+    for session in ("b", "a"):
+        ends[session] = time.time_ns()
+        runtime._associate_affinity(session, None, ends[session])
+        runtime._associate_affinity(session, None, time.time_ns())
+    finished.set()
+    parents = await asyncio.gather(*tasks)
+    runtime._associate_affinity("a", None, time.time_ns())
+    spans = [s for s in exporter.get_finished_spans() if s.name == "hermes.acp.prompt_to_first_api_request"]
+    assert len(spans) == 2
+    for session, parent in zip(("a", "b"), parents, strict=True):
+        (span,) = [s for s in spans if s.parent == parent]
+        assert span.start_time <= span.end_time == ends[session]
+        assert not span.events and not span.attributes
