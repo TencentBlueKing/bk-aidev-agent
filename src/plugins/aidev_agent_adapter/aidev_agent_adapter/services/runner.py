@@ -20,7 +20,10 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 from . import upgrade
 from .adapter import Adapter
-from ..protocols.models import ReloadConfiguration
+from .config_sync import ConfigSynchronizer
+from .tool_runtime import BuiltinRoute, ToolRuntime
+from ..api.bk_aidev import PlatformClient
+from ..protocols.models import ReloadConfiguration, Settings
 from ..telemetry import progress
 from ..telemetry.otel import SERVING_PARENT, drain_relay_spans, relay_enabled, restore_relay_spans
 from ..telemetry.startup import startup_span
@@ -339,6 +342,16 @@ async def _serve_multiplexed_runner(
             if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
                 try:
                     change = ReloadConfiguration.model_validate(frame).for_runner(adapter.settings.version)
+                    if change["generation"] <= adapter.settings.generation:
+                        logger.info("Ignoring stale configuration generation")
+                        continue
+                    if (
+                        frame.get("allow_config_reuse") is True
+                        and not senders
+                        and not cancellations
+                        and adapter.can_reuse_configuration()
+                    ):
+                        change["allow_config_reuse"] = True
                     carrier: dict[str, str] = {}
                     _PROPAGATOR.inject(carrier, context=_PROPAGATOR.extract(frame))
                     return {**change, **carrier}
@@ -463,6 +476,72 @@ def _restart_timings():
     return {"exit_ms": (end - start) // 1_000_000, "restart_ms": (now - end) // 1_000_000}
 
 
+async def reuse_configuration(settings: Settings, change: dict, refresh) -> str:
+    """在已排空的轮次之间重新鉴权。候选校验完成前不改动当前代次。"""
+    if not change.get("allow_config_reuse") or not settings._effective_config or change.get("mcp"):
+        return "unverified"
+    version = change.get("credential_version")
+    if refresh is None or version is None or not change.get("agent_version"):
+        return "legacy"
+    if version < settings._credential_version or (
+        version == settings._credential_version
+        and change["access_token"].strip() != settings.access_token.get_secret_value()
+    ):
+        return "credential_conflict"
+    if any(
+        key.startswith("AIDEV_MCP_")
+        or key
+        in {
+            "OPENCLAW_MODEL_KEY",
+            "OPENCLAW_APP_AUTH",
+            "AIDEV_ACCESS_TOKEN",
+            "AIDEV_HERMES_MODEL_TOKEN",
+            "AIDEV_HERMES_APP_AUTH",
+        }
+        for key in settings.engine_env
+    ):
+        return "embedded_credentials"
+    candidate = _registration_settings(settings, change).model_copy(deep=True)
+    candidate._effective_config = None
+    try:
+        async with asyncio.timeout(0.8):
+            client = PlatformClient(candidate)
+            try:
+                bundle = await client.fetch_agent_info()
+                await ConfigSynchronizer.fingerprint_skills(client, bundle.skills)
+                if bundle.runtime_generation and bundle.runtime_tools and candidate._effective_config:
+                    if "tool_catalog" not in settings._effective_config:
+                        return "dynamic_dependencies"
+                    runtime = ToolRuntime(BuiltinRoute(candidate, bundle.runtime_generation), None)
+                    candidate._effective_config["tool_catalog"] = await runtime.probe_catalog()
+            finally:
+                await client.close()
+    except Exception as exc:
+        logger.info("Configuration probe unavailable error=%s", type(exc).__name__)
+        return "probe_failed"
+    if not candidate._effective_config:
+        return "dynamic_dependencies"
+    if not settings._effective_config or candidate._effective_config.keys() != settings._effective_config.keys():
+        return "dynamic_dependencies"
+    for key, digest in settings._effective_config.items():
+        if candidate._effective_config.get(key) != digest:
+            return key
+    return "equivalent"
+
+
+def _registration_settings(settings, change):
+    if not change:
+        return settings
+    return settings.model_copy(
+        update={
+            "version": change["agent_version"],
+            "generation": change["generation"],
+            "source_revision": change["revision"],
+            "access_token": SecretStr(change["access_token"]),
+        }
+    )
+
+
 async def serve_runner(
     adapter: Adapter,
     url: str,
@@ -477,6 +556,8 @@ async def serve_runner(
     receipt = receipt if receipt is not None else {}
     restart_timings = _restart_timings()
     send_receipt = True
+    receipt_attempts = 0
+    deliveries = 0
     origin(url)
     if urlsplit(url).scheme == "ws":
         logger.warning("Runner configured with plaintext ws://; use only on trusted networks")
@@ -488,113 +569,164 @@ async def serve_runner(
     delay = 1
     ever_connected = False
     disconnected_at: float | None = None
-    async with asyncio.timeout(FIRST_REGISTRATION_TIMEOUT) as registration:
-        while True:
-            connected = False
-            try:
-                async with AsyncExitStack() as stack:
-                    with startup_span(
-                        trace.get_tracer(__name__),
-                        "runner.connect",
-                        context=_PROPAGATOR.extract(startup_trace or {}),
-                        include_runtime_identity=False,
-                        attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
-                    ):
-                        socket = await stack.enter_async_context(
-                            DirectConnection(
-                                url,
-                                max_size=2**21,
-                                additional_headers=adapter.settings.gateway_headers(),
-                                proxy=None,
+    pending = None
+    try:
+        async with asyncio.timeout(FIRST_REGISTRATION_TIMEOUT) as registration:
+            while True:
+                selected = _registration_settings(adapter.settings, pending)
+                connected = False
+                if receipt.get("reload_proof"):
+                    receipt_attempts += 1
+                    if receipt_attempts > 5 or deliveries >= 3 or (not deliveries and receipt_attempts > 3):
+                        raise RuntimeError("reload registration attempts exhausted")
+                try:
+                    async with AsyncExitStack() as stack:
+                        with startup_span(
+                            trace.get_tracer(__name__),
+                            "runner.connect",
+                            context=_PROPAGATOR.extract(startup_trace or {}),
+                            include_runtime_identity=False,
+                            attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
+                        ):
+                            socket = await stack.enter_async_context(
+                                DirectConnection(
+                                    url,
+                                    max_size=2**21,
+                                    additional_headers=selected.gateway_headers(),
+                                    proxy=None,
+                                )
                             )
-                        )
-                        grant = receipt if send_receipt else {}
-                        if receipt:
-                            send_receipt = not send_receipt
-                        carrier = {}
-                        _PROPAGATOR.inject(carrier)
-                        if ticket_value is None and isinstance(ticket_file, Path):
-                            ticket_value = ticket_file.read_text(encoding="utf-8").strip()
-                        reconnect_ms = (
-                            max(0, int(round((time.monotonic() - disconnected_at) * 1000)))
-                            if disconnected_at is not None
-                            else None
-                        )
-                        await send_frame(
+                            grant = receipt if send_receipt else {}
+                            if receipt:
+                                deliveries += 1
+                                send_receipt = not send_receipt
+                            carrier = {}
+                            _PROPAGATOR.inject(carrier)
+                            if ticket_value is None and isinstance(ticket_file, Path):
+                                ticket_value = ticket_file.read_text(encoding="utf-8").strip()
+                            reconnect_ms = (
+                                max(0, int(round((time.monotonic() - disconnected_at) * 1000)))
+                                if disconnected_at is not None
+                                else None
+                            )
+                            await send_frame(
+                                socket,
+                                "runner.register",
+                                sandbox_id=sandbox_id,
+                                session_multiplex=True,
+                                adapter_version=upgrade.CURRENT_VERSION,
+                                combined_update=True,
+                                agent_version=selected.version,
+                                **({"credential_refresh": True} if on_credential_refresh is not None else {}),
+                                **({"persistent_sessions": True} if selected.persistent_sessions else {}),
+                                ticket=ticket_value,
+                                **(
+                                    {
+                                        "applied_revision": selected.source_revision,
+                                        "generation": selected.generation,
+                                    }
+                                    if selected.source_revision
+                                    else {}
+                                ),
+                                **grant,
+                                **restart_timings,
+                                **({"gateway_ready_ms": gateway_ready_ms} if gateway_ready_ms is not None else {}),
+                                **({"reconnect_ms": reconnect_ms} if reconnect_ms is not None else {}),
+                                **carrier,
+                            )
+                            ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
+                            if ready.get("type") != "runner.ready":
+                                raise ValueError("runner registration rejected")
+                        if pending is not None:
+                            if not on_credential_refresh(pending["access_token"], pending["credential_version"]):
+                                return pending
+                            adapter.settings.version = selected.version
+                            adapter.settings.source_revision = selected.source_revision
+                            adapter.settings.generation = selected.generation
+                            pending = None
+                        registration.reschedule(None)
+                        progress.registered()
+                        connected = True
+                        ever_connected = True
+                        disconnected_at = None
+                        gateway_ready_ms = None
+                        receipt.clear()
+                        deliveries = 0
+                        receipt_attempts = 0
+                        restart_timings.clear()
+                        startup_trace = None
+                        epoch = ready["epoch"]
+                        relay = relay_enabled() and ready.get("span_relay") is True
+                        session_binding = ready.get("session_binding") is True
+                        delay = 1
+                        change = await _serve_multiplexed_runner(
+                            adapter,
                             socket,
-                            "runner.register",
-                            sandbox_id=sandbox_id,
-                            session_multiplex=True,
-                            adapter_version=upgrade.CURRENT_VERSION,
-                            combined_update=True,
-                            agent_version=adapter.settings.version,
-                            **({"credential_refresh": True} if on_credential_refresh is not None else {}),
-                            **({"persistent_sessions": True} if adapter.settings.persistent_sessions else {}),
-                            ticket=ticket_value,
-                            **(
-                                {
-                                    "applied_revision": adapter.settings.source_revision,
-                                    "generation": adapter.settings.generation,
-                                }
-                                if adapter.settings.source_revision
-                                else {}
-                            ),
-                            **grant,
-                            **restart_timings,
-                            **({"gateway_ready_ms": gateway_ready_ms} if gateway_ready_ms is not None else {}),
-                            **({"reconnect_ms": reconnect_ms} if reconnect_ms is not None else {}),
-                            **carrier,
+                            epoch,
+                            relay=relay,
+                            session_binding=session_binding,
+                            session_binding_ack=session_binding and ready.get("session_binding_ack") is True,
+                            on_credential_refresh=on_credential_refresh,
                         )
-                        ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
-                        if ready.get("type") != "runner.ready":
-                            raise ValueError("runner registration rejected")
-                    registration.reschedule(None)
-                    progress.registered()
-                    connected = True
-                    ever_connected = True
-                    disconnected_at = None
-                    gateway_ready_ms = None
-                    receipt.clear()
-                    restart_timings.clear()
-                    startup_trace = None
-                    epoch = ready["epoch"]
-                    relay = relay_enabled() and ready.get("span_relay") is True
-                    session_binding = ready.get("session_binding") is True
-                    delay = 1
-                    change = await _serve_multiplexed_runner(
-                        adapter,
-                        socket,
-                        epoch,
-                        relay=relay,
-                        session_binding=session_binding,
-                        session_binding_ack=session_binding and ready.get("session_binding_ack") is True,
-                        on_credential_refresh=on_credential_refresh,
-                    )
-                    if change is not None:
-                        return change
-                    if disconnected_at is None:
-                        disconnected_at = time.monotonic()
-            except InvalidStatus as exc:
-                status_code = getattr(getattr(exc, "response", None), "status_code", 0)
-                if status_code >= 500 or status_code == 429:
+                        if change is not None:
+                            started = time.monotonic()
+                            with startup_span(
+                                trace.get_tracer(__name__),
+                                "adapter.prepare",
+                                context=_PROPAGATOR.extract(change),
+                                attributes={
+                                    "aidev.config.mode": "reuse_check",
+                                    "aidev.config.generation": change["generation"],
+                                },
+                            ) as span:
+                                reason = await reuse_configuration(adapter.settings, change, on_credential_refresh)
+                                span.set_attribute(
+                                    "aidev.reload.result", "reused" if reason == "equivalent" else "reload"
+                                )
+                                span.set_attribute("aidev.reason", reason)
+                            logger.info(
+                                "Configuration reload reason=%s reused=%s probe_ms=%d",
+                                reason,
+                                reason == "equivalent",
+                                (time.monotonic() - started) * 1000,
+                            )
+                            if reason != "equivalent":
+                                return change
+                            pending = change
+                            receipt = {"reload_proof": change["proof"]}
+                            registration.reschedule(asyncio.get_running_loop().time() + FIRST_REGISTRATION_TIMEOUT)
+                            send_receipt = True
+                            startup_trace = {k: change[k] for k in ("traceparent", "tracestate") if k in change}
+                            continue
+                        if disconnected_at is None:
+                            disconnected_at = time.monotonic()
+                except InvalidStatus as exc:
+                    status_code = getattr(getattr(exc, "response", None), "status_code", 0)
+                    if status_code >= 500 or status_code == 429:
+                        if ever_connected and disconnected_at is None:
+                            disconnected_at = time.monotonic()
+                        wait = _reconnect_sleep_seconds(delay)
+                        logger.warning("Runner handshake transient HTTP %s; retrying in %.2fs", status_code, wait)
+                        await asyncio.sleep(wait)
+                        delay = min(30, delay * 2)
+                        continue
+                    logger.warning("Runner handshake rejected: HTTP %s", status_code)
+                    raise
+                except (ConnectionClosed, InvalidHandshake, OSError, TimeoutError) as exc:
+                    policy_rejected = isinstance(exc, ConnectionClosed) and exc.rcvd and exc.rcvd.code == 1008
+                    # A lost reload acknowledgement may require replaying registration without its receipt.
+                    if policy_rejected and not connected and not receipt:
+                        logger.warning("Channel rejected Runner registration (1008)")
+                        raise ValueError("Channel rejected Runner registration (1008)") from exc
                     if ever_connected and disconnected_at is None:
                         disconnected_at = time.monotonic()
                     wait = _reconnect_sleep_seconds(delay)
-                    logger.warning("Runner handshake transient HTTP %s; retrying in %.2fs", status_code, wait)
+                    logger.warning("Runner connection interrupted (%s); retrying in %.2fs", type(exc).__name__, wait)
                     await asyncio.sleep(wait)
                     delay = min(30, delay * 2)
-                    continue
-                logger.warning("Runner handshake rejected: HTTP %s", status_code)
-                raise
-            except (ConnectionClosed, InvalidHandshake, OSError, TimeoutError) as exc:
-                policy_rejected = isinstance(exc, ConnectionClosed) and exc.rcvd and exc.rcvd.code == 1008
-                # A lost reload acknowledgement may require replaying registration without its receipt.
-                if policy_rejected and not connected and not receipt:
-                    logger.warning("Channel rejected Runner registration (1008)")
-                    raise ValueError("Channel rejected Runner registration (1008)") from exc
-                if ever_connected and disconnected_at is None:
-                    disconnected_at = time.monotonic()
-                wait = _reconnect_sleep_seconds(delay)
-                logger.warning("Runner connection interrupted (%s); retrying in %.2fs", type(exc).__name__, wait)
-                await asyncio.sleep(wait)
-                delay = min(30, delay * 2)
+
+    except Exception as exc:
+        if pending is None:
+            raise
+        logger.warning("Reuse registration failed, falling back to full reload: %s", type(exc).__name__)
+        return pending

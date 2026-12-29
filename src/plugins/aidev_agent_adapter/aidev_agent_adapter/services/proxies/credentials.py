@@ -45,6 +45,16 @@ class CredentialStore:
             self._token = cleaned
             return True
 
+    def is_current(self, token: str, version: int) -> bool:
+        with self._lock:
+            return (
+                isinstance(token, str)
+                and bool(self._token)
+                and type(version) is int
+                and self._version == version
+                and self._token == token.strip()
+            )
+
     def apply_reload_token(self, access_token: str, *, version: int | None = None) -> str:
         """热重载场景下单调合并凭据：若已存在带版本的更新凭据，拒绝被无版本旧帧覆盖，始终返回最新有效凭据。"""
         cleaned = access_token.strip() if isinstance(access_token, str) else ""

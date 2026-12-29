@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import yaml
-from aidev_agent_adapter.api.bk_aidev import PlatformClient
+from aidev_agent_adapter.api.bk_aidev import PlatformAPI, PlatformClient
 from aidev_agent_adapter.protocols import models
 from aidev_agent_adapter.protocols.models import Bundle
 from aidev_agent_adapter.runtimes import runner_base
@@ -28,6 +28,7 @@ from aidev_agent_adapter.runtimes.hermes.model_proxy import (
 )
 from aidev_agent_adapter.runtimes.hermes.spec import HermesSpec
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer, Snapshot
+from aidev_agent_adapter.services.platform import _authorization_digest
 from aiohttp.test_utils import TestClient, TestServer
 from opentelemetry import trace
 from pydantic import SecretStr
@@ -138,6 +139,15 @@ async def test_hermes_reload_restores_the_prepared_snapshot_without_refetch(sett
     old = settings.root / "old"
     old.mkdir(parents=True)
     previous = runner.Prepared(Snapshot(old, "old", "hermes", model_code="model-a"), None)
+    access = {
+        "code": settings.agent_code,
+        "app_code": settings.agent_app_code,
+        "allowed_access": True,
+        "config_generation": 1,
+    }
+    settings._authorization = _authorization_digest(access)
+    check = AsyncMock(return_value=access)
+    monkeypatch.setattr(PlatformAPI, "agent_info", check)
     prepare_calls, calls = [], []
 
     async def prepare(selected, preview):
@@ -161,6 +171,7 @@ async def test_hermes_reload_restores_the_prepared_snapshot_without_refetch(sett
     monkeypatch.setattr(runner, "_prepare", prepare)
     monkeypatch.setattr(runner, "_generation", generation)
     await runner.supervise(settings, None, None, None)
+    check.assert_awaited_once_with(settings.agent_app_code, settings.version)
     assert (settings.root / "current").resolve() == old
     assert prepare_calls == [1, 2]
     assert calls == [(1, old, {}), (1, old, {"reload_proof": "proof", "reload_failed": True})]

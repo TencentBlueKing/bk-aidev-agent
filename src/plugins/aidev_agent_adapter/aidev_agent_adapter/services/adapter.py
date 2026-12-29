@@ -106,6 +106,9 @@ class Adapter:
     def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
         self._on_session_bound = callback
 
+    def can_reuse_configuration(self) -> bool:
+        return not self._active and not self._tasks and not self._stop_requests and not self._closed
+
     def has_active_turn(self) -> bool:
         return bool(self._active)
 

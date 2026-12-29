@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, field_validator
 
 from ..enums import EngineType
 
@@ -46,6 +46,9 @@ USER_VOLUME = Path("/app/.storage/user")
 
 
 class Settings(BaseModel):
+    _credential_version: int = PrivateAttr(default=0)
+    _authorization: str | frozenset[str] | None = PrivateAttr(default=None)
+    _effective_config: dict[str, str] | None = PrivateAttr(default=None)
     model_config = ConfigDict(extra="forbid")
 
     endpoint: str

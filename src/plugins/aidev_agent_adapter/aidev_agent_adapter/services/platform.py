@@ -13,7 +13,7 @@ from opentelemetry import trace
 
 from ..api.base import origin
 from ..enums import EngineType
-from ..exceptions import PlatformAPIError, PlatformError
+from ..exceptions import AccessRevoked, PlatformAPIError, PlatformError
 from ..packages.turn_model import SAFE_MODEL_CODE
 from ..protocols.models import Bundle, GenerationOptions, published_revision
 from ..telemetry.platform_otlp import (
@@ -95,6 +95,114 @@ def knowledge_options(data: dict) -> tuple[dict, str]:
 logger = logging.getLogger(__name__)
 _STANDARD_PLATFORM_MODEL_ENGINES = frozenset({EngineType.HERMES, EngineType.OPENCODE, EngineType.PI})
 _DRAFT_CONFLICT_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
+
+
+def _authorization_digest(data: dict) -> str:
+    fields = (
+        "code",
+        "app_code",
+        "allowed_access",
+        "user_scope",
+        "approval_settings",
+        "runtime_mcp",
+        "resources",
+        "mcps",
+        "skills",
+        "subagents",
+        "knowledgebases",
+        "model",
+    )
+    return hashlib.sha256(json.dumps({key: data.get(key) for key in fields}, sort_keys=True).encode()).hexdigest()
+
+
+def _draft_grants(data: dict) -> frozenset[str]:
+    """草稿可前进。只保留分项授权摘要，允许增加绑定，旧授权缺失时拒绝恢复。"""
+    grants = set()
+
+    def add(kind, value):
+        grants.add(hashlib.sha256(json.dumps([kind, value], sort_keys=True).encode()).hexdigest())
+
+    add("identity", [data.get("code"), data.get("app_code"), data.get("id")])
+    add("approval", data.get("approval_settings"))
+    add("scope", data.get("user_scope"))
+    if data.get("user_scope") == "public":
+        add("scope", "custom")
+    if data.get("runtime_mcp") is True:
+        add("runtime_mcp", True)
+    for key in ("resources", "skills", "subagents"):
+        for item in data.get(key) or []:
+            add(key, item)
+    knowledge = data.get("knowledgebases") or {}
+    for item in knowledge.get("items") or []:
+        add("knowledge", [item, knowledge.get("scalar"), knowledge.get("scalar_expression")])
+    for item in data.get("mcps") or []:
+        if item.get("status") != "ready" or not item.get("url"):
+            continue
+        endpoint = [item.get(key) for key in ("id", "mcp_code", "url", "transport", "credential_type")]
+        add("mcp", endpoint)
+        if item.get("is_selected_all") is False:
+            for tool in item.get("selected_tools") or []:
+                add("mcp_tool", [endpoint, tool])
+        else:
+            add("mcp_all", endpoint)
+    return frozenset(grants)
+
+
+def effective_config(settings, data: dict) -> dict[str, str] | None:
+    """仅在依赖可完整核对时生成进程内摘要。挂载内容及动态工具不能仅凭绑定标识判等。"""
+    if (
+        settings.version == "draft"
+        or not settings.generation
+        or settings.source_revision != published_revision(settings.version, settings.generation)
+        or data.get("is_third_party_agent") is not True
+        or data.get("allowed_access") is not True
+        or any(not isinstance(data.get(key), list) for key in ("skills", "mcps", "subagents"))
+        or not isinstance(data.get("knowledgebases"), dict)
+        or not isinstance(data["knowledgebases"].get("items"), list)
+        or not data.get("engine_code")
+        or not data.get("model")
+        or not data.get("prompt")
+    ):
+        return None
+    fields = {
+        key: value
+        for key, value in data.items()
+        if key
+        not in {
+            "config_generation",
+            "version",
+            "updated_by",
+            "description",
+            "user_guide",
+            "tag_names",
+            "tag_name",
+            "adapter_version",
+            "icon",
+            "business_ids",
+            "expected_efficiency_minutes",
+            "service_catalogue",
+        }
+    }
+    groups = {
+        "prompt": [fields.pop(key, None) for key in ("prompt", "framework_system_prompt")],
+        "model": fields.pop("model"),
+        "engine": [
+            settings.identity,
+            fields.pop("engine_code"),
+            settings.command,
+            settings.native_config,
+            settings.engine_env,
+        ],
+        "dynamic_dependencies": [
+            fields.pop(key, None)
+            for key in ("resources", "skills", "mcps", "subagents", "knowledgebases", "runtime_mcp")
+        ],
+        "dependencies": fields,
+    }
+    return {
+        key: hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        for key, value in groups.items()
+    }
 
 
 class PlatformConfigService:
@@ -204,18 +312,22 @@ class PlatformConfigService:
                 )
                 await asyncio.sleep(delay)
 
-    async def _authorized_agent_info(self, *, retry_draft_conflict: bool = False) -> dict:
+    async def _authorized_agent_info(self, *, retry_draft_conflict: bool = False, rollback: bool = False) -> dict:
         settings = self.settings
         data = await self._fetch_agent_info_with_retry(retry_draft_conflict=retry_draft_conflict)
         if data.get("allowed_access") is not True:
-            raise PlatformError("agent access is not authorized")
+            raise AccessRevoked("agent access is not authorized")
         if data.get("code") not in {settings.agent_code, settings.agent_app_code} or (
             data.get("app_code") != settings.agent_app_code
         ):
             raise PlatformError("agent identity mismatch")
         if settings.version == "draft" and settings.generation:
             actual_generation = data.get("config_generation")
-            if type(actual_generation) is not int or actual_generation != settings.generation:
+            if (
+                type(actual_generation) is not int
+                or actual_generation < settings.generation
+                or (not rollback and actual_generation != settings.generation)
+            ):
                 logger.warning(
                     "Agent Info draft generation mismatch: requested_generation=%s current_generation=%s",
                     settings.generation,
@@ -268,11 +380,24 @@ class PlatformConfigService:
             return None
         return self._fallback(model, primary)
 
+    async def verify_rollback_access(self) -> None:
+        """用当前凭据复核权限，不将可变草稿重新渲染为回滚快照。"""
+        if not self.settings._authorization:
+            raise PlatformError("missing rollback authorization")
+        data = await self._authorized_agent_info(rollback=True)
+        if self.settings.version == "draft":
+            previous = self.settings._authorization
+            if not isinstance(previous, frozenset) or not previous.issubset(_draft_grants(data)):
+                raise AccessRevoked("draft rollback authorization changed")
+        elif _authorization_digest(data) != self.settings._authorization:
+            raise PlatformError("rollback authorization changed")
+
     async def fetch_agent_info(self) -> Bundle:
         settings = self.settings
         self.trace_target = None
         self.trace_targets = ()
         data = await self._authorized_agent_info(retry_draft_conflict=True)
+        settings._effective_config = effective_config(settings, data)
         prompt = self._parse_agent_info_prompt(data.get("prompt")) if settings.include_prompt else None
         servers = self._parse_agent_info_mcps(data.get("mcps"))
         names = list(servers) if settings.mcp_names is None else settings.mcp_names
@@ -361,6 +486,7 @@ class PlatformConfigService:
         updated_by = raw_updated_by.strip() if isinstance(raw_updated_by, str) and raw_updated_by.strip() else None
         raw_description = data.get("description")
         agent_description = raw_description.strip() if isinstance(raw_description, str) else None
+        settings._authorization = _draft_grants(data) if settings.version == "draft" else _authorization_digest(data)
         return Bundle(
             runtime_generation=generation,
             runtime_knowledge=knowledge,
@@ -395,7 +521,7 @@ class PlatformConfigService:
         self.trace_targets = ()
         data = self.preview_config
         if data.get("allowed_access") is not True:
-            raise PlatformError("agent access is not authorized")
+            raise AccessRevoked("agent access is not authorized")
         if data.get("agent_code") != settings.agent_app_code:
             raise PlatformError("agent identity mismatch")
         prompt = self._parse_prompt(data.get("prompt_setting")) if settings.include_prompt else None

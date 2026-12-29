@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
-from aidev_agent_adapter.api.bk_aidev import PlatformClient
+from aidev_agent_adapter.api.bk_aidev import PlatformAPI, PlatformClient
 from aidev_agent_adapter.exceptions import PlatformAPIError
 from aidev_agent_adapter.protocols.models import Bundle
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
@@ -15,6 +15,7 @@ from aidev_agent_adapter.runtimes.opencode.runner import OpenCodeLauncher
 from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
 from aidev_agent_adapter.services import config_sync
 from aidev_agent_adapter.services.builtin_mcp import BuiltinMCP
+from aidev_agent_adapter.services.platform import _draft_grants
 from aidev_agent_adapter.services.proxies import CredentialStore
 from aidev_agent_adapter.services.tool_runtime import BuiltinRoute
 
@@ -111,6 +112,10 @@ async def test_rollback_failure_logs_stage_and_generations_before_exiting(settin
         ),
     )
     proxy = SimpleNamespace(route=None)
+    settings.version = "draft"
+    access = {"code": settings.agent_code, "app_code": settings.agent_app_code, "allowed_access": True}
+    settings._authorization = _draft_grants(access)
+    monkeypatch.setattr(PlatformAPI, "agent_info", AsyncMock(return_value={**access, "config_generation": 2}))
     ready_calls = 0
 
     @asynccontextmanager

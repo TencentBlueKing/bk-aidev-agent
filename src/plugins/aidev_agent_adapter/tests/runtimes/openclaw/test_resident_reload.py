@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aidev_agent_adapter.api.bk_aidev import PlatformAPI
 from aidev_agent_adapter.exceptions import PlatformError
 from aidev_agent_adapter.protocols.models import Bundle, published_revision
 from aidev_agent_adapter.runtimes.openclaw import reload, runner
@@ -14,6 +15,7 @@ from aidev_agent_adapter.runtimes.openclaw.gateway_client import OpenClawGateway
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
 from aidev_agent_adapter.services import runner as runner_service
 from aidev_agent_adapter.services.config_sync import Snapshot
+from aidev_agent_adapter.services.platform import _draft_grants
 from aidev_agent_adapter.services.proxies import CredentialStore
 from aidev_agent_adapter.telemetry import otel
 from opentelemetry import trace
@@ -138,6 +140,9 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
 
     monkeypatch.setattr(runner.PlatformClient, "fetch", fetch)
     if missing:
+        access = {"code": settings.agent_code, "app_code": settings.agent_app_code, "allowed_access": True}
+        settings._authorization = _draft_grants(access)
+        monkeypatch.setattr(PlatformAPI, "agent_info", AsyncMock(return_value={**access, "config_generation": 2}))
         monkeypatch.setattr(
             runner.PlatformClient, "download_bound_skill", AsyncMock(side_effect=PlatformError("Skill unavailable"))
         )

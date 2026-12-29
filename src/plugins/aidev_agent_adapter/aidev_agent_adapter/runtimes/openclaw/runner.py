@@ -602,7 +602,7 @@ async def prepare_generation(
             agent_id=snapshot.agent_id,
             agent_name=snapshot.agent_name,
         )
-        stack.callback(setattr, model_proxy, "route", None)
+        stack.push_async_callback(model_proxy.route.retire, model_proxy)
     mcp_routes = getattr(snapshot, "mcp_routes", None)
     discovery_tracker = DiscoveryTracker(is_active=_has_active_turn) if mcp_routes else None
     if mcp_routes:
