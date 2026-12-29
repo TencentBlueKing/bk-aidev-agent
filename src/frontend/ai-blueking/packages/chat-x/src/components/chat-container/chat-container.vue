@@ -150,7 +150,7 @@
             messageToolsStatus,
             isShareMode,
             commonTippyOptions,
-            handleAgentAction,
+            handleAgentAction: handleSlotAgentAction,
             onAgentFeedback: onAgentFeedback && messageActions.onAgentFeedback,
             onForkSourceClick,
             onInterruptResume,
@@ -364,7 +364,7 @@
   import FileArtifactPanel from '../chat-message/assistant-message/message-artifacts/file-artifact-panel.vue';
   import { buildSkipResumePayload, UserQuestionCard } from '../chat-message/interrupt-message/user-question';
   import { getVisibleMessageGroups } from '../chat-message/message-container/get-visible-message-groups';
-  import { guardMessageActions } from '../chat-message/message-container/message-actions';
+  import { getAgentActionMessages, guardMessageActions } from '../chat-message/message-container/message-actions';
   import MessageContainer, {
     type MessageContainerEmits,
     type MessageContainerProps,
@@ -849,6 +849,9 @@
     }
     return props.onAgentAction?.(tool, messages);
   };
+  // 自定义消息槽可以跳过 MessageContainer，默认消息列表已在工具入口处理引用。
+  const handleSlotAgentAction = (tool: IToolBtn, messages: Message[]) =>
+    handleAgentAction(tool, getAgentActionMessages(tool, messages));
   /**
    * 点击确认分享
    */

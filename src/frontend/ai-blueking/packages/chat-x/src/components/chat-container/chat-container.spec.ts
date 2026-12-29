@@ -1215,6 +1215,21 @@ describe('ChatContainer', () => {
       expect(wrapper.find('.custom-messages').exists()).toBe(true);
     });
 
+    it('自定义消息槽调用 handleAgentAction 引用时也只传递围栏外的助手正文', async () => {
+      const message = createAssistantMessage('1', '结论\n```generative_ui\n{}\n```');
+      const onAgentAction = vi.fn();
+      const tool = { id: 'cite' };
+      wrapper = mount(ChatContainer, {
+        props: { ...defaultProps, messages: [message], onAgentAction },
+        slots: {
+          default: ({ handleAgentAction }) =>
+            h('button', { class: 'custom-cite', onClick: () => handleAgentAction(tool, [message]) }),
+        },
+      });
+      await wrapper.get('.custom-cite').trigger('click');
+      expect(onAgentAction).toHaveBeenCalledWith(tool, [{ ...message, content: '结论' }]);
+    });
+
     it('应该将 menuSources 属性透传给 ChatInput', () => {
       const menuSources = [{ id: 'test_skill', type: 'skill', name: 'Test Skill', description: 'A test skill' }];
 

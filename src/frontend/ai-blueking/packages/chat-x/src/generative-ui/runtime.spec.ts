@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { MessageRole, MessageStatus, type Message } from '../ag-ui/types';
 import { RenderMode } from '../common';
 import ChatContainer from '../components/chat-container/chat-container.vue';
+import MessageContainer from '../components/chat-message/message-container/message-container.vue';
 import { baseCatalog } from './agent';
 import { defineUICatalog, type ChatXUISpec } from './catalog';
 import { createGenerativeUI, GenerativeUIRenderer, provideGenerativeUI } from './runtime';
@@ -154,6 +155,48 @@ describe('GenerativeUIRenderer', () => {
     container.value!.exitShareMode();
     await nextTick();
     expect(inheritedCard.get('button').attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('独立 MessageContainer 的分享和多选限制表单、链接及宿主动作，退出后恢复', async () => {
+    const open = vi.fn();
+    const runtime = makeRuntime(open);
+    const messages = [assistantMessage({
+      root: 'card',
+      elements: {
+        card: { type: 'bk.Card', props: {}, children: ['input', 'link', 'summary'] },
+        input: { type: 'bk.Input', props: { modelValue: 'A-1024' }, children: [] },
+        link: { type: 'bk.Link', props: { href: '/details' }, children: [] },
+        summary: spec.elements.summary!,
+      },
+    })];
+    const messageGroups = [{ uid: 'g', type: MessageRole.Assistant, checked: false, isHover: false, messages }];
+    const mode = ref(RenderMode.Share);
+    const selecting = ref(false);
+    const wrapper = mount(defineComponent({
+      setup() {
+        provideGenerativeUI(() => runtime);
+        return () => h(MessageContainer, { messages, messageGroups, renderMode: mode.value, enableSelection: selecting.value });
+      },
+    }));
+    const card = await vi.waitFor(() => wrapper.getComponent(GenerativeUIRenderer));
+    expect(card.get('input').attributes('disabled')).toBeDefined();
+    expect(card.find('a[href="/details"]').exists()).toBe(false);
+    await card.getComponent(Summary).trigger('click');
+    expect(open).not.toHaveBeenCalled();
+
+    mode.value = RenderMode.Chat;
+    await nextTick();
+    expect(card.get('input').attributes('disabled')).toBeUndefined();
+    expect(card.find('a[href="/details"]').exists()).toBe(true);
+    await card.getComponent(Summary).trigger('click');
+    await flushPromises();
+    expect(open).toHaveBeenCalledExactlyOnceWith({ id: 'A-1024' });
+
+    selecting.value = true;
+    await nextTick();
+    await card.getComponent(Summary).trigger('click');
+    expect(open).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 
