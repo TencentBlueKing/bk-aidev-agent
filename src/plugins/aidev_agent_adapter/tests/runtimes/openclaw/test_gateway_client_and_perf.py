@@ -27,6 +27,7 @@ from aidev_agent_adapter.runtimes.openclaw.runner import (
     fast_recover_stale_gateway_lock,
     wait_for_gateway,
 )
+from aidev_agent_adapter.services import adapter as adapter_service
 from websockets.asyncio.server import serve as ws_serve
 
 
@@ -310,7 +311,16 @@ async def test_gateway_client_cancel_sends_chat_abort():
                 await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {"status": "started"}}))
             elif method == "chat.abort":
                 aborted.append(frame["params"])
-                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "res",
+                            "id": req_id,
+                            "ok": True,
+                            "payload": {"aborted": True, "runIds": [frame["params"]["runId"]]},
+                        }
+                    )
+                )
 
     async with ws_serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
@@ -476,8 +486,21 @@ def test_openclaw_telemetry_modes(monkeypatch, prompt, provider, endpoint, expec
     assert OpenClawLauncher().configure_telemetry(settings, prompt) == expected
 
 
-@pytest.mark.parametrize("mode", ["cancel", "confirmed", "timeout"])
-async def test_adapter_openclaw_cancel_and_timeout_send_chat_abort(adapter, mode):
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "cancel",
+        "confirmed",
+        "timeout",
+        "event",
+        "wrong_run",
+        "missing_ids",
+        "before_ack",
+        "invalid_events",
+        "late_event",
+    ],
+)
+async def test_adapter_openclaw_cancel_and_timeout_send_chat_abort(adapter, mode, monkeypatch):
     """OPT-06: 主动取消与 prompt_timeout 超时路径都必须向 OpenClaw Gateway 发送 chat.abort。"""
     sent_turns: list[tuple[str, str]] = []
     aborted: list[dict] = []
@@ -494,11 +517,36 @@ async def test_adapter_openclaw_cancel_and_timeout_send_chat_abort(adapter, mode
             elif method == "chat.send":
                 params = req["params"]
                 sent_turns.append((params["sessionKey"], params["idempotencyKey"]))
+                if mode == "before_ack":
+                    turn_started.set()
+                    continue
                 await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {"status": "started"}}))
                 turn_started.set()
             elif method == "chat.abort":
                 aborted.append(req["params"])
-                payload = {"aborted": True} if mode == "confirmed" else {}
+                if mode == "invalid_events":
+                    for invalid in (None, "", 42, True, ["old"], {"id": "old"}, "old"):
+                        event = {"sessionKey": req["params"]["sessionKey"], "state": "aborted"}
+                        if invalid is not None:
+                            event["runId"] = invalid
+                        await ws.send(json.dumps({"type": "event", "event": "chat", "payload": event}))
+                if mode == "late_event":
+                    await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {"aborted": False}}))
+                    await asyncio.sleep(0.05)
+                if mode in {"event", "late_event"}:
+                    await ws.send(
+                        json.dumps({"type": "event", "event": "chat", "payload": {**req["params"], "state": "aborted"}})
+                    )
+                    continue
+                if mode == "confirmed":
+                    await asyncio.sleep(2.1)
+                payload = {}
+                if mode in {"confirmed", "before_ack"}:
+                    payload = {"aborted": True, "runIds": [req["params"]["runId"]]}
+                elif mode == "missing_ids":
+                    payload = {"aborted": True}
+                elif mode == "wrong_run":
+                    payload = {"aborted": True, "runIds": ["old"]}
                 await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": payload}))
 
     async with ws_serve(handler, "127.0.0.1", 0) as server:
@@ -509,16 +557,20 @@ async def test_adapter_openclaw_cancel_and_timeout_send_chat_abort(adapter, mode
         if mode == "timeout":
             adapter.settings.prompt_timeout = 0.2
 
+        if mode in {"wrong_run", "cancel", "missing_ids", "invalid_events"}:
+            monkeypatch.setattr(adapter_service, "_USER_CANCEL_GRACE", 0.15)
         await adapter.submit("r-abort", "t-abort", "hang forever")
         await asyncio.wait_for(turn_started.wait(), timeout=2.0)
         if mode != "timeout":
-            await adapter.cancel("r-abort")
+            await asyncio.wait_for(adapter.cancel("r-abort"), 4)
 
         async with asyncio.timeout(3.0):
             events = [item async for item in adapter.events("r-abort")]
 
         assert events[-1]["event"]["type"] == "RUN_ERROR"
-        assert events[-1]["event"]["code"] == ("CANCELLED" if mode == "confirmed" else "EXECUTION_UNKNOWN")
+        assert events[-1]["event"]["code"] == (
+            "CANCELLED" if mode in {"confirmed", "event", "before_ack", "late_event"} else "EXECUTION_UNKNOWN"
+        )
         assert len(sent_turns) == 1
         assert len(aborted) == 1
         assert aborted[0] == {"sessionKey": sent_turns[0][0], "runId": sent_turns[0][1]}
@@ -645,7 +697,16 @@ async def test_gateway_client_outer_timeout_and_repeated_cancel_send_abort_once(
                 started.set()
             elif method == "chat.abort":
                 aborted.append(frame["params"])
-                await ws.send(json.dumps({"type": "res", "id": req_id, "ok": True, "payload": {}}))
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "res",
+                            "id": req_id,
+                            "ok": True,
+                            "payload": {"aborted": True, "runIds": [frame["params"]["runId"]]},
+                        }
+                    )
+                )
 
     async with ws_serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]

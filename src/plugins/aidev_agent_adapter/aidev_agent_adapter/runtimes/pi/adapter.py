@@ -78,6 +78,7 @@ from ...telemetry.turn_context import (
 )
 from ...telemetry.turn_spans import open_turn_spans
 
+_USER_CANCEL_GRACE = 30.0
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
@@ -388,6 +389,7 @@ class _PiEventTranslator:
         self.tool_spans: dict[str, trace.Span] = {}
         self._closed_tool_ids: set[str] = set()
         self._traced_tool_count = 0
+        self.stopping = False
         self.done = False
         self.stop_reason = "end_turn"
         self.error_code: str | None = None
@@ -414,6 +416,8 @@ class _PiEventTranslator:
         if self.done:
             return True
         kind = record.get("type")
+        if self.stopping and kind not in {"message_end", "agent_end", "agent_settled"}:
+            return False
         if kind == "message_update":
             update = record.get("assistantMessageEvent")
             if not isinstance(update, dict):
@@ -565,12 +569,16 @@ class _PiEventTranslator:
             if isinstance(message, dict) and message.get("role", "assistant") == "assistant":
                 reason = message.get("stopReason")
                 if reason == "aborted":
-                    self.finish(error="CANCELLED", error_message="Pi turn aborted")
-                    return True
+                    # 消息终止后仍有整轮结束事件，不能提前把进程交给下一轮。
+                    self.stop_reason = "aborted"
+                    return False
                 self.stop_reason = "max_tokens" if reason in ("length", "max_tokens") else "end_turn"
             return False
 
         if kind in ("agent_end", "agent_settled"):
+            if self.stop_reason == "aborted":
+                self.finish(error="CANCELLED", error_message="Pi turn aborted")
+                return True
             self.finish(stop_reason=self.stop_reason)
             return True
 
@@ -727,6 +735,7 @@ class PiAdapter:
         self._registered_tools: _PiRegisteredTools | None = None
         self._connect_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
+        self._stop_requests: set[asyncio.Task] = set()
         self._tasks: dict[str, asyncio.Task] = {}
         self._unrecoverable: set[str] = set()
         self._on_session_bound: Callable[[str, str, str], Any] | None = None
@@ -1309,11 +1318,18 @@ class PiAdapter:
                                 # abort 针对整个进程，必须在持有当前轮次锁期间发送并等候终态。
                                 if not translator.done:
                                     with suppress(Exception):
-                                        async with asyncio.timeout(2):
+                                        translator.stopping = True
+                                        grace = (
+                                            _USER_CANCEL_GRACE if asyncio.current_task() in self._stop_requests else 2
+                                        )
+                                        async with asyncio.timeout(grace):
                                             await self._send_command("abort")
                                             await done.wait()
                                 # 正常完成或模型报错也可能先于 abort 回执，只有缺少终态才隔离会话。
                                 if not translator.done:
+                                    # Pi 事件无轮次标识，失去终态的进程也不能复用给其他会话。
+                                    self._active_translator = None
+                                    await self._reset_process()
                                     raise
                             except TimeoutError as exc:
                                 outcome = "timeout"
@@ -1386,8 +1402,10 @@ class PiAdapter:
         task = self._tasks.get(run_id)
         if task is not None and not task.done():
             if not task.cancelling():
+                self._stop_requests.add(task)
+                task.add_done_callback(self._stop_requests.discard)
                 task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.wait({task})
             self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
 
     async def events(self, run_id: str, after: int = 0):
