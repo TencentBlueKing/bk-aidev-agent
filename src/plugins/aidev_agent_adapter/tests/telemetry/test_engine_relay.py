@@ -90,11 +90,14 @@ _INVALID_NAMES = [
 def test_diagnostic_outbound(name):
     provider = TracerProvider()
     relay = otel.RelaySpanProcessor()
-    direct, extra, mirrored = [InMemorySpanExporter() for _ in range(3)]
+    direct, extra, mirrored, platform = [InMemorySpanExporter() for _ in range(4)]
     secondary = otel._ExtraOtelProcessor(mirrored, target_key=("a", "b", "c"), capture_content=True)
     relay.set_extra_processors([secondary])
     provider.add_span_processor(relay)
-    provider.add_span_processor(otel._DirectTraceProcessor(direct, "app"))
+    process = otel._DirectTraceProcessor(direct, "app", provider)
+    agent = otel._ExtraOtelProcessor(platform, target_key=("g", "h", "i"), capture_content=False, platform=True)
+    process.active_targets = (agent,)
+    provider.add_span_processor(process)
     provider.add_span_processor(otel._ExtraOtelProcessor(extra, target_key=("d", "e", "f"), capture_content=True))
     tracer = provider.get_tracer(__name__)
     try:
@@ -108,13 +111,14 @@ def test_diagnostic_outbound(name):
     finally:
         provider.shutdown()
         secondary.shutdown()
+        agent.shutdown()
     (record,) = relay.drain(64)
     assert record["name"] == name and record["attributes"] == _DIAGNOSTICS
     assert record["status"] == "ERROR" and not record["status_message"]
     assert record["parent_span_id"] == format(parent.context.span_id, "016x")
     assert record["trace_id"] == format(parent.context.trace_id, "032x")
     assert (record["start_ns"], record["end_ns"]) == (1000, 2000)
-    for exporter in (direct, extra, mirrored):
+    for exporter in (direct, extra, mirrored, platform):
         (span,) = [s for s in exporter.get_finished_spans() if s.name not in ("parent", "unknown.models.load")]
         assert span.name == name and span.context.span_id == child.context.span_id
         assert dict(span.attributes) == _DIAGNOSTICS and not span.events and not span.status.description
