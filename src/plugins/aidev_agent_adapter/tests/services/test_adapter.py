@@ -4,6 +4,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from acp.schema import AgentMessageChunk, TextContentBlock, ToolCallProgress, ToolCallStart
 from aidev_agent_adapter.protocols import models
@@ -12,6 +13,7 @@ from aidev_agent_adapter.runtimes.hermes.acp import HermesACP
 from aidev_agent_adapter.services import adapter as adapter_service
 from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.journal import Journal
+from aidev_agent_adapter.services.proxies import ModelRoute, serve_model_proxy
 from aidev_agent_adapter.telemetry.hermes_tools import ToolExecutionSpans
 from aidev_agent_adapter.telemetry.otel import RelaySpanProcessor, _engine_span
 from opentelemetry import context as otel_context
@@ -19,6 +21,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from websockets.asyncio.server import serve as ws_serve
 
 
 async def collect(adapter, run_id="r1", thread_id="t1", text="hello", after=0, **submit_kwargs):
@@ -495,9 +498,12 @@ def phase_trace(monkeypatch):
     return tracer, exporter, relay
 
 
-async def test_hermes_replenished_session_is_independent_of_previous_turn(adapter, phase_trace):
+@pytest.mark.parametrize("engine", ["hermes", "openclaw", "opencode"])
+async def test_acp_replenished_session_is_independent_of_previous_turn(adapter, engine, phase_trace):
     tracer, exporter, relay = phase_trace
-    adapter.settings.engine = "hermes"
+    adapter.settings.engine = engine
+    if engine == "opencode":
+        (adapter.snapshot.path / "opencode.json").write_text("{}", encoding="utf-8")
     with tracer.start_as_current_span("startup") as startup:
         await adapter.ready(prewarm_sessions=True)
         assert await adapter._standby_session
@@ -508,21 +514,21 @@ async def test_hermes_replenished_session_is_independent_of_previous_turn(adapte
             assert await adapter._standby_session
 
     spans = exporter.get_finished_spans()
-    initial, replacement, pending = [s for s in spans if s.name == "hermes.acp.new_session"]
+    initial, replacement, pending = [s for s in spans if s.name == f"{engine}.acp.new_session"]
     turns = [s for s in spans if s.name.startswith("invoke_agent ")]
-    waits = [s for s in spans if s.name == "hermes.acp.prewarm.wait"]
+    waits = [s for s in spans if s.name == f"{engine}.acp.prewarm.wait"]
     assert initial.parent == startup.get_span_context()
     assert replacement.parent is pending.parent is None
     assert len(turns) == len(waits) == 2
     for turn, wait, source in zip(turns, waits, (initial, replacement), strict=True):
         assert wait.parent == turn.context
         assert wait.links[0].context == source.context
-        assert source.attributes["aidev.hermes.prewarm.enabled"] is True
+        assert source.attributes[f"aidev.{engine}.prewarm.enabled"] is True
     records = relay.drain(100)
     assert any(
         r["span_id"] == trace.format_span_id(replacement.context.span_id) and not r["parent_span_id"] for r in records
     )
-    assert all("aidev.hermes.prewarm" not in r["attributes"] for r in records)
+    assert all(f"aidev.{engine}.prewarm" not in r["attributes"] for r in records)
 
 
 async def test_hermes_first_request_and_reuse(adapter, phase_trace):
@@ -556,9 +562,10 @@ async def test_hermes_first_request_and_reuse(adapter, phase_trace):
 
 
 @pytest.mark.parametrize("mode", ["ready", "inflight", "failed", "cancelled"])
-async def test_hermes_prewarm_producer_and_consumer(adapter, phase_trace, mode):
+@pytest.mark.parametrize("engine", ["hermes", "openclaw", "opencode"])
+async def test_acp_prewarm_producer_and_consumer(adapter, engine, phase_trace, mode):
     tracer, exporter, relay = phase_trace
-    adapter.settings.engine = "hermes"
+    adapter.settings.engine = engine
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -594,8 +601,8 @@ async def test_hermes_prewarm_producer_and_consumer(adapter, phase_trace, mode):
                 assert await task == "private-session"
     adapter._connection = None
     spans = exporter.get_finished_spans()
-    created = [s for s in spans if s.name == "hermes.acp.new_session"]
-    (wait,) = [s for s in spans if s.name == "hermes.acp.prewarm.wait"]
+    created = [s for s in spans if s.name == f"{engine}.acp.new_session"]
+    (wait,) = [s for s in spans if s.name == f"{engine}.acp.prewarm.wait"]
     assert len(created) == (2 if mode == "failed" else 1)
     assert created[0].parent == startup.get_span_context()
     assert wait.parent == turn.get_span_context()
@@ -608,8 +615,10 @@ async def test_hermes_prewarm_producer_and_consumer(adapter, phase_trace, mode):
         assert not span.events and "private" not in span.to_json()
     records = relay.drain(100)
     (record,) = [r for r in records if r["name"] == wait.name]
-    assert record["attributes"]["aidev.hermes.prewarm.span_id"] == trace.format_span_id(created[0].context.span_id)
-    assert record["attributes"]["aidev.hermes.prewarm.trace_id"] == trace.format_trace_id(created[0].context.trace_id)
+    assert record["attributes"][f"aidev.{engine}.prewarm.span_id"] == trace.format_span_id(created[0].context.span_id)
+    assert record["attributes"][f"aidev.{engine}.prewarm.trace_id"] == trace.format_trace_id(
+        created[0].context.trace_id
+    )
 
 
 async def test_other_engine_emits_no_hermes_phases(adapter, phase_trace):
@@ -650,3 +659,65 @@ async def test_hermes_interleaved_native_hooks_use_dispatch_parent_and_first_tim
         (span,) = [s for s in spans if s.parent == parent]
         assert span.start_time <= span.end_time == ends[session]
         assert not span.events and not span.attributes
+
+
+async def test_direct_gateway_dispatch_to_model_proxy(adapter, phase_trace):
+    tracer, exporter, relay = phase_trace
+    sent = []
+    upstream = []
+
+    def generate(request):
+        upstream.append(time.time_ns())
+        return httpx.Response(200, json={"choices": []})
+
+    async def gateway(ws):
+        await ws.send(json.dumps({"type": "event", "event": "connect.challenge", "payload": {"nonce": "n"}}))
+        async for raw in ws:
+            req = json.loads(raw)
+            await ws.send(json.dumps({"type": "res", "id": req["id"], "ok": True, "payload": {}}))
+            if req["method"] != "chat.send":
+                continue
+            sent.append(time.time_ns())
+            if len(sent) == 1:
+                response = await caller.post(
+                    f"{url}/chat/completions", headers={"traceparent": req["traceparent"]}, json={"model": "demo"}
+                )
+                assert response.status_code == 200
+            params = req["params"]
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "event",
+                        "event": "chat",
+                        "payload": {
+                            "sessionKey": params["sessionKey"],
+                            "runId": params["idempotencyKey"],
+                            "state": "final",
+                        },
+                    }
+                )
+            )
+
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url),
+        httpx.AsyncClient() as caller,
+        ws_serve(gateway, "127.0.0.1", 0) as server,
+    ):
+        adapter.settings.native_config = {"gateway": {"port": server.sockets[0].getsockname()[1]}}
+        adapter.settings.command = None
+        adapter.settings.engine_env["OPENCLAW_GATEWAY_TOKEN"] = "local"
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(generate))
+        proxy.route = ModelRoute(settings=adapter.settings, model="demo", model_parent=adapter.runtime.model_parent)
+        with tracer.start_as_current_span("relay"):
+            await adapter.ready(prewarm_sessions=True)
+            for run in ("first", "reuse"):
+                assert (await collect(adapter, run_id=run))[-1]["event"]["type"] == "RUN_FINISHED"
+        await adapter.close()
+    spans = exporter.get_finished_spans()
+    (first,) = [s for s in spans if s.name == "openclaw.acp.prompt_to_first_model_request"]
+    prepared, reused = [s for s in spans if s.name == "openclaw.acp.prompt.prepare"]
+    assert first.parent == prepared.parent != reused.parent
+    assert prepared.end_time <= first.start_time <= sent[0] <= first.end_time <= upstream[0] < sent[1]
+    records = relay.drain(100)
+    assert {first.name, "openclaw.acp.connect", "openclaw.acp.prewarm.wait"} <= {r["name"] for r in records}

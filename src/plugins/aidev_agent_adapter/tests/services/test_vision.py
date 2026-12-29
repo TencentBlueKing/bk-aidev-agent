@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -31,6 +32,11 @@ from aidev_agent_adapter.services.vision import (
     load_session_image,
     prepare_turn_images,
 )
+from aidev_agent_adapter.telemetry.turn_context import get_turn_telemetry
+from opentelemetry import context, trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 _TINY_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 
@@ -169,6 +175,11 @@ async def test_acp_adapter_sends_image_block_and_openclaw_falls_back_to_vision_m
     (snap.workspace / "files" / "a.png").write_bytes(_TINY_PNG)
 
     sent_prompts: list[list] = []
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    fallback_finished = []
 
     class FakeConn:
         async def new_session(self, **_kw):
@@ -178,12 +189,14 @@ async def test_acp_adapter_sends_image_block_and_openclaw_falls_back_to_vision_m
             sent_prompts.append(prompt)
             if len(sent_prompts) == 1:
                 raise OpenClawAttachmentsUnsupportedError("unknown field attachments")
+            get_turn_telemetry().observe_model_request(context.get_current(), time.time_ns())
             return PromptResponse(stop_reason="end_turn")
 
         async def cancel(self, **_kw):
             return None
 
     async def fake_fallback(*_args, **_kwargs):
+        fallback_finished.append(time.time_ns())
         return "base\n\n摘要：回落图转文"
 
     monkeypatch.setattr("aidev_agent_adapter.services.adapter.fallback_transcribe_turn_images", fake_fallback)
@@ -198,6 +211,8 @@ async def test_acp_adapter_sends_image_block_and_openclaw_falls_back_to_vision_m
         await adapter.close()
 
     assert events[-1]["event"]["type"] == "RUN_FINISHED"
+    (phase,) = [s for s in exporter.get_finished_spans() if s.name == "openclaw.acp.prompt_to_first_model_request"]
+    assert fallback_finished[0] <= phase.start_time <= phase.end_time
     assert len(sent_prompts) == 2
     assert len(sent_prompts[0]) == 2  # text_block + image_block
     assert len(sent_prompts[1]) == 1  # 回落为纯文本块

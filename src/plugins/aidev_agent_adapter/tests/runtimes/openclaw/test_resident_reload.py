@@ -159,6 +159,7 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
         registrations.append(kwargs["receipt"])
         profile = json.loads(processes[-1].read_text())
         assert profile["skills"]["load"]["watch"] is False
+        assert profile["models"]["catalogRefresh"] == {"enabled": False}
         assert profile["gateway"]["reload"]["mode"] == "hybrid"
         assert not callbacks
         inputs = profile["models"]["providers"]["demo"]["models"][0]["input"]

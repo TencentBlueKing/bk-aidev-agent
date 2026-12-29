@@ -137,7 +137,7 @@ class OpenCodeDriver(EngineDriver):
 
     def revision_identity_extras(self, settings: Settings) -> dict[str, Any]:
         del settings
-        return {"opencode_config_schema": 3}
+        return {"opencode_config_schema": 4}
 
 
 class HermesDriver(EngineDriver):

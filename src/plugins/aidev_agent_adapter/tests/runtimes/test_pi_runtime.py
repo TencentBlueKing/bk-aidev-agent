@@ -4,6 +4,7 @@ import asyncio
 import json
 import stat
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,7 @@ from aidev_agent_adapter.services.builtin_mcp import BUILTIN_NAME
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
 from aidev_agent_adapter.services.proxies import model_proxy as proxy_mod
+from aidev_agent_adapter.telemetry.otel import RelaySpanProcessor
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -32,6 +34,7 @@ _FAKE_PI_RPC_SCRIPT = r"""
 import json
 import os
 import sys
+from urllib.request import Request, urlopen
 from pathlib import Path
 
 agent_dir = Path(os.environ["PI_CODING_AGENT_DIR"])
@@ -72,6 +75,12 @@ for raw in sys.stdin:
     elif cmd == "prompt":
         msg = req.get("message", "")
         emit({"id": req_id, "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+        if msg == "call_local_proxy":
+            provider = json.loads((agent_dir / "models.json").read_text())["providers"]["bkaidev"]
+            data = json.dumps({"model": "demo", "messages": []}).encode()
+            for _ in range(2):
+                with urlopen(Request(provider["baseUrl"] + "/chat/completions", data, {"Content-Type":"application/json"}), timeout=3) as response:
+                    response.read()
         if msg in ("hang", "silent", "finish-race", "error-race"):
             continue
         emit({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "plan"}})
@@ -344,6 +353,12 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
         pi_adapter_mod.tracer = previous_tracer
 
     finished = exporter.get_finished_spans()
+    phases = [s.name for s in finished if s.name.startswith("pi.rpc.")]
+    assert {"pi.rpc.process.start", "pi.rpc.process.handshake", "pi.rpc.new_session", "pi.rpc.prompt.prepare"} <= set(
+        phases
+    )
+    assert phases.count("pi.rpc.prompt.prepare") > phases.count("pi.rpc.new_session")
+    assert "pi.rpc.prompt_to_first_model_request" not in phases
     tool_spans = [s for s in finished if s.name == "tool.execution"]
     assert len(tool_spans) == 5
     assert tool_spans[0].attributes["aidev.engine.code"] == "pi"
@@ -353,6 +368,23 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
 
     exec_by_run = {s.attributes["aidev.run.id"]: s for s in finished if s.name == "agent.execution"}
     invoke_by_run = {s.attributes["aidev.run.id"]: s for s in finished if s.name.startswith("invoke_agent")}
+
+    start, handshake = [s for s in finished if s.name in {"pi.rpc.process.start", "pi.rpc.process.handshake"}][:2]
+    assert start.name == "pi.rpc.process.start" and handshake.name == "pi.rpc.process.handshake"
+    assert start.parent == handshake.parent
+    assert start.end_time <= handshake.start_time <= handshake.end_time <= invoke_by_run["run-1"].start_time
+    for run, action in (("run-1", "new_session"), ("run-2", "new_session"), ("run-3", "switch_session")):
+        invoke = invoke_by_run[run]
+        prep, session = [s for s in finished if s.name.startswith("pi.rpc.") and s.parent == invoke.context]
+        assert prep.name == "pi.rpc.prompt.prepare" and session.name == f"pi.rpc.{action}"
+        assert (
+            invoke.start_time
+            <= prep.start_time
+            <= prep.end_time
+            <= session.start_time
+            <= session.end_time
+            <= invoke.end_time
+        )
 
     assert exec_by_run["finish-race"].attributes["aidev.run.outcome"] == "completed"
     assert exec_by_run["error-race"].attributes["aidev.run.outcome"] == "pi_model_error"
@@ -1399,3 +1431,61 @@ def test_pi_spec_handles_non_dict_settings_section(tmp_path, raw_settings):
     bundle = Bundle(agent_code="demo", version="1.0.0", prompt="")
     PiSpec().render_config(stage, stage, settings, bundle, {}, shared=None)
     assert json.loads((stage / "settings.json").read_text(encoding="utf-8")) == {"enableInstallTelemetry": False}
+
+
+@pytest.mark.parametrize(("error", "reason"), [(TimeoutError, "TimeoutError"), (asyncio.CancelledError, "cancelled")])
+def test_rpc_phase_propagates_failure_without_payload(monkeypatch, error, reason):
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(pi_adapter_mod, "tracer", provider.get_tracer(__name__))
+    with pytest.raises(error), pi_adapter_mod._rpc_phase("new_session"):
+        raise error("private payload")
+    (phase,) = exporter.get_finished_spans()
+    assert phase.status.status_code == trace.StatusCode.ERROR
+    assert phase.status.description == reason
+    assert not phase.events and "private payload" not in phase.to_json()
+
+
+async def test_pi_first_request_relay(tmp_path, monkeypatch):
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    relay = RelaySpanProcessor()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(pi_adapter_mod, "tracer", provider.get_tracer(__name__))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    calls = []
+
+    def upstream(request):
+        calls.append(time.time_ns())
+        return httpx.Response(200, json={"choices": []})
+
+    async with serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url):
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        settings = _pi_settings(tmp_path)
+        _configure_proxy_profile(settings, url)
+        script = tmp_path / "fake_pi.py"
+        script.write_text(_FAKE_PI_RPC_SCRIPT, encoding="utf-8")
+        settings.command = [sys.executable, str(script)]
+        stage = tmp_path / "snapshot"
+        stage.mkdir()
+        bundle = Bundle(agent_code="demo", version="1.0.0", prompt="", model_code="demo")
+        PiSpec().render_config(stage, stage, settings, bundle, {}, shared=None)
+        snapshot = Snapshot(path=stage, revision="rev", engine=EngineType.PI, model_code="demo")
+        async with PiAdapter(settings, snapshot) as adapter:
+            proxy.route = ModelRoute(settings=settings, model="demo", trace_parent=adapter.trace_parent)
+            await adapter.submit("first", "thread", "call_local_proxy")
+            events = [item["event"] async for item in adapter.events("first")]
+            assert events[-1]["type"] == "RUN_FINISHED"
+    spans = exporter.get_finished_spans()
+    (invoke,) = [s for s in spans if s.name.startswith("invoke_agent ")]
+    (session,) = [s for s in spans if s.name == "pi.rpc.new_session"]
+    (phase,) = [s for s in spans if s.name == "pi.rpc.prompt_to_first_model_request"]
+    assert session.parent == phase.parent == invoke.context
+    assert len(calls) == 2 and session.end_time <= phase.start_time <= phase.end_time <= calls[0]
+    (record,) = [r for r in relay.drain(100) if r["name"] == phase.name]
+    assert record["parent_span_id"] == trace.format_span_id(invoke.context.span_id)
+    assert record["start_ns"] == phase.start_time and record["end_ns"] == phase.end_time
+    assert not record["attributes"]

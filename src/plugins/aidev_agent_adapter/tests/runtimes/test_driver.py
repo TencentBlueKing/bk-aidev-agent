@@ -88,7 +88,7 @@ def test_engine_driver_capabilities_and_hooks(tmp_path):
         "hermes_config_schema": 4,
     }
     assert openclaw.revision_identity_extras(mounted) == {"openclaw_models_schema": 1}
-    assert opencode.revision_identity_extras(mounted) == {"opencode_config_schema": 3}
+    assert opencode.revision_identity_extras(mounted) == {"opencode_config_schema": 4}
     assert pi.revision_identity_extras(mounted) == {"pi_mcp_schema": 2, "pi_settings_schema": 2, "pi_models_schema": 1}
 
     # 外部 MCP 回环代理判定钩子：仅 Pi 对无鉴权头的启用外部 MCP 也强制走本地回环代理
@@ -174,6 +174,7 @@ def test_core_modules_have_no_hardcoded_engine_name_branches(module):
         (EngineType.OPENCODE, {}, "opencode.json"),
         (EngineType.OPENCLAW, {}, "openclaw.json"),
         (EngineType.OPENCODE, {"opencode_config_schema": 2}, "opencode.json"),
+        (EngineType.OPENCODE, {"opencode_config_schema": 3}, "opencode.json"),
         (
             EngineType.HERMES,
             {"hermes_observer": observer_revision(), "hermes_mcp_schema": 2, "hermes_config_schema": 3},
@@ -213,6 +214,8 @@ async def test_offline_defaults_upgrade_legacy_snapshot_and_preserve_tamper_chec
 
     upgraded = await syncer.sync()
     assert upgraded.revision != legacy_revision
+    if engine == EngineType.OPENCODE:
+        assert json.loads((upgraded.path / config_file).read_text())["agents"]["title"] == {"disabled": True}
     if engine == EngineType.HERMES:
         assert yaml.safe_load((upgraded.path / config_file).read_text())["model_catalog"] == {"enabled": False}
     assert (settings.root / "current").resolve() == upgraded.path.resolve()

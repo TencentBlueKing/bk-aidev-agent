@@ -58,6 +58,22 @@ RELAY_SPAN_NAMES = frozenset(
         "adapter.config.sync",
         "adapter.mcp.discover",
         "adapter.session.load",
+        *(
+            f"{engine}.acp.{phase}"
+            for engine in ("openclaw", "opencode")
+            for phase in ("connect", "new_session", "prewarm.wait", "prompt.prepare", "prompt_to_first_model_request")
+        ),
+        *(
+            f"pi.rpc.{phase}"
+            for phase in (
+                "process.start",
+                "process.handshake",
+                "new_session",
+                "switch_session",
+                "prompt.prepare",
+                "prompt_to_first_model_request",
+            )
+        ),
         "hermes.home.prepare",
         "hermes.prompt.refresh",
         "hermes.gateway.ready",
@@ -82,6 +98,11 @@ RELAY_SPAN_NAMES = frozenset(
 )
 RELAY_ATTRIBUTE_KEYS = frozenset(
     {
+        *(
+            f"aidev.{engine}.prewarm.{key}"
+            for engine in ("openclaw", "opencode")
+            for key in ("enabled", "trace_id", "span_id")
+        ),
         "aidev.hermes.prewarm.trace_id",
         "aidev.hermes.prewarm.span_id",
         "aidev.hermes.prewarm.enabled",

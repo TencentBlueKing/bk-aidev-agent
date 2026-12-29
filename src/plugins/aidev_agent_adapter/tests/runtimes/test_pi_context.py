@@ -738,7 +738,8 @@ assert.deepEqual(tools, []);
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Pi MCP hook requires Node.js")
-def test_pi_mcp_cleans_up_late_timeout_and_shutdown_race_connections(tmp_path):
+@pytest.mark.parametrize("timeout_ms", ["50", None])
+def test_pi_mcp_cleans_up_late_timeout_and_shutdown_race_connections(tmp_path, timeout_ms):
     snapshot = tmp_path / "snapshot"
     snapshot.mkdir()
     slow_url = "http://127.0.0.1:18501/" + "a" * 32
@@ -802,6 +803,12 @@ globalThis.__MANAGERS = [];
 globalThis.__CLOSED_CLIENTS = [];
 globalThis.__CLOSED_TRANSPORTS = [];
 
+const timers = [];
+const schedule = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => {{
+  timers.push(ms);
+  return schedule(fn, ms === 3000 ? 50 : ms, ...args);
+}};
 const tools = new Map();
 const handlers = new Map();
 await register({{
@@ -815,7 +822,11 @@ const mgr1 = globalThis.__MANAGERS[0];
 assert.equal(mgr1.getConnection("slow"), undefined);
 assert.ok(globalThis.__CLOSED_CLIENTS.includes("slow"));
 assert.ok(globalThis.__CLOSED_TRANSPORTS.includes("slow"));
+assert.ok(timers.includes({timeout_ms or 3000}));
+await mgr1.close("fast");
+timers.length = 0;
 assert.equal((await tools.get("fast__ok").execute("1", {{}})).content[0].text, "fast:alive");
+assert.ok(timers.includes({timeout_ms or 15000}));
 await handlers.get("session_shutdown")();
 assert.equal(mgr1.conns.size, 0);
 """
@@ -826,6 +837,8 @@ assert.equal(mgr1.conns.size, 0);
         "AIDEV_PI_MCP_PLUGIN_DIR": str(plugin_dir),
         "AIDEV_PI_MCP_CONNECT_TIMEOUT_MS": "50",
     }
+    if timeout_ms is None:
+        env.pop("AIDEV_PI_MCP_CONNECT_TIMEOUT_MS")
     subprocess.run(["node", "--input-type=module"], input=runner, env=env, text=True, check=True, timeout=10)
 
     # 关闭发生在 connect 完成前时，迟到连接也必须被清理
