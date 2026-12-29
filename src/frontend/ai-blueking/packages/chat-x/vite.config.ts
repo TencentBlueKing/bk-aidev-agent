@@ -57,7 +57,7 @@ export default defineConfig(({ command, mode }) => {
           this.emitFile({
             type: 'asset',
             fileName: 'bkui.css',
-            source: fs.readFileSync(resolve('./node_modules/bkui-vue/dist/style.css')),
+            source: fs.readFileSync(resolve('./node_modules/bkui-vue/dist/cli.css')),
           });
         },
       } satisfies Plugin,

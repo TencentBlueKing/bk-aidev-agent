@@ -7,7 +7,7 @@ const hostFields = {
   'bk.ConfigProvider': ['locale', 'prefix'],
   'bk.Form': ['rules'],
   'bk.Form.FormItem': ['rules'],
-  'bk.Popover': ['allowHtml', 'target', 'boundary', 'reference', 'floatingReference', 'modifiers'],
+  'bk.Popover': ['allowHtml', 'target', 'boundary', 'reference', 'modifiers'],
   'bk.OverflowTitle': ['boundary'],
   'bk.Upload': ['url', 'method', 'headers', 'header', 'files', 'data', 'formDataAttributes', 'withCredentials', 'sliceUpload', 'sliceUrl', 'mergeUrl'],
   'bk.VirtualRender': ['renderAs'],
@@ -23,28 +23,12 @@ const slideItems = {
   properties: { url: cssImageUrl, link: resourceUrl, color: { type: 'string' }, class: { type: 'string' } },
   additionalProperties: false,
 };
-const previewItems = {
-  anyOf: [
-    resourceUrl,
-    {
-      type: 'object',
-      properties: {
-        url: resourceUrl, thumbnailUrl: resourceUrl, downloadUrl: resourceUrl,
-        name: { type: 'string' }, width: { type: 'number' }, resolution: { type: 'string' },
-      },
-      required: ['url'],
-      additionalProperties: false,
-    },
-  ],
-};
 const fieldRules = {
   'bk.Link': { href: resourceUrl },
-  'bk.Image': { src: resourceUrl },
   'bk.CodeDiff': { language: { type: 'string', pattern: '^[a-zA-Z][a-zA-Z0-9_-]*$' } },
   'bk.Progress': { fixed: { type: 'integer' } },
   'bk.AnimateNumber': { digits: { type: 'integer', minimum: 0, maximum: 100 } },
   'bk.Input': { precision: { type: 'integer' } },
-  'bk.ImagePreview': { images: { items: previewItems } },
   'bk.Swiper': { list: { items: slideItems }, pics: { items: slideItems } },
 };
 
@@ -59,6 +43,8 @@ export function applyComponentContract(components, definitions) {
         delete schema.properties[key];
         continue;
       }
+      // vue-types 在嵌套的 shape 中丢失了 content 的字符串分支。时间线适配器只渲染文本。
+      if (name === 'bk.Timeline' && key === 'list') field.items.properties.content = { type: 'string' };
       const rule = fieldRules[name]?.[key];
       if (rule) {
         Object.assign(field, rule);

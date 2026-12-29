@@ -116,7 +116,7 @@ uv run playground/generative-ui/agent.py markdown --text '支付网关延迟超�
 
 ## chat-x 维护者更新内置契约
 
-生成器、基础组件目录、属性 Schema 和 Vue 适配器都由 chat-x 维护。调整组件支持范围时，从 chat-x 仓库运行以下命令。参数是与 chat-x 固定依赖版本一致的组件库源码根目录。当前契约使用 [bkui-vue 3.0.10 的发布提交](https://github.com/TencentBlueKing/bkui-vue3/commit/07507da78c66cb1200eae7d53e04d9b7cbacac53)，生成的基础目录通过 `bkuiVersion` 记录版本。
+生成器、基础组件目录、属性 Schema 和 Vue 适配器都由 chat-x 维护。调整组件支持范围时，从 chat-x 仓库运行以下命令。参数是与 chat-x 固定依赖版本一致的组件库源码根目录。当前契约使用 [bkui-vue 2.0.2-beta.81 的版本提交](https://github.com/TencentBlueKing/bkui-vue3/commit/515f052e6fee22968bd8e76dceca16fac0a4537c)，生成的基础目录通过 `bkuiVersion` 记录版本。
 
 ```sh
 pnpm generative-ui:generate /path/to/bkui-vue3

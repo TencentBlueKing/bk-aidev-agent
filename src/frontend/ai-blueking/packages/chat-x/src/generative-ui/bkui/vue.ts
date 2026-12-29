@@ -23,32 +23,19 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type Component, defineComponent, type PropType, h } from 'vue';
+import { type Component, type PropType, defineComponent, h } from 'vue';
+
 import * as bkui from 'bkui-vue';
 import hljs from 'highlight.js/lib/core';
+
 import manifest from '../../../generative-ui/catalog.json';
+import { type BkuiManifest, acceptsHost } from './load-catalog';
 
 import type { UIAdapterContext, UIRegistryPreset } from '../runtime';
-import { acceptsHost, type BkuiManifest } from './load-catalog';
 
 interface RegistryOptions {
-  names?: readonly string[];
   hostProps?: Record<string, Record<string, unknown>>;
-}
-
-function resolveComponent(path: readonly string[]) {
-  let value: unknown = bkui;
-  for (const key of path) {
-    if (!value || !Object.hasOwn(value, key)) return undefined;
-    value = (value as Record<string, unknown>)[key];
-  }
-  return value && (typeof value === 'object' || typeof value === 'function') ? value as Component : undefined;
-}
-
-function plainEntries(value: unknown) {
-  return (Array.isArray(value) ? value : []).filter(
-    (entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object' && !Array.isArray(entry),
-  );
+  names?: readonly string[];
 }
 
 function displayProps(name: string, context: UIAdapterContext, trusted: Record<string, unknown>) {
@@ -67,35 +54,58 @@ function displayProps(name: string, context: UIAdapterContext, trusted: Record<s
   }
   if (name === 'bk.Timeline') {
     props.list = plainEntries(props.list).map(({ tag, content, type, size, color, filled, border }) => ({
-      tag: String(tag ?? ''), content: String(content ?? ''), type, size, color, filled, border, nodeType: 'vnode',
+      tag: String(tag ?? ''),
+      content: String(content ?? ''),
+      type,
+      size,
+      color,
+      filled,
+      border,
+      nodeType: 'vnode',
     }));
   }
   if (name === 'bk.Process' || name === 'bk.Steps') {
     const key = name === 'bk.Process' ? 'list' : 'steps';
-    if (Array.isArray(props[key])) props[key] = props[key].map(item => {
-      if (typeof item !== 'object' || item === null) return item;
-      const { icon: _icon, ...fields } = item;
-      return fields;
-    });
+    if (Array.isArray(props[key]))
+      props[key] = props[key].map(item => {
+        if (typeof item !== 'object' || item === null) return item;
+        const { icon: _icon, ...fields } = item;
+        return fields;
+      });
   }
   if (name === 'bk.FixedNavbar' && Array.isArray(props.navItems)) {
     props.navItems = plainEntries(props.navItems).map(({ text }) => ({ text: String(text ?? '') }));
   }
   if (name === 'bk.Table' || name === 'bk.Table.Column') {
     if (typeof props.showOverflowTooltip === 'object') props.showOverflowTooltip = true;
-    if (Array.isArray(props.columns)) props.columns = plainEntries(props.columns).map(column => ({
-      ...column, showOverflowTooltip: typeof column.showOverflowTooltip === 'object' || column.showOverflowTooltip,
-    }));
+    if (Array.isArray(props.columns))
+      props.columns = plainEntries(props.columns).map(column => ({
+        ...column,
+        showOverflowTooltip: typeof column.showOverflowTooltip === 'object' || column.showOverflowTooltip,
+      }));
   }
   Object.assign(props, trusted);
   if (name === 'bk.Upload' && !trusted.customRequest && !trusted.url) props.disabled = true;
   if (context.disabled) {
-    if (name === 'bk.Image') props.preview = false;
-    if (name === 'bk.ImagePreview') props.modelValue = false;
     if (name === 'bk.Rate') props.editable = false;
     if (name === 'bk.Link') delete props.href;
   }
   return props;
+}
+
+function plainEntries(value: unknown) {
+  return (Array.isArray(value) ? value : []).filter(
+    (entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object' && !Array.isArray(entry),
+  );
+}
+
+function resolveComponent(path: readonly string[]) {
+  let value: unknown = bkui;
+  for (const key of path) {
+    if (!value || !Object.hasOwn(value, key)) return undefined;
+    value = (value as Record<string, unknown>)[key];
+  }
+  return value && (typeof value === 'object' || typeof value === 'function') ? (value as Component) : undefined;
 }
 
 // 文件相关的完成事件发生在原生 change/drop 分发结束后。仅转发本组件从用户操作中收取的文件。
@@ -104,27 +114,32 @@ const UploadWithEvents = defineComponent({
   props: { context: { type: Object as PropType<UIAdapterContext>, required: true } },
   setup(input, { attrs, slots }) {
     const uploads = new WeakMap<File, (event: string) => void>();
-    return () => h(bkui.Upload, {
-      ...attrs,
-      beforeUpload(file: File, files: File[]) {
-        const emit = input.context.captureUserEvent();
-        if (!emit) return false;
-        uploads.set(file, emit);
-        const check = attrs.beforeUpload as ((file: File, files: File[]) => boolean | Promise<boolean>) | undefined;
-        return check ? check(file, files) : true;
-      },
-      onProgress: (_progress: unknown, file: File) => uploads.get(file)?.('progress'),
-      onSuccess: (_result: unknown, file: File) => uploads.get(file)?.('success'),
-      onError: (file: File) => {
-        const emit = uploads.get(file);
-        if (emit) emit('error');
-        else input.context.emit('error'); // 原生文件校验在 beforeUpload 之前同步失败。
-      },
-      onDone: (files: { raw?: File }[]) => {
-        const file = files.findLast(item => item.raw && uploads.has(item.raw))?.raw;
-        if (file) uploads.get(file)?.('done');
-      },
-    }, slots);
+    return () =>
+      h(
+        bkui.Upload,
+        {
+          ...attrs,
+          beforeUpload(file: File, files: File[]) {
+            const emit = input.context.captureUserEvent();
+            if (!emit) return false;
+            uploads.set(file, emit);
+            const check = attrs.beforeUpload as ((file: File, files: File[]) => boolean | Promise<boolean>) | undefined;
+            return check ? check(file, files) : true;
+          },
+          onProgress: (_progress: unknown, file: File) => uploads.get(file)?.('progress'),
+          onSuccess: (_result: unknown, file: File) => uploads.get(file)?.('success'),
+          onError: (file: File) => {
+            const emit = uploads.get(file);
+            if (emit) emit('error');
+            else input.context.emit('error'); // 原生文件校验在 beforeUpload 之前同步失败。
+          },
+          onDone: (files: { raw?: File }[]) => {
+            const file = files.findLast(item => item.raw && uploads.has(item.raw))?.raw;
+            if (file) uploads.get(file)?.('done');
+          },
+        },
+        slots,
+      );
   },
 });
 

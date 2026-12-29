@@ -1,7 +1,7 @@
 {
   "id": "chat-x",
   "version": "1",
-  "bkuiVersion": "3.0.10",
+  "bkuiVersion": "2.0.2-beta.81",
   "components": {
     "bk.Affix": {
       "description": "Affix 图钉",
@@ -534,70 +534,6 @@
         "ComposeFormItem"
       ]
     },
-    "bk.Image": {
-      "description": "Image 图片",
-      "props": "#/$defs/Image",
-      "slots": [
-        "default",
-        "extra"
-      ],
-      "events": [
-        "error",
-        "load",
-        "preview"
-      ],
-      "exportPath": [
-        "Image"
-      ],
-      "hostProps": [
-        "onDownload",
-        "previewProps"
-      ]
-    },
-    "bk.ImagePreview": {
-      "description": "图片预览",
-      "props": "#/$defs/ImagePreview",
-      "slots": [
-        "extra"
-      ],
-      "events": [
-        "update:current",
-        "update:modelValue"
-      ],
-      "exportPath": [
-        "ImagePreview"
-      ],
-      "exportAliases": [
-        [
-          "Image",
-          "ImagePreview"
-        ]
-      ],
-      "hostProps": [
-        "onDownload"
-      ]
-    },
-    "bk.ImagePreviewGroup": {
-      "description": "图片预览组",
-      "props": "#/$defs/ImagePreviewGroup",
-      "slots": [
-        "default",
-        "extra"
-      ],
-      "events": [],
-      "exportPath": [
-        "ImagePreviewGroup"
-      ],
-      "exportAliases": [
-        [
-          "Image",
-          "ImagePreviewGroup"
-        ]
-      ],
-      "hostProps": [
-        "onDownload"
-      ]
-    },
     "bk.Input": {
       "description": "Input 输入框",
       "props": "#/$defs/Input",
@@ -609,6 +545,9 @@
         "blur",
         "change",
         "clear",
+        "compositionend",
+        "compositionstart",
+        "compositionupdate",
         "enter",
         "focus",
         "input",
@@ -616,7 +555,6 @@
         "keypress",
         "keyup",
         "paste",
-        "search",
         "update:modelValue"
       ],
       "exportPath": [
@@ -828,8 +766,7 @@
         "afterShow",
         "clickoutside",
         "contentMouseenter",
-        "contentMouseleave",
-        "update:isShow"
+        "contentMouseleave"
       ],
       "exportPath": [
         "Popover"
@@ -837,7 +774,6 @@
       "hostProps": [
         "allowHtml",
         "boundary",
-        "floatingReference",
         "modifiers",
         "reference",
         "target"
@@ -992,7 +928,6 @@
       "slots": [
         "allOptionIcon",
         "default",
-        "empty",
         "extension",
         "optionRender",
         "prefix",
@@ -1051,9 +986,6 @@
       "exportPath": [
         "Select",
         "Group"
-      ],
-      "hostProps": [
-        "groupStyle"
       ]
     },
     "bk.Sideslider": {
@@ -1065,12 +997,9 @@
         "header"
       ],
       "events": [
-        "after-resize",
         "animation-end",
-        "before-resize",
         "closed",
         "hidden",
-        "resizing",
         "shown",
         "update:isShow"
       ],
@@ -1367,12 +1296,9 @@
         "nodeType"
       ],
       "events": [
-        "nodeAsyncLoad",
-        "nodeAsyncLoadError",
         "nodeChecked",
         "nodeClick",
         "nodeCollapse",
-        "nodeDataChange",
         "nodeDragLeave",
         "nodeDragOver",
         "nodeDragSort",
@@ -1387,8 +1313,7 @@
       ],
       "hostProps": [
         "disableDrag",
-        "disableDrop",
-        "onDataChange"
+        "disableDrop"
       ]
     },
     "bk.Upload": {

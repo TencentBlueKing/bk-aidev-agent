@@ -29,7 +29,6 @@ test('每条公开组件路径具有唯一的属性定义与校验分支', () =>
   }
   assert.deepEqual(components['bk.Select.Option'].exportPath, ['Select', 'Option']);
   assert.deepEqual(components['bk.Button.ButtonGroup'].exportPath, ['Button', 'ButtonGroup']);
-  assert.deepEqual(components['bk.ImagePreview'].exportAliases, [['Image', 'ImagePreview']]);
   assert.deepEqual(Object.keys(catalog.nonComponents).sort(), ['$bkPopover', 'InfoBox', 'Message', 'Notify', 'scrollbar']);
   for (const name of Object.keys(catalog.nonComponents)) assert.equal(components['bk.'+name], undefined);
 });
@@ -38,6 +37,8 @@ test('保留原生属性、插槽、事件，分离宿主运行时能力', () =>
   const defs = schema.$defs;
   assert.equal(defs.Input.properties.modelValue.anyOf.some(s => s.type === 'string'), true);
   assert.equal(defs.Input.properties.precision.exclusiveMaximum, 20);
+  assert.equal(defs.Input.properties.prefixIcon.type, 'string');
+  assert.equal(defs.Input.properties.suffixIcon.type, 'string');
   assert.equal(defs.Button.properties.text.type, 'boolean');
   assert.deepEqual([...defs.Button.properties.theme.enum].sort(), ['danger', 'primary', 'success', 'warning']);
   assert.equal(defs.Button.properties.nativeType.default, 'button');
@@ -50,6 +51,7 @@ test('保留原生属性、插槽、事件，分离宿主运行时能力', () =>
   assert.ok(defs.Table.properties.data);
   assert.equal(defs.Timeline.properties.list.items.required, undefined);
   assert.equal(defs.Timeline.properties.list.items.properties.icon, undefined);
+  assert.equal(defs.Timeline.properties.list.items.properties.content.type, 'string');
   assert.equal(defs.Table.properties.rows, undefined);
   assert.deepEqual(components['bk.CodeDiff'].requiredHostProps, ['hljs']);
   assert.equal(defs.CodeDiff.properties.hljs, undefined);

@@ -72,7 +72,7 @@
     "@json-render/core": "0.23.2",
     "@json-render/vue": "0.23.2",
     "@modelcontextprotocol/sdk": "^1.27.1",
-    "bkui-vue": "3.0.10",
+    "bkui-vue": "2.0.2-beta.81",
     "dompurify": "^3.3.1",
     "highlight.js": "^11.11.1",
     "katex": "^0.16.27",

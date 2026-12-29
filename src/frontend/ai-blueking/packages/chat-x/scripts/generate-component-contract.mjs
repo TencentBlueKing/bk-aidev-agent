@@ -367,7 +367,7 @@ function readComponent(symbolPath,expr) {
   }
   if (!['defineComponent','defineComponentX'].includes(factory)) throw Error('未知组件工厂 '+symbolPath.join('.')+' '+factory);
   const name = symbolPath.join('.');
-  // Top-level reexports such as ImagePreview and Image.ImagePreview resolve to the same source node.
+  // 同一组件可能同时从顶层和父组件导出，优先使用较短的路径。
   if (seen.has(call)) {
     const previous = seen.get(call);
     if (symbolPath.length >= previous.length) {
@@ -392,7 +392,7 @@ function readComponent(symbolPath,expr) {
   const native = literal(member(options,'name')?.initializer) ?? symbolPath.at(-1);
   const titles = {
     CodeDiff:'代码差异比较', ConfigProvider:'全局配置', Container:'栅格布局', Dropdown:'下拉菜单',
-    ImagePreview:'图片预览', ImagePreviewGroup:'图片预览组', Modal:'模态框', Popover2:'Popover 的迁移提示组件',
+    Modal:'模态框', Popover2:'Popover 的迁移提示组件',
     ResizeLayout:'可调整大小的布局', VirtualRender:'虚拟渲染',
   };
   const title = titles[native] ?? titles[symbolPath[0]] ?? nav[native.toLowerCase()] ?? nav[symbolPath[0].toLowerCase()] ?? symbolPath[0];

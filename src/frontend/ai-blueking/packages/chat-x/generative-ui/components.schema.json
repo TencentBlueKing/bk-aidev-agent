@@ -534,54 +534,6 @@
       "type": "object",
       "properties": {
         "type": {
-          "const": "bk.Image"
-        },
-        "props": {
-          "$ref": "#/$defs/Image"
-        }
-      },
-      "required": [
-        "type",
-        "props"
-      ],
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "const": "bk.ImagePreview"
-        },
-        "props": {
-          "$ref": "#/$defs/ImagePreview"
-        }
-      },
-      "required": [
-        "type",
-        "props"
-      ],
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "const": "bk.ImagePreviewGroup"
-        },
-        "props": {
-          "$ref": "#/$defs/ImagePreviewGroup"
-        }
-      },
-      "required": [
-        "type",
-        "props"
-      ],
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
           "const": "bk.Input"
         },
         "props": {
@@ -1408,6 +1360,9 @@
         "backRouter": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -1646,6 +1601,9 @@
         "scrollHeight": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -1656,6 +1614,9 @@
         },
         "scrollWidth": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -1686,6 +1647,9 @@
         "width": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -1696,6 +1660,9 @@
         },
         "height": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -1879,6 +1846,9 @@
         "searchKey": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -1915,6 +1885,9 @@
         "modelValue": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -1927,6 +1900,9 @@
         },
         "label": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -1941,6 +1917,9 @@
         "trueLabel": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -1954,6 +1933,9 @@
         },
         "falseLabel": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -2103,18 +2085,35 @@
         "modelValue": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "number"
             },
             {
               "type": "array",
               "items": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
               }
             },
             {
               "type": "array",
               "items": {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               }
             }
           ],
@@ -2163,6 +2162,9 @@
       "properties": {
         "name": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -2239,6 +2241,9 @@
         "recommend": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "array",
               "items": {}
             },
@@ -2269,11 +2274,7 @@
     },
     "ConfigProvider": {
       "type": "object",
-      "properties": {
-        "popoverRenderReferenceWrapper": {
-          "type": "boolean"
-        }
-      },
+      "properties": {},
       "additionalProperties": false
     },
     "Container": {
@@ -2638,10 +2639,6 @@
           "type": "boolean",
           "default": false
         },
-        "showContentClass": {
-          "type": "boolean",
-          "default": true
-        },
         "transfer": {
           "anyOf": [
             {
@@ -2977,160 +2974,6 @@
       },
       "additionalProperties": false
     },
-    "Image": {
-      "type": "object",
-      "properties": {
-        "src": {
-          "type": "string",
-          "description": "图片地址",
-          "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
-        },
-        "alt": {
-          "type": "string",
-          "default": "",
-          "description": "替代文字"
-        },
-        "width": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "number"
-            }
-          ],
-          "description": "容器宽度"
-        },
-        "height": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "number"
-            }
-          ],
-          "description": "容器高度"
-        },
-        "fit": {
-          "enum": [
-            "fill",
-            "contain",
-            "cover",
-            "none",
-            "scale-down"
-          ],
-          "default": "cover",
-          "description": "图片填充方式（同 CSS object-fit）"
-        },
-        "lazy": {
-          "type": "boolean",
-          "default": false,
-          "description": "是否懒加载（基于 IntersectionObserver）"
-        },
-        "preview": {
-          "type": "boolean",
-          "default": true,
-          "description": "是否启用点击大图预览"
-        },
-        "showInfo": {
-          "type": "boolean",
-          "default": false,
-          "description": "大图模式下是否显示图片信息（宽度/分辨率）"
-        },
-        "extCls": {
-          "type": "string",
-          "default": "",
-          "description": "自定义类名"
-        }
-      },
-      "additionalProperties": false
-    },
-    "ImagePreview": {
-      "type": "object",
-      "properties": {
-        "modelValue": {
-          "type": "boolean",
-          "default": false,
-          "description": "是否可见"
-        },
-        "current": {
-          "type": "number",
-          "default": 0,
-          "description": "当前预览索引"
-        },
-        "images": {
-          "type": "array",
-          "items": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "url": {
-                    "type": "string",
-                    "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
-                  },
-                  "thumbnailUrl": {
-                    "type": "string",
-                    "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
-                  },
-                  "downloadUrl": {
-                    "type": "string",
-                    "pattern": "^(?:https?://[^\\s\\u0000-\\u001f\\u007f\\\\]+|(?!//)(?![a-zA-Z][a-zA-Z0-9+.\\-]*:)[^\\s\\u0000-\\u001f\\u007f\\\\]+)$"
-                  },
-                  "name": {
-                    "type": "string"
-                  },
-                  "width": {
-                    "type": "number"
-                  },
-                  "resolution": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "url"
-                ],
-                "additionalProperties": false
-              }
-            ]
-          },
-          "default": [],
-          "description": "待预览的图片列表，元素支持 string、File、ImageItem"
-        },
-        "maskClosable": {
-          "type": "boolean",
-          "default": true,
-          "description": "是否点击遮罩关闭"
-        },
-        "showInfo": {
-          "type": "boolean",
-          "default": false,
-          "description": "是否显示图片信息（宽度/分辨率）"
-        }
-      },
-      "additionalProperties": false
-    },
-    "ImagePreviewGroup": {
-      "type": "object",
-      "properties": {
-        "maskClosable": {
-          "type": "boolean",
-          "default": true,
-          "description": "是否点击遮罩关闭"
-        },
-        "showInfo": {
-          "type": "boolean",
-          "default": false,
-          "description": "是否显示图片信息（宽度/分辨率）"
-        }
-      },
-      "additionalProperties": false
-    },
     "Input": {
       "type": "object",
       "properties": {
@@ -3151,6 +2994,12 @@
           "type": "string",
           "default": ""
         },
+        "prefixIcon": {
+          "type": "string"
+        },
+        "suffixIcon": {
+          "type": "string"
+        },
         "suffix": {
           "type": "string"
         },
@@ -3158,8 +3007,7 @@
           "type": "string"
         },
         "step": {
-          "type": "number",
-          "default": 1
+          "type": "number"
         },
         "max": {
           "type": "number"
@@ -3198,6 +3046,9 @@
         },
         "modelValue": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -3260,10 +3111,6 @@
         "stopPropagation": {
           "type": "boolean",
           "default": true
-        },
-        "allowEmptyValue": {
-          "type": "boolean",
-          "default": false
         }
       },
       "additionalProperties": false
@@ -3746,6 +3593,9 @@
         "width": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -3780,6 +3630,9 @@
         "width": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -3790,6 +3643,9 @@
         },
         "height": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -3802,6 +3658,9 @@
         "maxWidth": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -3812,6 +3671,9 @@
         },
         "maxHeight": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -3882,6 +3744,9 @@
         "offset": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "number"
             },
             {
@@ -3939,12 +3804,22 @@
         "popoverDelay": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "number"
             },
             {
               "type": "array",
               "items": {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
               }
             }
           ],
@@ -3960,10 +3835,6 @@
           "type": "string",
           "default": "",
           "description": "配置自定义样式类名，传入的类会被加在 Reference 外部的 div 上"
-        },
-        "renderReferenceWrapper": {
-          "type": "boolean",
-          "description": "是否渲染默认插槽最外层 reference span；仅 true 时主动追加 span"
         },
         "hideIgnoreReference": {
           "type": "boolean",
@@ -4099,6 +3970,9 @@
         "label": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -4111,6 +3985,9 @@
         },
         "modelValue": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -4146,6 +4023,9 @@
         },
         "modelValue": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -4189,6 +4069,9 @@
         "label": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -4201,6 +4084,9 @@
         },
         "modelValue": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -4675,16 +4561,15 @@
         "allOptionId": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
               "type": "number"
             }
           ]
-        },
-        "showAllDisabled": {
-          "type": "boolean",
-          "default": false
         },
         "showSelectAll": {
           "type": "boolean",
@@ -4742,10 +4627,6 @@
         },
         "selectAllText": {
           "type": "string"
-        },
-        "showSelectAllDisabled": {
-          "type": "boolean",
-          "default": false
         },
         "scrollLoading": {
           "type": "boolean",
@@ -4846,6 +4727,9 @@
         "name": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -4854,36 +4738,12 @@
           ]
         },
         "disabled": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "disabled": {
-                  "type": "boolean"
-                },
-                "tips": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "disabled",
-                "tips"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "boolean"
-            }
-          ],
+          "type": "boolean",
           "default": false
         },
         "order": {
           "type": "number",
           "default": 0
-        },
-        "skipRegister": {
-          "type": "boolean",
-          "default": false
         }
       },
       "additionalProperties": false
@@ -4924,29 +4784,6 @@
         "direction": {
           "type": "string",
           "default": "right"
-        },
-        "showFooter": {
-          "type": "boolean",
-          "default": true
-        },
-        "resizable": {
-          "type": "boolean",
-          "default": false
-        },
-        "minWidth": {
-          "type": "number",
-          "default": 400
-        },
-        "maxWidth": {
-          "type": "number"
-        },
-        "triggerWidth": {
-          "type": "number",
-          "default": 5
-        },
-        "immediate": {
-          "type": "boolean",
-          "default": false
         },
         "isShow": {
           "type": "boolean",
@@ -5035,12 +4872,22 @@
         "modelValue": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "number"
             },
             {
               "type": "array",
               "items": {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
               }
             }
           ]
@@ -5290,6 +5137,9 @@
         "trueValue": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -5303,6 +5153,9 @@
         },
         "falseValue": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -5318,6 +5171,9 @@
         "value": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -5331,6 +5187,9 @@
         },
         "modelValue": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -5355,6 +5214,9 @@
       "properties": {
         "active": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -5427,6 +5289,9 @@
         "name": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -5435,7 +5300,9 @@
           ],
           "default": ""
         },
-        "label": {},
+        "label": {
+          "type": "string"
+        },
         "tips": {
           "type": "string"
         },
@@ -5458,7 +5325,9 @@
             "show"
           ]
         },
-        "panel": {},
+        "panel": {
+          "type": "string"
+        },
         "num": {
           "type": "number"
         },
@@ -5810,12 +5679,22 @@
         "activeColumn": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "number"
             },
             {
               "type": "array",
               "items": {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
               }
             }
           ],
@@ -5824,8 +5703,8 @@
         "columnPick": {
           "enum": [
             "disabled",
-            "multi",
-            "single"
+            "single",
+            "multi"
           ],
           "default": "disabled",
           "description": "表格列选中方式\n支持：单列（single），多列（multi），禁用（disabled）\n默认：disabled"
@@ -5869,14 +5748,7 @@
           "description": "设置表格最d大高度\n默认：auto，依赖外层高度"
         },
         "rowHeight": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "const": "auto"
-            }
-          ],
+          "type": "number",
           "description": "行高，可以为固定数值类型\n可以是函数，返回当前行的高度，返回值为数值类型"
         },
         "headHeight": {
@@ -5926,6 +5798,9 @@
         "border": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -5935,8 +5810,8 @@
                   "col",
                   "horizontal",
                   "none",
-                  "outer",
-                  "row"
+                  "row",
+                  "outer"
                 ]
               }
             }
@@ -5948,6 +5823,9 @@
         },
         "pagination": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "object",
               "additionalProperties": {}
@@ -6078,6 +5956,9 @@
         },
         "scrollLoading": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "object",
               "additionalProperties": {}
@@ -6332,6 +6213,9 @@
         "width": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -6416,6 +6300,9 @@
         },
         "fixed": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "boolean"
             },
@@ -6631,10 +6518,6 @@
             "large",
             "huge"
           ]
-        },
-        "stopPropagation": {
-          "type": "boolean",
-          "default": true
         }
       },
       "additionalProperties": false
@@ -6645,7 +6528,14 @@
         "modelValue": {
           "type": "array",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "default": []
         },
@@ -6695,12 +6585,22 @@
         "searchKey": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
               "type": "array",
               "items": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               }
             }
           ],
@@ -7110,39 +7010,65 @@
               "tag": {
                 "anyOf": [
                   {
-                    "type": "string"
+                    "type": "null"
                   },
                   {
-                    "type": "object",
-                    "additionalProperties": {}
+                    "type": "string"
                   }
                 ]
               },
               "content": {
+                "type": "string"
+              },
+              "type": {
                 "anyOf": [
                   {
-                    "type": "string"
+                    "type": "null"
                   },
                   {
-                    "type": "object",
-                    "additionalProperties": {}
+                    "type": "string"
                   }
                 ]
               },
-              "type": {
-                "type": "string"
-              },
               "size": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "color": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "filled": {
-                "type": "boolean"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
               },
               "border": {
-                "type": "boolean"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
               },
               "nodeType": {
                 "enum": [
@@ -7167,7 +7093,14 @@
         "title": {
           "type": "array",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "default": []
         },
@@ -7212,7 +7145,14 @@
         "emptyContent": {
           "type": "array",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "default": []
         },
@@ -7267,11 +7207,6 @@
           "default": false,
           "description": "是否开启虚拟滚动\n默认虚拟滚动是开启的，数据量大的情况下有利于性能优化，可以通过设置 virtualRender = false 关闭虚拟滚动"
         },
-        "watchDataDeep": {
-          "type": "boolean",
-          "default": false,
-          "description": "是否深度监听 data 内部变更（原地 push/改 children 等）\n默认 false：仅监听 data 引用变化，大数据量下性能更好\n若业务依赖「不换引用、原地改树」自动刷新，可设为 true（小数据场景）"
-        },
         "prefixIcon": {
           "default": true,
           "description": "当前节点标识图标\n默认 true"
@@ -7302,6 +7237,9 @@
         },
         "search": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -7361,23 +7299,18 @@
         },
         "dragThreshold": {
           "type": "number",
-          "default": 0.25,
-          "description": "拖拽阈值：节点顶部/底部区域占比用于判定前后插入，中间区域作为目标子节点"
+          "default": 0.2,
+          "description": "拖拽阈值\n用于判断拖拽时鼠标位置与节点的距离\n当鼠标位置与节点的距离大于此值时，才会触发拖拽"
         },
         "dragSort": {
           "type": "boolean",
           "default": false,
-          "description": "节点拖拽时可调整前后顺序；拖拽到节点中部仍会添加为目标子节点"
+          "description": "节点拖拽时可交换位置（开启拖拽可交换位置后将不支持改变层级）"
         },
         "dragSortMode": {
           "type": "string",
           "default": "any",
           "description": "拖拽排序模式\n- any: 允许拖拽到任意位置\n- next: 只允许拖拽到同级节点的前后位置\n默认 any"
-        },
-        "dragTargetOpenState": {
-          "type": "string",
-          "default": "inherit",
-          "description": "拖拽添加为子节点后，目标节点的展开状态\n- expand: 展开目标节点\n- collapse: 收起目标节点\n- inherit: 保持目标节点当前展开收起状态"
         },
         "selectable": {
           "default": true,
@@ -7409,6 +7342,9 @@
         },
         "selected": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -7442,7 +7378,7 @@
             "expand",
             "click"
           ],
-          "description": "节点内容点击行为\n此处配置每个节点除了展开\\收起箭头之外的内容块时的行为\n默认为 ['selected', 'expand', 'click']，点击内容块为选中当前节点\n可选值：\n- 'selected': 选中节点\n- 'expand': 展开节点\n- 'collapse': 收起节点\n- 'click': 触发 nodeClick 事件\n- 'checked': 切换复选框选中状态（需要 showCheckbox 为 true）"
+          "description": "节点内容点击行为\n此处配置每个节点除了展开\\收起箭头之外的内容块时的行为\n默认为 ['selected', 'expand', 'click']，点击内容块为选中当前节点"
         },
         "keepSlotData": {
           "type": "boolean",
@@ -7454,12 +7390,11 @@
           "default": true,
           "description": "在显示复选框的情况下，是否严格的遵循父子互相关联的做法"
         },
-        "cascade": {
-          "type": "boolean",
-          "description": "是否开启父子勾选级联；未传时沿用 checkStrictly 历史语义"
-        },
         "intersectionObserver": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "object",
               "properties": {
@@ -7603,6 +7538,9 @@
         "maxHeight": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -7613,6 +7551,9 @@
         },
         "height": {
           "anyOf": [
+            {
+              "type": "null"
+            },
             {
               "type": "string"
             },
@@ -7626,6 +7567,9 @@
         "width": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -7638,17 +7582,27 @@
         "className": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "null"
             },
             {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
+              "type": "string"
             },
             {
               "type": "object",
               "additionalProperties": {}
+            },
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
             },
             {
               "type": "array",
@@ -7664,17 +7618,27 @@
         "contentClassName": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "null"
             },
             {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
+              "type": "string"
             },
             {
               "type": "object",
               "additionalProperties": {}
+            },
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
             },
             {
               "type": "array",
@@ -7718,6 +7682,9 @@
         "abosuteHeight": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "type": "string"
             },
             {
@@ -7739,6 +7706,25 @@
           "type": "boolean",
           "default": false,
           "description": "数据改变时是否保持之前的状态\n保持滚动条位置、当前渲染区间"
+        },
+        "scrollbar": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "size": {
+              "enum": [
+                "small",
+                "normal"
+              ]
+            }
+          },
+          "required": [
+            "enabled"
+          ],
+          "additionalProperties": false,
+          "description": "是否允许滚动条改变原有DOM结构"
         },
         "autoReset": {
           "type": "boolean",

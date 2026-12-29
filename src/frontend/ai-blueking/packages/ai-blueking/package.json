@@ -74,7 +74,7 @@
   "dependencies": {
     "@blueking/chat-helper": "workspace:*",
     "@blueking/chat-x": "workspace:*",
-    "bkui-vue": "3.0.10",
+    "bkui-vue": "2.0.2-beta.81",
     "tippy.js": "^6.3.7",
     "vue-draggable-resizable": "^3.0.0",
     "vue-tippy": "^6.7.1"
