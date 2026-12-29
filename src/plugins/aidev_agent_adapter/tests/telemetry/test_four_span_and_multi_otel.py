@@ -302,7 +302,7 @@ async def test_multi_otel_simultaneous_fanout_with_fault_isolation_and_per_targe
     exp_app = Mock()
     exp_app.export.side_effect = lambda spans: (app_apm_spans.extend(spans), SpanExportResult.SUCCESS)[1]
 
-    def fake_create(target: PlatformTraceTarget):
+    def fake_create(target: PlatformTraceTarget, *, public_apm: bool):
         if target == plat_primary:
             return exp_p1
         if target == plat_secondary_failing:
@@ -544,7 +544,7 @@ async def test_platform_exporter_init_failure_reserves_identity_and_keeps_health
     dup_p2_spans: list = []
     healthy_spans: list = []
 
-    def fake_create(target: PlatformTraceTarget):
+    def fake_create(target: PlatformTraceTarget, *, public_apm: bool):
         if target in {plat_primary_init_fail, plat_secondary_init_fail}:
             raise RuntimeError("exporter init failed")
         if target == app_dup_p1:
@@ -649,7 +649,7 @@ async def test_multi_otel_concurrent_export_not_blocked_by_slow_target(tmp_path,
 
     app_exp.export.side_effect = app_export
 
-    def fake_create(target: PlatformTraceTarget):
+    def fake_create(target: PlatformTraceTarget, *, public_apm: bool):
         if target == slow_primary:
             return slow_exp
         if target == fast_secondary:
@@ -982,7 +982,7 @@ async def test_error_message_echoing_user_prompt_isolated_when_capture_content_f
 
     exported_by_target: dict[str, list] = {"platform": [], "app": []}
 
-    def make_exporter(target: PlatformTraceTarget):
+    def make_exporter(target: PlatformTraceTarget, *, public_apm: bool):
         key = "platform" if "platform-otel" in target.endpoint else "app"
         exp = Mock()
 

@@ -15,7 +15,10 @@ from urllib.parse import urlsplit
 import grpc
 import requests
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
-from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceServiceStub
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
@@ -192,8 +195,28 @@ def _response_result(response: ExportTraceServiceResponse) -> SpanExportResult:
     return SpanExportResult.FAILURE if response.partial_success.rejected_spans else SpanExportResult.SUCCESS
 
 
+_PUBLIC_ENGINE_KEYS = {
+    "aidev.engine.code": "aidev.engine_code",
+    "aidev.engine.version": "aidev.engine_version",
+}
+
+
+def _encode_traces(spans: Sequence[ReadableSpan], *, public_apm: bool) -> ExportTraceServiceRequest:
+    request = encode_spans(spans)
+    if public_apm:
+        # 公共表的 aidev.engine 是标量。只改本次请求，Channel 镜像仍使用原 Span。
+        for resource in request.resource_spans:
+            for scope in resource.scope_spans:
+                for span in scope.spans:
+                    for attr in span.attributes:
+                        if attr.key in _PUBLIC_ENGINE_KEYS:
+                            attr.key = _PUBLIC_ENGINE_KEYS[attr.key]
+    return request
+
+
 class _PlatformGrpcExporter(SpanExporter):
-    def __init__(self, target: PlatformTraceTarget):
+    def __init__(self, target: PlatformTraceTarget, *, public_apm: bool):
+        self.public_apm = public_apm
         parsed = urlsplit(target.endpoint if "://" in target.endpoint else "//" + target.endpoint)
         tls = parsed.scheme not in {"http", "grpc"}
         address = parsed.netloc if parsed.port else f"{parsed.netloc}:{443 if tls else 80}"
@@ -208,7 +231,11 @@ class _PlatformGrpcExporter(SpanExporter):
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         try:
-            response = self.client.Export(encode_spans(spans), timeout=_EXPORT_TIMEOUT_SECONDS, metadata=self.metadata)
+            response = self.client.Export(
+                _encode_traces(spans, public_apm=self.public_apm),
+                timeout=_EXPORT_TIMEOUT_SECONDS,
+                metadata=self.metadata,
+            )
         except grpc.RpcError:
             return SpanExportResult.FAILURE
         return _response_result(response)
@@ -218,7 +245,8 @@ class _PlatformGrpcExporter(SpanExporter):
 
 
 class _PlatformHttpExporter(SpanExporter):
-    def __init__(self, target: PlatformTraceTarget):
+    def __init__(self, target: PlatformTraceTarget, *, public_apm: bool):
+        self.public_apm = public_apm
         endpoint = target.endpoint.rstrip("/")
         self.endpoint = endpoint if endpoint.endswith("/v1/traces") else endpoint + "/v1/traces"
         self.session = requests.Session()
@@ -228,7 +256,7 @@ class _PlatformHttpExporter(SpanExporter):
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         with self.session.post(
             self.endpoint,
-            data=encode_spans(spans).SerializeToString(),
+            data=_encode_traces(spans, public_apm=self.public_apm).SerializeToString(),
             headers=self.headers,
             allow_redirects=False,
             stream=True,
@@ -247,10 +275,10 @@ class _PlatformHttpExporter(SpanExporter):
         self.session.close()
 
 
-def create_platform_exporter(target: PlatformTraceTarget) -> SpanExporter:
+def create_platform_exporter(target: PlatformTraceTarget, *, public_apm: bool = True) -> SpanExporter:
     if target.protocol == "grpc":
-        return _PlatformGrpcExporter(target)
-    return _PlatformHttpExporter(target)
+        return _PlatformGrpcExporter(target, public_apm=public_apm)
+    return _PlatformHttpExporter(target, public_apm=public_apm)
 
 
 EngineExportStatus = Literal["direct_transport_ok", "fallback"]

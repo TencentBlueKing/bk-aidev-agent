@@ -741,7 +741,7 @@ async def platform_engine_export(target: PlatformTraceTarget | Sequence[Platform
         seen_keys.add(key)
         reserved_keys.append(key)
         try:
-            exporter = create_platform_exporter(item)
+            exporter = create_platform_exporter(item, public_apm=True)
         except Exception:
             logger.warning("Agent Info OTLP initialization failed; skipping target")
             continue
@@ -822,7 +822,7 @@ def _create_extra_processors(
             continue
         seen_keys.add(key)
         try:
-            primary = create_platform_exporter(target)
+            primary = create_platform_exporter(target, public_apm=platform)
         except Exception:
             logger.warning("OTLP exporter initialization failed; skipping target")
             continue

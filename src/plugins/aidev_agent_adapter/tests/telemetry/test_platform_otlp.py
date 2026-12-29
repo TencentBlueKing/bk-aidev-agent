@@ -67,7 +67,7 @@ async def test_platform_transport_always_mirrors_identical_span_once(monkeypatch
     monkeypatch.setattr(otel, "_relay", relay)
     exporter = Mock()
     exporter.export.return_value = status
-    monkeypatch.setattr(otel, "create_platform_exporter", lambda _: exporter)
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda _, *, public_apm: exporter)
     tracer = provider.get_tracer(__name__)
     with tracer.start_as_current_span(
         "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine.code": "hermes"}
@@ -312,7 +312,7 @@ async def test_extra_otel_export_forwards_all_four_core_spans_alongside_channel_
     platform_target = _target("https://platform-otel.invalid:443", "platform-token")
     caller_target = PlatformTraceTarget("https://saas-otel.invalid:443", "saas-token", "grpc", capture_content=True)
 
-    def fake_create_exporter(target):
+    def fake_create_exporter(target, *, public_apm):
         if target == platform_target:
             return platform_exporter
         if target == caller_target:
@@ -383,7 +383,7 @@ async def test_extra_otel_export_deduplicates_engine_spans_when_target_matches_p
     caller_exporter.export.side_effect = lambda spans: (caller_spans.extend(spans), SpanExportResult.SUCCESS)[1]
 
     exporters = iter([caller_exporter, platform_exporter])
-    monkeypatch.setattr(otel, "create_platform_exporter", lambda _target: next(exporters))
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda _target, *, public_apm: next(exporters))
 
     shared_platform = _target("https://shared-otel.invalid:443", "shared-token")
     shared_caller = PlatformTraceTarget("https://shared-otel.invalid:443/", "shared-token", "grpc")
@@ -462,6 +462,50 @@ def serving_collector():
             yield endpoint, collector
         finally:
             server.stop(0).wait()
+
+
+def _assert_engine_fields(span, *, public):
+    fields = {a.key: a.value.string_value for a in span.attributes if a.key.startswith("aidev.engine")}
+    if public:
+        assert fields == {"aidev.engine_code": "pi", "aidev.engine_version": "1.2"}
+    else:
+        assert fields == {"aidev.engine.code": "pi", "aidev.engine.version": "1.2"}
+
+
+async def test_relay_public_engine_fields_are_isolated_from_channel_and_caller(monkeypatch, serving_collector):
+    endpoint, collector = serving_collector
+    provider = TracerProvider()
+    relay = otel.RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(otel, "_relay", relay)
+    tracer = provider.get_tracer(__name__)
+    targets = [PlatformTraceTarget(endpoint, token, "grpc") for token in ("primary", "secondary", "caller")]
+    attrs = {"aidev.engine.code": "pi", "aidev.engine.version": "1.2"}
+    try:
+        async with otel.extra_otel_export(targets[2:]), otel.platform_engine_export(targets[:2]):
+            with tracer.start_as_current_span("relay") as parent:
+                tracer.start_span("turn.queue", attributes=attrs).end()
+                tracer.start_span("agent.execution", attributes=attrs).end()
+    finally:
+        provider.shutdown()
+    records = relay.drain(10)
+    assert sorted(r["name"] for r in records) == ["agent.execution", "turn.queue"]
+    ids = {r["name"]: bytes.fromhex(r["span_id"]) for r in records}
+    for record in records:
+        assert attrs.items() <= record["attributes"].items()
+        assert "aidev.engine_code" not in record["attributes"]
+        assert "aidev.engine_version" not in record["attributes"]
+    deliveries = []
+    for metadata, request in collector.received:
+        token = metadata["x-bk-token"]
+        for resource in request.resource_spans:
+            for scope in resource.scope_spans:
+                for span in scope.spans:
+                    deliveries.append((token, span.name))
+                    _assert_engine_fields(span, public=token != "caller")
+                    assert span.span_id == ids[span.name]
+                    assert span.parent_span_id == parent.context.span_id.to_bytes(8, "big")
+    assert sorted(deliveries) == sorted((target.token, name) for target in targets for name in ids)
 
 
 @pytest.mark.parametrize("with_caller", [False, True])
@@ -551,15 +595,21 @@ async def test_direct_process_merges_agent_info_and_caller_per_generation(monkey
     tracer = provider.get_tracer(__name__)
     caller = PlatformTraceTarget(endpoint, "caller", "grpc", capture_content=True)
     duplicate = PlatformTraceTarget(endpoint + "/", "agent", "grpc", capture_content=True)
+    secondary = PlatformTraceTarget(base, "secondary", "http")
     aliases = [PlatformTraceTarget(base + suffix, "process", "http") for suffix in ("", "/", "/v1/traces")]
     try:
         async with (
             otel.extra_otel_export((caller, duplicate), provider=provider, app_code="demo"),
-            otel.platform_engine_export((target, target, *aliases)),
+            otel.platform_engine_export((target, target, secondary, *aliases)),
         ):
             assert otel.any_target_captures_content()
             with tracer.start_as_current_span(
-                "agent.execution", attributes={"aidev.engine.code": "pi", "agent.session.input": "synthetic-text"}
+                "agent.execution",
+                attributes={
+                    "aidev.engine.code": "pi",
+                    "aidev.engine.version": "1.2",
+                    "agent.session.input": "synthetic-text",
+                },
             ) as span:
                 span.set_status(otel.Status(otel.StatusCode.ERROR, "synthetic-error"))
         assert not otel.any_target_captures_content()
@@ -584,10 +634,12 @@ async def test_direct_process_merges_agent_info_and_caller_per_generation(monkey
         ("caller", "agent.execution"),
         ("process", "adapter.prepare"),
         ("process", "agent.execution"),
+        ("secondary", "agent.execution"),
     ]
     for token, item in deliveries:
         assert b"metrics-only" not in item.SerializeToString()
         if item.name == "agent.execution":
+            _assert_engine_fields(item, public=token in {"agent", "secondary"})
             assert item.trace_id == span.context.trace_id.to_bytes(16, "big")
             assert item.span_id == span.context.span_id.to_bytes(8, "big")
             assert (b"synthetic-text" in item.SerializeToString()) == (token == "caller")
@@ -643,7 +695,7 @@ async def test_direct_failed_turn_status_is_per_target(monkeypatch, direct_expor
     if capture:
         monkeypatch.setenv("AIDEV_OTEL_CAPTURE_CONTENT", "true")
     caller = InMemorySpanExporter()
-    monkeypatch.setattr(otel, "create_platform_exporter", lambda _: caller)
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda _, *, public_apm: caller)
     target = PlatformTraceTarget("https://caller.invalid", "caller", "grpc", capture_content=True)
     async with otel.extra_otel_export((target,), provider=provider):
         with open_turn_spans(
@@ -673,7 +725,9 @@ async def test_direct_platform_keeps_parent_and_omits_queue_error(monkeypatch, d
     platform, caller = InMemorySpanExporter(), InMemorySpanExporter()
     agent = PlatformTraceTarget("https://agent.invalid", "agent", "grpc")
     extra = PlatformTraceTarget("https://caller.invalid", "caller", "grpc")
-    monkeypatch.setattr(otel, "create_platform_exporter", {agent: platform, extra: caller}.__getitem__)
+    monkeypatch.setattr(
+        otel, "create_platform_exporter", lambda target, *, public_apm: {agent: platform, extra: caller}[target]
+    )
     frame = {"traceparent": f"00-{1:032x}-{2:016x}-01", "serving_trace": {"traceparent": f"00-{1:032x}-{3:016x}-01"}}
     async with otel.extra_otel_export((extra,), provider=provider), otel.platform_engine_export(agent):
         token = context.attach(_turn_context(frame, "run"))

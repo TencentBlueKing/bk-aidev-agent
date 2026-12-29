@@ -103,7 +103,7 @@ async def test_direct_and_extra_service_scope(monkeypatch, app_code, engine, fal
     direct, extra = InMemorySpanExporter(), InMemorySpanExporter()
     monkeypatch.setattr(otel, "_relay", None)
     monkeypatch.setattr(otel, "OTLPSpanExporter", lambda: direct)
-    monkeypatch.setattr(otel, "create_platform_exporter", lambda target: extra)
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda target, *, public_apm: extra)
     monkeypatch.setattr(otel.trace, "set_tracer_provider", Mock())
     monkeypatch.setattr(otel.metrics, "set_meter_provider", Mock())
     monkeypatch.setattr(otel, "MeterProvider", Mock())
@@ -149,7 +149,7 @@ async def test_primary_queue_is_sent_once_and_not_mirrored_twice(monkeypatch):
     monkeypatch.setattr(otel, "_relay", relay)
     primary, duplicate = InMemorySpanExporter(), InMemorySpanExporter()
     exporters = iter((duplicate, primary))
-    monkeypatch.setattr(otel, "create_platform_exporter", lambda _: next(exporters))
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda _, *, public_apm: next(exporters))
     target = otel.PlatformTraceTarget("https://shared.invalid", "test", "grpc")
     async with otel.extra_otel_export((target,)), otel.platform_engine_export(target):
         tracer = provider.get_tracer(__name__)
