@@ -1,12 +1,14 @@
 import asyncio
 import json
 import stat
+import time
 
 import httpx
 import pytest
 from aidev_agent_adapter.packages.framework_prompt import prompt_context
 from aidev_agent_adapter.runtimes.openclaw.acp import OpenClawACP
 from aidev_agent_adapter.runtimes.openclaw.runner import _configure_proxy_profile, _rewrite_openclaw_mcp_urls
+from aidev_agent_adapter.runtimes.opencode.acp import OpenCodeACP
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import (
     DEFAULT_SESSION_HEADER,
@@ -16,9 +18,12 @@ from aidev_agent_adapter.services.proxies import (
     serve_mcp_routes,
     serve_model_proxy,
 )
-from opentelemetry import trace
+from aidev_agent_adapter.telemetry.turn_context import TurnTelemetryState, attach_turn_telemetry
+from opentelemetry import context, trace
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 
@@ -403,3 +408,105 @@ async def test_stale_hint_cannot_borrow_current_directory(adapter, tmp_path, hea
             )
             assert response.status_code == 200
     assert captured == [history]
+
+
+@pytest.mark.parametrize("engine", ["openclaw", "opencode", "pi"])
+async def test_first_bound_proxy_ingress_precedes_generation(settings, engine, monkeypatch):
+    settings.engine = engine
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(trace, "get_tracer", lambda *args, **kwargs: tracer)
+    calls = {}
+
+    def upstream(request):
+        trace_id = int(request.headers["traceparent"].split("-")[1], 16)
+        calls.setdefault(trace_id, []).append(time.time_ns())
+        return httpx.Response(200, json={"choices": []})
+
+    runtime = OpenCodeACP() if engine == "opencode" else OpenClawACP()
+    states = [TurnTelemetryState(engine=engine) for _ in range(2)]
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url),
+        httpx.AsyncClient() as client,
+    ):
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        parents = {}
+        proxy.route = ModelRoute(
+            settings=settings,
+            model="demo",
+            model_parent=runtime.model_parent if engine != "pi" else None,
+            trace_parent=runtime.trace_parent if engine != "pi" else lambda sid: parents.get(sid),
+        )
+
+        async def run(idx):
+            state = states[idx]
+            token = context.attach(attach_turn_telemetry(state, Context()))
+            try:
+                with tracer.start_as_current_span(str(idx)) as parent, runtime.turn(str(idx)):
+                    headers = {}
+                    TraceContextTextMapPropagator().inject(headers)
+                    parents[""] = runtime.trace_parent(str(idx))
+                    if engine == "opencode":
+                        headers["X-Opencode-Session-Id"] = str(idx)
+                    state.mark_prompt_dispatch()
+                    state.observe_model_request(parents[""], 1)
+                    for _ in range(2):
+                        response = await client.post(f"{url}/chat/completions", headers=headers, json={"model": "demo"})
+                        assert response.status_code == 200
+            finally:
+                context.detach(token)
+            return parent.get_span_context()
+
+        if engine != "pi":
+            contexts = await asyncio.gather(run(0), run(1))
+        else:
+            contexts = [await run(0)]
+    phases = [s for s in exporter.get_finished_spans() if s.name.endswith(".prompt_to_first_model_request")]
+    assert len(phases) == len(contexts)
+    assert {s.parent.span_id for s in phases} == {ctx.span_id for ctx in contexts}
+    protocol = "rpc" if engine == "pi" else "acp"
+    for phase in phases:
+        arrivals = calls[phase.context.trace_id]
+        assert len(arrivals) == 2
+        assert phase.name == f"{engine}.{protocol}.prompt_to_first_model_request"
+        assert phase.start_time <= phase.end_time <= arrivals[0]
+        assert not phase.attributes
+
+
+@pytest.mark.parametrize("mismatch", ["trace", "engine"])
+async def test_proxy_ignores_unbound_or_wrong_engine(settings, monkeypatch, mismatch):
+    settings.engine = "openclaw"
+    runtime = OpenClawACP()
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    state = TurnTelemetryState(engine="pi" if mismatch == "engine" else "openclaw")
+    headers = {"traceparent": "00-" + "a" * 32 + "-" + "b" * 16 + "-01"} if mismatch == "trace" else {}
+    async with (
+        serve_model_proxy("https://llm.example/v1/chat/completions", session_header=None) as (proxy, url),
+        httpx.AsyncClient() as client,
+    ):
+        await proxy.client.aclose()
+        proxy.client = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"choices": []}))
+        )
+        proxy.route = ModelRoute(settings=settings, model="demo", model_parent=runtime.model_parent)
+        token = context.attach(attach_turn_telemetry(state, Context()))
+        try:
+            with trace.get_tracer(__name__).start_as_current_span("parent"), runtime.turn("active"):
+                state.mark_prompt_dispatch()
+                response = await client.post(f"{url}/chat/completions", headers=headers, json={"model": "demo"})
+                assert response.status_code == 200
+                assert not any(s.name.endswith(".prompt_to_first_model_request") for s in exporter.get_finished_spans())
+                # 未归属请求不能消耗本轮计时。
+                state.observe_model_request(context.get_current(), time.time_ns())
+                assert (
+                    len([s for s in exporter.get_finished_spans() if s.name.endswith(".prompt_to_first_model_request")])
+                    == 1
+                )
+        finally:
+            context.detach(token)

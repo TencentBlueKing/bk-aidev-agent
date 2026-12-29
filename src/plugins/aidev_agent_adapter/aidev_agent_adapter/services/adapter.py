@@ -243,9 +243,10 @@ class Adapter:
             **self.settings.engine_env,
             **self.snapshot.environment,
         }
-        self._connection, self._process = await self._stack.enter_async_context(
-            self.runtime.connect(self.settings, self.snapshot, self.working_directory, environment, self._start_acp)
-        )
+        with self.runtime.phase("connect"):
+            self._connection, self._process = await self._stack.enter_async_context(
+                self.runtime.connect(self.settings, self.snapshot, self.working_directory, environment, self._start_acp)
+            )
 
     async def ready(self, *, prewarm_sessions: bool = False) -> None:
         connection = await self._ensure_connected()
@@ -615,6 +616,8 @@ class Adapter:
                                 *(image_block(img.base64_data, img.mime_type) for img in prepared.native_images),
                             ]
                         self.runtime.prompt_dispatched(session_id)
+                        if turn_handle is not None:
+                            turn_handle.turn_telemetry.mark_prompt_dispatch()
                         try:
                             response = await self._prompt(
                                 connection, session_id, prompt_blocks, mapping_failed, cancellation
@@ -629,6 +632,9 @@ class Adapter:
                             with knowledge_prompt(
                                 self.snapshot, self.journal, run_id, fallback_text
                             ) as fallback_prompt:
+                                # 图转文已完成，重新计量纯文本派发到首请求的间隔。
+                                if turn_handle is not None:
+                                    turn_handle.turn_telemetry.mark_prompt_dispatch()
                                 response = await self._prompt(
                                     connection, session_id, [text_block(fallback_prompt)], mapping_failed, cancellation
                                 )
@@ -640,10 +646,7 @@ class Adapter:
                     turn_handle.mark_completed(outcome=outcome)
                 # A replacement session belongs to a future turn. Keep startup
                 # prewarming under its original readiness span.
-                if self.runtime.isolate_replacement_prewarm:
-                    Context().run(self._start_standby, connection)
-                else:
-                    self._start_standby(connection)
+                Context().run(self._start_standby, connection)
         except VisionTurnError as exc:
             outcome = exc.code.lower()
             if turn_handle is not None:

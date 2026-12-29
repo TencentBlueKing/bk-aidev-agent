@@ -16,6 +16,8 @@ _DEFAULT_GATEWAY_PORT = 18789
 
 
 class OpenClawACP(ACPRuntime):
+    phase_engine = "openclaw"
+
     def __init__(self):
         self._turns: dict[str, ToolExecutionSpans] = {}
         self._discovery_tracker = None

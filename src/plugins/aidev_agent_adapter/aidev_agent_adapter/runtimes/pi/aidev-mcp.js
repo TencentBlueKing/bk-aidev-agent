@@ -12,6 +12,8 @@ const LOOPBACK_PROXY_URL_RE = /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}$/;
 const RESERVED_TOOL_NAMES = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 const MAX_TOOL_NAME_LENGTH = 128;
+// 启动和切换会话都会重新发现工具。已注册工具重连仍保留原等待预算。
+const DEFAULT_DISCOVERY_TIMEOUT_MS = 3000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15000;
 const DEFAULT_CALL_TIMEOUT_MS = 65000;
 const SHUTDOWN_GRACE_MS = 2000;
@@ -270,13 +272,15 @@ export async function registerExternalMcp(pi, options = {}) {
   }
 
   const { McpServerManager, transformMcpContent } = plugin;
-  const connectTimeoutMs = parsePositiveInt(process.env.AIDEV_PI_MCP_CONNECT_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS);
+  const configuredTimeout = process.env.AIDEV_PI_MCP_CONNECT_TIMEOUT_MS;
+  const discoveryTimeoutMs = parsePositiveInt(configuredTimeout, DEFAULT_DISCOVERY_TIMEOUT_MS);
+  const connectTimeoutMs = parsePositiveInt(configuredTimeout, DEFAULT_CONNECT_TIMEOUT_MS);
   const callTimeoutMs = parsePositiveInt(process.env.AIDEV_PI_MCP_CALL_TIMEOUT_MS, DEFAULT_CALL_TIMEOUT_MS);
   const manager = new McpServerManager();
   let shuttingDown = false;
   const inFlightConnects = new Set();
 
-  async function connectWithTimeout(server) {
+  async function connectWithTimeout(server, timeoutMs = connectTimeoutMs) {
     if (shuttingDown) {
       throw new Error("MCP extension is shutting down");
     }
@@ -311,7 +315,7 @@ export async function registerExternalMcp(pi, options = {}) {
           timer = setTimeout(() => {
             timedOut = true;
             reject(new Error("connect timeout"));
-          }, connectTimeoutMs);
+          }, timeoutMs);
           timer.unref?.();
         }),
       ]);
@@ -348,7 +352,7 @@ export async function registerExternalMcp(pi, options = {}) {
     }
   });
 
-  const settled = await Promise.allSettled(servers.map(server => connectWithTimeout(server)));
+  const settled = await Promise.allSettled(servers.map(server => connectWithTimeout(server, discoveryTimeoutMs)));
   const registeredNames =
     options.reservedNames instanceof Set ? options.reservedNames : new Set(RESERVED_TOOL_NAMES);
   for (const builtinName of RESERVED_TOOL_NAMES) {

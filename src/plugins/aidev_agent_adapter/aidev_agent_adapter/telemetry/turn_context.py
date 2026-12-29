@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -71,6 +72,7 @@ class TurnTelemetryState:
         self.trace_id = trace_id
         self.subject_attrs: dict[str, Any] = dict(subject_attrs or {})
         self.trusted_tools: dict[str, TrustedToolMeta] = dict(trusted_tools or {})
+        self._dispatch_ns: int | None = None
         self._lock = threading.Lock()
         self._stream_ids: set[str] = set()
         self._active_stream_ids: dict[int, set[str]] = {}
@@ -91,6 +93,24 @@ class TurnTelemetryState:
         self._assistant_text_chars = 0
         self._assistant_text_evicted_encoded_chars = 0
         self._assistant_text_evicted = False
+
+    def mark_prompt_dispatch(self) -> None:
+        if self.engine in ("openclaw", "opencode", "pi"):
+            with self._lock:
+                self._dispatch_ns = time.time_ns()
+
+    def observe_model_request(self, parent: otel_context.Context, received_ns: int) -> None:
+        # Only the first bound proxy ingress ends preparation, never a response or turn teardown.
+        with self._lock:
+            start = self._dispatch_ns
+            if start is None or received_ns < start:
+                return
+            self._dispatch_ns = None
+        protocol = "rpc" if self.engine == "pi" else "acp"
+        span = trace.get_tracer(__name__).start_span(
+            f"{self.engine}.{protocol}.prompt_to_first_model_request", context=parent, start_time=start
+        )
+        span.end(end_time=received_ns)
 
     def set_conversation_root_span_id(self, span_id: str) -> None:
         if isinstance(span_id, str) and len(span_id) == 16:

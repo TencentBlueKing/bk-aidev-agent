@@ -167,6 +167,12 @@ def configure_gateway(settings: Settings) -> None:
     elif "logging" in settings.native_config:
         settings.native_config.pop("logging")
 
+    models = settings.native_config.setdefault("models", {})
+    if isinstance(models, dict):
+        refresh = models.setdefault("catalogRefresh", {})
+        if isinstance(refresh, dict):
+            refresh.setdefault("enabled", False)
+
     update_cfg = settings.native_config.setdefault("update", {})
     if isinstance(update_cfg, dict):
         update_cfg.setdefault("checkOnStart", False)

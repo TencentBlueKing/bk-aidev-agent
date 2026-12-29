@@ -42,6 +42,8 @@ def _materialize_runtime_config(runtime_dir: Path, snapshot_path: Path, mcp_urls
 
 
 class OpenCodeACP(ACPRuntime):
+    phase_engine = "opencode"
+
     def __init__(self) -> None:
         self._turns: dict[str, ToolExecutionSpans] = {}
         self._discovery_tracker: DiscoveryTracker | None = None

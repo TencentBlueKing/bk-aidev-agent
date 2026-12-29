@@ -13,7 +13,7 @@ import stat
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,7 +70,7 @@ from ...telemetry.genai_contract import (
     redact_sensitive_text,
     safe_error_type,
 )
-from ...telemetry.startup import runtime_attributes
+from ...telemetry.startup import runtime_attributes, startup_span
 from ...telemetry.turn_context import (
     TrustedToolMeta,
     TurnTelemetryState,
@@ -80,6 +80,18 @@ from ...telemetry.turn_spans import open_turn_spans
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
+
+
+@contextmanager
+def _rpc_phase(name: str):
+    with startup_span(tracer, f"pi.rpc.{name}", include_runtime_identity=False) as span:
+        try:
+            yield span
+        except asyncio.CancelledError:
+            span.set_status(trace.StatusCode.ERROR, "cancelled")
+            raise
+
+
 _SAFE_MODEL_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _SAFE_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _CONTEXT_HOOK = "aidev-context.js"
@@ -826,24 +838,26 @@ class PiAdapter:
             environment["AIDEV_PI_TOOL_REGISTRY_URL"] = registry.url
             registry.begin_window()
             try:
-                process = await asyncio.create_subprocess_exec(
-                    *command,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=str(cwd),
-                    env=environment,
-                    start_new_session=True,
-                )
+                with _rpc_phase("process.start"):
+                    process = await asyncio.create_subprocess_exec(
+                        *command,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        cwd=str(cwd),
+                        env=environment,
+                        start_new_session=True,
+                    )
                 self._process = process
                 stderr_collector = BoundedStderrCollector(process.stderr)
                 self._stderr_collector = stderr_collector
                 self._reader_task = asyncio.create_task(self._read_stdout(process))
                 # 通过 get_state 握手确认 Pi RPC 进程已就绪
                 try:
-                    state = await self._send_command("get_state")
-                    if not state.get("success", False):
-                        raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
+                    with _rpc_phase("process.handshake"):
+                        state = await self._send_command("get_state")
+                        if not state.get("success", False):
+                            raise RuntimeError(f"Pi RPC handshake failed: {state.get('error')}")
                 except asyncio.CancelledError:
                     await self._reset_process(clear_tracker=False)
                     raise
@@ -1163,30 +1177,32 @@ class PiAdapter:
             saved = self._validate_session_file(raw_saved)
             if not saved or not Path(saved).is_file():
                 raise _SessionUnrecoverableError("The persisted Pi session file is missing or invalid")
-            resp, report = await self._run_session_rebuild("switch_session", sessionPath=saved)
-            if not resp.get("success") or (resp.get("data") or {}).get("cancelled"):
-                if report is not None or not resp.get("success"):
-                    self._current_thread_id = None
-                    self._registered_tools = None
-                raise _SessionUnrecoverableError("Failed to switch to the persisted Pi session")
+            with _rpc_phase("switch_session"):
+                resp, report = await self._run_session_rebuild("switch_session", sessionPath=saved)
+                if not resp.get("success") or (resp.get("data") or {}).get("cancelled"):
+                    if report is not None or not resp.get("success"):
+                        self._current_thread_id = None
+                        self._registered_tools = None
+                    raise _SessionUnrecoverableError("Failed to switch to the persisted Pi session")
             self._registered_tools = report
             self.journal.mark_dispatched(run_id)
             self._current_thread_id = thread_id
             return
-        resp, report = await self._run_session_rebuild("new_session")
-        if not resp.get("success") or (resp.get("data") or {}).get("cancelled"):
-            if report is not None or not resp.get("success"):
-                self._current_thread_id = None
-                self._registered_tools = None
-            raise RuntimeError("Failed to create Pi session")
-        try:
-            state = await self._send_command("get_state")
-        except BaseException:
-            await self._reset_process(clear_tracker=False)
-            raise
-        if not state.get("success"):
-            await self._reset_process(clear_tracker=False)
-            raise RuntimeError("Failed to inspect Pi session state")
+        with _rpc_phase("new_session"):
+            resp, report = await self._run_session_rebuild("new_session")
+            if not resp.get("success") or (resp.get("data") or {}).get("cancelled"):
+                if report is not None or not resp.get("success"):
+                    self._current_thread_id = None
+                    self._registered_tools = None
+                raise RuntimeError("Failed to create Pi session")
+            try:
+                state = await self._send_command("get_state")
+            except BaseException:
+                await self._reset_process(clear_tracker=False)
+                raise
+            if not state.get("success"):
+                await self._reset_process(clear_tracker=False)
+                raise RuntimeError("Failed to inspect Pi session state")
         self._registered_tools = report
         session_file = self._validate_session_file((state.get("data") or {}).get("sessionFile"))
         new_session = (thread_id, session_file) if session_file else None
@@ -1240,7 +1256,11 @@ class PiAdapter:
                         outcome = exc.code.lower()
                         turn_handle.mark_failed(outcome=outcome, error_type=exc, error_message=str(exc))
                         raise
-                    with knowledge_prompt(self.snapshot, self.journal, run_id, prepared.text) as turn_prompt:
+                    with ExitStack() as stack:
+                        with _rpc_phase("prompt.prepare"):
+                            turn_prompt = stack.enter_context(
+                                knowledge_prompt(self.snapshot, self.journal, run_id, prepared.text)
+                            )
                         try:
                             await self._ensure_connected()
                             await self._select_session(run_id, thread_id, require_existing=require_existing)
@@ -1264,6 +1284,7 @@ class PiAdapter:
                                         {"type": "image", "data": img.base64_data, "mimeType": img.mime_type}
                                         for img in prepared.native_images
                                     ]
+                                turn_telemetry.mark_prompt_dispatch()
                                 resp = await self._send_command("prompt", **prompt_kwargs)
                                 if not resp.get("success", False):
                                     outcome = "error"

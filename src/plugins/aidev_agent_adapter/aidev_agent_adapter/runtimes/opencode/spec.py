@@ -57,6 +57,11 @@ class OpenCodeSpec(RuntimeSpec):
         config.setdefault("$schema", "https://opencode.ai/config.json")
         config.setdefault("permission", "allow")
         config.setdefault("autoupdate", False)
+        # v2.5 的标题任务会额外调用模型。兼容旧版 agent/mode 配置。
+        if not any(isinstance(config.get(k), dict) and "title" in config[k] for k in ("agent", "mode", "agents")):
+            agents = config.setdefault("agents", {})
+            if isinstance(agents, dict):
+                agents["title"] = {"disabled": True}
 
         # 含鉴权头的 MCP 均经 Adapter 本地回环 mcp_proxy 转发，不把凭据写入磁盘配置。
         sanitized_mcp = {
@@ -95,6 +100,9 @@ class OpenCodeSpec(RuntimeSpec):
             config["instructions"] = instructions
 
         skills_cfg = config.get("skills")
+        if isinstance(skills_cfg, list):
+            skills_cfg = {"paths": skills_cfg}
+            config["skills"] = skills_cfg
         if not isinstance(skills_cfg, dict):
             skills_cfg = {}
             config["skills"] = skills_cfg

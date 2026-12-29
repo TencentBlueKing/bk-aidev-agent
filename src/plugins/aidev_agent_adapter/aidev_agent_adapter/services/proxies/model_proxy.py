@@ -148,6 +148,7 @@ class PlatformModelProxy:
         )
 
     async def chat(self, request: web.Request) -> web.StreamResponse:
+        received_ns = time.time_ns()
         route = self.route
         if route is None:
             raise web.HTTPServiceUnavailable()
@@ -255,6 +256,8 @@ class PlatformModelProxy:
             use_standard_contract = True
 
         turn_state = get_turn_telemetry(parent) if parent is not None else None
+        if turn_state is not None and turn_state.engine == engine_code and prompt_bound:
+            turn_state.observe_model_request(parent, received_ns)
         capture_content = otel.any_target_captures_content()
         req_telemetry = extract_request_telemetry(
             body,

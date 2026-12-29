@@ -1,6 +1,5 @@
 """管理一次 Hermes ACP 连接依赖的资源，并关联并发会话的引擎观测事件。"""
 
-import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
@@ -13,7 +12,7 @@ from .home import prepare_runtime_home
 from .mcp_proxy import runtime_mcp_config
 from .otel_plugin import SOCKET_ENV
 from .resident import HermesGateway
-from ..acp import ACPRuntime, PrewarmTrace
+from ..acp import ACPRuntime
 from ...packages import handoff_v1
 from ...packages.storage import engine_writable_directory
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute
@@ -35,7 +34,7 @@ class HermesTurn:
 
 
 class HermesACP(ACPRuntime):
-    isolate_replacement_prewarm = True
+    phase_engine = "hermes"
 
     def __init__(self):
         self.receiver: HermesModelReceiver | None = None
@@ -152,28 +151,6 @@ class HermesACP(ACPRuntime):
                 active.tools.close()
             if self.turns.get(session) is active:
                 self.turns.pop(session)
-
-    @contextmanager
-    def phase(self, name: str, prewarm: PrewarmTrace | None = None):
-        with startup_span(trace.get_tracer(__name__), f"hermes.acp.{name}", include_runtime_identity=False) as span:
-            if name == "new_session":
-                span.set_attribute("aidev.hermes.prewarm.enabled", prewarm is not None)
-                if prewarm is not None:
-                    prewarm.context = span.get_span_context()
-            try:
-                yield span
-            except asyncio.CancelledError:
-                span.set_status(trace.StatusCode.ERROR, "cancelled")
-                raise
-            finally:
-                # A producer may start only after we yield to it. Relay records
-                # omit OTEL links, so also carry the two opaque span identifiers.
-                if name == "prewarm.wait" and prewarm is not None:
-                    source = prewarm.context
-                    if source is not None and source.is_valid:
-                        span.add_link(source)
-                        span.set_attribute("aidev.hermes.prewarm.trace_id", trace.format_trace_id(source.trace_id))
-                        span.set_attribute("aidev.hermes.prewarm.span_id", trace.format_span_id(source.span_id))
 
     def prompt_dispatched(self, session: str) -> None:
         if active := self.turns.get(session):
