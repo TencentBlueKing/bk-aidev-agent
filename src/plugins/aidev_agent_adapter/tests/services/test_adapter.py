@@ -2,11 +2,12 @@ import asyncio
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from acp.schema import AgentMessageChunk, TextContentBlock, ToolCallProgress, ToolCallStart
+from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.protocols import models
 from aidev_agent_adapter.protocols.events import EventMapper
 from aidev_agent_adapter.runtimes.hermes.acp import HermesACP
@@ -429,6 +430,117 @@ async def test_published_agent_loads_existing_acp_session_after_adapter_restart(
         assert connection.load_session.await_count == 2
         assert connection.load_session.call_args.kwargs["session_id"] == original
         assert connection.load_session.call_args.kwargs["_meta"]["requireExisting"] is True
+
+
+@pytest.mark.parametrize(("reason", "code"), [("cancelled", "CANCELLED"), ("end_turn", "EXECUTION_UNKNOWN")])
+async def test_hermes_stop_racing_prompt_result(adapter, controlled_connection, reason, code):
+    adapter.settings.engine = EngineType.HERMES
+    stops = []
+
+    async def prompt(**kwargs):
+        stops.append(asyncio.create_task(adapter.cancel("r1")))
+        return SimpleNamespace(stop_reason=reason)
+
+    controlled_connection.prompt = AsyncMock(side_effect=prompt)
+    events = await collect(adapter)
+    await asyncio.gather(*stops)
+    assert events[-1]["event"]["code"] == code
+    assert not controlled_connection.cancel_entered.is_set()
+
+
+async def test_hermes_late_stop_keeps_session_and_serializes_turns(adapter, controlled_connection):
+    adapter.settings.engine = EngineType.HERMES
+    connection = controlled_connection
+    connection.finish_cancel.set()
+
+    async def prompt(session_id, prompt):
+        if prompt[0].text == "first":
+            connection.first_started.set()
+            await connection.finish_first.wait()
+            return SimpleNamespace(stop_reason="cancelled")
+        return SimpleNamespace(stop_reason="end_turn")
+
+    connection.prompt = AsyncMock(side_effect=prompt)
+    await adapter.submit("r1", "t1", "first")
+    await asyncio.wait_for(connection.first_started.wait(), 1)
+    stop = asyncio.create_task(adapter.cancel("r1"))
+    await asyncio.wait_for(connection.cancel_entered.wait(), 1)
+    await adapter.submit("r2", "t1", "next")
+    await asyncio.sleep(0.6)
+    assert not stop.done()
+    connection.prompt.assert_awaited_once()
+    before = adapter.journal.replay("r1")
+    await adapter.session_update(
+        "controlled-session",
+        AgentMessageChunk(sessionUpdate="agent_message_chunk", content=TextContentBlock(type="text", text="stale")),
+    )
+    assert adapter.journal.replay("r1") == before
+    connection.finish_first.set()
+    await asyncio.wait_for(stop, 1)
+    assert adapter.journal.replay("r1")[-1]["event"]["code"] == "CANCELLED"
+    second = [item async for item in adapter.events("r2")]
+    assert second[-1]["event"]["type"] == "RUN_FINISHED"
+    assert (await collect(adapter, run_id="r3"))[-1]["event"]["type"] == "RUN_FINISHED"
+    assert [call.kwargs["session_id"] for call in connection.prompt.await_args_list] == ["controlled-session"] * 3
+
+
+@pytest.mark.parametrize("replace_connection", [False, True])
+async def test_hermes_disconnected_stop_waiter_does_not_cancel_prompt(
+    adapter, controlled_connection, monkeypatch, replace_connection
+):
+    adapter.settings.engine = EngineType.HERMES
+    connection = controlled_connection
+    connection.finish_cancel.set()
+    driver = Mock()
+    driver.edit_permission.return_value = "allow"
+    monkeypatch.setattr(adapter_service, "get_engine_driver", lambda engine: driver)
+
+    async def prompt(**kwargs):
+        connection.first_started.set()
+        await connection.finish_first.wait()
+        return SimpleNamespace(stop_reason="cancelled")
+
+    connection.prompt = AsyncMock(side_effect=prompt)
+    await adapter.submit("r1", "t1", "first")
+    await asyncio.wait_for(connection.first_started.wait(), 1)
+    assert (await adapter.request_permission("controlled-session", {}, [])).outcome.outcome == "selected"
+    waiter = asyncio.create_task(adapter.cancel("r1"))
+    await asyncio.wait_for(connection.cancel_entered.wait(), 1)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert (await adapter.request_permission("controlled-session", {}, [])).outcome.outcome == "cancelled"
+    driver.edit_permission.assert_called_once()
+    assert not adapter.journal.terminal("r1")
+    if replace_connection:
+        adapter._connection = Mock()
+    connection.finish_first.set()
+    events = [item async for item in adapter.events("r1")]
+    assert events[-1]["event"]["code"] == ("EXECUTION_UNKNOWN" if replace_connection else "CANCELLED")
+    if not replace_connection:
+        connection.prompt = AsyncMock(return_value=SimpleNamespace(stop_reason="end_turn"))
+        assert (await collect(adapter, run_id="r2"))[-1]["event"]["type"] == "RUN_FINISHED"
+
+
+async def test_hermes_prompt_timeout_does_not_use_user_stop_grace(adapter, controlled_connection):
+    adapter.settings.engine = EngineType.HERMES
+    adapter.settings.prompt_timeout = 0.2
+    controlled_connection.finish_cancel.set()
+    events = await asyncio.wait_for(collect(adapter, text="first"), 2)
+    assert controlled_connection.cancel_entered.is_set()
+    assert events[-1]["event"]["code"] == "EXECUTION_UNKNOWN"
+
+
+async def test_hermes_stop_without_terminal_stays_unknown(adapter, controlled_connection, monkeypatch):
+    adapter.settings.engine = EngineType.HERMES
+    monkeypatch.setattr(adapter_service, "_HERMES_CANCEL_GRACE", 0.01)
+    controlled_connection.finish_cancel.set()
+    await adapter.submit("r1", "t1", "first")
+    await asyncio.wait_for(controlled_connection.first_started.wait(), 1)
+    await asyncio.wait_for(adapter.cancel("r1"), 1)
+    assert adapter.journal.replay("r1")[-1]["event"]["code"] == "EXECUTION_UNKNOWN"
+    assert (await collect(adapter, run_id="r2"))[-1]["event"]["code"] == "SESSION_NOT_RECOVERABLE"
+    assert not controlled_connection.second_started.is_set()
 
 
 async def test_cancel_confirmed_by_engine_preserves_next_turn(adapter, controlled_connection):

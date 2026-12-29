@@ -27,6 +27,7 @@ from .vision import (
     prepare_turn_images,
     validate_turn_images,
 )
+from ..enums import EngineType
 from ..packages.framework_prompt import prompt_context
 from ..packages.isolation import grant_engine_readonly_access, wrap_engine_command
 from ..packages.process import BoundedStderrCollector, spawn_isolated_stdio_transport
@@ -44,6 +45,7 @@ from ..telemetry.turn_context import TurnTelemetryState, build_trusted_tools_fro
 from ..telemetry.turn_spans import TurnSpanHandle, open_turn_spans
 
 logger = logging.getLogger(__name__)
+_HERMES_CANCEL_GRACE = 30.0
 SESSION_VOLUME = Path("/app/.storage/session")
 _METER = metrics.get_meter(__name__)
 _ACP_RUNS = _METER.create_counter(
@@ -61,7 +63,7 @@ _CURRENT_TURN_HANDLE: ContextVar[TurnSpanHandle | None] = ContextVar("aidev_curr
 
 @dataclass
 class PromptCancellation:
-    sent: bool = False
+    handled: bool = False
     confirmed: bool = False
 
 
@@ -71,6 +73,7 @@ class ActiveTurn:
     mapping_failed: asyncio.Event
     turn_telemetry: TurnTelemetryState | None = None
     edit_root: Path | None = None
+    stopping: bool = False
     approved_edits: set[str] = field(default_factory=set)
 
 
@@ -85,6 +88,7 @@ class Adapter:
         self._process = None
         self._sessions: dict[str, str] = {}
         self._active: dict[str, ActiveTurn] = {}
+        self._stop_requests: set[asyncio.Task] = set()
         self._tasks: dict[str, asyncio.Task] = {}
         self._thread_locks: dict[str, list] = {}
         self._connect_lock = asyncio.Lock()
@@ -329,7 +333,7 @@ class Adapter:
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         active = self._active.get(session_id) if isinstance(session_id, str) and session_id else None
-        if active:
+        if active and not active.stopping:
             root = active.edit_root if self.settings.mounted_storage else None
             driver = get_engine_driver(self.settings.engine)
             option = driver.edit_permission(root, tool_call, options, active.approved_edits)
@@ -339,7 +343,7 @@ class Adapter:
 
     async def session_update(self, session_id, update, **kwargs) -> None:
         active = self._active.get(session_id)
-        if active:
+        if active and not active.stopping:
             try:
                 active.mapper.update(update)
             except Exception as exc:
@@ -697,7 +701,7 @@ class Adapter:
                 if self._active.get(session_id) is entry:
                     self._active.pop(session_id, None)
                 if (
-                    not cancellation.sent
+                    not cancellation.handled
                     and thread_id in self._unrecoverable
                     and connection is not None
                     and connection is self._connection
@@ -728,29 +732,47 @@ class Adapter:
             return await prompt
         finally:
             # 在取消内部 prompt 任务之前先向引擎发 cancel，确保 OpenClaw 等维护活跃 turn 表的客户端能命中并发送 chat.abort。
-            if not prompt.done() and connection is self._connection:
-                cancellation.sent = True
-                with suppress(Exception):
-                    receipt = await asyncio.wait_for(
-                        asyncio.shield(connection.cancel(session_id=session_id)), timeout=2
-                    )
-                    # session/cancel 是通知。只有原 prompt 回报 cancelled 才能安全复用会话。
-                    if receipt is not False and not mapping_failed.is_set():
-                        done, _ = await asyncio.wait({prompt}, timeout=0.5)
-                        if done and not prompt.cancelled():
-                            cancellation.confirmed = prompt.result().stop_reason == "cancelled"
-            for task in (prompt, failed):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(prompt, failed, return_exceptions=True)
+            try:
+                user_stop = self.settings.engine == EngineType.HERMES and asyncio.current_task() in self._stop_requests
+                if user_stop and prompt.done() and not prompt.cancelled() and connection is self._connection:
+                    # Stop 与原 prompt 完成同时到达时，不再发送可能误伤下一轮的通知。
+                    cancellation.handled = True
+                    if not mapping_failed.is_set() and prompt.exception() is None:
+                        cancellation.confirmed = prompt.result().stop_reason == "cancelled"
+                elif not prompt.done() and connection is self._connection:
+                    cancellation.handled = True
+                    # Hermes 停止工具和模型可能晚于 HTTP 受理。持有原轮锁，停止接收更新和权限请求。
+                    grace = 0.5
+                    if user_stop:
+                        self._active[session_id].stopping = True
+                        grace = _HERMES_CANCEL_GRACE
+                    with suppress(Exception):
+                        receipt = await asyncio.wait_for(
+                            asyncio.shield(connection.cancel(session_id=session_id)), timeout=2
+                        )
+                        # session/cancel 是通知，只有同一连接的原 prompt 终态可确认取消。
+                        if receipt is not False and not mapping_failed.is_set():
+                            done, _ = await asyncio.wait({prompt}, timeout=grace)
+                            if done and not prompt.cancelled() and connection is self._connection:
+                                cancellation.confirmed = (
+                                    not mapping_failed.is_set() and prompt.result().stop_reason == "cancelled"
+                                )
+            finally:
+                for task in (prompt, failed):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(prompt, failed, return_exceptions=True)
 
     async def cancel(self, run_id: str) -> None:
         task = self._tasks.get(run_id)
         if task and not task.done():
             # 只取消目标任务；由持有串行锁的任务向 ACP 发送 cancel。
             if not task.cancelling():
+                self._stop_requests.add(task)
+                task.add_done_callback(self._stop_requests.discard)
                 task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            # Runner 断连只结束等待，不能再次取消正在收取引擎终态的任务。
+            await asyncio.wait({task})
             self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
 
     async def close(self) -> None:
