@@ -2,11 +2,14 @@
 
 import asyncio
 import logging
+import re
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
+from time import monotonic
 
 from opentelemetry import context as otel_context
 from opentelemetry import metrics, trace
@@ -49,7 +52,7 @@ from ..protocols.models import Settings
 
 logger = logging.getLogger(__name__)
 OTEL_PLUGIN_DIR = Path("/app/runtime/node_modules/openclaw/dist/extensions/diagnostics-otel")
-# 没有 OTLP 出口时，只把这些阶段 Span 交给 Channel 导出，名称与 Channel 白名单保持一致。
+# 旧阶段保留原有属性协议，新阶段走独立的诊断规则。
 RELAY_SPAN_NAMES = frozenset(
     {
         "adapter.prepare",
@@ -153,6 +156,104 @@ RELAY_STRING_LIMIT = 256
 _relay: "RelaySpanProcessor | None" = None
 
 
+# 双端使用相同的静态阶段名和诊断指标语法。禁止动态编号、自由文本和专用协议字段。
+_PHASE_NAME = re.compile(r"[a-z]+(?:\.[a-z][a-z_]{0,23}){1,4}")
+_METRIC = re.compile(r"aidev\.(?:[a-z][a-z_]{0,19}\.){0,2}(cache_hit|enabled|success|count|duration_ms)")
+_RESERVED = frozenset(
+    {
+        "reload",
+        "prewarm",
+        "gen_ai",
+        "invoke_agent",
+        "execution",
+        "chat_model",
+        "model",
+        "tool",
+        "prompt",
+        "secret",
+        "token",
+        "password",
+        "credential",
+        "exception",
+        "content",
+        "input",
+        "output",
+    }
+)
+_PROTECTED = _RESERVED | {
+    "gen",
+    "agent",
+    "engine",
+    "sandbox",
+    "user",
+    "username",
+    "session",
+    "run",
+    "trace",
+    "span",
+    "request",
+    "tenant",
+    "app",
+    "id",
+    "code",
+}
+
+
+@lru_cache(maxsize=16)
+def _minute_budget(namespace: str, minute: int) -> tuple[set[str], set[str]]:
+    # 每个进程按命名空间分开计数，窗口轮换后自动恢复，不访问外部存储。
+    return set(), set()
+
+
+def _admit(values: set[str], value: str) -> bool:
+    if value in values:
+        return True
+    if len(values) >= 128:
+        return False
+    values.add(value)
+    return True
+
+
+def _diagnostic_name(name: str) -> bool:
+    if len(name) > 72 or not _PHASE_NAME.fullmatch(name):
+        return False
+    namespace, *parts = name.split(".")
+    return (
+        (namespace == "adapter" or namespace in ENGINE_RESOURCES)
+        and not _RESERVED.intersection(parts)
+        and not any(part.endswith("_") or "__" in part for part in parts)
+        # 仅保护已有 ACP/RPC 专用阶段，普通阶段可继续派生子阶段。
+        and not (parts[0] in {"acp", "rpc"} and any(name.startswith(base + ".") for base in RELAY_SPAN_NAMES))
+    )
+
+
+def _diagnostic_attributes(name: str, raw) -> dict | None:
+    names, keys = _minute_budget(name.partition(".")[0], int(monotonic() // 60))
+    if not _admit(names, name):
+        return None
+    result = {}
+    if not isinstance(raw, dict):
+        return result
+    for index, (key, value) in enumerate(raw.items()):
+        if index >= 128 or len(result) >= 16:
+            break
+        if not isinstance(key, str) or len(key) > 64:
+            continue
+        match = _METRIC.fullmatch(key)
+        if not match or _PROTECTED.intersection(re.split(r"[._]", key[: match.start(1)])):
+            continue
+        field = match[1]
+        if field == "duration_ms":
+            valid = type(value) in (int, float) and 0 <= value <= 86_400_000
+        elif field == "count":
+            valid = type(value) is int and 0 <= value <= 1_000_000_000
+        else:
+            valid = type(value) is bool
+        if valid and _admit(keys, key):
+            result[key] = value
+    return result
+
+
 def _allowed_attributes_for_engine_span(name: str, attributes: dict | None, *, capture_content: bool) -> frozenset[str]:
     if is_standard_engine_span(name, attributes):
         return (
@@ -198,12 +299,15 @@ def _span_record(
     include_status: bool = False,
     capture_content: bool = False,
 ) -> dict:
-    raw_attrs = dict(span.attributes or {})
     attrs = sanitize_span_attributes(
-        raw_attrs,
+        dict(span.attributes or {}),
         allowed=allowed,
         policy=ContentCapturePolicy(enabled=capture_content),
     )
+    return _record_fields(span, attrs, include_status=include_status)
+
+
+def _record_fields(span: ReadableSpan, attrs: dict, *, include_status: bool = False) -> dict:
     return {
         "name": span.name,
         "kind": span.kind.name,
@@ -216,6 +320,23 @@ def _span_record(
         "status_message": (span.status.description or "")[:64] if include_status else "",
         "attributes": attrs,
     }
+
+
+def _diagnostic_record(span: ReadableSpan) -> dict | None:
+    attrs = _diagnostic_attributes(span.name, dict(span.attributes or {}))
+    if attrs is None:
+        return None
+    return _record_fields(span, attrs)
+
+
+def _direct_phase(span: ReadableSpan) -> ReadableSpan | None:
+    if span.name in RELAY_SPAN_NAMES:
+        return span
+    namespace = span.name.partition(".")[0]
+    if namespace != "adapter" and namespace not in ENGINE_RESOURCES:
+        return span
+    record = _diagnostic_record(span) if _diagnostic_name(span.name) else None
+    return _adapter_span(record) if record is not None else None
 
 
 SERVING_PARENT = otel_context.create_key("serving_parent")
@@ -390,7 +511,9 @@ class _ExtraOtelProcessor(BatchSpanProcessor):
             if projected is not None:
                 self.try_submit(projected)
             return
-        self.try_submit(span)
+        projected = _direct_phase(span)
+        if projected is not None:
+            self.try_submit(projected)
 
 
 class RelaySpanProcessor(SpanProcessor):
@@ -511,8 +634,14 @@ class RelaySpanProcessor(SpanProcessor):
                 _span_record(span, allowed=allowed, include_status=True, capture_content=allow_content),
                 trusted_local=trusted_local,
             )
-        elif span.name in RELAY_SPAN_NAMES:
-            record = _span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True)
+        elif span.name in RELAY_SPAN_NAMES or _diagnostic_name(span.name):
+            record = (
+                _span_record(span, allowed=RELAY_ATTRIBUTE_KEYS, include_status=True)
+                if span.name in RELAY_SPAN_NAMES
+                else _diagnostic_record(span)
+            )
+            if record is None:
+                return
             with self._lock:
                 self._spans.append(record)
                 secondary = self._secondary_platforms
@@ -705,6 +834,9 @@ class _DirectTraceProcessor(BatchSpanProcessor):
         self.app_code = app_code
 
     def on_end(self, span: ReadableSpan) -> None:
+        span = _direct_phase(span)
+        if span is None:
+            return
         service = ""
         if span.name == "turn.queue":
             service = self.app_code
