@@ -383,7 +383,7 @@ async def test_failed_span_batch_retried_before_new_spans(monkeypatch):
     provider = TracerProvider()
     provider.add_span_processor(relay)
     tracer = provider.get_tracer(__name__)
-    first = tracer.start_span("agent.execution", attributes={"aidev.engine.code": "openclaw"})
+    first = tracer.start_span("agent.execution", attributes={"aidev.engine_code": "openclaw"})
     first.end()
     delivered = []
 

@@ -111,8 +111,8 @@ async def test_four_core_spans_alignment_and_sse_downstream_close_recovery(tmp_p
             {
                 "aidev.agent.code": "ai-benny-313-01",
                 "aidev.username": "alice",
-                "aidev.engine.code": "hermes",
-                "aidev.engine.version": "0.1.0",
+                "aidev.engine_code": "hermes",
+                "aidev.engine_version": "0.1.0",
                 "aidev.sandbox.id": 43,
             }
         ),
@@ -302,7 +302,7 @@ async def test_multi_otel_simultaneous_fanout_with_fault_isolation_and_per_targe
     exp_app = Mock()
     exp_app.export.side_effect = lambda spans: (app_apm_spans.extend(spans), SpanExportResult.SUCCESS)[1]
 
-    def fake_create(target: PlatformTraceTarget, *, public_apm: bool):
+    def fake_create(target: PlatformTraceTarget):
         if target == plat_primary:
             return exp_p1
         if target == plat_secondary_failing:
@@ -335,7 +335,7 @@ async def test_multi_otel_simultaneous_fanout_with_fault_isolation_and_per_targe
                 "chat_model.generate",
                 kind=trace.SpanKind.CLIENT,
                 attributes={
-                    "aidev.engine.code": "hermes",
+                    "aidev.engine_code": "hermes",
                     "gen_ai.operation.name": "chat",
                     "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"hi"}]}]',
                 },
@@ -345,7 +345,7 @@ async def test_multi_otel_simultaneous_fanout_with_fault_isolation_and_per_targe
                 "tool.execution",
                 kind=trace.SpanKind.INTERNAL,
                 attributes={
-                    "aidev.engine.code": "hermes",
+                    "aidev.engine_code": "hermes",
                     "gen_ai.operation.name": "execute_tool",
                     "gen_ai.tool.name": "bash",
                 },
@@ -416,7 +416,7 @@ async def test_midstream_downstream_disconnect_still_marks_chat_failed(tmp_path,
     ):
         proxy.client = upstream_client
         with provider.get_tracer("test").start_as_current_span(
-            "agent.execution", attributes={"aidev.engine.code": "hermes"}
+            "agent.execution", attributes={"aidev.engine_code": "hermes"}
         ):
             parent_ctx = otel_context.get_current()
             proxy.route = ModelRoute(settings=settings, model="deepseek-v3", trace_parent=lambda _s: parent_ctx)
@@ -480,13 +480,13 @@ async def test_saturated_platform_queue_never_falls_through_to_duplicate_extra_w
     with tracer.start_as_current_span(
         "agent.execution",
         kind=trace.SpanKind.SERVER,
-        attributes={"aidev.engine.code": "hermes", "agent.session.input": "secret-user-prompt"},
+        attributes={"aidev.engine_code": "hermes", "agent.session.input": "secret-user-prompt"},
     ):
         with tracer.start_as_current_span(
             "chat_model.generate",
             kind=trace.SpanKind.CLIENT,
             attributes={
-                "aidev.engine.code": "hermes",
+                "aidev.engine_code": "hermes",
                 "gen_ai.operation.name": "chat",
                 "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"secret-msg"}]}]',
             },
@@ -496,7 +496,7 @@ async def test_saturated_platform_queue_never_falls_through_to_duplicate_extra_w
             "chat_model.generate",
             kind=trace.SpanKind.CLIENT,
             attributes={
-                "aidev.engine.code": "hermes",
+                "aidev.engine_code": "hermes",
                 "gen_ai.operation.name": "chat",
                 "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"overflow-secret"}]}]',
             },
@@ -544,7 +544,7 @@ async def test_platform_exporter_init_failure_reserves_identity_and_keeps_health
     dup_p2_spans: list = []
     healthy_spans: list = []
 
-    def fake_create(target: PlatformTraceTarget, *, public_apm: bool):
+    def fake_create(target: PlatformTraceTarget):
         if target in {plat_primary_init_fail, plat_secondary_init_fail}:
             raise RuntimeError("exporter init failed")
         if target == app_dup_p1:
@@ -576,13 +576,13 @@ async def test_platform_exporter_init_failure_reserves_identity_and_keeps_health
             with tracer.start_as_current_span(
                 "chat_model.generate",
                 kind=trace.SpanKind.CLIENT,
-                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+                attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "chat"},
             ):
                 pass
             with tracer.start_as_current_span(
                 "tool.execution",
                 kind=trace.SpanKind.INTERNAL,
-                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "execute_tool"},
+                attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "execute_tool"},
             ):
                 pass
             handle.mark_completed()
@@ -649,7 +649,7 @@ async def test_multi_otel_concurrent_export_not_blocked_by_slow_target(tmp_path,
 
     app_exp.export.side_effect = app_export
 
-    def fake_create(target: PlatformTraceTarget, *, public_apm: bool):
+    def fake_create(target: PlatformTraceTarget):
         if target == slow_primary:
             return slow_exp
         if target == fast_secondary:
@@ -681,14 +681,14 @@ async def test_multi_otel_concurrent_export_not_blocked_by_slow_target(tmp_path,
                 with tracer.start_as_current_span(
                     "chat_model.generate",
                     kind=trace.SpanKind.CLIENT,
-                    attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+                    attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "chat"},
                 ):
                     pass
                 assert await asyncio.to_thread(slow_entered.wait, 5) is True
                 with tracer.start_as_current_span(
                     "tool.execution",
                     kind=trace.SpanKind.INTERNAL,
-                    attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "execute_tool"},
+                    attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "execute_tool"},
                 ):
                     pass
                 handle.mark_completed()
@@ -789,7 +789,7 @@ async def test_sse_downstream_disconnect_completion_matrix(tmp_path, monkeypatch
     ):
         proxy.client = upstream_client
         with provider.get_tracer("test").start_as_current_span(
-            "agent.execution", attributes={"aidev.engine.code": "hermes"}
+            "agent.execution", attributes={"aidev.engine_code": "hermes"}
         ):
             parent_ctx = otel_context.get_current()
             proxy.route = ModelRoute(settings=settings, model="deepseek-v3", trace_parent=lambda _s: parent_ctx)
@@ -982,7 +982,7 @@ async def test_error_message_echoing_user_prompt_isolated_when_capture_content_f
 
     exported_by_target: dict[str, list] = {"platform": [], "app": []}
 
-    def make_exporter(target: PlatformTraceTarget, *, public_apm: bool):
+    def make_exporter(target: PlatformTraceTarget):
         key = "platform" if "platform-otel" in target.endpoint else "app"
         exp = Mock()
 

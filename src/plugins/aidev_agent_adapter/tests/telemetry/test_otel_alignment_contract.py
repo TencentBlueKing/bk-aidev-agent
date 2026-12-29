@@ -111,7 +111,7 @@ class _MemoryCollector(TraceServiceServicer):
 def test_subject_attributes_never_substitute_agent_code_or_engine_session(monkeypatch):
     monkeypatch.setenv(
         "AIDEV_TRACE_IDENTITY",
-        json.dumps({"aidev.agent.code": "demo-code", "aidev.username": "alice", "aidev.engine.version": "0.0.5"}),
+        json.dumps({"aidev.agent.code": "demo-code", "aidev.username": "alice", "aidev.engine_version": "0.0.5"}),
     )
     attrs = build_subject_attributes(engine="pi", agent_code="demo-code", conversation_id="plat-conv-1")
     assert attrs["agent.info.code"] == "demo-code"
@@ -717,7 +717,7 @@ def test_redaction_and_structured_truncation_always_emit_standard_tool_span(monk
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
     with provider.get_tracer("test").start_as_current_span(
-        "agent.execution", attributes={"aidev.engine.code": "hermes"}
+        "agent.execution", attributes={"aidev.engine_code": "hermes"}
     ):
         tools = HermesToolSpans(trace.context_api.get_current())
         tools.observe(
@@ -770,12 +770,12 @@ async def test_real_otlp_grpc_and_http_receivers_enforce_per_target_content_and_
             ):
                 assert otel.any_target_captures_content() is True
                 with (
-                    tracer.start_as_current_span("agent.execution", attributes={"aidev.engine.code": "opencode"}),
+                    tracer.start_as_current_span("agent.execution", attributes={"aidev.engine_code": "opencode"}),
                     tracer.start_as_current_span(
                         "chat_model.generate",
                         kind=trace.SpanKind.CLIENT,
                         attributes={
-                            "aidev.engine.code": "opencode",
+                            "aidev.engine_code": "opencode",
                             "gen_ai.operation.name": "chat",
                             "gen_ai.provider.name": "bkaidev",
                             "gen_ai.request.model": "deepseek-v3",
@@ -900,7 +900,7 @@ async def test_sensitive_tool_description_filtered_by_default_and_redacted_when_
             ):
                 proxy.client = client
                 with provider.get_tracer("test").start_as_current_span(
-                    "agent.execution", attributes={"aidev.engine.code": "pi"}
+                    "agent.execution", attributes={"aidev.engine_code": "pi"}
                 ):
                     turn_state = TurnTelemetryState(engine="pi", run_id="rd", thread_id="cd")
                     parent_ctx = attach_turn_telemetry(turn_state)
@@ -1030,7 +1030,7 @@ async def test_opencode_concurrent_ambiguous_request_exports_to_all_three_paths_
                     model_parent=runtime.model_parent,
                 )
                 with tracer.start_as_current_span(
-                    "agent.execution", attributes={"aidev.engine.code": "opencode"}
+                    "agent.execution", attributes={"aidev.engine_code": "opencode"}
                 ) as run_a:
                     state_a = TurnTelemetryState(
                         engine="opencode",
@@ -1045,7 +1045,7 @@ async def test_opencode_concurrent_ambiguous_request_exports_to_all_three_paths_
                             tracer.start_as_current_span(
                                 "agent.execution",
                                 context=trace.context_api.Context(),
-                                attributes={"aidev.engine.code": "opencode"},
+                                attributes={"aidev.engine_code": "opencode"},
                             ) as run_b,
                         ):
                             state_b = TurnTelemetryState(

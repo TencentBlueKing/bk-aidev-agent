@@ -303,14 +303,14 @@ class PlatformModelProxy:
             )
             logical_attrs = {
                 **subject_attrs,
-                "aidev.engine.code": engine_code,
+                "aidev.engine_code": engine_code,
                 "aidev.telemetry.source": "model_proxy",
                 **req_telemetry.attributes,
             }
             if turn_state is not None and turn_state.conversation_root_span_id:
                 logical_attrs["agent.conversation_root_span_id"] = turn_state.conversation_root_span_id
         else:
-            logical_attrs = {"aidev.engine": engine_code, "gen_ai.request.model": entry_model}
+            logical_attrs = {"aidev.engine_code": engine_code, "gen_ai.request.model": entry_model}
 
         with _TRACER.start_as_current_span(
             logical_span_name,

@@ -30,7 +30,7 @@ async def test_application_parent_is_turn_local(engine):
         frame = {"traceparent": f"00-{1:032x}-{n:016x}-01"}
         if client:
             frame["serving_trace"] = {"traceparent": f"00-{trace_id:032x}-{client:016x}-01"}
-        attrs = {"aidev.run.id": str(n), "aidev.engine.code": engine}
+        attrs = {"aidev.run.id": str(n), "aidev.engine_code": engine}
         token = context.attach(_turn_context(frame, str(n)))
         try:
             await asyncio.sleep(0)
@@ -103,7 +103,7 @@ async def test_direct_and_extra_service_scope(monkeypatch, app_code, engine, fal
     direct, extra = InMemorySpanExporter(), InMemorySpanExporter()
     monkeypatch.setattr(otel, "_relay", None)
     monkeypatch.setattr(otel, "OTLPSpanExporter", lambda: direct)
-    monkeypatch.setattr(otel, "create_platform_exporter", lambda target, *, public_apm: extra)
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda target: extra)
     monkeypatch.setattr(otel.trace, "set_tracer_provider", Mock())
     monkeypatch.setattr(otel.metrics, "set_meter_provider", Mock())
     monkeypatch.setattr(otel, "MeterProvider", Mock())
@@ -113,7 +113,7 @@ async def test_direct_and_extra_service_scope(monkeypatch, app_code, engine, fal
     target = otel.PlatformTraceTarget("https://test.invalid", "test", "grpc")
     try:
         async with otel.extra_otel_export((target, target), provider=provider, app_code=app_code):
-            attrs = {"aidev.engine.code": engine}
+            attrs = {"aidev.engine_code": engine}
             tracer.start_span("adapter.prepare", attributes=attrs).end()
             tracer.start_span("turn.queue", attributes=attrs).end()
             with tracer.start_as_current_span("agent.execution", attributes=attrs) as execution:
@@ -135,7 +135,7 @@ async def test_direct_and_extra_service_scope(monkeypatch, app_code, engine, fal
                         expected = app_code or "aidev-agent-adapter"
                     else:
                         expected = app_code or fallback
-                        assert span.attributes["aidev.engine.code"] == engine
+                        assert span.attributes["aidev.engine_code"] == engine
                     assert span.resource.attributes["service.name"] == expected
     finally:
         provider.shutdown()
@@ -149,13 +149,13 @@ async def test_primary_queue_is_sent_once_and_not_mirrored_twice(monkeypatch):
     monkeypatch.setattr(otel, "_relay", relay)
     primary, duplicate = InMemorySpanExporter(), InMemorySpanExporter()
     exporters = iter((duplicate, primary))
-    monkeypatch.setattr(otel, "create_platform_exporter", lambda _, *, public_apm: next(exporters))
+    monkeypatch.setattr(otel, "create_platform_exporter", lambda _: next(exporters))
     target = otel.PlatformTraceTarget("https://shared.invalid", "test", "grpc")
     async with otel.extra_otel_export((target,)), otel.platform_engine_export(target):
         tracer = provider.get_tracer(__name__)
         with tracer.start_as_current_span("relay") as parent:
             tracer.start_span("turn.queue").end()
-            tracer.start_span("agent.execution", attributes={"aidev.engine.code": "pi"}).end()
+            tracer.start_span("agent.execution", attributes={"aidev.engine_code": "pi"}).end()
     assert [span.name for span in primary.get_finished_spans()] == ["turn.queue", "agent.execution"]
     assert not duplicate.get_finished_spans()
     assert [item["name"] for item in relay.drain(10)] == ["turn.queue", "agent.execution"]

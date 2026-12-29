@@ -402,7 +402,7 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
     assert "pi.rpc.prompt_to_first_model_request" not in phases
     tool_spans = [s for s in finished if s.name == "tool.execution"]
     assert len(tool_spans) == 5
-    assert tool_spans[0].attributes["aidev.engine.code"] == "pi"
+    assert tool_spans[0].attributes["aidev.engine_code"] == "pi"
     assert tool_spans[0].attributes["gen_ai.operation.name"] == "execute_tool"
     assert tool_spans[0].attributes["gen_ai.tool.name"] == "read"
     assert tool_spans[0].attributes["gen_ai.tool.type"] == "function"
@@ -508,7 +508,7 @@ async def test_pi_model_proxy_emits_span_and_rotates_token(tmp_path):
 
     model_spans = [s for s in exporter.get_finished_spans() if s.name == "pi.model.call"]
     assert len(model_spans) == 2
-    assert model_spans[0].attributes["aidev.engine"] == "pi"
+    assert model_spans[0].attributes["aidev.engine_code"] == "pi"
     assert model_spans[0].attributes["gen_ai.request.model"] == "deepseek-v3"
 
 
