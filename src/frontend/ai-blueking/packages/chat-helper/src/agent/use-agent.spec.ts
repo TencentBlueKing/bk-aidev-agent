@@ -137,7 +137,7 @@ it('AG-UI 文本分片与历史快照保留同一份 Markdown 原文', () => {
 
   protocol.onMessage({
     type: EventType.MessagesSnapshot,
-    messages: [{ id: '42', message_id: messageId, role, status, content }],
+    messages: [{ id: '42', session_code: 's1', message_id: messageId, role, status, content }],
   });
   expect(messages.list.value).toMatchObject([{ id: '42', role, messageId, status, content }]);
 });
