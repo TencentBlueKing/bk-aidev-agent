@@ -608,7 +608,7 @@ class _PiEventTranslator:
         effective_name = safe_tool_name or (resolved.model_name if resolved is not None else None)
         attrs: dict[str, Any] = {
             **subject_attrs,
-            "aidev.engine.code": "pi",
+            "aidev.engine_code": "pi",
             "aidev.telemetry.source": "pi.rpc",
             "gen_ai.operation.name": "execute_tool",
             "gen_ai.tool.type": "function",
@@ -1237,7 +1237,7 @@ class PiAdapter:
         started = time.monotonic()
         outcome = "ok"
         dispatched = False
-        attrs = {**runtime_attributes(), "aidev.engine": "pi"}
+        attrs = {**runtime_attributes(), "aidev.engine_code": "pi"}
         span_attrs = {**attrs, "aidev.run.id": run_id, "aidev.session.code": thread_id}
         token = otel_context.attach(parent_ctx)
         queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes=span_attrs)

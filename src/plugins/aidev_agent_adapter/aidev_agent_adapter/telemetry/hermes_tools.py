@@ -128,7 +128,7 @@ class ToolExecutionSpans:
 
         attrs: dict[str, Any] = {
             **subject_attrs,
-            "aidev.engine.code": self._engine,
+            "aidev.engine_code": self._engine,
             "aidev.telemetry.source": f"{self._engine}.acp",
             "gen_ai.operation.name": "execute_tool",
             "gen_ai.tool.type": "function",

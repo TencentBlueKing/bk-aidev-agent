@@ -187,7 +187,7 @@ async def test_opencode_acp_connect_rewrites_mcp_to_loopback_and_emits_tool_span
 
     tool_spans = [s for s in exporter.get_finished_spans() if s.name == "tool.execution"]
     assert len(tool_spans) == 1
-    assert tool_spans[0].attributes["aidev.engine.code"] == "opencode"
+    assert tool_spans[0].attributes["aidev.engine_code"] == "opencode"
     assert tool_spans[0].attributes["gen_ai.operation.name"] == "execute_tool"
     assert tool_spans[0].attributes["gen_ai.tool.type"] == "function"
     assert tool_spans[0].attributes["aidev.tool.kind"] == "read"
@@ -247,7 +247,7 @@ async def test_opencode_model_proxy_emits_span_normalizes_prefix_and_rotates_tok
 
     model_spans = [s for s in exporter.get_finished_spans() if s.name == "opencode.model.call"]
     assert len(model_spans) == 2
-    assert model_spans[0].attributes["aidev.engine"] == "opencode"
+    assert model_spans[0].attributes["aidev.engine_code"] == "opencode"
     assert model_spans[0].attributes["gen_ai.request.model"] == "deepseek-v3"
     assert model_spans[0].attributes["http.response.status_code"] == 200
 

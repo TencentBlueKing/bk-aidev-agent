@@ -97,8 +97,8 @@ STANDARD_ENGINE_METADATA_KEYS = frozenset(
         "agent.status",
         "aidev.agent.code",
         "aidev.config.prompt_matched",
-        "aidev.engine.code",
-        "aidev.engine.version",
+        "aidev.engine_code",
+        "aidev.engine_version",
         "aidev.run.id",
         "aidev.run.outcome",
         "aidev.sandbox.id",
@@ -167,9 +167,8 @@ STANDARD_ENGINE_METADATA_KEYS = frozenset(
 _PRIORITY_KEYS = (
     "gen_ai.operation.name",
     "gen_ai.provider.name",
-    "aidev.engine.code",
-    "aidev.engine",
-    "aidev.engine.version",
+    "aidev.engine_code",
+    "aidev.engine_version",
     "aidev.sandbox.id",
     "aidev.run.id",
     "aidev.run.outcome",
@@ -475,7 +474,12 @@ def runtime_attributes() -> dict[str, Any]:
         return {}
     if not isinstance(identity, dict):
         return {}
-    keys = ("aidev.agent.code", "aidev.username", "aidev.engine.code", "aidev.engine.version", "aidev.sandbox.id")
+    # 兼容平台下发的旧版身份字段，Span 只使用统一后的键。
+    if "aidev.engine.code" in identity:
+        identity.setdefault("aidev.engine_code", identity["aidev.engine.code"])
+    if "aidev.engine.version" in identity:
+        identity.setdefault("aidev.engine_version", identity["aidev.engine.version"])
+    keys = ("aidev.agent.code", "aidev.username", "aidev.engine_code", "aidev.engine_version", "aidev.sandbox.id")
     return {key: identity[key] for key in keys if type(identity.get(key)) in (str, int)}
 
 
@@ -490,7 +494,7 @@ def build_subject_attributes(
 ) -> dict[str, Any]:
     """按可信上下文构造主体与会话属性：不拿 agent_code 代替数据库 ID，不拿内部 session 代替平台会话。"""
     identity = runtime_attributes()
-    attrs: dict[str, Any] = {"aidev.engine.code": engine}
+    attrs: dict[str, Any] = {"aidev.engine_code": engine}
     effective_agent_code = agent_code or identity.get("aidev.agent.code")
     if isinstance(effective_agent_code, str) and effective_agent_code:
         attrs["agent.info.code"] = effective_agent_code
@@ -504,8 +508,8 @@ def build_subject_attributes(
     if isinstance(effective_user, str) and effective_user.strip():
         attrs["user.id"] = effective_user.strip()
         attrs["user.name"] = effective_user.strip()
-    if isinstance(identity.get("aidev.engine.version"), str) and identity["aidev.engine.version"]:
-        attrs["aidev.engine.version"] = identity["aidev.engine.version"]
+    if isinstance(identity.get("aidev.engine_version"), str) and identity["aidev.engine_version"]:
+        attrs["aidev.engine_version"] = identity["aidev.engine_version"]
     if "aidev.sandbox.id" in identity:
         attrs["aidev.sandbox.id"] = identity["aidev.sandbox.id"]
     return attrs
@@ -514,10 +518,9 @@ def build_subject_attributes(
 def resolve_engine_code(span_name: str, attributes: Mapping[str, Any] | None) -> str | None:
     """按受信任的引擎身份属性路由，禁止未知前缀盲目回落 OpenClaw。"""
     if isinstance(attributes, Mapping):
-        for key in ("aidev.engine.code", "aidev.engine"):
-            value = attributes.get(key)
-            if isinstance(value, str) and value in ENGINE_RESOURCES:
-                return value
+        value = attributes.get("aidev.engine_code")
+        if isinstance(value, str) and value in ENGINE_RESOURCES:
+            return value
     return None
 
 
@@ -596,7 +599,6 @@ def sanitize_span_attributes(
     *,
     allowed: frozenset[str],
     policy: ContentCapturePolicy | None = None,
-    normalize_engine_key: bool = False,
 ) -> dict[str, Any]:
     """统一校验属性类型、白名单、内容权限、优先级排序与总字节上限。"""
     if not isinstance(raw, Mapping):
@@ -615,10 +617,6 @@ def sanitize_span_attributes(
             break
         if not isinstance(key, str):
             continue
-        if normalize_engine_key and key == "aidev.engine":
-            if "aidev.engine.code" in raw:
-                continue
-            key = "aidev.engine.code"
         if key in CONTENT_ATTRIBUTE_KEYS and not effective_policy.enabled:
             continue
         if key not in allowed:

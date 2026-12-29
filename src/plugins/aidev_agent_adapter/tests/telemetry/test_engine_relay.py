@@ -16,7 +16,7 @@ async def test_engine_relay_accepts_only_safe_metadata(monkeypatch, tmp_path, se
     monkeypatch.setattr(otel, "_relay", relay)
     provider = TracerProvider()
     provider.add_span_processor(relay)
-    run = provider.get_tracer(__name__).start_span("agent.execution", attributes={"aidev.engine.code": "openclaw"})
+    run = provider.get_tracer(__name__).start_span("agent.execution", attributes={"aidev.engine_code": "openclaw"})
     batch = ExportTraceServiceRequest()
     scope = batch.resource_spans.add().scope_spans.add()
     span = scope.spans.add(
@@ -46,7 +46,7 @@ async def test_engine_relay_accepts_only_safe_metadata(monkeypatch, tmp_path, se
 
 _DIAGNOSTICS = {"aidev.models.cache_hit": True, "aidev.models.count": 3, "aidev.models.duration_ms": 2.5}
 _UNSAFE = {
-    "aidev.engine.code": "pi",
+    "aidev.engine_code": "pi",
     "aidev.sandbox.id": 999,
     "aidev.username": "private",
     "aidev.reason": "private",

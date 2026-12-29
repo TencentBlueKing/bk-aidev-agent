@@ -258,7 +258,7 @@ async def test_interleaved_runs_propagate_own_parent_to_acp(adapter, controlled_
             assert span.attributes["aidev.session.code"] == run
             assert span.attributes["aidev.agent.code"] == "demo"
             assert span.attributes["aidev.sandbox.id"] == 5
-            assert span.attributes["aidev.engine.version"] == "0.0.3"
+            assert span.attributes["aidev.engine_version"] == "0.0.3"
             assert "access_token" not in span.attributes
             assert span.parent.span_id == parents[run].span_id
             if span_name == "agent.execution":
@@ -296,7 +296,7 @@ async def test_hermes_tool_span_reuses_turn_context_and_excludes_payload(adapter
     assert tool_span.parent.span_id == invoke_span.context.span_id
     assert tool_span.attributes["agent.conversation_root_span_id"] == format(invoke_span.context.span_id, "016x")
     assert tool_span.kind == trace.SpanKind.INTERNAL
-    assert tool_span.attributes["aidev.engine.code"] == "hermes"
+    assert tool_span.attributes["aidev.engine_code"] == "hermes"
     assert tool_span.attributes["gen_ai.operation.name"] == "execute_tool"
     assert tool_span.attributes["gen_ai.tool.type"] == "function"
     assert tool_span.attributes["aidev.tool.kind"] == "execute"
@@ -326,7 +326,7 @@ async def test_openclaw_tool_span_reuses_turn_context_and_excludes_payload(adapt
     assert tool_span.parent.span_id == invoke_span.context.span_id
     assert tool_span.attributes["agent.conversation_root_span_id"] == format(invoke_span.context.span_id, "016x")
     assert tool_span.kind == trace.SpanKind.INTERNAL
-    assert tool_span.attributes["aidev.engine.code"] == "openclaw"
+    assert tool_span.attributes["aidev.engine_code"] == "openclaw"
     assert tool_span.attributes["gen_ai.operation.name"] == "execute_tool"
     assert tool_span.attributes["gen_ai.tool.type"] == "function"
     assert tool_span.attributes["aidev.tool.kind"] == "execute"
@@ -343,7 +343,7 @@ def test_openclaw_tool_span_starts_on_pending_and_uses_openclaw_service(monkeypa
     tracer = provider.get_tracer(__name__)
     monkeypatch.setattr(trace, "get_tracer", lambda name: tracer)
 
-    with tracer.start_as_current_span("agent.execution", attributes={"aidev.engine.code": "openclaw"}):
+    with tracer.start_as_current_span("agent.execution", attributes={"aidev.engine_code": "openclaw"}):
         tools = ToolExecutionSpans(otel_context.get_current(), engine="openclaw")
         tools.observe(
             ToolCallStart(sessionUpdate="tool_call", toolCallId="c1", title="pwd", status="pending", kind="execute")
@@ -353,7 +353,7 @@ def test_openclaw_tool_span_starts_on_pending_and_uses_openclaw_service(monkeypa
 
     records = relay.drain(10)
     (tool_record,) = [item for item in records if item["name"] == "tool.execution"]
-    assert tool_record["attributes"]["aidev.engine.code"] == "openclaw"
+    assert tool_record["attributes"]["aidev.engine_code"] == "openclaw"
     assert tool_record["attributes"]["gen_ai.operation.name"] == "execute_tool"
     assert tool_record["attributes"]["gen_ai.tool.type"] == "function"
     assert tool_record["attributes"]["aidev.tool.kind"] == "execute"

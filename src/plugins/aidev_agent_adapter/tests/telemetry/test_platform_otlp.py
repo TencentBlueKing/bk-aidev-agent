@@ -11,6 +11,7 @@ import grpc
 import pytest
 from aidev_agent_adapter.services.runner import _turn_context
 from aidev_agent_adapter.telemetry import otel
+from aidev_agent_adapter.telemetry.genai_contract import runtime_attributes
 from aidev_agent_adapter.telemetry.platform_otlp import (
     MirroringSpanExporter,
     PlatformTraceTarget,
@@ -70,13 +71,13 @@ async def test_platform_transport_always_mirrors_identical_span_once(monkeypatch
     monkeypatch.setattr(otel, "create_platform_exporter", lambda _: exporter)
     tracer = provider.get_tracer(__name__)
     with tracer.start_as_current_span(
-        "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine.code": "hermes"}
+        "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine_code": "hermes"}
     ) as parent:
         async with otel.platform_engine_export(_target()):
             with tracer.start_as_current_span(
                 "tool.execution",
                 attributes={
-                    "aidev.engine.code": "hermes",
+                    "aidev.engine_code": "hermes",
                     "gen_ai.operation.name": "execute_tool",
                     "gen_ai.tool.type": "function",
                     "gen_ai.tool.call.arguments": "private",
@@ -92,7 +93,7 @@ async def test_platform_transport_always_mirrors_identical_span_once(monkeypatch
     assert exported.parent.span_id == parent.context.span_id
     assert exported.resource.attributes["service.name"] == "hermes-agent"
     assert exported.attributes == {
-        "aidev.engine.code": "hermes",
+        "aidev.engine_code": "hermes",
         "gen_ai.operation.name": "execute_tool",
         "gen_ai.tool.type": "function",
         "error.type": "ToolExecutionError",
@@ -103,7 +104,7 @@ async def test_platform_transport_always_mirrors_identical_span_once(monkeypatch
     assert mirrored["parent_span_id"] == f"{parent.context.span_id:016x}"
     assert mirrored["trace_id"] == f"{parent.context.trace_id:032x}"
     assert mirrored["attributes"] == {
-        "aidev.engine.code": "hermes",
+        "aidev.engine_code": "hermes",
         "gen_ai.operation.name": "execute_tool",
         "gen_ai.tool.type": "function",
         "error.type": "ToolExecutionError",
@@ -122,17 +123,17 @@ async def test_saturated_direct_queue_still_preserves_channel_mirror():
     relay.set_platform(processor)
     tracer = provider.get_tracer(__name__)
     with tracer.start_as_current_span(
-        "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine.code": "hermes"}
+        "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine_code": "hermes"}
     ):
         with tracer.start_as_current_span(
             "chat_model.generate",
             kind=otel.SpanKind.CLIENT,
-            attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+            attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "chat"},
         ) as primary_span:
             primary_id = primary_span.context.span_id
         with tracer.start_as_current_span(
             "tool.execution",
-            attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "execute_tool"},
+            attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "execute_tool"},
         ) as overflow_span:
             overflow_id = overflow_span.context.span_id
     relay.set_platform(None)
@@ -331,25 +332,25 @@ async def test_extra_otel_export_forwards_all_four_core_spans_alongside_channel_
                 "agent.execution",
                 kind=otel.SpanKind.SERVER,
                 attributes={
-                    "aidev.engine.code": "hermes",
+                    "aidev.engine_code": "hermes",
                     "agent.info.code": "demo-agent",
                     "agent.session.input": "hi",
                 },
             ),
             tracer.start_as_current_span(
                 "invoke_agent demo-agent",
-                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "invoke_agent"},
+                attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "invoke_agent"},
             ),
         ):
             with tracer.start_as_current_span(
                 "chat_model.generate",
                 kind=otel.SpanKind.CLIENT,
-                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+                attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "chat"},
             ):
                 pass
             with tracer.start_as_current_span(
                 "tool.execution",
-                attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "execute_tool"},
+                attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "execute_tool"},
             ):
                 pass
 
@@ -394,12 +395,12 @@ async def test_extra_otel_export_deduplicates_engine_spans_when_target_matches_p
             pass
         with (
             tracer.start_as_current_span(
-                "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine.code": "opencode"}
+                "agent.execution", kind=otel.SpanKind.SERVER, attributes={"aidev.engine_code": "opencode"}
             ),
             tracer.start_as_current_span(
                 "chat_model.generate",
                 kind=otel.SpanKind.CLIENT,
-                attributes={"aidev.engine.code": "opencode", "gen_ai.operation.name": "chat"},
+                attributes={"aidev.engine_code": "opencode", "gen_ai.operation.name": "chat"},
             ),
         ):
             pass
@@ -464,6 +465,50 @@ def serving_collector():
             server.stop(0).wait()
 
 
+def _assert_engine_fields(span):
+    fields = {a.key: a.value.string_value for a in span.attributes if a.key.startswith("aidev.engine")}
+    assert fields == {"aidev.engine_code": "pi", "aidev.engine_version": "1.2"}
+
+
+async def test_relay_engine_fields_match_across_channel_and_all_targets(monkeypatch, serving_collector):
+    endpoint, collector = serving_collector
+    provider = TracerProvider()
+    relay = otel.RelaySpanProcessor()
+    provider.add_span_processor(relay)
+    monkeypatch.setattr(otel, "_relay", relay)
+    tracer = provider.get_tracer(__name__)
+    targets = [PlatformTraceTarget(endpoint, token, "grpc") for token in ("primary", "secondary", "caller")]
+    monkeypatch.setenv(
+        "AIDEV_TRACE_IDENTITY",
+        json.dumps({"aidev.engine.code": "pi", "aidev.engine.version": "1.2"}),
+    )
+    attrs = runtime_attributes()
+    assert attrs == {"aidev.engine_code": "pi", "aidev.engine_version": "1.2"}
+    try:
+        async with otel.extra_otel_export(targets[2:]), otel.platform_engine_export(targets[:2]):
+            with tracer.start_as_current_span("relay") as parent:
+                tracer.start_span("turn.queue", attributes=attrs).end()
+                tracer.start_span("agent.execution", attributes=attrs).end()
+    finally:
+        provider.shutdown()
+    records = relay.drain(10)
+    assert sorted(r["name"] for r in records) == ["agent.execution", "turn.queue"]
+    ids = {r["name"]: bytes.fromhex(r["span_id"]) for r in records}
+    for record in records:
+        assert {k: v for k, v in record["attributes"].items() if k.startswith("aidev.engine")} == attrs
+    deliveries = []
+    for metadata, request in collector.received:
+        token = metadata["x-bk-token"]
+        for resource in request.resource_spans:
+            for scope in resource.scope_spans:
+                for span in scope.spans:
+                    deliveries.append((token, span.name))
+                    _assert_engine_fields(span)
+                    assert span.span_id == ids[span.name]
+                    assert span.parent_span_id == parent.context.span_id.to_bytes(8, "big")
+    assert sorted(deliveries) == sorted((target.token, name) for target in targets for name in ids)
+
+
 @pytest.mark.parametrize("with_caller", [False, True])
 async def test_serving_exports_all_four_core_spans_to_configured_targets(monkeypatch, serving_collector, with_caller):
     endpoint, collector = serving_collector
@@ -482,16 +527,16 @@ async def test_serving_exports_all_four_core_spans_to_configured_targets(monkeyp
                 tracer.start_as_current_span(
                     "agent.execution",
                     kind=otel.SpanKind.SERVER,
-                    attributes={"aidev.engine.code": "hermes"},
+                    attributes={"aidev.engine_code": "hermes"},
                 ),
                 tracer.start_as_current_span(
                     "invoke_agent ai-demo",
-                    attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "invoke_agent"},
+                    attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "invoke_agent"},
                 ),
                 tracer.start_as_current_span(
                     "chat_model.generate",
                     kind=otel.SpanKind.CLIENT,
-                    attributes={"aidev.engine.code": "hermes", "gen_ai.operation.name": "chat"},
+                    attributes={"aidev.engine_code": "hermes", "gen_ai.operation.name": "chat"},
                 ) as span,
             ):
                 trace_id = span.context.trace_id.to_bytes(16, "big")
@@ -551,15 +596,21 @@ async def test_direct_process_merges_agent_info_and_caller_per_generation(monkey
     tracer = provider.get_tracer(__name__)
     caller = PlatformTraceTarget(endpoint, "caller", "grpc", capture_content=True)
     duplicate = PlatformTraceTarget(endpoint + "/", "agent", "grpc", capture_content=True)
+    secondary = PlatformTraceTarget(base, "secondary", "http")
     aliases = [PlatformTraceTarget(base + suffix, "process", "http") for suffix in ("", "/", "/v1/traces")]
     try:
         async with (
             otel.extra_otel_export((caller, duplicate), provider=provider, app_code="demo"),
-            otel.platform_engine_export((target, target, *aliases)),
+            otel.platform_engine_export((target, target, secondary, *aliases)),
         ):
             assert otel.any_target_captures_content()
             with tracer.start_as_current_span(
-                "agent.execution", attributes={"aidev.engine.code": "pi", "agent.session.input": "synthetic-text"}
+                "agent.execution",
+                attributes={
+                    "aidev.engine_code": "pi",
+                    "aidev.engine_version": "1.2",
+                    "agent.session.input": "synthetic-text",
+                },
             ) as span:
                 span.set_status(otel.Status(otel.StatusCode.ERROR, "synthetic-error"))
         assert not otel.any_target_captures_content()
@@ -584,10 +635,12 @@ async def test_direct_process_merges_agent_info_and_caller_per_generation(monkey
         ("caller", "agent.execution"),
         ("process", "adapter.prepare"),
         ("process", "agent.execution"),
+        ("secondary", "agent.execution"),
     ]
     for token, item in deliveries:
         assert b"metrics-only" not in item.SerializeToString()
         if item.name == "agent.execution":
+            _assert_engine_fields(item)
             assert item.trace_id == span.context.trace_id.to_bytes(16, "big")
             assert item.span_id == span.context.span_id.to_bytes(8, "big")
             assert (b"synthetic-text" in item.SerializeToString()) == (token == "caller")
@@ -678,7 +731,7 @@ async def test_direct_platform_keeps_parent_and_omits_queue_error(monkeypatch, d
     async with otel.extra_otel_export((extra,), provider=provider), otel.platform_engine_export(agent):
         token = context.attach(_turn_context(frame, "run"))
         try:
-            attrs = {"aidev.run.id": "run", "aidev.engine.code": "pi"}
+            attrs = {"aidev.run.id": "run", "aidev.engine_code": "pi"}
             with tracer.start_as_current_span("turn.queue", attributes=attrs) as queue:
                 queue.set_status(otel.Status(otel.StatusCode.ERROR, "queue-detail"))
             tracer.start_span("agent.execution", attributes=attrs).end()
@@ -705,7 +758,7 @@ async def test_direct_failed_platform_reserves_identity_until_detached(monkeypat
         assert otel.any_target_captures_content()
         async with otel.platform_engine_export(agent):
             assert not otel.any_target_captures_content()
-            tracer.start_span("agent.execution", attributes={"aidev.engine.code": "pi"}).end()
+            tracer.start_span("agent.execution", attributes={"aidev.engine_code": "pi"}).end()
         assert otel.any_target_captures_content()
         tracer.start_span("turn.queue").end()
     assert factory.call_count == 2
@@ -717,7 +770,7 @@ async def test_direct_failed_platform_reserves_identity_until_detached(monkeypat
 def test_direct_invalid_error_type_does_not_echo_content(direct_exports):
     provider, process = direct_exports
     with provider.get_tracer(__name__).start_as_current_span(
-        "agent.execution", attributes={"aidev.engine.code": "pi", "error.type": "invalid private text"}
+        "agent.execution", attributes={"aidev.engine_code": "pi", "error.type": "invalid private text"}
     ) as span:
         span.set_status(otel.Status(otel.StatusCode.ERROR, "invalid private text"))
     assert provider.force_flush()

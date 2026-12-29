@@ -159,7 +159,7 @@ def open_turn_spans(
     }
     execution_attrs: dict[str, Any] = {
         **identity,
-        "aidev.engine.code": engine_code,
+        "aidev.engine_code": engine_code,
         "aidev.run.id": run_id,
         "aidev.session.code": thread_id,
         "agent.info.id": str(agent_id) if agent_id is not None else "unknown",
@@ -204,7 +204,7 @@ def open_turn_spans(
     invoke_attrs: dict[str, Any] = {
         **identity,
         **subject_attrs,
-        "aidev.engine.code": engine_code,
+        "aidev.engine_code": engine_code,
         "aidev.run.id": run_id,
         "aidev.session.code": thread_id,
         "gen_ai.operation.name": "invoke_agent",
