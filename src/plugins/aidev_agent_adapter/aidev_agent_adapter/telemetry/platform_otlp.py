@@ -52,7 +52,10 @@ class PlatformTraceTarget:
 
 
 def target_identity(target: PlatformTraceTarget) -> tuple[str, str, str]:
-    return (target.endpoint.rstrip("/"), target.protocol, target.token)
+    endpoint = target.endpoint.rstrip("/")
+    if target.protocol == "http" and not endpoint.endswith("/v1/traces"):
+        endpoint += "/v1/traces"
+    return (endpoint, target.protocol, target.token)
 
 
 def _validate_trace_target(
