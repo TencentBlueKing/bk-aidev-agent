@@ -32,12 +32,11 @@ def register(ctx):
     def associate(*, task_id=None, started_at=None, **_):
         # The gateway's HTTP session-affinity key is not its ACP ID. Bind the scope only
         # using trusted Hermes runtime metadata for the specific ACP task and request.
-        if get_affinity_scope is None or not _short_string(task_id) or type(started_at) not in (int, float):
+        if not _short_string(task_id) or type(started_at) not in (int, float):
             return
-        affinity = get_affinity_scope()
-        if _short_string(affinity):
-            with suppress(OverflowError, ValueError):
-                send(["affinity", task_id, affinity, int(started_at * 10**9)])
+        affinity = get_affinity_scope() if get_affinity_scope is not None else None
+        with suppress(OverflowError, ValueError):
+            send(["affinity", task_id, affinity if _short_string(affinity) else None, int(started_at * 10**9)])
 
     def report(failed, *, task_id=None, api_request_id=None, started_at=None, ended_at=None, **_):
         # No model ID, raw request, response, URL, error, or credential leaves Hermes.

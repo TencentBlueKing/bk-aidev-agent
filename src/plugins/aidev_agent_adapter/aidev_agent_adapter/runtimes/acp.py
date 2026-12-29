@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..protocols.models import Settings
 
 if TYPE_CHECKING:
+    from opentelemetry.trace import SpanContext
+
     from ..services.config_sync import Snapshot
 
 StartACP = Callable[[dict[str, str]], AbstractAsyncContextManager]
@@ -19,7 +22,20 @@ class EngineExecutionError(Exception):
     """引擎明确报告本轮失败，连接和会话仍可复用。"""
 
 
+@dataclass
+class PrewarmTrace:
+    context: SpanContext | None = None
+
+
 class ACPRuntime:
+    isolate_replacement_prewarm = False
+
+    def phase(self, name: str, prewarm: PrewarmTrace | None = None) -> AbstractContextManager:
+        return nullcontext()
+
+    def prompt_dispatched(self, session: str) -> None:
+        pass
+
     def connect(self, settings: Settings, snapshot: Snapshot, cwd: Path, env: dict[str, str], start_acp: StartACP):
         return start_acp(env)
 

@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -35,7 +35,7 @@ from ..packages.storage import PROJECT_WORKSPACE, engine_writable_directory, res
 from ..packages.turn_model import SAFE_MODEL_CODE, SESSION_MODEL
 from ..protocols.events import EventMapper
 from ..protocols.models import Settings
-from ..runtimes.acp import EngineExecutionError
+from ..runtimes.acp import EngineExecutionError, PrewarmTrace
 from ..runtimes.driver import EngineDriver, get_engine_driver
 from ..runtimes.openclaw.gateway_client import OpenClawAttachmentsUnsupportedError
 from ..runtimes.specs import create_acp_runtime
@@ -89,6 +89,7 @@ class Adapter:
         self._thread_locks: dict[str, list] = {}
         self._connect_lock = asyncio.Lock()
         self._prewarm_sessions = False
+        self._prewarm_trace = PrewarmTrace()
         self._standby_session: asyncio.Task[str | None] | None = None
         self._standby_connection = None
         self._closed = False
@@ -274,13 +275,18 @@ class Adapter:
                 if not standby_task.done():
                     standby_task.cancel()
         self._standby_connection = connection
-        self._standby_session = asyncio.create_task(self._prepare_session(connection))
+        self._prewarm_trace = PrewarmTrace()
+        self._standby_session = asyncio.create_task(self._prepare_session(connection, self._prewarm_trace))
 
-    async def _prepare_session(self, connection) -> str | None:
+    async def _create_session(self, connection, prewarm: PrewarmTrace | None = None) -> str:
+        with self.runtime.phase("new_session", prewarm):
+            session = await connection.new_session(cwd=str(self.working_directory), mcp_servers=[])
+            return session.session_id
+
+    async def _prepare_session(self, connection, prewarm: PrewarmTrace) -> str | None:
         try:
             async with asyncio.timeout(self.settings.prompt_timeout):
-                session = await connection.new_session(cwd=str(self.working_directory), mcp_servers=[])
-                return session.session_id
+                return await self._create_session(connection, prewarm)
         except Exception as exc:
             logger.warning("ACP session prewarm failed: error=%s", type(exc).__name__)
             return None
@@ -302,7 +308,10 @@ class Adapter:
                 await asyncio.gather(standby, return_exceptions=True)
             else:
                 try:
-                    session_id = await standby
+                    with self.runtime.phase("prewarm.wait", self._prewarm_trace) as span:
+                        session_id = await standby
+                        if session_id is None and span is not None:
+                            span.set_status(trace.StatusCode.ERROR, "unavailable")
                 except BaseException:
                     if not standby.done():
                         standby.cancel()
@@ -310,8 +319,7 @@ class Adapter:
                     raise
                 if session_id is not None:
                     return session_id
-        session = await connection.new_session(cwd=str(self.working_directory), mcp_servers=[])
-        return session.session_id
+        return await self._create_session(connection)
 
     async def _ensure_connected(self):
         async with self._connect_lock:
@@ -597,11 +605,16 @@ class Adapter:
                     entry.edit_root = session_dir
                 dispatched = True
                 try:
-                    with knowledge_prompt(self.snapshot, self.journal, run_id, text) as prompt:
-                        prompt_blocks = [
-                            text_block(prompt),
-                            *(image_block(img.base64_data, img.mime_type) for img in prepared.native_images),
-                        ]
+                    with ExitStack() as prompt_stack:
+                        with self.runtime.phase("prompt.prepare"):
+                            prompt = prompt_stack.enter_context(
+                                knowledge_prompt(self.snapshot, self.journal, run_id, text)
+                            )
+                            prompt_blocks = [
+                                text_block(prompt),
+                                *(image_block(img.base64_data, img.mime_type) for img in prepared.native_images),
+                            ]
+                        self.runtime.prompt_dispatched(session_id)
                         try:
                             response = await self._prompt(
                                 connection, session_id, prompt_blocks, mapping_failed, cancellation
@@ -625,7 +638,12 @@ class Adapter:
                 outcome = "completed"
                 if turn_handle is not None:
                     turn_handle.mark_completed(outcome=outcome)
-                self._start_standby(connection)
+                # A replacement session belongs to a future turn. Keep startup
+                # prewarming under its original readiness span.
+                if self.runtime.isolate_replacement_prewarm:
+                    Context().run(self._start_standby, connection)
+                else:
+                    self._start_standby(connection)
         except VisionTurnError as exc:
             outcome = exc.code.lower()
             if turn_handle is not None:

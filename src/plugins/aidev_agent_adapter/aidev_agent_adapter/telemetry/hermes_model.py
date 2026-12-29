@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from opentelemetry import context
+from opentelemetry import context, trace
 
 from ..packages import handoff_v1
 from ..packages.isolation import engine_identity
@@ -29,6 +29,23 @@ class HermesModelSpans:
         self._parent = parent
         self._started = time.time_ns()
 
+        self._dispatch_ns: int | None = None
+
+    def prompt_dispatched(self) -> None:
+        self._dispatch_ns = time.time_ns()
+
+    def before_request(self, start_ns: int) -> None:
+        # Only a native pre_api_request timestamp closes this interval. A missing
+        # hook must not turn generation or cancellation into preparation time.
+        dispatched = self._dispatch_ns
+        if dispatched is None or start_ns < dispatched or not self.is_current(start_ns):
+            return
+        self._dispatch_ns = None
+        span = trace.get_tracer(__name__).start_span(
+            "hermes.acp.prompt_to_first_api_request", context=self._parent, start_time=dispatched
+        )
+        span.end(end_time=start_ns)
+
     def is_current(self, start_ns: int) -> bool:
         return self._started <= start_ns <= time.time_ns()
 
@@ -43,7 +60,7 @@ class HermesModelReceiver:
         sock: socket.socket,
         pathname: Path,
         notify: Callable[[str, str, int, int, bool], None],
-        associate: Callable[[str, str, int], None],
+        associate: Callable[[str, str | None, int], None],
     ):
         self._socket = sock
         self.pathname = pathname
@@ -69,8 +86,7 @@ class HermesModelReceiver:
                 if (
                     isinstance(session, str)
                     and 0 < len(session) <= 256
-                    and isinstance(affinity, str)
-                    and AFFINITY_SCOPE.fullmatch(affinity)
+                    and (affinity is None or (isinstance(affinity, str) and AFFINITY_SCOPE.fullmatch(affinity)))
                     and type(start_ns) is int
                 ):
                     self._associate(session, affinity, start_ns)
@@ -112,7 +128,7 @@ def _observer_directory():
 @contextmanager
 def hermes_model_receiver(
     notify: Callable[[str, str, int, int, bool], None],
-    associate: Callable[[str, str, int], None],
+    associate: Callable[[str, str | None, int], None],
 ) -> Iterator[HermesModelReceiver]:
     loop = asyncio.get_running_loop()
     # A private random directory plus a short Unix-socket path even when the Agent root is deeply nested.

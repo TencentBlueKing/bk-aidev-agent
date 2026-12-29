@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 from aidev_agent_adapter.enums import EngineType
 from aidev_agent_adapter.protocols.models import Bundle, Settings
 from aidev_agent_adapter.runtimes import registry
@@ -84,7 +85,7 @@ def test_engine_driver_capabilities_and_hooks(tmp_path):
     assert hermes.revision_identity_extras(mounted) == {
         "hermes_observer": observer_revision(),
         "hermes_mcp_schema": 2,
-        "hermes_config_schema": 3,
+        "hermes_config_schema": 4,
     }
     assert openclaw.revision_identity_extras(mounted) == {"openclaw_models_schema": 1}
     assert opencode.revision_identity_extras(mounted) == {"opencode_config_schema": 3}
@@ -175,7 +176,7 @@ def test_core_modules_have_no_hardcoded_engine_name_branches(module):
         (EngineType.OPENCODE, {"opencode_config_schema": 2}, "opencode.json"),
         (
             EngineType.HERMES,
-            {"hermes_observer": observer_revision(), "hermes_mcp_schema": 2, "hermes_config_schema": 2},
+            {"hermes_observer": observer_revision(), "hermes_mcp_schema": 2, "hermes_config_schema": 3},
             "config.yaml",
         ),
         (EngineType.PI, {"pi_mcp_schema": 2}, "settings.json"),
@@ -212,6 +213,8 @@ async def test_offline_defaults_upgrade_legacy_snapshot_and_preserve_tamper_chec
 
     upgraded = await syncer.sync()
     assert upgraded.revision != legacy_revision
+    if engine == EngineType.HERMES:
+        assert yaml.safe_load((upgraded.path / config_file).read_text())["model_catalog"] == {"enabled": False}
     assert (settings.root / "current").resolve() == upgraded.path.resolve()
 
     repeated = await syncer.sync()

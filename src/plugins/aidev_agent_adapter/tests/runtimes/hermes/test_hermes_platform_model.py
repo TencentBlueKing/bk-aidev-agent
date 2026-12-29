@@ -273,12 +273,35 @@ def test_hermes_spec_renders_offline_defaults(settings, tmp_path):
     bundle = Bundle(agent_code="app", version="draft", prompt="")
     HermesSpec().render_config(stage, stage, settings, bundle, {}, shared=None)
     rendered = yaml.safe_load((stage / "config.yaml").read_text(encoding="utf-8"))
+    assert rendered["model_catalog"] == {"enabled": False}
     assert rendered["models_dev"] == {"url": "http://127.0.0.1:1/models.dev"}
     assert rendered["updates"] == {"check": False}
     assert rendered["telemetry"] == {"shared_metrics": {"enabled": False, "send": False}}
     assert rendered["auxiliary"] == {"title_generation": {"enabled": False, "model_upgrade_enabled": False}}
     assert rendered["auth"] == {"adopt_external_logins": False}
     assert settings.native_config == {}
+
+
+def test_catalog_reload_preserves_overrides_and_cache(settings, tmp_path):
+    settings.engine = "hermes"
+    bundle = Bundle(agent_code="app", version="draft", prompt="")
+    for index, enabled in enumerate((True, False, None)):
+        stage = tmp_path / str(index)
+        stage.mkdir()
+        section = {"sibling": "keep"}
+        if enabled is not None:
+            section["enabled"] = enabled
+        settings.native_config = {"model_catalog": dict(section)}
+        HermesSpec().render_config(stage, stage, settings, bundle, {}, shared=None)
+        home = prepare_runtime_home(tmp_path, stage)
+        config = yaml.safe_load((home / "config.yaml").read_text())
+        assert config["model_catalog"] == {"sibling": "keep", "enabled": bool(enabled)}
+        assert settings.native_config["model_catalog"] == section
+        cache = home / "models_dev_cache.json"
+        if index:
+            assert cache.read_text() == '{"cached":true}'
+        else:
+            cache.write_text('{"cached":true}')
 
 
 def test_hermes_spec_preserves_explicit_offline_overrides(settings, tmp_path):
@@ -305,6 +328,8 @@ def test_hermes_spec_preserves_explicit_offline_overrides(settings, tmp_path):
 @pytest.mark.parametrize(
     "malformed",
     [
+        {"model_catalog": None},
+        {"model_catalog": ["invalid"]},
         {"models_dev": "invalid"},
         {"updates": None},
         {"telemetry": "invalid"},

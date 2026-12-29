@@ -166,7 +166,7 @@ class HermesDriver(EngineDriver):
         return {
             "hermes_observer": observer_revision(),
             "hermes_mcp_schema": 2,
-            "hermes_config_schema": 3,
+            "hermes_config_schema": 4,
         }
 
     def should_enable_handoff(self, profile: Mapping[str, Any], environ: Mapping[str, str]) -> bool:
