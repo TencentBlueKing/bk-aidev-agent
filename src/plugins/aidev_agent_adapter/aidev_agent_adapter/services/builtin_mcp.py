@@ -95,7 +95,7 @@ class BuiltinMCP:
         response.headers[_SESSION] = session_id
         return response
 
-    async def handle(self, request):
+    async def handle(self, request, *, is_current=None):
         if request.query_string or "Origin" in request.headers or not request.host.startswith("127.0.0.1:"):
             raise web.HTTPForbidden()
         if request.method not in ("POST", "DELETE"):
@@ -114,6 +114,8 @@ class BuiltinMCP:
             raise web.HTTPBadRequest()
         try:
             raw = await request.read()
+            if is_current is not None and not is_current():
+                raise web.HTTPNotFound()
             obj = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
         except (UnicodeError, ValueError, RecursionError):
             return _reply(None, error=(-32700, "Parse error"))
@@ -162,7 +164,7 @@ class BuiltinMCP:
                     type(exc).__name__,
                     getattr(exc, "status_code", None),
                     getattr(exc, "api_code", None),
-                    self.route.generation,
+                    self.route.settings.generation or self.route.generation,
                 )
                 return _reply(rid, error=(-32603, "Tool discovery failed"))
             return _reply(rid, _content("工具不可用、参数无效或调用失败，请检查权限及执行状态。", True))

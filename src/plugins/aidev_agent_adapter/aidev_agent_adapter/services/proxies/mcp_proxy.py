@@ -1,10 +1,12 @@
 """引擎无关的本地回环 MCP 代理：隔离授权头，只向本代次已授权的远程端点转发。"""
 
+import asyncio
 import json
 import posixpath
 import secrets
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -139,6 +141,65 @@ def _check_selected_tools(body: bytes, allowed_tools: frozenset[str] | None) -> 
     return denied
 
 
+class _Listener:
+    def __init__(self):
+        self.handlers = {}
+        self.address = ""
+        self.lock = asyncio.Lock()
+        app = web.Application(client_max_size=16 * 1024 * 1024)
+        app.router.add_route("*", "/{key}", self.dispatch)
+        self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
+
+    async def dispatch(self, request):
+        key = request.match_info["key"]
+        contains_key = next((check for check in self.handlers if check(key)), None)
+        route = self.handlers.get(contains_key)
+        if route is None:
+            raise web.HTTPNotFound()
+        forward, pending = route
+        task = asyncio.current_task()
+        pending.add(task)
+        try:
+            return await forward(request, lambda: self.handlers.get(contains_key) is route)
+        finally:
+            pending.discard(task)
+
+    @asynccontextmanager
+    async def bind(self, contains, forward):
+        async with self.lock:
+            if not self.address:
+                await self.runner.setup()
+                await web.TCPSite(self.runner, "127.0.0.1", 0).start()
+                host, port = self.runner.addresses[0]
+                self.address = f"http://{host}:{port}"
+        pending = set()
+        self.handlers[contains] = forward, pending
+        try:
+            yield self.address
+        finally:
+            del self.handlers[contains]
+            if pending:
+                _, remaining = await asyncio.wait(pending, timeout=2)
+                for task in remaining:
+                    task.cancel()
+                await asyncio.gather(*remaining, return_exceptions=True)
+
+
+_listener: ContextVar[_Listener | None] = ContextVar("runtime_mcp_listener", default=None)
+
+
+@asynccontextmanager
+async def resident_mcp_listener():
+    """每个 supervisor 独占监听器。各会话和代次使用独立的随机路径。"""
+    listener = _Listener()
+    token = _listener.set(listener)
+    try:
+        yield listener
+    finally:
+        _listener.reset(token)
+        await listener.runner.cleanup()
+
+
 @asynccontextmanager
 async def serve_mcp_routes(
     routes,
@@ -178,10 +239,13 @@ async def serve_mcp_routes(
             False,
         )
 
-    async def forward(request):
+    def contains(key):
+        return key in destinations or key in builtins
+
+    async def forward(request, is_current):
         key = request.match_info["key"]
         if key in builtins:
-            return await builtins[key].handle(request)
+            return await builtins[key].handle(request, is_current=is_current)
         entry = destinations.get(key)
         if entry is None or request.query_string or request.method not in ("GET", "POST", "DELETE"):
             raise web.HTTPNotFound()
@@ -189,6 +253,8 @@ async def serve_mcp_routes(
         if post_only and request.method != "POST":
             raise web.HTTPMethodNotAllowed(request.method, ("POST",))
         body = await request.read()
+        if not is_current():
+            raise web.HTTPNotFound()
         idle_blocked = is_active is not None and not is_active()
         if request.method == "POST":
             canonical_body, denied = _validate_and_canonicalize_mcp_body(
@@ -254,17 +320,14 @@ async def serve_mcp_routes(
                 return response
             raise web.HTTPBadGateway() from None
 
-    app = web.Application(client_max_size=16 * 1024 * 1024)
-    app.router.add_route("*", "/{key}", forward)
-    runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
+    shared = _listener.get()
+    listener = shared or _Listener()
     try:
-        await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        host, port = runner.addresses[0]
-        yield {name: f"http://{host}:{port}{path}" for name, path in paths.items()}
+        async with listener.bind(contains, forward) as address:
+            yield {name: address + path for name, path in paths.items()}
     finally:
-        await runner.cleanup()
+        if shared is None:
+            await listener.runner.cleanup()
 
 
 @asynccontextmanager

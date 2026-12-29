@@ -4,8 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aidev_agent_adapter.api.bk_aidev import PlatformAPI
 from aidev_agent_adapter.protocols import models
-from aidev_agent_adapter.protocols.models import Bundle, ReloadConfiguration
+from aidev_agent_adapter.protocols.models import ReloadConfiguration
 from aidev_agent_adapter.runtimes.hermes import home
 from aidev_agent_adapter.runtimes.openclaw import runner
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
@@ -115,20 +116,27 @@ async def test_rollback_reinstalls_applied_draft_without_fetch(settings, monkeyp
     settings.mounted_storage = True
     settings.ephemeral_state = True
     settings.source_revision, settings.generation = "a" * 64, 1
-    calls: list[int] = []
-
-    def client(profile):
-        async def fetch():
-            assert len(calls) < 2, "rollback fetched the mutable draft"
-            calls.append(profile.generation)
-            skills = []
-            if profile.generation == 2 and failed_stage == "sync":
-                skills = [{"skill_code": "absent", "version": "1.0.0"}]
-            return Bundle(
-                agent_code=settings.agent_code, version="draft", prompt=f"gen {profile.generation}", skills=skills
-            )
-
-        return SimpleNamespace(fetch=fetch, close=AsyncMock())
+    settings.version = "draft"
+    old = {
+        "code": settings.agent_code,
+        "app_code": settings.agent_app_code,
+        "allowed_access": True,
+        "config_generation": 1,
+        "prompt": {"type": "inline", "content": "gen 1"},
+        "skills": [],
+        "mcps": [],
+    }
+    current = {
+        **old,
+        "config_generation": 2,
+        "prompt": {"type": "inline", "content": "gen 2"},
+        "skills": [{"skill_code": "absent", "id": 10, "version": "1.0.0"}] if failed_stage == "sync" else [],
+    }
+    check = AsyncMock(side_effect=[old, current, current])
+    monkeypatch.setattr(PlatformAPI, "agent_info", check)
+    monkeypatch.setattr(
+        runner.PlatformClient, "download_bound_skill", AsyncMock(side_effect=RuntimeError("Skill unavailable"))
+    )
 
     @asynccontextmanager
     async def gateway(*_):
@@ -147,7 +155,6 @@ async def test_rollback_reinstalls_applied_draft_without_fetch(settings, monkeyp
         assert (agent_dir / "unmanaged").read_text() == "keep"
         return None
 
-    monkeypatch.setattr(runner, "PlatformClient", client)
     monkeypatch.setattr(runner, "Adapter", lambda *_: nullcontext(AsyncMock()))
     monkeypatch.setattr(runner, "_managed_gateway", gateway)
     monkeypatch.setattr(runner, "wait_for_gateway", wait_ready)
@@ -160,7 +167,7 @@ async def test_rollback_reinstalls_applied_draft_without_fetch(settings, monkeyp
     for key in ("CHANNEL_RUNNER_URL", "CHANNEL_RUNNER_TICKET_FILE", "SANDBOX_ID"):
         monkeypatch.setenv(key, "test")
     await runner.supervise(settings, None, "openclaw", None)
-    assert calls == [1, 2]
+    assert check.await_count == 3
 
 
 def test_reload_preserves_credential_version_and_rejects_delayed_token():

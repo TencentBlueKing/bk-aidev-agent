@@ -297,7 +297,7 @@ class ToolRuntime:
                 {
                     "action": action,
                     "version": settings.version,
-                    "generation": self.route.generation,
+                    "generation": settings.generation or self.route.generation,
                     "call_id": uuid4().hex,
                     **payload,
                 },
@@ -389,9 +389,21 @@ class ToolRuntime:
                         self.tracker.record_failure(diag, elapsed_ms=elapsed_ms)
                     raise
                 self._registered = registered
+                effective = self.route.settings._effective_config
+                if self.route.has_tools and effective is not None:
+                    digest = self.catalog_digest()
+                    if effective.setdefault("tool_catalog", digest) != digest:
+                        self.route.settings._effective_config = None
                 if self.tracker is not None:
                     self.tracker.record_success()
                 return descriptors
+
+    def catalog_digest(self):
+        return hashlib.sha256(json.dumps(self.catalog, sort_keys=True).encode()).hexdigest()
+
+    async def probe_catalog(self):
+        await self._refresh()
+        return self.catalog_digest()
 
     def _revisions(self):
         return {name: item["revision"] for name, item in self.catalog.items()}

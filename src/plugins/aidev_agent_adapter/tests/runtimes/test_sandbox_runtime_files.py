@@ -1,13 +1,12 @@
 """验证三种标准沙箱从 agent.info 渲染、复制资源、再次启动与失败回滚。"""
 
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
-from aidev_agent_adapter.api.bk_aidev import PlatformClient
+from aidev_agent_adapter.api.bk_aidev import PlatformAPI
 from aidev_agent_adapter.packages import isolation
 from aidev_agent_adapter.packages.storage import engine_writable_directory
-from aidev_agent_adapter.protocols.models import Bundle
 from aidev_agent_adapter.runtimes.hermes.home import prepare_runtime_home
 from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
@@ -86,9 +85,24 @@ async def test_failed_generation_restores_runtime_without_refetch(settings, monk
     settings.mounted_storage = True
     settings.source_revision = "a" * 64
     settings.generation = 1
-    bundles = [Bundle(agent_code="app", version="draft", prompt=text) for text in ("old", "new", "retry")]
-    fetch = AsyncMock(side_effect=bundles)
-    monkeypatch.setattr(PlatformClient, "fetch", fetch)
+    settings.version = "draft"
+
+    def draft(generation, text):
+        return {
+            "code": settings.agent_code,
+            "app_code": settings.agent_app_code,
+            "allowed_access": True,
+            "config_generation": generation,
+            "prompt": {"content": text, "type": "inline"},
+            "model": {"llm_code": f"model-{generation}"},
+            "resources": [{"type": "tool", "id": i} for i in range(1, generation + 1)],
+            "skills": [],
+            "mcps": [],
+        }
+
+    current = draft(2, "new")
+    check = AsyncMock(side_effect=[draft(1, "old"), current, current, draft(3, "retry")])
+    monkeypatch.setattr(PlatformAPI, "agent_info", check)
     seen = []
 
     async def serve(selected, prepared, proxy, carrier, receipt, prompt):
@@ -105,8 +119,8 @@ async def test_failed_generation_restores_runtime_without_refetch(settings, monk
         return {"revision": "b" * 64, "generation": 3 if receipt else 2, "access_token": "fresh", "proof": "proof"}
 
     await launcher.supervise_standard(settings, None, None, None, generation_fn=serve)
+    assert check.await_args_list == [call(settings.agent_app_code, "draft")] * 4
     assert seen == [(1, "old"), (2, "new"), (1, "old"), (3, "retry")]
-    assert fetch.await_count == 3
     assert not (settings.root / "current").is_symlink()
 
 

@@ -51,6 +51,17 @@ class ModelRoute:
     agent_id: str | None = None
     agent_name: str | None = None
 
+    pending: set[asyncio.Task] = field(default_factory=set, compare=False, repr=False)
+
+    async def retire(self, proxy):
+        if proxy.route is self:
+            proxy.route = None
+        if self.pending:
+            _, remaining = await asyncio.wait(self.pending, timeout=2)
+            for task in remaining:
+                task.cancel()
+            await asyncio.gather(*remaining, return_exceptions=True)
+
     def auth_headers(self) -> dict[str, str]:
         token = (
             self.token_provider() if self.token_provider is not None else self.settings.access_token.get_secret_value()
@@ -148,14 +159,24 @@ class PlatformModelProxy:
         )
 
     async def chat(self, request: web.Request) -> web.StreamResponse:
-        received_ns = time.time_ns()
         route = self.route
         if route is None:
             raise web.HTTPServiceUnavailable()
+        task = asyncio.current_task()
+        route.pending.add(task)
+        try:
+            return await self._chat(request, route)
+        finally:
+            route.pending.discard(task)
+
+    async def _chat(self, request: web.Request, route: ModelRoute) -> web.StreamResponse:
+        received_ns = time.time_ns()
         try:
             body = await request.json()
         except (ValueError, RecursionError):
             raise web.HTTPBadRequest() from None
+        if self.route is not route:
+            raise web.HTTPServiceUnavailable()
         if not isinstance(body, dict):
             raise web.HTTPForbidden()
         body.pop("fallback_model", None)

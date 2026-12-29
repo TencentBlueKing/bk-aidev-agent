@@ -1075,6 +1075,9 @@ class PiAdapter:
             return self._active_translator.parent_ctx
         return None
 
+    def can_reuse_configuration(self) -> bool:
+        return not self.has_active_turn() and not self._tasks and not self._stop_requests and not self._closed
+
     def has_active_turn(self) -> bool:
         return self._active_translator is not None and not self._active_translator.done
 

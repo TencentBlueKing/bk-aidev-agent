@@ -20,12 +20,14 @@ from pydantic import SecretStr
 
 from .base import RuntimeLauncher
 from ..api.bk_aidev import PlatformClient
+from ..exceptions import AccessRevoked
 from ..packages.isolation import harden_process, load_runner_ticket
 from ..packages.storage import engine_writable_directory
 from ..protocols.models import Settings, load_settings
 from ..services.adapter import Adapter
 from ..services.config_sync import ConfigSynchronizer, Snapshot
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
+from ..services.proxies.mcp_proxy import resident_mcp_listener
 from ..services.runner import serve_runner
 from ..services.upgrade import RestartAdapter
 from ..telemetry import progress
@@ -167,6 +169,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
                     trace_targets = tuple(getattr(client, "trace_targets", ()) or ())
                     trace_target = trace_targets[0] if trace_targets else getattr(client, "trace_target", None)
                     return Prepared(snapshot, trace_target, captured, trace_targets=trace_targets)
+                async with asyncio.timeout(5):
+                    await client.verify_rollback_access()
                 snapshot = synchronizer.restore_applied(restore.snapshot, restore.checkpoint)
                 return Prepared(snapshot, restore.trace_target, restore.checkpoint, trace_targets=restore.trace_targets)
             finally:
@@ -212,8 +216,9 @@ class BaseRuntimeRunner(RuntimeLauncher):
         def refresh_credential(token: str, version: int) -> bool:
             updated = store.update(token, version=version)
             if updated:
-                adapter.settings.access_token = SecretStr(token)
-            return updated
+                adapter.settings.access_token = SecretStr(store.token)
+                adapter.settings._credential_version = store.version
+            return updated or store.is_current(token, version)
 
         return refresh_credential
 
@@ -291,7 +296,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 route = self.build_model_route(settings, snapshot, adapter, store)
                 if route is not None:
                     proxy.route = route
-                    stack.callback(setattr, proxy, "route", None)
+                    stack.push_async_callback(proxy.route.retire, proxy)
             await self.after_snapshot_prepared(stack, settings, snapshot, store)
             refresh_credential = self.make_credential_refresher(store, adapter)
 
@@ -405,6 +410,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         with tempfile.TemporaryDirectory(prefix="aidev-applied-config-") as directory:
             root = Path(directory)
             while True:
+                settings._credential_version = store.version
                 checkpoint = root / "a"
                 if applied and applied.checkpoint == checkpoint:
                     checkpoint = root / "b"
@@ -437,7 +443,10 @@ class BaseRuntimeRunner(RuntimeLauncher):
                     raise
                 except Exception as exc:
                     if (
-                        previous is None
+                        isinstance(exc, AccessRevoked)
+                        or _error_http_status(exc) in (401, 403)
+                        or getattr(exc, "api_code", None) in {"UNAUTHENTICATED", "IAM_NO_PERMISSION", "NO_PERMISSION"}
+                        or previous is None
                         or applied is None
                         or not receipt.get("reload_proof")
                         or receipt.get("reload_failed")
@@ -527,6 +536,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
             await stack.enter_async_context(
                 extra_otel_export(extra_otel_targets, provider=tracer_provider, app_code=settings.agent_app_code)
             )
+            await stack.enter_async_context(resident_mcp_listener())
             proxy = await self.setup_model_proxy(stack, settings)
             await self.setup_runtime_services(stack, settings, prompt)
             credential_store = CredentialStore(settings.access_token.get_secret_value())

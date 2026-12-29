@@ -66,6 +66,10 @@ class PlatformError(RuntimeError):
     """面向调用者的脱敏平台接口错误。"""
 
 
+class AccessRevoked(PlatformError):
+    """平台已明确拒绝访问，禁止恢复旧授权。"""
+
+
 class PlatformTransportError(PlatformError):
     """未收到可用的 HTTP 响应，如连接失败或超时。"""
 

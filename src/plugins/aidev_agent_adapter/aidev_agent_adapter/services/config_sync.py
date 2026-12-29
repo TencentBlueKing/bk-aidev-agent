@@ -236,6 +236,16 @@ class ConfigSynchronizer:
                 if self.settings.config_source == "agent_info" and bundle.skills:
                     with tempfile.TemporaryDirectory(prefix=".skills-", dir=self.root) as scratch:
                         volume_skills = await self._resolve_volume_skills(bundle.skills, Path(scratch))
+                        if self.settings._effective_config:
+                            try:
+                                async with asyncio.timeout(0.8):
+                                    await self.fingerprint_skills(
+                                        self.platform,
+                                        bundle.skills,
+                                        {skill["skill_code"]: digest for skill, _, digest in volume_skills},
+                                    )
+                            except TimeoutError:
+                                self.settings._effective_config = None
                         return self._publish(bundle, packages, shared, volume_skills)
                 if self.settings.config_source != "agent_info" and (not self.mounted_layout or shared is None):
                     packages = [(skill, await self.platform.download(skill)) for skill in bundle.skills]
@@ -281,21 +291,60 @@ class ConfigSynchronizer:
                         async with asyncio.timeout(60):
                             content = await self.platform.download_bound_skill(skill, download)
                         unpack_skill(content, skill_dir, MAX_SKILL_UNPACK_BYTES)
-            digest = hashlib.sha256()
-            for entry in sorted(skill_dir.rglob("*")):
-                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
-                    raise PlatformError("invalid entry in agent volume skill")
-                checksum = None
-                if entry.is_file():
-                    with entry.open("rb") as stream:
-                        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-                digest.update(
-                    json.dumps(
-                        [entry.relative_to(skill_dir).as_posix(), checksum, entry.stat().st_mode & 0o777]
-                    ).encode()
-                )
-            resolved.append((skill, skill_dir, digest.hexdigest()))
+            resolved.append((skill, skill_dir, self.skill_digest(skill_dir)))
         return resolved
+
+    @staticmethod
+    def skill_digest(skill_dir: Path) -> str:
+        digest = hashlib.sha256()
+        for entry in sorted(skill_dir.rglob("*")):
+            if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+                raise PlatformError("invalid entry in agent volume skill")
+            checksum = None
+            if entry.is_file():
+                with entry.open("rb") as stream:
+                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            digest.update(
+                json.dumps([entry.relative_to(skill_dir).as_posix(), checksum, entry.stat().st_mode & 0o777]).encode()
+            )
+        return digest.hexdigest()
+
+    @classmethod
+    async def fingerprint_skills(cls, client, skills, installed=None):
+        settings = client.settings
+        if not settings._effective_config or not skills:
+            return
+        try:
+            values = []
+            for skill in skills:
+                code = skill["skill_code"]
+                if not NAME.fullmatch(code) or not skill.get("id"):
+                    raise PlatformError("invalid Skill identity")
+                if installed is None:
+                    directory = AGENT_VOLUME / "skills" / code
+                    if not cls._skill_visible(directory):
+                        raise PlatformError("unavailable Skill")
+                    digest = await asyncio.to_thread(cls.skill_digest, directory)
+                    version = cls._volume_skill_version(code)
+                else:
+                    digest = installed[code]
+                    version = skill.get("version")
+                if not version:
+                    raise PlatformError("unknown Skill version")
+                detail = await client.api.skill_detail(skill["id"], version, settings.version)
+                envs = (detail.get("sandbox") or {}).get("envs")
+                if (detail.get("id"), detail.get("skill_code"), detail.get("version")) != (
+                    skill["id"],
+                    code,
+                    version,
+                ) or not isinstance(envs, (dict, list)):
+                    raise PlatformError("unknown Skill environment")
+                values.append((code, version, digest, envs))
+            settings._effective_config["skill_environment"] = hashlib.sha256(
+                json.dumps(values, sort_keys=True).encode()
+            ).hexdigest()
+        except Exception:
+            settings._effective_config = None
 
     @staticmethod
     def _volume_skill_version(code: str) -> str:
