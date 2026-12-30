@@ -8,7 +8,6 @@
 import json
 
 import pytest
-
 from aidev_agent.core.ag_ui.types import (
     ExtendActivityMessage,
     ExtendAssistantMessage,
@@ -447,3 +446,13 @@ def test_contents_to_agui_chatprompt_shape_status_and_tool_calls() -> None:
     assert messages[0].status == "complete"  # success → complete
     assert messages[0].tool_calls is not None
     assert messages[0].tool_calls[0].function.name == "get_weather"
+
+
+def test_cancelled_assistant_snapshot_keeps_success_and_real_errors() -> None:
+    rows = [
+        {"id": "a", "role": "assistant", "content": "partial", "builtin_property": {"finish_reason": "cancelled"}},
+        {"id": "b", "role": "assistant", "content": "用户已取消", "status": "error"},
+        {"id": "c", "role": "assistant", "content": "用户已取消", "status": "complete"},
+        {"id": "d", "role": "assistant", "content": "timeout", "status": "error"},
+    ]
+    assert [m.status for m in contents_to_agui_messages(rows)] == ["stop", "stop", "complete", "error"]

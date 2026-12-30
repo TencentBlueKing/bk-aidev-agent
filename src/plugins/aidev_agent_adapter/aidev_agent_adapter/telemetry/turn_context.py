@@ -67,6 +67,7 @@ class TurnTelemetryState:
         trusted_tools: dict[str, TrustedToolMeta] | None = None,
     ) -> None:
         self.engine = engine
+        self.user_stop_requested = False
         self.run_id = run_id
         self.thread_id = thread_id
         self.trace_id = trace_id

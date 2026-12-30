@@ -4,6 +4,7 @@ import json
 import os
 
 from .base import RuntimeLauncher
+from .driver import get_provider
 from ..enums import EngineType
 
 # 常驻进程只运行启动配置指定的引擎。通用 CLI 仍允许按文件切换引擎。
@@ -18,19 +19,28 @@ if os.environ.get("CHANNEL_RUNNER_TICKET"):
         # 畸形配置由启动入口统一报错，不阻断 CLI 模块导入。
         pass
 _LAUNCHERS: dict[str, RuntimeLauncher] = {}
+
+
+def _register(launcher):
+    engine = get_provider(launcher.engine).engine
+    if engine in _LAUNCHERS:
+        raise ValueError("duplicate runtime launcher")
+    _LAUNCHERS[engine] = launcher
+
+
 if not _selected or _selected == EngineType.HERMES:
     from .hermes.runner import HermesLauncher
 
-    _LAUNCHERS[EngineType.HERMES] = HermesLauncher()
+    _register(HermesLauncher())
 if not _selected or _selected == EngineType.OPENCLAW:
     from .openclaw.runner import OpenClawLauncher
 
-    _LAUNCHERS[EngineType.OPENCLAW] = OpenClawLauncher()
+    _register(OpenClawLauncher())
 if not _selected or _selected == EngineType.OPENCODE:
     from .opencode.runner import OpenCodeLauncher
 
-    _LAUNCHERS[EngineType.OPENCODE] = OpenCodeLauncher()
+    _register(OpenCodeLauncher())
 if not _selected or _selected == EngineType.PI:
     from .pi.runner import PiLauncher
 
-    _LAUNCHERS[EngineType.PI] = PiLauncher()
+    _register(PiLauncher())

@@ -26,6 +26,7 @@ from ..packages.storage import engine_writable_directory
 from ..protocols.models import Settings, load_settings
 from ..services.adapter import Adapter
 from ..services.config_sync import ConfigSynchronizer, Snapshot
+from ..services.managed import enter_generation
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.proxies.mcp_proxy import resident_mcp_listener
 from ..services.runner import serve_runner
@@ -291,7 +292,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         store = credential_store or CredentialStore(settings.access_token.get_secret_value())
         async with AsyncExitStack() as stack:
             await stack.enter_async_context(platform_engine_export(prepared.effective_trace_targets))
-            adapter = await stack.enter_async_context(self.create_adapter(settings, snapshot))
+            adapter = await enter_generation(stack, settings, snapshot, self.create_adapter)
             if proxy is not None:
                 route = self.build_model_route(settings, snapshot, adapter, store)
                 if route is not None:
