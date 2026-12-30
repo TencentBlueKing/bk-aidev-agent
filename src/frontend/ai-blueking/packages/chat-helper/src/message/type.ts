@@ -135,7 +135,6 @@ export interface IAssistantMessage extends IBaseMessage {
 
 export interface IAssistantMessageApi extends IBaseMessageApi {
   content?: string;
-  finish_reason?: string;
   property?: IMessageProperty;
   role: MessageRole.Assistant;
   tool_calls?: IToolCallApi[];

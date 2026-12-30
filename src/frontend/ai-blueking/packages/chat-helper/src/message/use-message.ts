@@ -82,7 +82,7 @@ export const useMessage = (mediator: IMediatorModule) => {
   /**
    * 用户停止时把本轮尾段消息收成终态。
    * 范围：最后一条 User 之后，跳过 Interrupt（中断卡片本身为 Pending，等待用户处理）。
-   * 尾段没有助手正文（仅有思考 / 工具调用，或完全为空）时补一条「用户已取消」（前端显示为停止），
+   * 尾段没有助手正文（仅有思考 / 工具调用，或完全为空）时补一条「用户已取消」（status=error），
    * 与后端取消回写规则一致：后端仅在无助手文本输出时补写该条，刷新前后条目相同。
    */
   const settleStoppedTurn = (sessionCode?: string) => {
@@ -98,27 +98,20 @@ export const useMessage = (mediator: IMediatorModule) => {
     });
     const tail = messages.slice(lastUserIndex + 1);
     const nonInterruptTail = tail.filter(item => item.role !== MessageRole.Interrupt);
-    const lastAssistant = nonInterruptTail.findLast(
-      item => item.role === MessageRole.Assistant && typeof item.content === 'string' && item.content.trim() !== '',
-    );
-    const results = new Set(tail.flatMap(item => (item.role === MessageRole.Tool ? [item.toolCallId] : [])));
     nonInterruptTail.forEach(item => {
-      // END 只结束参数生成，RESULT 才能证明工具执行完毕。
-      const unresolved = item.role === MessageRole.Assistant && item.toolCalls?.some(call => !results.has(call.id));
-      if (
-        item.status === MessageStatus.Streaming ||
-        item.status === MessageStatus.Pending ||
-        (item.status === MessageStatus.Complete && (unresolved || item === lastAssistant))
-      ) {
+      if (item.status === MessageStatus.Streaming || item.status === MessageStatus.Pending) {
         item.status = MessageStatus.Stop;
         controller.recordLocalEdit(item);
       }
     });
-    if (!lastAssistant) {
+    const hasAssistantText = nonInterruptTail.some(
+      item => item.role === MessageRole.Assistant && typeof item.content === 'string' && item.content.trim() !== '',
+    );
+    if (!hasAssistantText) {
       const cancelledMessage: IMessage = {
         role: MessageRole.Assistant,
         content: '用户已取消',
-        status: MessageStatus.Stop,
+        status: MessageStatus.Error,
         ...(sessionCode ? { sessionCode } : {}),
       };
       controller.plusMessage(cancelledMessage);

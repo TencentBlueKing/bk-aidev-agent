@@ -7,7 +7,6 @@ import { transferMessage2MessageApi, transferMessageApi2Message } from './messag
 import type {
   IActivityMessage,
   IActivityMessageApi,
-  IAssistantMessageApi,
   IBinaryInputContent,
   IBinaryInputContentApi,
   IInfoMessage,
@@ -150,19 +149,4 @@ describe('run.initialization activity message transform', () => {
     expect(backToApi.activity_type).toBe(ActivityType.RunInitialization);
     expect(backToApi.content).toEqual(initContent);
   });
-});
-
-it('历史助手消息仅将明确取消映射为停止', () => {
-  const convert = (content: string, status: MessageStatus, reason?: string) =>
-    transferMessageApi2Message({
-      ...baseApi,
-      role: MessageRole.Assistant,
-      content,
-      status,
-      finish_reason: reason,
-    } as IAssistantMessageApi);
-  expect(convert('partial', MessageStatus.Complete, 'cancelled').status).toBe(MessageStatus.Stop);
-  expect(convert('用户已取消', MessageStatus.Error).status).toBe(MessageStatus.Stop);
-  expect(convert('用户已取消', MessageStatus.Complete).status).toBe(MessageStatus.Complete);
-  expect(convert('timeout', MessageStatus.Error).status).toBe(MessageStatus.Error);
 });

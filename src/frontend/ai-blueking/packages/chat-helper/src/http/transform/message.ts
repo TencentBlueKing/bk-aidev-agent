@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { ActivityType, MessageRole, MessageStatus, MessageType, resolveMessageCreatedAt } from '../../message/type';
+import { ActivityType, MessageRole, MessageType, resolveMessageCreatedAt } from '../../message/type';
 
 import type {
   IActivityMessage,
@@ -147,11 +147,6 @@ export const transferMessageApi2Message = (data: IMessageApi): IMessage => {
       const assistantData = data as IAssistantMessageApi;
       const result: IAssistantMessage = {
         ...baseMessage,
-        status:
-          assistantData.finish_reason === 'cancelled' ||
-          (assistantData.status === MessageStatus.Error && assistantData.content === '用户已取消')
-            ? MessageStatus.Stop
-            : assistantData.status,
         content: assistantData.content,
         property: assistantData.property,
         role: assistantData.role,

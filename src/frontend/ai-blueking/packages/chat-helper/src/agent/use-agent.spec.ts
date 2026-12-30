@@ -144,7 +144,7 @@ describe('useAgent stop seal', () => {
     expect(harness.streamRequest).toHaveBeenCalledTimes(1);
   });
 
-  it('尾段为空时补一条与后端一致的用户已取消（停止），列表不再以 User 结尾', async () => {
+  it('尾段为空时补一条与后端一致的用户已取消（error），列表不再以 User 结尾', async () => {
     const harness = createHarness();
     const userMessage: IMessage = {
       role: MessageRole.User,
@@ -160,7 +160,7 @@ describe('useAgent stop seal', () => {
     const last = harness.mediator.message!.list.value.at(-1);
     expect(last?.role).toBe(MessageRole.Assistant);
     expect(last?.content).toBe('用户已取消');
-    expect(last?.status).toBe(MessageStatus.Stop);
+    expect(last?.status).toBe(MessageStatus.Error);
   });
 
   it('结算时跳过 Interrupt 中断消息', async () => {
@@ -336,7 +336,7 @@ describe('useAgent stop seal', () => {
       const list = harness.mediator.message!.list.value;
       expect(list[1]?.status).toBe(MessageStatus.Stop);
       expect(list.at(-1)?.content).toBe('用户已取消');
-      expect(list.at(-1)?.status).toBe(MessageStatus.Stop);
+      expect(list.at(-1)?.status).toBe(MessageStatus.Error);
     });
 
     it('尾段已有助手正文时不补用户已取消', async () => {

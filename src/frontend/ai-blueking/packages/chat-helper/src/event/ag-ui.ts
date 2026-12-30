@@ -90,31 +90,6 @@ import { getActiveStreamTicket, lookupTranscriptController } from '../message/tr
 
 import type { ISSEProtocol } from '../http/fetch';
 
-const finishLoadingMessages = (messages: IMessageModule) => {
-  const rows = messages.list.value;
-  let last: IMessage | undefined;
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const row = rows[index];
-    if (row.role === MessageRole.User) break;
-    if (row.status !== MessageStatus.Streaming && row.status !== MessageStatus.Pending) continue;
-    // 保留原有最后一条加载消息的收口逻辑，同时结算本轮其余并行工具。
-    last ??= row;
-    if (row === last || (row.role === MessageRole.Assistant && row.toolCalls?.length)) {
-      row.status = MessageStatus.Complete;
-    }
-  }
-  return last;
-};
-
-const findToolOwner = (rows: IMessage[], id: string) => {
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const item = rows[index];
-    if (item.role === MessageRole.User) break;
-    if (item.role === MessageRole.Assistant && item.toolCalls?.some(call => call.id === id)) return item;
-  }
-  return undefined;
-};
-
 /**
  * AGUI 协议
  * @param message - 消息模块
@@ -452,18 +427,11 @@ export class AGUIProtocol implements ISSEProtocol {
    * 处理运行错误事件
    */
   handleRunErrorEvent(event: IRunErrorEvent) {
-    if (
-      event.code === 'CANCELLED' ||
-      event.code === 'CANCELLED_BEFORE_DISPATCH' ||
-      (!event.code && event.message === '用户已取消')
-    ) {
-      const ticket = getActiveStreamTicket(this);
-      if (!ticket || ticket.isLive()) {
-        this.messageModule.settleStoppedTurn(ticket?.sessionCode);
-      }
-      return;
+    // 先把最后一个loading消息标记为complete
+    const message = this.messageModule.getCurrentLoadingMessage();
+    if (message) {
+      message.status = MessageStatus.Complete;
     }
-    finishLoadingMessages(this.messageModule);
     // 然后创建一个错误消息
     this.messageModule.plusMessage({
       role: MessageRole.Assistant,
@@ -477,7 +445,10 @@ export class AGUIProtocol implements ISSEProtocol {
    */
   handleRunFinishedEvent(event: IRunFinishedEvent) {
     const createdAt = formatEventTimestampToCreatedAt(event.timestamp);
-    const message = finishLoadingMessages(this.messageModule);
+    const message = this.messageModule.getCurrentLoadingMessage();
+    if (message) {
+      message.status = MessageStatus.Complete;
+    }
     // 本轮流式消息在落库前没有 createdAt，用 RUN_FINISHED.timestamp 转成 ISO 后补上；已有时间的历史消息不覆盖
     if (createdAt) {
       applyCreatedAtToCurrentRun(this.messageModule.list.value, createdAt);
@@ -660,7 +631,7 @@ export class AGUIProtocol implements ISSEProtocol {
       return;
     }
     const message = this.messageModule.getCurrentLoadingMessage();
-    if (message?.role === MessageRole.Assistant && !message.toolCalls?.length) {
+    if (message && message.role === MessageRole.Assistant) {
       message.content += event.delta || '';
     } else {
       this.messageModule.plusMessage({
@@ -786,11 +757,15 @@ export class AGUIProtocol implements ISSEProtocol {
    * 处理工具调用参数事件
    */
   handleToolCallArgsEvent(event: IToolCallArgsEvent) {
-    const item = findToolOwner(this.messageModule.list.value, event.toolCallId);
-    const call = item?.toolCalls?.find(tool => tool.id === event.toolCallId);
-    if (call) {
-      call.function.arguments += event.delta;
-    }
+    this.messageModule.list.value.forEach(item => {
+      if (item.role === MessageRole.Assistant && item.toolCalls) {
+        item.toolCalls.forEach(toolCall => {
+          if (toolCall.id === event.toolCallId) {
+            toolCall['function'].arguments += event.delta;
+          }
+        });
+      }
+    });
   }
 
   /**
@@ -802,20 +777,19 @@ export class AGUIProtocol implements ISSEProtocol {
    * 处理工具调用结束事件
    */
   handleToolCallEndEvent(event: IToolCallEndEvent) {
-    const owner = findToolOwner(this.messageModule.list.value, event.toolCallId);
-    if (owner?.status === MessageStatus.Streaming) {
-      owner.status = MessageStatus.Pending;
-    }
+    this.messageModule.list.value.forEach(item => {
+      if (item.role === MessageRole.Assistant && item.toolCalls) {
+        if (item.toolCalls.some(toolCall => toolCall.id === event.toolCallId)) {
+          item.status = MessageStatus.Complete;
+        }
+      }
+    });
   }
 
   /**
    * 处理工具调用结果事件
    */
   handleToolCallResultEvent(event: IToolCallResultEvent) {
-    const owner = findToolOwner(this.messageModule.list.value, event.toolCallId);
-    if (owner && owner.status !== MessageStatus.Stop) {
-      owner.status = event.isError ? MessageStatus.Error : MessageStatus.Complete;
-    }
     this.messageModule.plusMessage({
       role: MessageRole.Tool,
       content: event.content,
