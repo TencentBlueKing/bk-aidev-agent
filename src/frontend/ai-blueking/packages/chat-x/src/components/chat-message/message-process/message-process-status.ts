@@ -49,7 +49,7 @@ export const isMessageGenerating = (status?: MessageStatus) =>
 
 /**
  * 生成中统一显示「处理中」。
- * 终态文案看最后一条：失败 / 停止 / 禁用各自独立，其余归为「已完成」。
+ * 停止标记可能早于工具结果，其他终态沿用最后一条消息的状态。
  */
 export const resolveProcessLabelKey = (
   messages: readonly { status?: MessageStatus }[],
@@ -58,11 +58,12 @@ export const resolveProcessLabelKey = (
   if (generating) {
     return '处理中';
   }
+  if (messages.some(message => message.status === MessageStatus.Stop)) {
+    return '已停止';
+  }
   switch (messages.at(-1)?.status) {
     case MessageStatus.Error:
       return '失败';
-    case MessageStatus.Stop:
-      return '已停止';
     case MessageStatus.Disabled:
       return '已禁用';
     default:

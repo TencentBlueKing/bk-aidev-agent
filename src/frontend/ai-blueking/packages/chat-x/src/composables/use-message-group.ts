@@ -102,6 +102,16 @@ export const useMessageGroup = (options: {
    */
   const isShareMode = shallowRef(false);
 
+  // 历史快照中 END 后可能只有取消终态，缺少 RESULT 的工具应随该轮停止。
+  const settleGroup = (messages: Message[]) => {
+    if (!messages.some(message => message.status === MessageStatus.Stop)) return messages;
+    return messages.map(message =>
+      message.role === MessageRole.Assistant && message.toolCalls?.some(call => !call.toolMessage)
+        ? { ...message, status: MessageStatus.Stop }
+        : message,
+    );
+  };
+
   watchEffect(() => {
     let assistantMessages: Message[] = [];
     const list: MessageGroup[] = [];
@@ -117,7 +127,7 @@ export const useMessageGroup = (options: {
       if (message.role === MessageRole.User || isForkInfo) {
         if (assistantMessages.length > 0) {
           list.push({
-            messages: assistantMessages,
+            messages: settleGroup(assistantMessages),
             type: MessageRole.Assistant,
             isHover: false,
             checked: false,
@@ -137,7 +147,7 @@ export const useMessageGroup = (options: {
       }
 
       if (message.role === MessageRole.Tool) {
-        const assistantToolMessage = options.messages.value.find(
+        const assistantToolMessage = assistantMessages.findLast(
           m => m.role === MessageRole.Assistant && m.toolCalls?.some(t => t.id === message.toolCallId),
         ) as AssistantMessage | undefined;
         if (assistantToolMessage) {
@@ -155,7 +165,7 @@ export const useMessageGroup = (options: {
     }
     if (assistantMessages.length > 0) {
       list.push({
-        messages: assistantMessages,
+        messages: settleGroup(assistantMessages),
         type: MessageRole.Assistant,
         isHover: false,
         checked: false,

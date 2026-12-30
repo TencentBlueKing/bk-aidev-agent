@@ -583,3 +583,34 @@ describe('useMessageGroup', () => {
     });
   });
 });
+
+it('停止只结算当前轮未返回的工具，重用调用 ID 不覆盖历史结果', async () => {
+  const tool = (id: string) =>
+    createAssistantMessage(id, '', {
+      toolCalls: [{ id: 'shared', type: MessageContentType.Function, function: { name: 'search', arguments: '{}' } }],
+    });
+  const { messageGroups } = setupMessageGroup([
+    tool('a'),
+    createToolMessage('r1', 'shared'),
+    createUserMessage('b'),
+    tool('c'),
+    createAssistantMessage('finished', '', {
+      toolCalls: [{ id: 'done', type: MessageContentType.Function, function: { name: 'search', arguments: '{}' } }],
+    }),
+    createToolMessage('result', 'done'),
+    createAssistantMessage('stop', '用户已取消', { status: MessageStatus.Stop }),
+    createUserMessage('d'),
+    tool('e'),
+    createToolMessage('r2', 'shared'),
+  ]);
+  await nextTick();
+  const owner = (index: number) => messageGroups.value[index].messages[0] as AssistantMessage;
+  expect(owner(0).toolCalls?.[0].toolMessage?.id).toBe('r1');
+  const finished = messageGroups.value[2].messages[1] as AssistantMessage;
+  expect(finished.status).toBe(MessageStatus.Complete);
+  expect(finished.toolCalls?.[0].toolMessage?.id).toBe('result');
+  expect(owner(2).status).toBe(MessageStatus.Stop);
+  expect(owner(2).toolCalls?.[0].toolMessage).toBeUndefined();
+  expect(owner(4).toolCalls?.[0].toolMessage?.id).toBe('r2');
+  expect(owner(4).status).toBe(MessageStatus.Complete);
+});
