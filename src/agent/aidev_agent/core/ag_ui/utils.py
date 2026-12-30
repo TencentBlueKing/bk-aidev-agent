@@ -338,6 +338,10 @@ def _record_to_agui_message(
     if role in (PromptRole.ASSISTANT.value, PromptRole.AI.value, PromptRole.PAUSE.value):
         # ai/pause 均归一 assistant（与装配侧 _convert_contents pause→assistant + convert 链 case ASSISTANT|AI 两域统一）
         tool_calls = _extract_agui_tool_calls(_read_field(record, "tool_calls"))
+        if _read_field(record, "finish_reason") == "cancelled" or (
+            status == "error" and record.get("content") == "用户已取消"
+        ):
+            status = "stop"
         return AGUIAssistantMessage(
             id=msg_id,
             role="assistant",

@@ -28,7 +28,7 @@ from ...telemetry.genai_contract import (
     build_subject_attributes,
     safe_error_type,
 )
-from ...telemetry.turn_context import get_turn_telemetry
+from ...telemetry.turn_context import TurnTelemetryState, get_turn_telemetry
 
 DEFAULT_SESSION_HEADER = "X-AIDev-Runtime-Session"
 _PROPAGATOR = TraceContextTextMapPropagator()
@@ -362,18 +362,23 @@ class PlatformModelProxy:
                             span or logical_span,
                             can_switch and attempt == 0,
                             observer=observer,
+                            turn_state=turn_state,
                         )
                         if isinstance(result, web.StreamResponse):
                             logical_span.set_attribute("http.response.status_code", result.status)
                             observer.finish()
+                            if stream_error_type == "cancelled":
+                                logical_span.set_attribute("gen_ai.response.status", "cancelled")
+                                return result
                             failed = (
                                 result.status >= 400
                                 or stream_error_type is not None
                                 or observer.embedded_error_type is not None
                             )
-                            err_type = stream_error_type or observer.embedded_error_type
-                            if failed and not err_type and result.status >= 400:
-                                err_type = f"HTTP_{result.status}"
+                            # 已收到的上游失败比后续下游断开更能说明请求失败的原因。
+                            err_type = observer.embedded_error_type or (
+                                f"HTTP_{result.status}" if result.status >= 400 else stream_error_type
+                            )
                             if use_standard_contract:
                                 resp_attrs = observer.build_response_attributes(failed=failed, error_type=err_type)
                                 _set_span_attributes(logical_span, resp_attrs)
@@ -442,11 +447,16 @@ class PlatformModelProxy:
         can_switch: bool,
         *,
         observer: ChatResponseObserver | None = None,
+        turn_state: TurnTelemetryState | None = None,
     ) -> tuple[web.StreamResponse | str, str | None]:
         """返回 (已转发响应或唯一授权下一跳模型, 断流等响应期安全错误类型)。"""
 
         async def fallback(reason: str) -> str | None:
-            if request.transport is None or request.transport.is_closing():
+            if (
+                (turn_state and turn_state.user_stop_requested)
+                or request.transport is None
+                or request.transport.is_closing()
+            ):
                 return None
             target = await resolve_fallback(
                 self.client,
@@ -455,7 +465,13 @@ class PlatformModelProxy:
                 body,
                 headers,
             )
-            if target and request.transport is not None and not request.transport.is_closing() and self.route is route:
+            if (
+                target
+                and not (turn_state and turn_state.user_stop_requested)
+                and request.transport is not None
+                and not request.transport.is_closing()
+                and self.route is route
+            ):
                 with _TRACER.start_as_current_span(
                     "adapter.model.fallback", attributes={"aidev.reason": reason, "gen_ai.request.model": target}
                 ):
@@ -497,11 +513,14 @@ class PlatformModelProxy:
                     if value := upstream.headers.get(name):
                         resp_headers[name] = value
                 response = web.StreamResponse(status=status, headers=resp_headers)
-                await response.prepare(request)
+                if prefix and observer is not None:
+                    observer.feed(bytes(prefix))
                 downstream_error: ConnectionError | None = None
-                if prefix:
-                    if observer is not None:
-                        observer.feed(bytes(prefix))
+                try:
+                    await response.prepare(request)
+                except ConnectionError as exc:
+                    downstream_error = exc
+                if prefix and downstream_error is None:
                     try:
                         await response.write(prefix)
                     except ConnectionError as exc:
@@ -527,6 +546,20 @@ class PlatformModelProxy:
                             return response, None
                     if request.transport is not None:
                         request.transport.close()
+                    # 只归类本轮主动停止后的下游写断开，保留上游 HTTP、SSE 和读取错误。
+                    if (
+                        turn_state
+                        and turn_state.user_stop_requested
+                        and status == 200
+                        and observer is not None
+                        and observer.embedded_error_type is None
+                    ):
+                        if span is not None:
+                            span.set_attribute("gen_ai.response.status", "cancelled")
+                        return response, "cancelled"
+                    if span is not None and status < 400:
+                        embedded = observer.embedded_error_type if observer is not None else None
+                        span.set_status(trace.Status(trace.StatusCode.ERROR, embedded or "client_disconnected"))
                     return response, safe_error_type(downstream_error, "ClientDisconnected")
                 return response, None
         except (httpx.HTTPError, ConnectionError) as exc:

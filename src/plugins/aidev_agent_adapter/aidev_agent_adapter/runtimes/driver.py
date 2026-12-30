@@ -9,10 +9,18 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .acp import ACPRuntime
+from .base import RuntimeSpec
+from .hermes.acp import HermesACP
 from .hermes.edit_permission import can_edit, has_explicit_denial
 from .hermes.resident import HermesGateway
-from .hermes.spec import observer_revision
+from .hermes.spec import HermesSpec, observer_revision
+from .openclaw.acp import OpenClawACP
 from .openclaw.reload import ResidentGateway
+from .openclaw.spec import OpenClawSpec
+from .opencode.acp import OpenCodeACP
+from .opencode.spec import OpenCodeSpec
+from .pi.spec import PiSpec
 from ..enums import EngineType
 
 if TYPE_CHECKING:
@@ -206,28 +214,51 @@ class PiDriver(EngineDriver):
         return selected is None or bool(selected)
 
 
-_DRIVERS: dict[str, EngineDriver] = {
-    EngineType.OPENCLAW: OpenClawDriver(),
-    EngineType.OPENCODE: OpenCodeDriver(),
-    EngineType.HERMES: HermesDriver(),
-    EngineType.PI: PiDriver(),
-}
+@dataclass(frozen=True)
+class EngineProvider:
+    engine: EngineType
+    driver: EngineDriver
+    spec: RuntimeSpec
+    runtime: type[ACPRuntime]
+
+    def __post_init__(self):
+        if self.engine != self.driver.engine or self.engine != self.spec.engine:
+            raise ValueError("engine provider mismatch")
+
+    def create_runtime(self) -> ACPRuntime:
+        return self.runtime()
 
 
-def get_engine_driver(engine: str) -> EngineDriver:
+_PROVIDERS: dict[str, EngineProvider] = {}
+for provider in (
+    EngineProvider(EngineType.OPENCLAW, OpenClawDriver(), OpenClawSpec(), OpenClawACP),
+    EngineProvider(EngineType.OPENCODE, OpenCodeDriver(), OpenCodeSpec(), OpenCodeACP),
+    EngineProvider(EngineType.HERMES, HermesDriver(), HermesSpec(), HermesACP),
+    EngineProvider(EngineType.PI, PiDriver(), PiSpec(), ACPRuntime),
+):
+    if provider.engine in _PROVIDERS:
+        raise ValueError("duplicate engine provider")
+    _PROVIDERS[provider.engine] = provider
+
+
+def get_provider(engine: str) -> EngineProvider:
     try:
-        return _DRIVERS[engine]
+        return _PROVIDERS[engine]
     except KeyError:
         raise ValueError(f"unsupported runtime engine: {engine}") from None
 
 
+def get_engine_driver(engine: str) -> EngineDriver:
+    return get_provider(engine).driver
+
+
 def all_engine_drivers() -> tuple[EngineDriver, ...]:
-    return tuple(_DRIVERS.values())
+    return tuple(provider.driver for provider in _PROVIDERS.values())
 
 
 def all_runtime_subdirs() -> frozenset[str]:
     """汇总公共与全部已注册引擎声明的运行态子目录，供 ConfigSynchronizer 跳过权限回收。"""
     subdirs = set(COMMON_RUNTIME_SUBDIRS)
-    for driver in _DRIVERS.values():
+    for driver in all_engine_drivers():
         subdirs.update(driver.runtime_subdirs)
     return frozenset(subdirs)

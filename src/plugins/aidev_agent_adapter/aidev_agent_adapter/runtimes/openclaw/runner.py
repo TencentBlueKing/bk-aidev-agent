@@ -51,6 +51,7 @@ from ...packages.storage import (
 from ...protocols.models import Settings
 from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
+from ...services.managed import enter_generation
 from ...services.proxies import (
     CredentialStore,
     ModelRoute,
@@ -633,7 +634,7 @@ async def prepare_generation(
         if resident is not None:
             resident.process = gateway
     # 在 Gateway 启动加载期间同步初始化 Adapter（含本地 WAL Journal），完全隐藏初始化耗时。
-    adapter = await stack.enter_async_context(Adapter(settings, snapshot))
+    adapter = await enter_generation(stack, settings, snapshot, Adapter)
     adapter._granted_snapshot_path = getattr(snapshot, "path", None)
     active_adapter[0] = adapter
     if discovery_tracker is not None and isinstance(getattr(adapter, "runtime", None), OpenClawACP):

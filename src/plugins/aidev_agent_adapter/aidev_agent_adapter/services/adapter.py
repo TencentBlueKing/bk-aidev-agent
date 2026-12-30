@@ -1,10 +1,8 @@
 """ACP 客户端与可续传的 AG-UI 事件输出，不包含 Channel Server 协议。"""
 
 import asyncio
-import inspect
 import logging
 import time
-from collections.abc import Callable
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
@@ -18,7 +16,7 @@ from opentelemetry import context, metrics, trace
 
 from .builtin_mcp import knowledge_prompt
 from .config_sync import Snapshot
-from .journal import Journal
+from .managed import ManagedAdapter
 from .vision import (
     PreparedTurnMedia,
     VisionTurnError,
@@ -76,65 +74,31 @@ class ActiveTurn:
     approved_edits: set[str] = field(default_factory=set)
 
 
-class Adapter:
+class Adapter(ManagedAdapter):
     def __init__(self, settings: Settings, snapshot: Snapshot):
+        super().__init__(settings.journal_path, settings.identity)
         self.settings = settings
         self.snapshot = snapshot
-        self._run_signals: dict[str, set[asyncio.Event]] = {}
-        self.journal = Journal(settings.journal_path, settings.identity, on_event=self._notify_run)
         self._stack = AsyncExitStack()
         self._connection = None
         self._process = None
         self._sessions: dict[str, str] = {}
         self._active: dict[str, ActiveTurn] = {}
-        self._stop_requests: set[asyncio.Task] = set()
-        self._tasks: dict[str, asyncio.Task] = {}
-        self._thread_locks: dict[str, list] = {}
         self._connect_lock = asyncio.Lock()
         self._prewarm_sessions = False
         self._prewarm_trace = PrewarmTrace()
         self._standby_session: asyncio.Task[str | None] | None = None
         self._standby_connection = None
-        self._closed = False
         self._granted_snapshot_path: Path | None = None
-        self._unrecoverable: set[str] = set()
-        self._on_session_bound: Callable[[str, str, str], Any] | None = None
         self._persist_sessions = bool(settings.source_revision) or (
             settings.config_source == "agent_info" and not settings.ephemeral_state and settings.version != "draft"
         )
-
-    def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
-        self._on_session_bound = callback
-
-    def can_reuse_configuration(self) -> bool:
-        return not self._active and not self._tasks and not self._stop_requests and not self._closed
 
     def has_active_turn(self) -> bool:
         return bool(self._active)
 
     def unrecovered_discovery_failure(self):
         return self.runtime.unrecovered_discovery_failure()
-
-    async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
-        callback = self._on_session_bound
-        if callback is None:
-            return
-        try:
-            result = callback(thread_id, run_id, remote_session_id)
-            if inspect.isawaitable(result):
-                await result
-        except Exception as exc:
-            logger.warning("Failed to emit session.bound callback: error=%s", type(exc).__name__)
-
-    async def __aenter__(self) -> "Adapter":
-        return self
-
-    async def __aexit__(self, *exc) -> None:
-        await self.close()
-
-    def _notify_run(self, run_id: str) -> None:
-        for signal in self._run_signals.get(run_id, ()):
-            signal.set()
 
     @property
     def working_directory(self) -> Path:
@@ -443,35 +407,10 @@ class Adapter:
             # create_task 复制当前上下文。立即还原接收循环，防止下一轮或其他会话继承模型。
             token = context.attach(context.set_value(SESSION_MODEL, session_model))
             try:
-                self._tasks[run_id] = asyncio.create_task(
-                    self._execute(run_id, thread_id, text, start, images=validated_images)
-                )
+                task = asyncio.create_task(self._execute(run_id, thread_id, text, start, images=validated_images))
             finally:
                 context.detach(token)
-            self._tasks[run_id].add_done_callback(lambda task: self._tasks.pop(run_id, None))
-
-    async def events(self, run_id: str, after: int = 0):
-        """断开消费者不会取消执行；每消费者独立 Event，防止重连并发丢失唤醒或泄漏。"""
-        signal = asyncio.Event()
-        waiters = self._run_signals.setdefault(run_id, set())
-        waiters.add(signal)
-        try:
-            while True:
-                signal.clear()
-                batch = self.journal.replay(run_id, after)
-                for envelope in batch:
-                    after = envelope["sequence"]
-                    yield envelope
-                if batch:
-                    continue
-                if self.journal.terminal(run_id):
-                    return
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(signal.wait(), timeout=0.5)
-        finally:
-            waiters.discard(signal)
-            if not waiters:
-                self._run_signals.pop(run_id, None)
+            self._track_turn(run_id, task)
 
     async def _execute(
         self,
@@ -486,14 +425,8 @@ class Adapter:
         attributes = {**runtime_attributes(), "aidev.run.id": run_id, "aidev.session.code": thread_id}
         queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes=attributes)
         ended = False
-        entry = self._thread_locks.get(thread_id)
-        if entry is None:
-            entry = [asyncio.Lock(), 0]
-            self._thread_locks[thread_id] = entry
-        lock = entry[0]
-        entry[1] += 1
         try:
-            async with lock:
+            async with self._serial_turn(thread_id):
                 queue_span.end()
                 ended = True
                 engine_code = (
@@ -521,9 +454,6 @@ class Adapter:
         finally:
             if not ended:
                 queue_span.end()
-            entry[1] -= 1
-            if entry[1] <= 0 and self._thread_locks.get(thread_id) is entry:
-                self._thread_locks.pop(thread_id, None)
 
     def _check_session_binding(self, thread_id: str, session_id: str) -> None:
         if self.settings.mounted_storage and (
@@ -746,7 +676,10 @@ class Adapter:
                     # 引擎停止工具和模型可能晚于 HTTP 受理。持有原轮锁，停止接收更新和权限请求。
                     grace = 0.5
                     if user_stop:
-                        self._active[session_id].stopping = True
+                        active = self._active[session_id]
+                        active.stopping = True
+                        if active.turn_telemetry is not None:
+                            active.turn_telemetry.user_stop_requested = True
                         grace = _USER_CANCEL_GRACE
                     with suppress(Exception):
                         # 等待终态的取消 RPC 和原轮 prompt共用一个预算，不能让迟到的 RPC 脱离轮次锁。
@@ -771,31 +704,8 @@ class Adapter:
                         task.cancel()
                 await asyncio.gather(prompt, failed, return_exceptions=True)
 
-    async def cancel(self, run_id: str) -> None:
-        task = self._tasks.get(run_id)
-        if task and not task.done():
-            # 只取消目标任务；由持有串行锁的任务向 ACP 发送 cancel。
-            if not task.cancelling():
-                self._stop_requests.add(task)
-                task.add_done_callback(self._stop_requests.discard)
-                task.cancel()
-            # Runner 断连只结束等待，不能再次取消正在收取引擎终态的任务。
-            await asyncio.wait({task})
-            self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
-
-    async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+    async def _before_stop(self) -> None:
         await self._discard_standby()
-        run_ids = list(self._tasks)
-        tasks = list(self._tasks.values())
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        try:
-            for run_id in run_ids:
-                self.journal.abort(run_id, "EXECUTION_UNKNOWN", "Adapter stopped")
-            await self._stack.aclose()
-        finally:
-            self.journal.close()
+
+    async def _release_runtime(self) -> None:
+        await self._stack.aclose()

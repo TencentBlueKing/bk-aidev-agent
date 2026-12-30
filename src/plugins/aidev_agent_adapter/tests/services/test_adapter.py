@@ -459,6 +459,7 @@ async def test_acp_late_stop_keeps_session_and_serializes_turns(adapter, engine,
             connection.first_started.set()
             await connection.finish_first.wait()
             return SimpleNamespace(stop_reason="cancelled")
+        assert not adapter._active[session_id].turn_telemetry.user_stop_requested
         return SimpleNamespace(stop_reason="end_turn")
 
     connection.prompt = AsyncMock(side_effect=prompt)
@@ -466,6 +467,7 @@ async def test_acp_late_stop_keeps_session_and_serializes_turns(adapter, engine,
     await asyncio.wait_for(connection.first_started.wait(), 1)
     stop = asyncio.create_task(adapter.cancel("r1"))
     await asyncio.wait_for(connection.cancel_entered.wait(), 1)
+    assert adapter._active["controlled-session"].turn_telemetry.user_stop_requested
     await adapter.submit("r2", "t1", "next")
     await asyncio.sleep(0.6)
     assert not stop.done()
@@ -836,3 +838,17 @@ async def test_direct_gateway_dispatch_to_model_proxy(adapter, phase_trace):
     assert prepared.end_time <= first.start_time <= sent[0] <= first.end_time <= upstream[0] < sent[1]
     records = relay.drain(100)
     assert {first.name, "openclaw.acp.connect", "openclaw.acp.prewarm.wait"} <= {r["name"] for r in records}
+
+
+@pytest.mark.parametrize("engine", [EngineType.HERMES, EngineType.OPENCODE, EngineType.OPENCLAW])
+async def test_acp_close_interrupts_pending_cancel_rpc(adapter, engine, controlled_connection):
+    journal_path, identity = adapter.settings.journal_path, adapter.settings.identity
+    adapter.settings.engine = engine
+    await adapter.submit("r1", "t1", "first")
+    await asyncio.wait_for(controlled_connection.first_started.wait(), 1)
+    stop = asyncio.create_task(adapter.cancel("r1"))
+    await asyncio.wait_for(controlled_connection.cancel_entered.wait(), 1)
+    await asyncio.wait_for(adapter.close(), 1)
+    await stop
+    with Journal(journal_path, identity) as journal:
+        assert journal.replay("r1")[-1]["event"]["code"] == "EXECUTION_UNKNOWN"

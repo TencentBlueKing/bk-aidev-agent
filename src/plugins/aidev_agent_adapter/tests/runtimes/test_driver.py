@@ -16,6 +16,7 @@ from aidev_agent_adapter.runtimes.driver import (
     COMMON_RUNTIME_SUBDIRS,
     EngineCapabilities,
     EngineDriver,
+    EngineProvider,
     EngineTier,
     HermesDriver,
     OpenClawDriver,
@@ -24,8 +25,10 @@ from aidev_agent_adapter.runtimes.driver import (
     all_engine_drivers,
     all_runtime_subdirs,
     get_engine_driver,
+    get_provider,
 )
 from aidev_agent_adapter.runtimes.hermes.spec import observer_revision
+from aidev_agent_adapter.runtimes.specs import create_acp_runtime, get_runtime_spec
 from aidev_agent_adapter.services import adapter as adapter_mod
 from aidev_agent_adapter.services import config_sync as config_sync_mod
 from aidev_agent_adapter.services.config_sync import ConfigSynchronizer
@@ -226,3 +229,24 @@ async def test_offline_defaults_upgrade_legacy_snapshot_and_preserve_tamper_chec
     (upgraded.path / config_file).write_text("tampered\n", encoding="utf-8")
     with pytest.raises(ValueError, match="managed snapshot was modified"):
         await syncer.sync()
+
+
+@pytest.mark.parametrize("engine", [EngineType.OPENCLAW, EngineType.OPENCODE, EngineType.HERMES, EngineType.PI])
+def test_provider_creates_independent_runtimes(engine):
+    provider = get_provider(engine)
+    assert provider.engine == provider.spec.engine == provider.driver.engine == engine
+    assert get_runtime_spec(engine) is provider.spec
+    assert get_engine_driver(engine) is provider.driver
+    runtime = create_acp_runtime(engine)
+    assert type(runtime) is provider.runtime
+    assert runtime is not create_acp_runtime(engine)
+
+
+@pytest.mark.parametrize(
+    ("driver_engine", "spec_engine"), [(EngineType.HERMES, EngineType.PI), (EngineType.PI, EngineType.HERMES)]
+)
+def test_provider_rejects_inconsistent_engine(driver_engine, spec_engine):
+    driver = get_provider(driver_engine).driver
+    spec = get_provider(spec_engine).spec
+    with pytest.raises(ValueError, match="mismatch"):
+        EngineProvider(EngineType.PI, driver, spec, get_provider(EngineType.PI).runtime)
