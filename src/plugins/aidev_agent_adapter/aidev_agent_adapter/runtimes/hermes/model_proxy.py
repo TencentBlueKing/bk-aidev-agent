@@ -3,10 +3,12 @@
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import yaml
 
+from .install_home import local_config_port
 from ...packages.isolation import engine_identity
 from ...packages.storage import engine_writable_directory
 from ...protocols.models import Settings
@@ -39,7 +41,13 @@ def model_proxy_port(settings: Settings) -> int:
         engine_writable_directory(settings.state_root / "hermes-runtime", boundary=settings.state_root) / "config.yaml"
     )
     if config.is_symlink():
-        raise ValueError("unexpected Hermes config symlink")
+        # Read only the link text. Even a fresh sandbox with no local files
+        # must bind the original session port before rendering the next config.
+        return local_config_port(config.readlink(), settings.root.absolute() / "hermes-assets/current")
+    return configured_port(config)
+
+
+def configured_port(config: Path) -> int:
     if config.exists():
         if config.stat().st_size > _MAX_HERMES_CONFIG_BYTES:
             return 18791

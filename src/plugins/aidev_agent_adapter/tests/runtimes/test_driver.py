@@ -139,6 +139,7 @@ def test_runtime_subdirs_aggregated_from_all_drivers():
         "opencode-data",
         "opencode-cache",
         "opencode-tmp",
+        "hermes-assets",
         "hermes-runtime",
         "hermes-tmp",
         "hermes-cache",

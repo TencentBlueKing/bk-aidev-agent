@@ -10,6 +10,8 @@ import yaml
 
 from .builtin_plugin import PLUGIN_NAME
 from .install_home import install as _install
+from .install_home import publish_local
+from .model_proxy import configured_port
 from .spec import HermesSpec
 from ..assets import copy_resource
 from ...packages.isolation import engine_identity, grant_engine_readonly_access, wrap_engine_command
@@ -25,7 +27,8 @@ def prepare_runtime_home(
         raise ValueError("unexpected Hermes snapshot symlink")
     # The privileged staging parent must be exclusively controlled by the adapter.
     isolated = engine_identity() is not None
-    staging = staging_root if isolated and staging_root is not None else root
+    staging = staging_root if staging_root is not None else root
+    persistent = staging.absolute() != root.absolute()
     if isolated:
         if staging.is_symlink():
             raise ValueError("unsafe Hermes staging directory")
@@ -58,11 +61,16 @@ def prepare_runtime_home(
                 server["url"] = url
                 server.pop("headers", None)
             config_path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+        local = None
+        if persistent:
+            local = engine_writable_directory(staging / "hermes-assets", boundary=staging, recursive=False)
+            port = configured_port(config_path)
         if isolated:
             grant_engine_readonly_access(stage, boundary=staging)
             # Hot upgrades use a private PYTHONPATH. Feed this version's packaged
             # helper directly so the child cannot import a stale wheel or project code.
-            command = [sys.executable, "-I", "-S", "-", str(home), str(stage), *names]
+            args = ["--local", str(local), str(port)] if local else names
+            command = [sys.executable, "-I", "-S", "-", str(home), str(stage), *args]
             with Path(__file__).with_name("install_home.py").open("rb") as helper:
                 subprocess.run(
                     wrap_engine_command(command),
@@ -72,6 +80,8 @@ def prepare_runtime_home(
                     stdin=helper,
                     start_new_session=True,
                 )
+        elif local:
+            publish_local(home, stage, local, port)
         else:
             backup = Path(directory) / "previous"
             backup.mkdir()

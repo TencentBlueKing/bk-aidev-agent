@@ -151,7 +151,7 @@ class HermesDriver(EngineDriver):
         supports_mcp_proxy=True,
         supports_platform_model=True,
     )
-    runtime_subdirs = frozenset({"hermes-runtime", "hermes-tmp", "hermes-cache"})
+    runtime_subdirs = frozenset({"hermes-assets", "hermes-runtime", "hermes-tmp", "hermes-cache"})
 
     def edit_permission(
         self, root: Path | None, call: ToolCallUpdate, options: list[PermissionOption], approved: set[str]

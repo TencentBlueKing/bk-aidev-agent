@@ -231,12 +231,14 @@ def test_persistent_hermes_stages_outside_user_volume(settings, tmp_path, monkey
     def run(args, **kwargs):
         assert args[0] == "drop"
         assert Path(args[6]).is_relative_to(settings.root)
+        assert args[7:] == ["--local", str(settings.root / "hermes-assets"), "18791"]
         return original(args[1:], **kwargs)
 
     monkeypatch.setattr(home, "wrap_engine_command", lambda args: ["drop", *args])
     monkeypatch.setattr(home.subprocess, "run", run)
     target = home.prepare_runtime_home(settings.state_root, snapshot, staging_root=settings.root)
     assert target == volume / "hermes-runtime"
+    assert (target / "SOUL.md").readlink() == settings.root / "hermes-assets/current/SOUL.md"
     (target / "state.db").write_bytes(b"keep")
     (snapshot / "SOUL.md").write_text("v2")
     home.prepare_runtime_home(settings.state_root, snapshot, staging_root=settings.root)
