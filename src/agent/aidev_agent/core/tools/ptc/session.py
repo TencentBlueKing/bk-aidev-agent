@@ -274,11 +274,12 @@ class PtcSessionManager:
                         timeout=2,
                     )
 
-    def _charge_result(self, value):
+    def _charge_result(self, value) -> int:
         size = len(encode(value))
         if self._cached_bytes + size > self.settings.max_cached_bytes:
             raise PtcError("RESULT_BUDGET_EXCEEDED", "PTC Runtime result cache budget exceeded")
         self._cached_bytes += size
+        return size
 
     async def _exchange(self, request, deadline):
         with recording_span(
@@ -426,6 +427,7 @@ class PtcSessionManager:
             },
         )
         acknowledged = 0
+        call_bytes = 0
         try:
             while True:
                 event = validate_event(await self._exchange(request, deadline), record.execution_id, record.instance_id)
@@ -475,7 +477,7 @@ class PtcSessionManager:
                     encode(response, self.settings.max_result_bytes)
                     if finalize is not None:
                         self._observe_call(event, response, finalize)
-                    self._charge_result(response)
+                    call_bytes += self._charge_result(response)
                     record.calls[call_id] = (identity, response)
                 acknowledged = event["seq"]
                 request = self._request(record, "resume", call_id=call_id, result=response, after_seq=acknowledged)
@@ -496,7 +498,9 @@ class PtcSessionManager:
                     )
             raise
         finally:
+            # 只释放本次子调用的缓存占用，终态结果仍需保留用于重放。
             record.calls.clear()
+            self._cached_bytes -= call_bytes
             if finalize is not None:
                 with self._lock, contextlib.suppress(Exception):
                     if not self._closed.is_set():
