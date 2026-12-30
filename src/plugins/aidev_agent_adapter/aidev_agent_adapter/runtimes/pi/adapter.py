@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import inspect
 import json
 import logging
 import os
@@ -12,7 +11,6 @@ import signal
 import stat
 import time
 import uuid
-from collections.abc import Callable
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +50,7 @@ from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute, knowledge_prompt
 from ...services.config_sync import Snapshot
 from ...services.journal import Journal
 from ...services.proxies import runtime_mcp_config
+from ...services.session_manager import SessionManager
 from ...services.tool_runtime import DiscoveryTracker
 from ...services.vision import (
     VisionTurnError,
@@ -707,17 +706,15 @@ class _SessionUnrecoverableError(RuntimeError):
     """持久化 Pi 会话无法恢复时抛出，阻止静默重建会话导致历史丢失。"""
 
 
-class PiAdapter:
+class PiAdapter(SessionManager):
     """与 serve_runner 协议完全兼容的 Pi RPC 适配器。"""
 
     _SHUTDOWN_STDIN_TIMEOUT: float = 3.0
     _SHUTDOWN_TERM_TIMEOUT: float = 2.0
 
     def __init__(self, settings: Settings, snapshot: Snapshot):
-        self.settings = settings
+        super().__init__(settings)
         self.snapshot = snapshot
-        self._run_signals: dict[str, set[asyncio.Event]] = {}
-        self.journal = Journal(settings.journal_path, settings.identity, on_event=self._notify_run)
         self._stack = AsyncExitStack()
         self._stack_active = False
         self._process: asyncio.subprocess.Process | None = None
@@ -734,36 +731,12 @@ class PiAdapter:
         self._tool_registry: _PiToolRegistryServer | None = None
         self._registered_tools: _PiRegisteredTools | None = None
         self._connect_lock = asyncio.Lock()
-        self._turn_lock = asyncio.Lock()
-        self._stop_requests: set[asyncio.Task] = set()
-        self._tasks: dict[str, asyncio.Task] = {}
-        self._unrecoverable: set[str] = set()
-        self._on_session_bound: Callable[[str, str, str], Any] | None = None
-        self._closed = False
-
-    def set_session_bound_callback(self, callback: Callable[[str, str, str], Any] | None) -> None:
-        self._on_session_bound = callback
-
-    async def _emit_session_bound(self, thread_id: str, run_id: str, remote_session_id: str) -> None:
-        callback = self._on_session_bound
-        if callback is None:
-            return
-        try:
-            result = callback(thread_id, run_id, remote_session_id)
-            if inspect.isawaitable(result):
-                await result
-        except Exception as exc:
-            logger.warning("Failed to emit Pi session.bound callback: error=%s", type(exc).__name__)
 
     async def __aenter__(self) -> "PiAdapter":
         return self
 
     async def __aexit__(self, *exc) -> None:
         await self.close()
-
-    def _notify_run(self, run_id: str) -> None:
-        for waiter in self._run_signals.get(run_id, ()):
-            waiter.set()
 
     @property
     def working_directory(self) -> Path:
@@ -1137,8 +1110,7 @@ class PiAdapter:
                 require_existing=require_existing,
             )
         )
-        self._tasks[run_id] = task
-        task.add_done_callback(lambda _done, key=run_id: self._tasks.pop(key, None))
+        self._track_turn(run_id, task)
 
     def _validate_session_file(self, candidate: object) -> str | None:
         if not isinstance(candidate, str) or not candidate or self._pi_home is None:
@@ -1243,7 +1215,7 @@ class PiAdapter:
         queue_span = tracer.start_span("turn.queue", start_time=queued_ns, attributes=span_attrs)
         queue_ended = False
         try:
-            async with self._turn_lock:
+            async with self._serial_turn(None):
                 queue_span.end()
                 queue_ended = True
                 session_dir = self.session_directory(thread_id)
@@ -1401,50 +1373,12 @@ class PiAdapter:
             _PI_RUNS.add(1, {**attrs, "outcome": outcome})
             _PI_RUN_DURATION.record(time.monotonic() - started, {**attrs, "outcome": outcome})
 
-    async def cancel(self, run_id: str) -> None:
-        task = self._tasks.get(run_id)
-        if task is not None and not task.done():
-            if not task.cancelling():
-                self._stop_requests.add(task)
-                task.add_done_callback(self._stop_requests.discard)
-                task.cancel()
-            await asyncio.wait({task})
-            self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
-
-    async def events(self, run_id: str, after: int = 0):
-        signal = asyncio.Event()
-        self._run_signals.setdefault(run_id, set()).add(signal)
-        cursor = after
-        try:
-            while True:
-                signal.clear()
-                batch = self.journal.replay(run_id, cursor)
-                for row in batch:
-                    cursor = row["sequence"]
-                    yield row
-                if batch:
-                    continue
-                if self.journal.terminal(run_id):
-                    break
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(signal.wait(), timeout=0.5)
-        finally:
-            waiters = self._run_signals.get(run_id)
-            if waiters is not None:
-                waiters.discard(signal)
-                if not waiters:
-                    self._run_signals.pop(run_id, None)
-
     async def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
-        run_ids = list(self._tasks)
-        for task in list(self._tasks.values()):
-            if not task.done():
-                task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
-        self._tasks.clear()
-        for run_id in run_ids:
-            self.journal.abort(run_id, "EXECUTION_UNKNOWN", "Adapter stopped")
-        await self._reset_process()
-        self.journal.close()
+        try:
+            await self._stop_turns()
+            await self._reset_process()
+        finally:
+            self.journal.close()

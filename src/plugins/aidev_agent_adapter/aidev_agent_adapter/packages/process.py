@@ -304,9 +304,10 @@ async def spawn_isolated_stdio_transport(
     stderr: int | None = asyncio.subprocess.PIPE,
     limit: int | None = None,
     shutdown_timeout: float = 2.0,
+    inherit_defaults: bool = True,
 ) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter, asyncio.subprocess.Process]]:
     """以独立进程组（start_new_session=True）启动 stdio ACP 子进程，并在退出时整组清场。"""
-    merged_env = dict(default_environment())
+    merged_env = dict(default_environment()) if inherit_defaults else {}
     if env:
         merged_env.update(env)
     kwargs: dict[str, Any] = {

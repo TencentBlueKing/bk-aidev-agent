@@ -58,6 +58,7 @@ from ...services.proxies import (
     runtime_mcp_config,
 )
 from ...services.runner import serve_runner
+from ...services.supervisor import RuntimeSupervisor
 from ...services.tool_runtime import DiscoveryTracker
 from ...telemetry import progress
 from ...telemetry.engine_relay import engine_trace_receiver
@@ -633,7 +634,7 @@ async def prepare_generation(
         if resident is not None:
             resident.process = gateway
     # 在 Gateway 启动加载期间同步初始化 Adapter（含本地 WAL Journal），完全隐藏初始化耗时。
-    adapter = await stack.enter_async_context(Adapter(settings, snapshot))
+    adapter = await RuntimeSupervisor.managed_generation(stack, settings, snapshot, Adapter)
     adapter._granted_snapshot_path = getattr(snapshot, "path", None)
     active_adapter[0] = adapter
     if discovery_tracker is not None and isinstance(getattr(adapter, "runtime", None), OpenClawACP):

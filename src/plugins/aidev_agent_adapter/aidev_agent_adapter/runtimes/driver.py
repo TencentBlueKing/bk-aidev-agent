@@ -9,10 +9,19 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .acp import ACPRuntime
+from .base import RuntimeSpec
+from .hermes.acp import HermesACP
 from .hermes.edit_permission import can_edit, has_explicit_denial
 from .hermes.resident import HermesGateway
-from .hermes.spec import observer_revision
+from .hermes.spec import HermesSpec, observer_revision
+from .local_protocols import CodeBuddyClient, CodexClient, LocalProvider
+from .openclaw.acp import OpenClawACP
 from .openclaw.reload import ResidentGateway
+from .openclaw.spec import OpenClawSpec
+from .opencode.acp import OpenCodeACP
+from .opencode.spec import OpenCodeSpec
+from .pi.spec import PiSpec
 from ..enums import EngineType
 
 if TYPE_CHECKING:
@@ -206,28 +215,56 @@ class PiDriver(EngineDriver):
         return selected is None or bool(selected)
 
 
-_DRIVERS: dict[str, EngineDriver] = {
-    EngineType.OPENCLAW: OpenClawDriver(),
-    EngineType.OPENCODE: OpenCodeDriver(),
-    EngineType.HERMES: HermesDriver(),
-    EngineType.PI: PiDriver(),
-}
+@dataclass(frozen=True)
+class EngineProvider:
+    driver: EngineDriver | None = None
+    spec: RuntimeSpec | None = None
+    runtime: type[ACPRuntime] | None = None
+    local: LocalProvider | None = None
+
+    @property
+    def engine(self):
+        return self.driver.engine if self.driver else self.local.command[0]
+
+    def __post_init__(self):
+        if self.driver and (not self.spec or not self.runtime or self.spec.engine != self.driver.engine):
+            raise ValueError("engine provider mismatch")
+        if self.local and self.local.command[0] != self.engine:
+            raise ValueError("local provider mismatch")
 
 
-def get_engine_driver(engine: str) -> EngineDriver:
+_CATALOG = (
+    EngineProvider(OpenClawDriver(), OpenClawSpec(), OpenClawACP),
+    EngineProvider(OpenCodeDriver(), OpenCodeSpec(), OpenCodeACP, LocalProvider(("opencode", "acp"))),
+    EngineProvider(HermesDriver(), HermesSpec(), HermesACP),
+    EngineProvider(PiDriver(), PiSpec(), ACPRuntime),
+    EngineProvider(local=LocalProvider(("agy", "acp"))),
+    EngineProvider(local=LocalProvider(("grok", "agent", "stdio"))),
+    EngineProvider(local=LocalProvider(("codebuddy", "--acp"), CodeBuddyClient, cancel_delay=0.55)),
+    EngineProvider(local=LocalProvider(("codex", "app-server"), CodexClient)),
+)
+_PROVIDERS = {provider.engine: provider for provider in _CATALOG if provider.driver}
+LOCAL_PROVIDERS = {provider.engine: provider.local for provider in _CATALOG if provider.local}
+
+
+def get_provider(engine: str) -> EngineProvider:
     try:
-        return _DRIVERS[engine]
+        return _PROVIDERS[engine]
     except KeyError:
         raise ValueError(f"unsupported runtime engine: {engine}") from None
 
 
+def get_engine_driver(engine: str) -> EngineDriver:
+    return get_provider(engine).driver
+
+
 def all_engine_drivers() -> tuple[EngineDriver, ...]:
-    return tuple(_DRIVERS.values())
+    return tuple(provider.driver for provider in _PROVIDERS.values())
 
 
 def all_runtime_subdirs() -> frozenset[str]:
     """汇总公共与全部已注册引擎声明的运行态子目录，供 ConfigSynchronizer 跳过权限回收。"""
     subdirs = set(COMMON_RUNTIME_SUBDIRS)
-    for driver in _DRIVERS.values():
+    for driver in all_engine_drivers():
         subdirs.update(driver.runtime_subdirs)
     return frozenset(subdirs)

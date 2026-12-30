@@ -20,10 +20,9 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 from . import upgrade
 from .adapter import Adapter
-from .config_sync import ConfigSynchronizer
-from .tool_runtime import BuiltinRoute, ToolRuntime
-from ..api.bk_aidev import PlatformClient
-from ..protocols.models import ReloadConfiguration, Settings
+from .managed import registration_settings as _registration_settings
+from .managed import reuse_configuration
+from ..protocols.models import ReloadConfiguration
 from ..telemetry import progress
 from ..telemetry.otel import SERVING_PARENT, drain_relay_spans, relay_enabled, restore_relay_spans
 from ..telemetry.startup import startup_span
@@ -474,72 +473,6 @@ def _restart_timings():
     if not start <= end <= now:
         return {}
     return {"exit_ms": (end - start) // 1_000_000, "restart_ms": (now - end) // 1_000_000}
-
-
-async def reuse_configuration(settings: Settings, change: dict, refresh) -> str:
-    """在已排空的轮次之间重新鉴权。候选校验完成前不改动当前代次。"""
-    if not change.get("allow_config_reuse") or not settings._effective_config or change.get("mcp"):
-        return "unverified"
-    version = change.get("credential_version")
-    if refresh is None or version is None or not change.get("agent_version"):
-        return "legacy"
-    if version < settings._credential_version or (
-        version == settings._credential_version
-        and change["access_token"].strip() != settings.access_token.get_secret_value()
-    ):
-        return "credential_conflict"
-    if any(
-        key.startswith("AIDEV_MCP_")
-        or key
-        in {
-            "OPENCLAW_MODEL_KEY",
-            "OPENCLAW_APP_AUTH",
-            "AIDEV_ACCESS_TOKEN",
-            "AIDEV_HERMES_MODEL_TOKEN",
-            "AIDEV_HERMES_APP_AUTH",
-        }
-        for key in settings.engine_env
-    ):
-        return "embedded_credentials"
-    candidate = _registration_settings(settings, change).model_copy(deep=True)
-    candidate._effective_config = None
-    try:
-        async with asyncio.timeout(0.8):
-            client = PlatformClient(candidate)
-            try:
-                bundle = await client.fetch_agent_info()
-                await ConfigSynchronizer.fingerprint_skills(client, bundle.skills)
-                if bundle.runtime_generation and bundle.runtime_tools and candidate._effective_config:
-                    if "tool_catalog" not in settings._effective_config:
-                        return "dynamic_dependencies"
-                    runtime = ToolRuntime(BuiltinRoute(candidate, bundle.runtime_generation), None)
-                    candidate._effective_config["tool_catalog"] = await runtime.probe_catalog()
-            finally:
-                await client.close()
-    except Exception as exc:
-        logger.info("Configuration probe unavailable error=%s", type(exc).__name__)
-        return "probe_failed"
-    if not candidate._effective_config:
-        return "dynamic_dependencies"
-    if not settings._effective_config or candidate._effective_config.keys() != settings._effective_config.keys():
-        return "dynamic_dependencies"
-    for key, digest in settings._effective_config.items():
-        if candidate._effective_config.get(key) != digest:
-            return key
-    return "equivalent"
-
-
-def _registration_settings(settings, change):
-    if not change:
-        return settings
-    return settings.model_copy(
-        update={
-            "version": change["agent_version"],
-            "generation": change["generation"],
-            "source_revision": change["revision"],
-            "access_token": SecretStr(change["access_token"]),
-        }
-    )
 
 
 async def serve_runner(

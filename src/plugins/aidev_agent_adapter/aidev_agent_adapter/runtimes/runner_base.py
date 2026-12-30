@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from opentelemetry import context, trace
+from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
@@ -29,9 +29,10 @@ from ..services.config_sync import ConfigSynchronizer, Snapshot
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.proxies.mcp_proxy import resident_mcp_listener
 from ..services.runner import serve_runner
+from ..services.supervisor import RuntimeSupervisor
 from ..services.upgrade import RestartAdapter
 from ..telemetry import progress
-from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export, platform_engine_export
+from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_extra_trace_targets
 from ..telemetry.startup import startup_span
 
@@ -287,35 +288,9 @@ class BaseRuntimeRunner(RuntimeLauncher):
         *,
         credential_store: CredentialStore | None = None,
     ) -> dict | None:
-        snapshot = prepared.snapshot
-        store = credential_store or CredentialStore(settings.access_token.get_secret_value())
-        async with AsyncExitStack() as stack:
-            await stack.enter_async_context(platform_engine_export(prepared.effective_trace_targets))
-            adapter = await stack.enter_async_context(self.create_adapter(settings, snapshot))
-            if proxy is not None:
-                route = self.build_model_route(settings, snapshot, adapter, store)
-                if route is not None:
-                    proxy.route = route
-                    stack.push_async_callback(proxy.route.retire, proxy)
-            await self.after_snapshot_prepared(stack, settings, snapshot, store)
-            refresh_credential = self.make_credential_refresher(store, adapter)
-
-            if prompt is None:
-                with progress.phase("runner.connect"):
-                    token = context.attach(_PROPAGATOR.extract(carrier))
-                    try:
-                        ready_ms = await self.ensure_resident_ready(adapter, settings, None)
-                    finally:
-                        context.detach(token)
-                    return await self.serve_resident(
-                        adapter,
-                        receipt=receipt,
-                        gateway_ready_ms=ready_ms,
-                        startup_trace=carrier,
-                        on_credential_refresh=refresh_credential,
-                    )
-            await self.run_single_prompt(adapter, prompt)
-        return None
+        return await RuntimeSupervisor.run_managed(
+            self, settings, prepared, proxy, carrier, receipt, prompt, credential_store
+        )
 
     def apply_reload_change(
         self,

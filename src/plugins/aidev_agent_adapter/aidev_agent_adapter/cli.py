@@ -12,12 +12,16 @@ from .protocols.models import load_settings
 from .runtimes.registry import run_from_env, run_runtime
 from .services.adapter import Adapter
 from .services.config_sync import ConfigSynchronizer
+from .services.device import run_device
 from .services.journal import Journal
 
 __all__ = ["load_settings", "main", "run"]
 
 
 async def run(args) -> None:
+    if args.action == "device":
+        await run_device(args.config, args.operation)
+        return
     if args.action == "serve":
         if args.config:
             await run_runtime(args.config, None if args.runner else sys.stdin.read())
@@ -78,6 +82,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="AIDev 配置同步、ACP / AG-UI 适配与多 Runtime 启动")
     parser.add_argument("--config", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("device").add_argument("operation", choices=("enroll", "start", "discover", "revoke"))
     sub.add_parser("sync")
     sub.add_parser("watch")
     serve = sub.add_parser("serve")
