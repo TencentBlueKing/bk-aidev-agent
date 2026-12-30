@@ -34,6 +34,33 @@ describe('AGUIProtocol steer_accepted', () => {
     return { protocol, messageModule };
   };
 
+  it('工具 END 后停止，保留 RESULT、正文和后续同 ID 调用', () => {
+    const { protocol, messageModule } = createProtocol();
+    const rows = messageModule.list.value;
+    const start = (toolCallId: string) => {
+      protocol.onMessage({ type: EventType.ToolCallStart, toolCallId, toolCallName: 'search' });
+      protocol.onMessage({ type: EventType.ToolCallEnd, toolCallId });
+    };
+    messageModule.plusMessage({ role: MessageRole.Assistant, content: 'partial', status: MessageStatus.Complete });
+    start('done');
+    protocol.onMessage({ type: EventType.ToolCallResult, toolCallId: 'done', content: 'ok' });
+    start('open');
+    expect(rows.at(-1)?.status).toBe(MessageStatus.Pending);
+    protocol.onMessage({ type: EventType.RunError, code: 'CANCELLED', message: '用户已取消' });
+    expect(rows.map(row => row.status)).toEqual([
+      MessageStatus.Stop,
+      MessageStatus.Complete,
+      MessageStatus.Complete,
+      MessageStatus.Stop,
+    ]);
+    expect(rows[2].content).toBe('ok');
+    messageModule.plusMessage({ role: MessageRole.User, content: 'next', status: MessageStatus.Complete });
+    start('open');
+    protocol.onMessage({ type: EventType.ToolCallResult, toolCallId: 'open', content: 'next result' });
+    expect(rows[3].status).toBe(MessageStatus.Stop);
+    expect(rows.at(-2)?.status).toBe(MessageStatus.Complete);
+  });
+
   it('将 steer_accepted 携带的落库用户消息转换并插入会话末尾', () => {
     const { protocol, messageModule } = createProtocol();
     messageModule.plusMessage({
@@ -879,3 +906,68 @@ describe('AGUIProtocol RUN_STARTED traceId', () => {
   });
 });
 
+describe('AGUIProtocol 取消与并行工具', () => {
+  const setup = () => {
+    const current = ref({ sessionCode: 'a' });
+    const messages = useMessage({ session: { current } } as unknown as IMediatorModule);
+    const protocol = new AGUIProtocol();
+    protocol.injectMessageModule(messages);
+    const ticket = lookupTranscriptController(messages.list)!.createStreamTicket('a', () => true);
+    const emit = (event: unknown) => runWithStreamTicket(protocol, ticket, () => protocol.onMessage(event));
+    const tool = (toolCallId: string) => {
+      emit({ type: EventType.ToolCallStart, toolCallId, toolCallName: 'search' });
+      emit({ type: EventType.ToolCallEnd, toolCallId });
+    };
+    return { current, emit, messages, tool };
+  };
+
+  it.each(['CANCELLED', 'CANCELLED_BEFORE_DISPATCH', undefined])('首条消息前取消 %s 绑定流会话', code => {
+    const { emit, messages } = setup();
+    emit({ type: EventType.RunError, code, message: code ? 'cancelled' : '用户已取消' });
+    expect(messages.list.value).toMatchObject([
+      { sessionCode: 'a', status: MessageStatus.Stop, content: '用户已取消' },
+    ]);
+  });
+
+  it('旧会话取消不能写入新会话', () => {
+    const { current, emit, messages } = setup();
+    current.value = { sessionCode: 'b' };
+    emit({ type: EventType.RunError, code: 'CANCELLED' });
+    expect(messages.list.value).toHaveLength(0);
+  });
+
+  it('无正文停止保留已完成结果，收口仅有 END 的工具', () => {
+    const { emit, messages, tool } = setup();
+    tool('done');
+    emit({ type: EventType.ToolCallResult, toolCallId: 'done', content: 'ok' });
+    tool('waiting');
+    messages.list.value.at(-1)!.status = MessageStatus.Complete;
+    emit({ type: EventType.RunError, code: 'CANCELLED' });
+    expect(messages.list.value).toMatchObject([
+      { status: MessageStatus.Complete },
+      { status: MessageStatus.Complete, content: 'ok' },
+      { status: MessageStatus.Stop },
+      { status: MessageStatus.Stop, sessionCode: 'a' },
+    ]);
+  });
+
+  it.each(['success', 'interrupt', 'error'])('并行工具与正文分离，终态 %s 不遗留待执行工具', outcome => {
+    const { emit, messages, tool } = setup();
+    tool('a');
+    tool('b');
+    emit({ type: EventType.TextMessageChunk, role: MessageRole.Assistant, messageId: 'text', delta: 'answer' });
+    if (outcome === 'error') {
+      emit({ type: EventType.RunError, code: 'TIMEOUT', message: 'timeout' });
+    } else {
+      emit({ type: EventType.RunFinished, outcome: { type: outcome, interrupts: [] } });
+    }
+    const rows = messages.list.value;
+    expect(rows.slice(0, 3)).toMatchObject([
+      { status: MessageStatus.Complete, content: '' },
+      { status: MessageStatus.Complete, content: '' },
+      { messageId: 'text', content: 'answer' },
+    ]);
+    if (outcome === 'error') expect(rows.at(-1)?.status).toBe(MessageStatus.Error);
+    if (outcome === 'interrupt') expect(rows.at(-1)?.role).toBe(MessageRole.Interrupt);
+  });
+});

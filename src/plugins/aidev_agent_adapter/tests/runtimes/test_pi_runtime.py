@@ -356,6 +356,7 @@ async def test_pi_adapter_rpc_e2e_streams_agui_events_persists_session_and_recor
             async with asyncio.timeout(1):
                 while not adapter._active_translator.stopping:
                     await asyncio.sleep(0.01)
+            assert adapter._active_translator.turn_state.user_stop_requested
             waiter.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await waiter

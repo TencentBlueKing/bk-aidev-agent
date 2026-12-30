@@ -1294,6 +1294,8 @@ class PiAdapter(SessionManager):
                                 if not translator.done:
                                     with suppress(Exception):
                                         translator.stopping = True
+                                        if asyncio.current_task() in self._stop_requests:
+                                            turn_telemetry.user_stop_requested = True
                                         grace = (
                                             _USER_CANCEL_GRACE if asyncio.current_task() in self._stop_requests else 2
                                         )

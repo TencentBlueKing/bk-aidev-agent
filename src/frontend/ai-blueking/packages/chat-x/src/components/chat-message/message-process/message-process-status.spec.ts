@@ -23,6 +23,8 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { describe, expect, it } from 'vitest';
+
 import { APPROVAL_STATUS, InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
 import {
   isMessageGenerating,
@@ -81,6 +83,9 @@ describe('message-process-status', () => {
     expect(resolveProcessLabelKey([{ status: MessageStatus.Success }], false)).toBe('已完成');
     expect(resolveProcessLabelKey([{ status: MessageStatus.Streaming }], false)).toBe('已完成');
     expect(resolveProcessLabelKey([{ status: MessageStatus.Error }], false)).toBe('失败');
+    expect(resolveProcessLabelKey([{ status: MessageStatus.Stop }, { status: MessageStatus.Complete }], false)).toBe(
+      '已停止',
+    );
     expect(resolveProcessLabelKey([{ status: MessageStatus.Stop }], false)).toBe('已停止');
     expect(resolveProcessLabelKey([{ status: MessageStatus.Disabled }], false)).toBe('已禁用');
   });

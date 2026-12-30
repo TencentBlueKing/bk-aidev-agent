@@ -15,10 +15,13 @@ from aidev_agent_adapter.services.proxies import (
     CredentialStore,
     ModelRoute,
     PlatformModelProxy,
+    model_proxy,
     serve_mcp_routes,
     serve_model_proxy,
 )
 from aidev_agent_adapter.telemetry.turn_context import TurnTelemetryState, attach_turn_telemetry
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from opentelemetry import context, trace
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import TracerProvider
@@ -510,3 +513,208 @@ async def test_proxy_ignores_unbound_or_wrong_engine(settings, monkeypatch, mism
                 )
         finally:
             context.detach(token)
+
+
+@pytest.mark.parametrize(("stop", "embedded"), [(True, False), (False, False), (True, True)])
+async def test_downstream_disconnect_scoped_to_user_stop(settings, monkeypatch, stop, embedded):
+    release = asyncio.Event()
+    calls = []
+
+    async def stream(request):
+        calls.append(1)
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(b'data: {"error":{"type":"bad_request"}}\n\n' if embedded else b'data: {"choices":[]}\n\n')
+        await release.wait()
+        await response.write(b'data: {"choices":[]}\n\n' * 100)
+        return response
+
+    app = web.Application()
+    app.router.add_post("/", stream)
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(model_proxy, "_TRACER", tracer)
+    state = TurnTelemetryState(engine="pi")
+    async with TestServer(app) as upstream, serve_model_proxy(str(upstream.make_url("/"))) as (proxy, url):
+        with tracer.start_as_current_span("turn") as parent:
+            ctx = attach_turn_telemetry(state, trace.set_span_in_context(parent))
+            proxy.route = ModelRoute(
+                settings=settings, model="primary", fallback_model="backup", trace_parent=lambda _: ctx
+            )
+            async with (
+                httpx.AsyncClient(trust_env=False) as client,
+                client.stream("POST", url + "/chat/completions", json={"model": "primary", "stream": True}) as response,
+            ):
+                assert response.status_code == 200
+                assert await anext(response.aiter_bytes())
+                state.user_stop_requested = stop
+            release.set()
+            async with asyncio.timeout(3):
+                while proxy.route.pending:
+                    await asyncio.sleep(0.01)
+    spans = [s for s in exporter.get_finished_spans() if s.name != "turn"]
+    assert len(calls) == 1
+    assert len(spans) == 2
+    for span in spans:
+        if stop and not embedded:
+            assert span.attributes["gen_ai.response.status"] == "cancelled"
+            assert "error.type" not in span.attributes
+            assert span.status.status_code != trace.StatusCode.ERROR
+        else:
+            assert span.status.status_code == trace.StatusCode.ERROR
+    attempt, logical = spans
+    assert attempt.name == "adapter.model.request"
+    if embedded:
+        assert attempt.status.description == "bad_request"
+        assert logical.attributes["error.type"] == "bad_request"
+        assert logical.attributes["gen_ai.response.status"] == "failed"
+    elif not stop:
+        assert attempt.status.description == "client_disconnected"
+        assert logical.attributes["gen_ai.response.status"] == "failed"
+
+
+@pytest.mark.parametrize("status", [200, 403])
+async def test_stop_during_response_prepare(settings, monkeypatch, status):
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    monkeypatch.setattr(model_proxy, "_TRACER", tracer)
+    state = TurnTelemetryState(engine="pi")
+    state.user_stop_requested = True
+    prepared = []
+
+    async def upstream_handler(request):
+        return web.Response(status=status, body=b"partial")
+
+    async def disconnect(request, response):
+        # 在 aiohttp 写响应头之前关闭真实下游连接。
+        request.transport.abort()
+
+    original_prepare = web.StreamResponse.prepare
+
+    async def observe_prepare(response, request):
+        try:
+            return await original_prepare(response, request)
+        except ConnectionError:
+            prepared.append(response.status)
+            raise
+
+    monkeypatch.setattr(web.StreamResponse, "prepare", observe_prepare)
+    app = web.Application()
+    app.router.add_post("/", upstream_handler)
+    # 使用生产 AppRunner。TestServer 默认在客户端断开时直接取消请求任务。
+    original_app = model_proxy.proxy_application
+
+    def app_with_disconnect(proxy):
+        downstream = original_app(proxy)
+        downstream.on_response_prepare.append(disconnect)
+        return downstream
+
+    monkeypatch.setattr(model_proxy, "proxy_application", app_with_disconnect)
+    async with (
+        TestServer(app) as upstream,
+        serve_model_proxy(str(upstream.make_url("/"))) as (proxy, url),
+        httpx.AsyncClient(trust_env=False) as client,
+    ):
+        with tracer.start_as_current_span("turn") as parent:
+            ctx = attach_turn_telemetry(state, trace.set_span_in_context(parent))
+            proxy.route = ModelRoute(
+                settings=settings, model="primary", fallback_model="backup", trace_parent=lambda _: ctx
+            )
+            with pytest.raises(httpx.TransportError):
+                await client.post(url + "/chat/completions", json={"model": "primary", "stream": True})
+            async with asyncio.timeout(3):
+                while proxy.route.pending:
+                    await asyncio.sleep(0.01)
+    assert prepared == [status]
+    attempt, logical = [s for s in exporter.get_finished_spans() if s.name != "turn"]
+    for span in (attempt, logical):
+        assert span.attributes["http.response.status_code"] == status
+        if status == 200:
+            assert span.attributes["gen_ai.response.status"] == "cancelled"
+            assert span.status.status_code != trace.StatusCode.ERROR
+            assert "error.type" not in span.attributes
+        else:
+            assert span.status.status_code == trace.StatusCode.ERROR
+    if status == 403:
+        assert attempt.status.description == "HTTP 403"
+        assert logical.attributes["error.type"] == "HTTP_403"
+        assert logical.attributes["gen_ai.response.status"] == "failed"
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("during_catalog", [False, True])
+async def test_stop_prevents_fallback_only_in_current_turn(settings, status, during_catalog):
+    calls = []
+    state = TurnTelemetryState(engine="pi")
+
+    async def chat(request):
+        model = (await request.json())["model"]
+        calls.append(model)
+        if model == "backup":
+            return web.json_response({"choices": []})
+        if not during_catalog and len(calls) == 1:
+            state.user_stop_requested = True
+        return web.json_response({"error": {"code": "42903"}}, status=status)
+
+    async def models(request):
+        calls.append("catalog")
+        if during_catalog and len(calls) == 2:
+            state.user_stop_requested = True
+        return web.json_response({"data": [{"id": "backup"}]})
+
+    app = web.Application()
+    app.router.add_post("/chat/completions", chat)
+    app.router.add_get("/models", models)
+    tracer = TracerProvider().get_tracer(__name__)
+    async with (
+        TestServer(app) as upstream,
+        serve_model_proxy(str(upstream.make_url("/chat/completions"))) as (proxy, url),
+        httpx.AsyncClient(trust_env=False) as client,
+    ):
+        proxy.route = ModelRoute(
+            settings=settings, model="primary", fallback_model="backup", trace_parent=lambda _: ctx
+        )
+        for turn in range(2):
+            with tracer.start_as_current_span("turn") as parent:
+                state = TurnTelemetryState(engine="pi")
+                ctx = attach_turn_telemetry(state, trace.set_span_in_context(parent))
+                response = await client.post(url + "/chat/completions", json={"model": "primary"})
+                assert response.status_code == (status if turn == 0 else 200)
+    assert calls == ["primary"] + (["catalog"] if during_catalog else []) + ["primary", "catalog", "backup"]
+
+
+async def test_stop_does_not_retry_first_byte_timeout(settings):
+    state = TurnTelemetryState(engine="pi")
+    release = asyncio.Event()
+    paths = []
+
+    async def slow(request):
+        paths.append(request.path)
+        state.user_stop_requested = True
+        await release.wait()
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", slow)
+    tracer = TracerProvider().get_tracer(__name__)
+    async with (
+        TestServer(app) as upstream,
+        serve_model_proxy(str(upstream.make_url("/chat/completions"))) as (proxy, url),
+        httpx.AsyncClient(trust_env=False) as client,
+    ):
+        proxy.client.timeout = httpx.Timeout(5, read=0.2)
+        with tracer.start_as_current_span("turn") as parent:
+            ctx = attach_turn_telemetry(state, trace.set_span_in_context(parent))
+            proxy.route = ModelRoute(
+                settings=settings, model="primary", fallback_model="backup", trace_parent=lambda _: ctx
+            )
+            try:
+                response = await client.post(url + "/chat/completions", json={"model": "primary"})
+            finally:
+                release.set()
+    assert response.status_code == 502
+    assert paths == ["/chat/completions"]

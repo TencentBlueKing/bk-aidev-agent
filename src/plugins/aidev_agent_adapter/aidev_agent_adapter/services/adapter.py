@@ -684,7 +684,10 @@ class Adapter(SessionManager):
                     # 引擎停止工具和模型可能晚于 HTTP 受理。持有原轮锁，停止接收更新和权限请求。
                     grace = 0.5
                     if user_stop:
-                        self._active[session_id].stopping = True
+                        active = self._active[session_id]
+                        active.stopping = True
+                        if active.turn_telemetry is not None:
+                            active.turn_telemetry.user_stop_requested = True
                         grace = _USER_CANCEL_GRACE
                     with suppress(Exception):
                         # 等待终态的取消 RPC 和原轮 prompt共用一个预算，不能让迟到的 RPC 脱离轮次锁。

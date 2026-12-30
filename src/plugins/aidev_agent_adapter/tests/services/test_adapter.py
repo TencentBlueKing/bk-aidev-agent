@@ -459,6 +459,7 @@ async def test_acp_late_stop_keeps_session_and_serializes_turns(adapter, engine,
             connection.first_started.set()
             await connection.finish_first.wait()
             return SimpleNamespace(stop_reason="cancelled")
+        assert not adapter._active[session_id].turn_telemetry.user_stop_requested
         return SimpleNamespace(stop_reason="end_turn")
 
     connection.prompt = AsyncMock(side_effect=prompt)
@@ -466,6 +467,7 @@ async def test_acp_late_stop_keeps_session_and_serializes_turns(adapter, engine,
     await asyncio.wait_for(connection.first_started.wait(), 1)
     stop = asyncio.create_task(adapter.cancel("r1"))
     await asyncio.wait_for(connection.cancel_entered.wait(), 1)
+    assert adapter._active["controlled-session"].turn_telemetry.user_stop_requested
     await adapter.submit("r2", "t1", "next")
     await asyncio.sleep(0.6)
     assert not stop.done()
