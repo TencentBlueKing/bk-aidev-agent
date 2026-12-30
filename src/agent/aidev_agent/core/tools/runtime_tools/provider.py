@@ -34,6 +34,8 @@ to the current version of the project delivered to anyone in the future.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 from collections.abc import Callable
 from functools import partial
@@ -253,8 +255,7 @@ class RuntimeBackendResolver:
     - 提供 runtime 参数描述文本（runtime_param_description / _runtime_param_description）
     - 沙箱 get_or_create：先构造全新实例，原沙箱未销毁时经实例 ``load`` 挂载（CR）；
       runtime_id 由 ``compose_runtime_id`` 从 runtime_name 幂等推导（同一 name 恒为
-      同一 runtime_id）；延迟销毁策略在 ``__init__`` 由 defer_manager + agent_code/
-      session_code 一次性判定。
+      同一 runtime_id）；延迟销毁策略在 ``__init__`` 由 defer_manager 和完整身份上下文一次性判定。
 
     三个名字的语义边界（不要混淆）：
     - ``runtime 类型名``：运行时类型标识（如 ``local`` / ``sandbox`` / ``paas_sandbox``），注册到 ``_backend_cls``
@@ -262,7 +263,7 @@ class RuntimeBackendResolver:
     由 builder 的 ``enable_runtime_*`` 经 ``register_runtime_cls`` 注册
     ``get_or_create_backend`` 按此名查类构造实例
     - ``runtime_name``：模型可见的路由名（``{runtime}_{skill}``），注册到 ``_backends``（实例注册表），供工具 ``target_runtime`` 解析。
-    - ``runtime_id``：沙箱生命周期标识（``{agent_code}:{session_code}:{runtime}_{skill}``，
+    - ``runtime_id``：绑定身份和会话的沙箱生命周期标识（
       由 ``compose_runtime_id(runtime_name)`` 幂等产出），provider/lifecycle 层用它识别沙箱（get_runtime / defer 延迟销毁）。
 
     类型注册表与实例注册表解耦：``_backend_cls`` 只管「类型名 -> 类」的映射（builder 配置期注册）
@@ -273,9 +274,10 @@ class RuntimeBackendResolver:
     Args:
         default_runtime: 当未指定 runtime 参数时使用的默认运行时名称。
         defer_manager: RuntimeBackendDeferManager 实例（延迟销毁 + 会话级复用），可选。
-        agent_code: 智能体代码（runtime_id 的 scoping 维度，由装配层构造时注入）。
-        session_code: 会话代码（同上）。延迟销毁策略要求两者齐备 —— 无 scoping 的
-            复用会命中其他会话/智能体的沙箱，实质导致越权。
+        tenant_id: 租户标识。
+        agent_code: 当前生效的智能体代码。
+        username: 已认证的用户标识。
+        session_code: 会话代码。
         security_settings: 安全防护配置（``SecuritySettings``）。由装配层从
             ``AgentConfig.security_settings`` 注入；工具工厂经 ``security_settings``
             property 读取（根目录 jail 白名单、命令黑名单/审批开关）。
@@ -287,7 +289,9 @@ class RuntimeBackendResolver:
         default_runtime: str = "local",
         *,
         defer_manager=None,
+        tenant_id: str | None = None,
         agent_code: str | None = None,
+        username: str | None = None,
         session_code: str | None = None,
         security_settings: SecuritySettings | None = None,
     ) -> None:
@@ -298,16 +302,13 @@ class RuntimeBackendResolver:
         self._backend_cls: dict[str, type] = {}  # runtime 类型名 -> backend 类（唯一事实源）
         self._default_runtime = default_runtime
         self._exit_stack = contextlib.ExitStack()
-        # scoping 维度（CR：仅经构造参数注入，禁止外部改写内部变量）；
-        # 供 compose_runtime_id 幂等组合沙箱生命周期标识 runtime_id
-        self._agent_code = agent_code
-        self._session_code = session_code
+        # 只接收服务端解析的身份，缺少任一维度时禁用跨请求复用。
+        scope = (tenant_id, agent_code, username, session_code)
+        self._scope = scope if all(isinstance(v, str) and v.strip() for v in scope) else None
         # 安全配置随 resolver 一次性注入（构造期），工具工厂经只读 property 读取；
         # 保持 None 语义 = 不做路径限制 / 不做命令级审批判断（与旧形参默认值一致）
         self._security_settings = security_settings
-        # CR：初始化时确定是否开启延迟销毁策略 —— defer_manager 就绪且
-        # agent_code/session_code 齐备才开启；否则 close 立即销毁全部
-        if defer_manager is not None and agent_code and session_code:
+        if defer_manager is not None and self._scope:
             self._defer_manager = defer_manager
             self._enable_deferred_destroy = True
         else:
@@ -492,6 +493,8 @@ class RuntimeBackendResolver:
             ValueError: ``runtime_cls_name`` 未注册（带当前注册表内容，便于定位
                 误传的类名/未注册类型）。
         """
+        if not runtime_name or not runtime_name.strip():
+            raise ValueError("runtime name must be non-empty")
         if runtime_name in self._aliases:
             return self.resolve_backend(runtime_name)
         construct_params = construct_params or {}
@@ -516,21 +519,12 @@ class RuntimeBackendResolver:
         return backend
 
     def compose_runtime_id(self, name: str) -> str:
-        """组合沙箱生命周期标识 runtime_id：``{agent_code}:{session_code}:{name}``。
-
-        幂等：同一 name 恒产出同一 runtime_id。内部维度缺失（测试/CLI 未注入 agent_code/session_code）时回退原名
-        此时延迟销毁策略在 ``__init__``已关闭
-
-        Args:
-            name: 模型可见路由名（``{runtime}_{skill}``）。
-
-        Returns:
-            完整沙箱生命周期标识。
-        """
+        """同一身份和会话内，别名与规范名共用生命周期。"""
         name = self.canonical_runtime(name)
-        if self._agent_code and self._session_code and name:
-            return f"{self._agent_code}:{self._session_code}:{name}"
-        return name
+        if not self._scope or not name:
+            return name
+        encoded = json.dumps([*self._scope, name], separators=(",", ":")).encode()
+        return "runtime:v2:" + hashlib.sha256(encoded).hexdigest()
 
     def close(self) -> None:
         """关闭/移交所有已注册后端（语义随延迟销毁策略分流）。

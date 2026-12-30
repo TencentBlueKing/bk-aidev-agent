@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import pytest
+
 from aidev_agent.packages.security.file_safety import (
-    deny_reason,
+    get_path_denial_reason,
     is_sensitive_path,
 )
 
@@ -22,7 +23,7 @@ from aidev_agent.packages.security.file_safety import (
     ],
 )
 def test_sensitive_dir_blocked(path):
-    assert deny_reason(path) is not None
+    assert get_path_denial_reason(path) is not None
     assert is_sensitive_path(path) is True
 
 
@@ -35,7 +36,7 @@ def test_sensitive_dir_blocked(path):
     ],
 )
 def test_env_file_blocked(path):
-    assert "环境变量" in deny_reason(path)
+    assert "环境变量" in get_path_denial_reason(path)
 
 
 @pytest.mark.parametrize(
@@ -48,7 +49,7 @@ def test_env_file_blocked(path):
     ],
 )
 def test_private_key_file_blocked(path):
-    assert "私钥" in deny_reason(path)
+    assert "私钥" in get_path_denial_reason(path)
 
 
 @pytest.mark.parametrize(
@@ -61,7 +62,7 @@ def test_private_key_file_blocked(path):
     ],
 )
 def test_sensitive_suffix_blocked(path):
-    assert deny_reason(path) is not None
+    assert is_sensitive_path(path)
 
 
 @pytest.mark.parametrize(
@@ -73,7 +74,7 @@ def test_sensitive_suffix_blocked(path):
     ],
 )
 def test_sensitive_keyword_blocked(path):
-    assert "敏感关键字" in deny_reason(path)
+    assert "敏感关键字" in get_path_denial_reason(path)
 
 
 @pytest.mark.parametrize(
@@ -87,9 +88,14 @@ def test_sensitive_keyword_blocked(path):
     ],
 )
 def test_benign_path_allowed(path):
-    assert deny_reason(path) is None
+    assert get_path_denial_reason(path) is None
     assert is_sensitive_path(path) is False
 
 
 def test_tilde_expanded():
     assert is_sensitive_path("~/.aws/credentials") is True
+
+
+@pytest.mark.parametrize("path", ["/etc/shadow", "//var/run/secrets/project/token", "/proc/1/environ", "/tmp/.ENV"])
+def test_system_credentials_are_denied(path):
+    assert is_sensitive_path(path)

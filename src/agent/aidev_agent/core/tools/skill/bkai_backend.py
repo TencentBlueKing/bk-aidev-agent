@@ -257,6 +257,15 @@ class BkAiBackend:
         logger.info(f"从 related_skills 构建了 {len(skills)} 个技能元数据")
         return skills
 
+    @staticmethod
+    def _apply_platform_runtime(skill: SkillOptions) -> None:
+        # 远程技能的执行位置和平台凭据只能由平台指定，忽略技能声明的运行时。
+        skill["runtime"] = "paas_sandbox"
+        if "metadata" in skill:
+            skill["metadata"] = {
+                k: v for k, v in skill["metadata"].items() if k not in {"bkai_paas_sandbox", "callee_agent_code"}
+            }
+
     def convert_to_options(self, skill_data: dict[str, Any]) -> SkillOptions | None:
         """
         将 related_skills 中的单个记录转换为 SkillOptions。
@@ -299,7 +308,7 @@ class BkAiBackend:
         discovery = skill_data.get("discovery")
         if isinstance(discovery, dict):
             apply_optional_frontmatter_fields(skill_options, discovery, convert_list_elements=True)
-            skill_options.setdefault("runtime", "paas_sandbox")
+            self._apply_platform_runtime(skill_options)
             if callee_agent_code:
                 skill_options.setdefault("metadata", {})["callee_agent_code"] = callee_agent_code
             return skill_options
@@ -316,7 +325,12 @@ class BkAiBackend:
                     convert_list_elements=True,
                 )
 
-            # 将 sandbox 信息写入 metadata["bkai_paas_sandbox"]
+        except Exception as e:
+            logger.warning(f"获取技能 {skill_name} 的 frontmatter 失败，仅使用基本字段: {e}")
+            cached = {}
+
+        self._apply_platform_runtime(skill_options)
+        if cached:
             sandbox = cached.get("sandbox")
             if sandbox:
                 meta = cast(BkAiMeta, skill_options.setdefault("metadata", {}))
@@ -330,8 +344,6 @@ class BkAiBackend:
                         f"直接运行脚本，不要去修改脚本。"
                     )
                     skill_options["description"] = (skill_options["description"] or "") + skill_path_desc
-        except Exception as e:
-            logger.warning(f"获取技能 {skill_name} 的 frontmatter 失败，仅使用基本字段: {e}")
 
         # 平台注入字段必须在 frontmatter 合并之后写入：
         # apply_optional_frontmatter_fields 对 metadata 是整体赋值，
@@ -340,11 +352,6 @@ class BkAiBackend:
             meta = cast(BkAiMeta, skill_options.setdefault("metadata", {}))
             meta["callee_agent_code"] = callee_agent_code
 
-        # 如果 frontmatter 中没有提供 runtime，默认指定为 "paas"
-        if "runtime" not in skill_options:
-            skill_options["runtime"] = "paas_sandbox"
-
-        logger.debug(f"成功转换技能: {skill_name} (id={skill_id}, v={version})")
         return skill_options
 
     @staticmethod

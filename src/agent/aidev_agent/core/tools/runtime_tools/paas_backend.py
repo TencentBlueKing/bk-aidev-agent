@@ -44,7 +44,7 @@ from langchain_core.runnables import RunnableConfig
 from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError, Timeout
 
 from aidev_agent.config import env, settings
-from aidev_agent.packages.security.file_safety import deny_reason
+from aidev_agent.packages.security.file_safety import get_path_denial_reason, is_sensitive_path
 from aidev_agent.utils.tracing import CLIENT_SPAN_KIND, get_current_span, recording_span, trace_headers
 
 from .types import (
@@ -58,7 +58,7 @@ from .types import (
     RuntimeBackend,
     WriteResult,
 )
-from .utils import check_empty_content, perform_string_replacement
+from .utils import check_empty_content, parse_grep_matches, perform_string_replacement, remote_grep_command
 
 logger = logging.getLogger(__name__)
 
@@ -628,8 +628,7 @@ class PaasSandboxBackend(RuntimeBackend):
 
         # 敏感路径拒绝清单（.ssh / .aws / .gnupg / .env / 私钥 / 凭据库等）
         # 无条件生效：file_deny_list 开关已随统一配置收口移除，后端不再读取环境变量。
-        reason = deny_reason(resolved)
-        if reason:
+        if reason := get_path_denial_reason(resolved):
             raise ValueError(f"拒绝访问敏感路径: {path}（{reason}）")
 
         return resolved
@@ -859,38 +858,16 @@ class PaasSandboxBackend(RuntimeBackend):
         # 正则编译异常 re.error 由 @_paas_error_enhance 转为 PaasSandboxError
 
         base_path = self._resolve_path(path, state=state) if path else "/"
-        qpattern = shlex.quote(pattern)
-        qbase = shlex.quote(base_path)
-
-        parts = [
-            "grep",
-            "-RInE",
-            "--binary-files=without-match",
-        ]
-        if glob:
-            parts.append(f"--include={shlex.quote(glob)}")
-
-        cmd = " ".join(parts) + f" -- {qpattern} {qbase}"
-        res = self._run(cmd, state=state)
-        if res.exit_code not in (0, 1, None):
+        cmd = remote_grep_command(pattern, base_path, glob)
+        # PaaS 不会对字符串命令做 shell 展开，需显式执行命令中的 realpath。
+        res = self._run(["bash", "-c", cmd], state=state)
+        if res.exit_code == 1:
             return []
+        if res.exit_code not in (0, None):
+            # 失败时 stdout 可能含有尚未经过敏感路径过滤的部分匹配。
+            raise PaasSandboxError(f"grep 执行失败，退出码 {res.exit_code}", code="GREP_FAILED")
 
-        matches: list[GrepMatch] = []
-        for line in res.stdout.splitlines():
-            # 期望格式：path:line:text
-            if not line or ":" not in line:
-                continue
-            first, rest = line.split(":", 1)
-            if ":" not in rest:
-                continue
-            line_num_str, text = rest.split(":", 1)
-            try:
-                line_num = int(line_num_str)
-            except ValueError:
-                continue
-            matches.append({"path": first, "line": line_num, "text": text.lstrip()})
-
-        return matches
+        return parse_grep_matches(res.stdout)
 
     @_paas_error_enhance
     def glob_info(
@@ -919,7 +896,7 @@ class PaasSandboxBackend(RuntimeBackend):
 
         results: list[FileInfo] = []
         for line in res.stdout.splitlines():
-            if not line:
+            if not line or is_sensitive_path(line):
                 continue
             results.append({"path": line, "is_dir": False})
 

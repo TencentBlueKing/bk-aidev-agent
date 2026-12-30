@@ -10,15 +10,16 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node, timer_wrapper
-from aidev_agent.core.nodes.tool.loop_guard import ToolLoopTerminationError
-from aidev_agent.packages.interrupt_manager.approval import TOOL_APPROVAL_REJECTED_KEY
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 from typing_extensions import Annotated, TypedDict
+
+from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node, timer_wrapper
+from aidev_agent.core.nodes.tool.loop_guard import ToolLoopTerminationError
+from aidev_agent.packages.interrupt_manager.approval import TOOL_APPROVAL_REJECTED_KEY
 
 CALL_ID = "call-0"
 EVENT_NAME = "on_tool_node_finish"
@@ -41,7 +42,13 @@ def _call(name: str = "echo") -> dict:
 def _graph(tools: list, **settings: Any):
     node = build_tool_node(
         tools=tools,
-        node_options=ToolNodeSettings(use_tool_redaction=False, use_tool_untrusted_sanitize=False, **settings),
+        node_options=ToolNodeSettings(
+            use_tool_redaction=False,
+            use_tool_pollution_sanitize=False,
+            use_tool_threat_scan=False,
+            use_tool_untrusted_wrap=False,
+            **settings,
+        ),
     )
     graph = StateGraph(_State)
     graph.add_node("tools", node)
@@ -177,8 +184,13 @@ class TestShortCircuit:
 @pytest.mark.parametrize("as_command", [False, True])
 @pytest.mark.parametrize("rejected", [False, True])
 async def test_approval_rejection_skips_dispatch_only(recorder, use_async, as_command, rejected):
-    message = ToolMessage("error", tool_call_id=CALL_ID, name="echo", status="error",
-                          additional_kwargs={TOOL_APPROVAL_REJECTED_KEY: rejected})
+    message = ToolMessage(
+        "error",
+        tool_call_id=CALL_ID,
+        name="echo",
+        status="error",
+        additional_kwargs={TOOL_APPROVAL_REJECTED_KEY: rejected},
+    )
     output = Command(update={"messages": [message]}) if as_command else message
     request = SimpleNamespace(runtime=SimpleNamespace(config={}))
 

@@ -6,7 +6,7 @@ RuntimeBackendDeferManager（defer：store.put 登记持 token + 持有实例）
 get_runtime 命中（store.get 摘 token，仍返回 payload）→ backend.load 实例方法挂载复用
 → close 再次移交续期（新 token put）；TTL 到期 sweep 遍历 _owned close 持有实例（真实
 销毁）+ delete_expired GC；记录已销毁（store 无记录）走全新创建；close defer 用新 token
-续期；安全不变量（agent/session 缺失 → 延迟销毁策略关闭，close 立即销毁）；多 pod
+续期；安全不变量（身份不完整 → 延迟销毁策略关闭，close 立即销毁）；多 pod
 并发 delete_if_token 竞态（只有一个成功）。
 
 token 语义封装在 store 内，测试不 import STATE_*、不 backdate last_access_at（让某
@@ -19,6 +19,8 @@ import threading
 import time
 import unittest
 from unittest import mock
+
+import pytest
 
 from aidev_agent.core.tools.runtime_tools.defer_manager import (
     RuntimeBackendDeferInMemoryStore,
@@ -41,7 +43,7 @@ def _make_mgr(store, **overrides):
 
 def _make_fake_resolver(**kwargs):
     """构造 resolver 并预注册 _FakeBackend 到 runtime 类型注册表（fake）。"""
-    resolver = RuntimeBackendResolver(**kwargs)
+    resolver = RuntimeBackendResolver(tenant_id="tenant", username="alice", **kwargs)
     resolver.register_runtime_cls("fake", _FakeBackend)
     return resolver
 
@@ -107,7 +109,7 @@ class TestSandboxReuseIntegration(unittest.TestCase):
         )
         runtime_name = "paas_sandbox_pdf"
         runtime_id = resolver.compose_runtime_id(runtime_name)
-        self.assertEqual(runtime_id, "agent:s1:paas_sandbox_pdf")
+        self.assertTrue(runtime_id.startswith("runtime:v2:"))
 
         # 请求 1：全新创建（lazy，不写 store）
         first = resolver.get_or_create_backend(runtime_name, "fake", {})
@@ -117,7 +119,7 @@ class TestSandboxReuseIntegration(unittest.TestCase):
         # 请求 1 结束：close 移交所有权（defer：store.put 持 token + 持有实例，不销毁）
         resolver.close()
         self.assertIsNotNone(_token_of(store, runtime_id))  # defer 已持 token 登记
-        self.assertEqual(store.get(runtime_id), {"sandbox_id": "sbx-1"})  # get 摘 token 返回 payload
+        self.assertEqual(defer_manager.get_runtime(runtime_id), {"sandbox_id": "sbx-1"})  # get 摘 token 返回 payload
         self.assertEqual(first.close_count, 0)  # defer 不销毁
         self.assertIs(defer_manager._owned[runtime_id].backend, first)  # 所有权已移交
 
@@ -135,14 +137,14 @@ class TestSandboxReuseIntegration(unittest.TestCase):
         # 请求 2 结束：close 再次移交（用新 token put 续期）；payload 经记录直读核对
         # （不经 store.get —— 以免消费 token 导致 shutdown 无法校验 close）
         resolver2.close()
-        self.assertEqual(_payload_of(store, runtime_id), {"sandbox_id": "sbx-1"})
+        self.assertEqual(_payload_of(store, runtime_id)["backend"], {"sandbox_id": "sbx-1"})
         self.assertIsNotNone(_token_of(store, runtime_id))  # 新 token 已登记
         self.assertIs(defer_manager._owned[runtime_id].backend, second)
         defer_manager.shutdown()  # 进程退出兜底：token 校验成功 close 持有实例
         self.assertEqual(second.close_count, 1)
 
     def test_deferred_disabled_close_destroys_immediately(self):
-        """agent/session 缺失 → 延迟销毁策略关闭，close 立即销毁、不写 store。"""
+        """身份不完整 → 延迟销毁策略关闭，close 立即销毁、不写 store。"""
         store = RuntimeBackendDeferInMemoryStore()
         defer_manager = _make_mgr(store)
         resolver = _make_fake_resolver(default_runtime="local", defer_manager=defer_manager, agent_code="agent")
@@ -166,14 +168,14 @@ class TestSandboxReuseIntegration(unittest.TestCase):
         )
         runtime_name = "paas_sandbox_pdf"
         runtime_id = resolver.compose_runtime_id(runtime_name)
-        store.put(runtime_id, {"sandbox_id": "sbx-1"}, token="tok-pre")
+        store.put(runtime_id, {"scope": runtime_id, "backend": {"sandbox_id": "sbx-1"}}, token="tok-pre")
 
         backend = resolver.get_or_create_backend(runtime_name, "fake", {})
         self.assertEqual(backend.sandbox_id, "sbx-1")  # 挂载到原沙箱
         backend.create("sbx-2")  # 本次使用新沙箱
         resolver.close()  # defer：store.put 覆盖续期（新 token）
         # payload 经记录直读核对（不经 store.get —— 以免消费 token 使 shutdown 无法 close）
-        self.assertEqual(_payload_of(store, runtime_id), {"sandbox_id": "sbx-2"})
+        self.assertEqual(_payload_of(store, runtime_id)["backend"], {"sandbox_id": "sbx-2"})
         self.assertIs(defer_manager._owned[runtime_id].backend, backend)
         defer_manager.shutdown()
         self.assertEqual(backend.close_count, 1)  # shutdown 兜底 close
@@ -201,7 +203,7 @@ class TestSandboxReuseIntegration(unittest.TestCase):
         backend.create("sbx-new")  # 本次请求实际创建新沙箱
         resolver.close()  # defer：store.put 登记持新 token
         # payload 经记录直读核对（不经 store.get —— 以免消费 token 使 shutdown 无法 close）
-        self.assertEqual(_payload_of(store, runtime_id), {"sandbox_id": "sbx-new"})
+        self.assertEqual(_payload_of(store, runtime_id)["backend"], {"sandbox_id": "sbx-new"})
         self.assertIsNotNone(_token_of(store, runtime_id))
         defer_manager.shutdown()
         self.assertEqual(backend.close_count, 1)
@@ -219,7 +221,7 @@ class TestSandboxReuseIntegration(unittest.TestCase):
 
         resolver.get_or_create_backend(runtime_name, "fake", {})
         resolver.close()  # defer：save() {} 照常登记
-        self.assertEqual(store.get(runtime_id), {})
+        self.assertEqual(defer_manager.get_runtime(runtime_id), {})
         # 下请求 get_runtime 返回 {}，load({}) no-op，backend 保持 lazy
         self.assertEqual(defer_manager.get_runtime(runtime_id), {})
         resolver2 = _make_fake_resolver(
@@ -341,10 +343,58 @@ class TestSandboxReuseIntegration(unittest.TestCase):
             defer_manager._owned[runtime_id].expires_at = time.time() - 1
         defer_manager._sweep_once()
         self.assertEqual(backend.close_count, 0)  # token 已摘：不误杀挂载中的沙箱
-        self.assertEqual(store.get(runtime_id), {"sandbox_id": "sbx-1"})  # 记录保留
+        self.assertEqual(defer_manager.get_runtime(runtime_id), {"sandbox_id": "sbx-1"})  # 记录保留
         self.assertNotIn(runtime_id, defer_manager._owned)  # 旧 entry pop，交由挂载方 defer
         defer_manager.shutdown()
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"sandbox_id": "legacy"},
+        {"scope": "runtime:v2:other", "backend": {"sandbox_id": "other"}},
+    ],
+)
+def test_unscoped_or_mismatched_runtime_record_is_not_loaded(record):
+    store = RuntimeBackendDeferInMemoryStore()
+    manager = _make_mgr(store)
+    resolver = _make_fake_resolver(defer_manager=manager, agent_code="agent", session_code="s1")
+    key = resolver.compose_runtime_id("paas_sandbox_pdf")
+    store.put(key, record, token="tok")
+    backend = resolver.get_or_create_backend("paas_sandbox_pdf", "fake")
+    assert not backend.sandbox_id
+    resolver.close()
+    manager.shutdown()
+
+
+def test_concurrent_tenants_and_users_reuse_only_their_own_sandbox():
+    from concurrent.futures import ThreadPoolExecutor
+
+    manager = _make_mgr(RuntimeBackendDeferInMemoryStore())
+    identities = [("one", "alice"), ("one", "bob"), ("two", "alice")]
+    ready = threading.Barrier(len(identities), timeout=5)
+
+    def round_trip(identity):
+        tenant, username = identity
+        options = dict(tenant_id=tenant, agent_code="g", username=username, session_code="s")
+        first = RuntimeBackendResolver(defer_manager=manager, **options)
+        first.register_runtime_cls("fake", _FakeBackend)
+        backend = first.get_or_create_backend("runtime", "fake")
+        assert backend.sandbox_id is None
+        expected = backend.create(f"{tenant}-{username}")
+        first.close()
+        ready.wait()
+        second = RuntimeBackendResolver(defer_manager=manager, **options)
+        second.register_runtime_cls("fake", _FakeBackend)
+        assert second.get_or_create_backend("runtime", "fake").sandbox_id == expected
+        second.close()
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(identities)) as pool:
+            list(pool.map(round_trip, identities))
+    finally:
+        manager.shutdown()

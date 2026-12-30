@@ -29,6 +29,7 @@ import pathlib
 
 import bashlex
 import pytest
+
 from aidev_agent.packages.security import command
 from aidev_agent.packages.security.command import command_parser as cp
 from aidev_agent.packages.security.command.command_definitions import (
@@ -533,7 +534,7 @@ class TestCheckScriptPathAllowed:
 
 
 class TestShellInvocationHelpers:
-    """``_is_short_cluster`` / ``_match_interpreter_code_flag``（两者都住在 ``command_parser``）。"""
+    """Shell 短选项和解释器参数分类。"""
 
     @pytest.mark.parametrize(
         "raw, expected",
@@ -549,25 +550,26 @@ class TestShellInvocationHelpers:
         [
             ("python3 -c x", True),
             ("python3 script.py", False),
+            ("python3.11 -W default -c x", True),
+            ("python3 -X utf8 script.py -c config.yaml", False),
             ("perl -e x", True),
             ("node --eval x", True),
             ("ls -c", False),  # 非解释器命令
         ],
     )
-    def test_match_interpreter_code_flag(self, text, expected):
-        """只识别精确的内联代码选项 word（判定入口）。"""
+    def test_interpreter_code(self, text, expected):
         result = _walk(text)
-        entry = _entry(result)
-        assert cp._match_interpreter_code_flag(entry.name_word.word, entry.argument_words, text) is expected  # noqa: SLF001
+        invocation = cp.analyze_command_invocation(_entry(result), source=result.source)
+        assert (invocation.kind == "interpreter_code") is expected
 
 
 class TestAnalyzeShellInvocationKinds:
-    """``analyze_shell_invocation`` 的形态分档（补既有覆盖缺的 kind）。"""
+    """统一入口对 Shell 和其他解释器的分类。"""
 
     @staticmethod
-    def _invocation(text: str) -> cp.ShellInvocation:
+    def _invocation(text: str) -> cp.CommandInvocation:
         result = _walk(text)
-        return cp.analyze_shell_invocation(_entry(result), source=result.source)
+        return cp.analyze_command_invocation(_entry(result), source=result.source)
 
     @pytest.mark.parametrize(
         "text, kind, detail",

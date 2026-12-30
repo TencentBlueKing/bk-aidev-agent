@@ -37,11 +37,8 @@ sandbox 对象。低层原语（``_run``/``_read_text``/…）刻意保持私有
    read 类操作工作区也以 ``--ro-bind`` 暴露。
 3. **默认关闭网络**：``--unshare-net``，read/write 默认无网，阻断外泄/SSRF。
 4. **进程隔离 + 共存亡**：``--die-with-parent``，沙箱内进程随调用方退出而终止。
-   ``--unshare-pid`` 未使用（受限容器内与 ``--proc`` 挂载冲突）。
-
-fail-open 语义：本模块**不抛异常**。``is_available()`` 探测 bwrap 二进制是否
-存在且能创建沙箱；不可用或执行失败时，由调用方决定退回同进程现状路径，
-仅记录日志——评估阶段关闭开关即可观测行为差异。
+   使用独立 PID 命名空间。容器禁止在其中挂载 procfs 时，使用只读的空 /proc。
+   策略所需能力缺失时停止执行。
 """
 
 from __future__ import annotations
@@ -58,7 +55,8 @@ from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
 
-from aidev_agent.pydantic_models import SandboxPolicy
+from aidev_agent.packages.security.file_safety import is_sensitive_path
+from aidev_agent.pydantic_models import SandboxMode, SandboxPolicy
 
 from .local_backend import resolve_sandbox_path, to_virtual_path
 from .types import (
@@ -114,7 +112,7 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
 
     Args:
         root_dir: 工作区根目录（沙箱内唯一数据挂载点）。未提供时默认为当前工作目录。
-        virtual_mode: 启用基于路径的访问限制（所有路径锚定到 `root_dir`）。
+        virtual_mode: 默认将路径锚定到 `root_dir`。显式关闭时按实际路径解析，挂载策略仍生效。
         max_file_size_mb: grep 搜索时的最大文件大小限制（MB）。
         envs: 环境变量字典；包含 ``SKILL_DIR`` 时自动切换到 skill 目录。
         sandbox_policy: 平台无关沙箱策略（:class:`SandboxPolicy`）。提供时优先于
@@ -131,10 +129,13 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
         >>> result = backend.read("/src/main.py", offset=0, limit=100)  # ReadResult 或错误文案
     """
 
+    _ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
+    _PROC_MOUNT_DENIED = b"bwrap: Can't mount proc on /newroot/proc: Operation not permitted"
+
     def __init__(
         self,
         root_dir: str | Path | None = None,
-        virtual_mode: bool = False,
+        virtual_mode: bool = True,
         max_file_size_mb: int = 10,
         envs: dict[str, str] | None = None,
         sandbox_policy: SandboxPolicy | None = None,
@@ -160,87 +161,76 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
                 readonly_paths=[p.strip() for p in rp.split(",") if p.strip()],
                 allow_network=bool(bwrap_allow_network),
             )
-        # model_copy 隔离：探测降级（改 allow_network）只影响自身拷贝，不污染调用方传入对象。
-        self._policy = sandbox_policy.model_copy()
-        self._bwrap_path = bwrap_path
-        # 构造期探测一次并缓存（本后端内部**不**据此绕回宿主机；由调用方决定
-        # 是否降级——见 is_available()）。
-        self._available: bool = self._probe()
+        self._policy = sandbox_policy.model_copy(deep=True)
+        self._bwrap_path = shutil.which(bwrap_path, path=self._ENV["PATH"]) or bwrap_path
+        self._denied = tuple(self._policy_path(path) for path in self._policy.deny_paths)
+        self._proc_mount = ("--proc", "/proc")
+        self._available = self._probe()
+
+    def _policy_path(self, value: str) -> Path:
+        return (self.cwd / Path(value).expanduser()).resolve()
 
     def is_available(self) -> bool:
-        """bwrap 是否可用（构造期探测并缓存）。
-
-        本后端**不**在内部 fail-open 绕回同进程路径：bwrap 不可用时文件操作会
-        失败返回空/错误（不泄露宿主机内容）。调用方（``_prepare_skills``）应据
-        此判定是否改用同进程 ``FilesystemBackend`` 降级。
-        """
         return self._available
 
-    # --- bwrap 执行器（argv 组装 + 子进程执行） ---
-
     def _probe(self) -> bool:
-        if shutil.which(self._bwrap_path) is None:
-            logger.warning("bwrap 不可用：未找到二进制 %s，文件能力将降级为同进程执行", self._bwrap_path)
-            return False
-        # 探测核心能力：user namespace + mount namespace + 只读 bind。
-        # 显式 --unshare-user 是关键：容器/受限环境下（无有效 CAP_SYS_ADMIN，
-        # 或被 seccomp 拦 mount namespace）仍需靠 user namespace 获得 mount 权限。
+        def probe_once() -> subprocess.CompletedProcess[bytes]:
+            cmd = self._prefix(writable=True) + ["--", "/bin/true"]
+            return subprocess.run(cmd, capture_output=True, timeout=10, check=False, env=self._ENV)
+
         try:
-            proc = subprocess.run(  # noqa: S603
-                [self._bwrap_path, "--unshare-user", "--ro-bind", "/", "/", "/bin/true"],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            logger.warning("bwrap 探测失败，文件能力将降级为同进程执行", exc_info=True)
+            proc = probe_once()
+            # 部分容器允许独立 PID 命名空间，但禁止在其中挂载 procfs。
+            # 仅对此错误改用空的只读 /proc，保留 PID、网络、降权及全部工作区策略。
+            if proc.returncode and (proc.stderr or b"").strip() == self._PROC_MOUNT_DENIED:
+                logger.warning("容器禁止挂载 procfs，保留 PID 隔离并尝试使用空的只读 /proc")
+                self._proc_mount = ("--tmpfs", "/proc", "--remount-ro", "/proc")
+                proc = probe_once()
+            return proc.returncode == 0
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            logger.warning("本地沙箱策略不可用")
             return False
-        if proc.returncode != 0:
-            logger.warning(
-                "bwrap 探测返回非零（%s）：%s，文件能力将降级为同进程执行",
-                proc.returncode,
-                (proc.stderr or b"").decode("utf-8", errors="replace").strip(),
-            )
-            return False
-        # 若需关网，进一步探测 net namespace；不可用则降级为保留网络（文件隔离仍在）。
-        if not self._policy.allow_network:
-            try:
-                proc_net = subprocess.run(  # noqa: S603
-                    [self._bwrap_path, "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"],
-                    capture_output=True,
-                    timeout=10,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                proc_net = None
-            if proc_net is None or proc_net.returncode != 0:
-                logger.warning("bwrap net namespace 不可用，网络隔离降级为放行（文件隔离仍生效）")
-                self._policy.allow_network = True
-        return True
 
     def _prefix(self, writable: bool) -> list[str]:
-        """组装 bwrap 命令前缀（不含具体命令）。
-
-        Args:
-            writable: True 时工作区以 ``--bind`` 可写挂载，False 时 ``--ro-bind``。
-        """
-        root_dir = str(self.cwd)
-        prefix = [self._bwrap_path, "--unshare-user"]
-        for d in self._policy.readonly_paths:
+        policy = self._policy
+        if policy.allow_network and policy.allow_network_domains:
+            raise ValueError("Bubblewrap 不支持按域名授权网络")
+        prefix = [
+            self._bwrap_path,
+            "--unshare-user",
+            "--unshare-pid",
+            "--new-session",
+            "--die-with-parent",
+            "--clearenv",
+        ]
+        for key, value in self._ENV.items():
+            prefix += ["--setenv", key, value]
+        if policy.drop_privileges:
+            prefix += ["--cap-drop", "ALL"]
+        if not policy.allow_network:
+            prefix += ["--unshare-net"]
+        for d in policy.readonly_paths:
             if os.path.isdir(d):
                 prefix += ["--ro-bind", d, d]
-        # 进程内依赖的虚拟文件系统（/proc 提供 procfs；/dev 提供 /dev/null 等）。
-        # 注意：受限容器内 --unshare-pid 与 --proc 挂载会冲突，故不用 pid namespace，
-        # 由 --die-with-parent 保证沙箱子进程随调用方退出。
-        prefix += ["--proc", "/proc", "--dev", "/dev"]
-        # 工作区：唯一数据挂载点
-        flag = "--bind" if writable else "--ro-bind"
-        prefix += [flag, root_dir, root_dir]
-        prefix += ["--chdir", root_dir]
-        if not self._policy.allow_network:
-            prefix += ["--unshare-net"]
-        prefix += ["--die-with-parent"]
-        return prefix
+        prefix += [*self._proc_mount, "--dev", "/dev"]
+        writable = writable and policy.mode != SandboxMode.READONLY
+        roots = {self._policy_path(p) for p in policy.writable_paths} if writable else set()
+        if any(not p.is_relative_to(self.cwd) for p in roots):
+            raise ValueError("可写目录必须位于工作区内")
+        root = str(self.cwd)
+        flag = "--bind" if writable and (not roots or self.cwd in roots) else "--ro-bind"
+        prefix += [flag, root, root]
+        for path in sorted(roots - {self.cwd}):
+            prefix += ["--bind", str(path), str(path)]
+        # 最后覆盖拒绝路径，避免被上层挂载重新暴露。
+        for path in self._denied:
+            if self.cwd.is_relative_to(path):
+                raise ValueError("工作区位于拒绝目录中")
+            if path.is_dir():
+                prefix += ["--tmpfs", str(path), "--remount-ro", str(path)]
+            elif path.exists():
+                prefix += ["--ro-bind", "/dev/null", str(path)]
+        return prefix + ["--chdir", root]
 
     def _run(
         self,
@@ -261,10 +251,13 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
         Returns:
             BwrapResult（不抛异常；超时/启动失败返回 exit_code=None）。
         """
+        if not self.is_available():
+            return BwrapResult(output="Sandbox unavailable", exit_code=None)
         cmd = self._prefix(writable=writable) + ["--"] + args
         try:
             proc = subprocess.run(  # noqa: S603
                 cmd,
+                env=self._ENV,
                 input=input_text,
                 capture_output=True,
                 text=True,
@@ -290,16 +283,25 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
             return None
         return res.output
 
+    @staticmethod
+    def _write_command(path: str) -> list[str]:
+        parent = shlex.quote(str(Path(path).parent))
+        return ["sh", "-c", f"mkdir -p -- {parent} && cat > {shlex.quote(path)}"]
+
     def _write_text(self, path: str, content: str) -> bool:
         """写入文件（创建/覆盖），通过 stdin 传内容；返回是否成功。"""
-        res = self._run(["sh", "-c", f"cat > {shlex.quote(path)}"], input_text=content, writable=True)
+        if self._policy.mode == SandboxMode.READONLY:
+            return False
+        res = self._run(self._write_command(path), input_text=content, writable=True)
         return res.exit_code == 0
 
     def _read_bytes(self, path: str) -> bytes | None:
         """读取文件原始字节；失败返回 None（二进制模式，供 upload/download 复用）。"""
+        if not self.is_available():
+            return None
         cmd = self._prefix(writable=False) + ["--", "cat", path]
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=120, check=False)  # noqa: S603
+            proc = subprocess.run(cmd, env=self._ENV, capture_output=True, timeout=120, check=False)  # noqa: S603
         except (subprocess.TimeoutExpired, OSError):
             return None
         if proc.returncode != 0:
@@ -308,9 +310,11 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
 
     def _write_bytes(self, path: str, content: bytes) -> bool:
         """写入原始字节（创建/覆盖），通过 stdin 传内容；返回是否成功。"""
-        cmd = self._prefix(writable=True) + ["--", "sh", "-c", f"cat > {shlex.quote(path)}"]
+        if self._policy.mode == SandboxMode.READONLY or not self.is_available():
+            return False
+        cmd = self._prefix(writable=True) + ["--", *self._write_command(path)]
         try:
-            proc = subprocess.run(cmd, input=content, capture_output=True, timeout=120, check=False)  # noqa: S603
+            proc = subprocess.run(cmd, env=self._ENV, input=content, capture_output=True, timeout=120, check=False)  # noqa: S603
         except (subprocess.TimeoutExpired, OSError):
             return False
         return proc.returncode == 0
@@ -403,7 +407,10 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
 
     def _resolve_path(self, key: str) -> Path:
         """解析文件路径并进行安全检查（复用模块级共享实现）。"""
-        return resolve_sandbox_path(self.cwd, self.virtual_mode, key)
+        path = resolve_sandbox_path(self.cwd, self.virtual_mode, key)
+        if any(path.is_relative_to(d) for d in self._denied):
+            raise ValueError("拒绝访问受限路径")
+        return path
 
     def _to_virtual_path(self, abs_path: str) -> str:
         """将绝对路径映射为虚拟路径（复用模块级共享实现）。"""
@@ -483,10 +490,6 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
                 error=f"Cannot write to {file_path} because it already exists. "
                 "Read and then make an edit, or write to a new path."
             )
-        try:
-            resolved_path.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            return WriteResult(error=f"Error writing file '{file_path}': {e}")
         ok = self._write_text(str(resolved_path), content)
         if not ok:
             return WriteResult(error=f"Error writing file '{file_path}'")
@@ -563,6 +566,8 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
 
         result: list[GrepMatch] = []
         for fpath, line_num, line_text in matches:
+            if is_sensitive_path(fpath):
+                continue
             result.append({"path": self._to_virtual_path(fpath), "line": int(line_num), "text": line_text})
         return result
 
@@ -578,6 +583,8 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
             return []
         results: list[FileInfo] = []
         for e in self._glob_entries(str(search_path), pattern):
+            if is_sensitive_path(e["path"]):
+                continue
             virt = self._to_virtual_path(e["path"])
             results.append({"path": virt, "is_dir": False, "size": e["size"], "modified_at": e["modified_at"]})
         results.sort(key=lambda x: x.get("path", ""))
@@ -589,7 +596,6 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
         for path, content in files:
             try:
                 resolved_path = self._resolve_path(path)
-                resolved_path.parent.mkdir(parents=True, exist_ok=True)
                 ok = self._write_bytes(str(resolved_path), content)
                 responses.append({"path": path, "error": None if ok else "write_failed"})
             except FileNotFoundError:
@@ -675,18 +681,11 @@ class BubblewrapFilesystemBackend(RuntimeBackend):
         }
 
     def load(self, payload: dict) -> None:
-        """挂载到既有本地目录（实例方法，就地覆盖 cwd/virtual_mode/max_file_size）。
-
-        Args:
-            payload: ``save()`` 产出的 dict。
-        """
+        """工作区及访问策略由本次配置决定，不从旧缓存恢复。"""
+        # save() 已保存规范化路径。旧缓存仅用于比较，无需访问旧目录。
         root_dir = payload.get("root_dir")
-        if root_dir:
-            self.cwd = Path(root_dir).resolve()
-        if "virtual_mode" in payload:
-            self.virtual_mode = payload["virtual_mode"]
-        if "max_file_size_mb" in payload:
-            self.max_file_size_bytes = int(payload["max_file_size_mb"]) * 1024 * 1024
+        if root_dir and root_dir != str(self.cwd):
+            logger.warning("沙箱工作区已变化，忽略历史缓存")
 
 
 __all__ = [

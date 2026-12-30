@@ -149,6 +149,12 @@ FLOW_AGENT_POLL_TIMEOUT = env.float("FLOW_AGENT_POLL_TIMEOUT", 600.0)  # 轮询�
 SBX_PAAS_NOT_READY_MAX_RETRIES = env.int("SBX_PAAS_NOT_READY_MAX_RETRIES", 5)
 SBX_PAAS_NOT_READY_SLEEP_SECONDS = env.int("SBX_PAAS_NOT_READY_SLEEP_SECONDS", 2)
 SBX_SENSITIVE_VALUES: list[str] = [v.strip() for v in env.str("SBX_SENSITIVE_VALUES", "").split(",") if v.strip()]
+# 仅允许部署方按名称开放宿主变量。身份与凭证由请求上下文单独注入。
+SBX_PAAS_ENV_ALLOWLIST = frozenset(
+    name
+    for name in map(str.strip, env.str("SBX_PAAS_ENV_ALLOWLIST", "").split(","))
+    if name.isascii() and name.isidentifier()
+) - {"ACCESS_TOKEN", "SANDBOX_BP_ACCESS_TOKEN", "BKAI_USERNAME", "TENANT_ID"}
 
 # 沙箱延迟销毁与会话级复用配置
 BKAI_RUNTIME_SANDBOX_IDLE_TTL = env.int("BKAI_RUNTIME_SANDBOX_IDLE_TTL", 300)
@@ -166,7 +172,7 @@ BK_SSM_ENDPOINT = env.str("BK_SSM_ENDPOINT", "https://bkssm.service.consul")  # 
 # 命令防护规则声明（``security_settings.command.rules`` 的**环境变量初始化值**）
 #
 # 取 JSON 数组字符串，元素形态与平台下发完全一致，例如：
-#   BKAI_SECURITY_COMMAND_RULES='[{"rule_id":"dynamic:execution_content","verdict":"review","enabled":false,"justification":"本地关闭"}]'
+#   BKAI_SECURITY_COMMAND_RULES='[{"rule_id":"custom:example","verdict":"block","tokens":["example"],"justification":"示例"}]'
 #
 # **仅作初始化值，平台下发优先**：平台经 ``security_settings.command.rules`` 给出该键时
 # 整表覆盖本值（见 ``SecurityCommandSettings.rules`` 的取值优先级）。

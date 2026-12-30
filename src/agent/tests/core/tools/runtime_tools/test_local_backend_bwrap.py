@@ -204,16 +204,16 @@ def test_ls_routes_to_bwrap(tmp_path):
     backend = BubblewrapFilesystemBackend(root_dir=str(tmp_path))
     fake = MagicMock()
     fake.list_entries.return_value = [
+        {"path": str(tmp_path / ".env"), "is_dir": False, "size": 7, "modified_at": "2026-01-01T00:00:00"},
         {"path": str(tmp_path / "a.py"), "is_dir": False, "size": 12, "modified_at": "2026-01-01T00:00:00"},
         {"path": str(tmp_path / "sub"), "is_dir": True, "size": 0, "modified_at": "2026-01-01T00:00:00"},
     ]
     backend._list_entries = fake.list_entries
 
     result = backend.ls_info("/")
-    assert len(result) == 2
-    # 目录路径带 '/' 后缀
-    paths = {r["path"] for r in result}
-    assert any(p.endswith("/") for p in paths)
+    assert {r["path"] for r in result} == {"/.env", "/a.py", "/sub/"}
+    assert backend.ls_info("/.ssh") == []
+    assert "拒绝访问敏感路径" in backend.read("/.env")
     fake.list_entries.assert_called_once()
 
 
@@ -276,7 +276,8 @@ def test_save_load_roundtrip(tmp_path):
     assert payload["virtual_mode"] is True
     assert payload["max_file_size_mb"] == 7
 
-    other = BubblewrapFilesystemBackend(root_dir="/tmp")
+    other = BubblewrapFilesystemBackend(root_dir=tmp_path, max_file_size_mb=7)
+    payload["virtual_mode"] = False
     other.load(payload)
     assert other.virtual_mode is True
     assert other.max_file_size_bytes == 7 * 1024 * 1024

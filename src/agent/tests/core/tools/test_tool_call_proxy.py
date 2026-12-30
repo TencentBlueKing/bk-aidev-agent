@@ -6,10 +6,6 @@ from __future__ import annotations
 from typing import Annotated, Any, List, TypedDict
 
 import pytest
-from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node, timer_wrapper
-from aidev_agent.core.tools.task import TaskCreate, merge_task_list
-from aidev_agent.core.tools.tool_lazy_loading.catalog import LazyToolCatalog
-from aidev_agent.core.tools.tool_lazy_loading.meta_tools import DESCRIBE_TOOL_NAME, ToolCallTool, make_meta_tools
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.tools import BaseTool, ToolException
 from langgraph.checkpoint.memory import MemorySaver
@@ -18,6 +14,11 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt.tool_node import ToolRuntime
 from langgraph.types import Command
 from pydantic import Field, ValidationError
+
+from aidev_agent.core.nodes.tool import ToolNodeSettings, build_tool_node, timer_wrapper
+from aidev_agent.core.tools.task import TaskCreate, merge_task_list
+from aidev_agent.core.tools.tool_lazy_loading.catalog import LazyToolCatalog
+from aidev_agent.core.tools.tool_lazy_loading.meta_tools import DESCRIBE_TOOL_NAME, ToolCallTool, make_meta_tools
 
 
 class EchoTool(BaseTool):
@@ -95,7 +96,9 @@ def make_env(
         use_timer=use_timer,
         enable_tool_loop_guard=enable_tool_loop_guard,
         use_tool_redaction=False,
-        use_tool_untrusted_sanitize=False,
+        use_tool_pollution_sanitize=False,
+        use_tool_threat_scan=False,
+        use_tool_untrusted_wrap=False,
         use_tool_call_proxy=True,
         use_json_repair_on_error=False,
         use_result_limit=result_limit is not None,

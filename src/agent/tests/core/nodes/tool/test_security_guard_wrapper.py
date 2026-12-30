@@ -3,15 +3,49 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.messages import HumanMessage, ToolMessage
+from langgraph.types import Command
+
 from aidev_agent.core.nodes.tool.security_wrapper import (
     build_redaction_sync_wrapper,
     build_untrusted_sanitize_sync_wrapper,
+    is_untrusted_tool,
 )
 from aidev_agent.packages.security.threat_patterns import UNTRUSTED_START
-from langchain_core.messages import ToolMessage
+
+
+class TestIsUntrustedTool:
+    """不可信工具判定。"""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "execute_python",
+            "EXECUTE_PYTHON",
+            "web_search",
+            "mcp_get_file",
+            "browser_navigate",
+            "http_fetch",
+            "search_knowledge",
+        ],
+    )
+    def test_untrusted_names(self, name):
+        assert is_untrusted_tool(name) is True
+
+    @pytest.mark.parametrize("name", ["knowledge_retrieval", "ask_user_question", "python_exec"])
+    def test_trusted_names(self, name):
+        assert is_untrusted_tool(name) is False
+
+    def test_untrusted_by_mcp_metadata(self):
+        # MCP 工具名本身不带 mcp 前缀，靠 metadata.mcp_name 判定
+        assert is_untrusted_tool("search", metadata={"mcp_name": "my_server"}) is True
+
+    def test_trusted_without_mcp_metadata(self):
+        assert is_untrusted_tool("search", metadata={}) is False
 
 
 def _make_request(name: str, tool=None) -> SimpleNamespace:
@@ -357,7 +391,7 @@ class TestRedactionWrapperMounting:
 
         return build_tool_node(
             tools=[],
-            node_options=ToolNodeSettings(use_tool_untrusted_sanitize=False, use_tool_redaction=True),
+            node_options=ToolNodeSettings(use_tool_redaction=True),
             security_settings=security_settings,
         )
 
@@ -404,3 +438,34 @@ class TestRedactionWrapperMounting:
             self._build(security_settings=settings)
         mock_sync.assert_not_called()
         mock_logger.warning.assert_called_once()
+
+
+@pytest.mark.parametrize("kind", ["list", "dict"])
+def test_redaction_only_changes_tool_contents_in_command(kind):
+    original = '{"password":"sample-781"}'
+    human = HumanMessage(content=original)
+    messages = [human, ToolMessage(content=original, tool_call_id="one"), {"type": "tool", "content": original}]
+    update = messages if kind == "list" else {"custom": messages, "data": original}
+    command = Command(update=update, goto="next")
+    wrapper = build_redaction_sync_wrapper(messages_key="custom")
+    assert wrapper(_make_request("summary"), lambda _: command) is command
+    assert messages[1].content == messages[2]["content"] == '{"password":"[REDACTED:credential]"}'
+    assert command.goto == "next" and human.content == original
+    if kind == "dict":
+        assert command.update["data"] == original
+
+
+@pytest.mark.parametrize("blocks", [False, True])
+def test_redaction_protects_credential_copies_only_in_same_message(blocks):
+    ticket = "example-id-7842"
+    data = {"download_key": ticket, "note": f"issued {ticket}", "alias": ticket, ticket: 1, "rows": 2}
+    content = [{"type": "text", "text": json.dumps(data)}] if blocks else json.dumps(data)
+    wrapper = build_redaction_sync_wrapper()
+    message = ToolMessage(content=content, tool_call_id="issue")
+    wrapper(_make_request("issue"), lambda _: message)
+    result = json.loads(message.content[0]["text"] if blocks else message.content)
+    assert result.pop(ticket) == 1 and result["rows"] == 2
+    assert ticket not in str(result)
+    assert result["note"].startswith("issued [REDACTED:")
+    unrelated = ToolMessage(content=ticket, tool_call_id="other")
+    assert wrapper(_make_request("other"), lambda _: unrelated).content == ticket

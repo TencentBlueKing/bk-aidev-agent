@@ -65,7 +65,6 @@ from .command_parser import (
     CommandEntry,
     WalkResult,
     _literal_args,
-    analyze_shell_invocation,
     classify_word,
     effective_command_args,
     effective_command_name,
@@ -104,13 +103,6 @@ _DEV_DISK_RE = re.compile(r"of=/dev/(?:sd|vd|hd|nvme|mmcblk|xvd)")
 #: ``python_module_package_install`` 的模块名（``python -m pip`` / ``-mpip`` 的取值）。
 _PIP_MODULE_RE = re.compile(r"(?:pip[0-9.]*|ensurepip|easy_install)")
 
-# 未建模执行包装器 —— 这些命令**本身不是危险命令**，但它们把「要真正执行的
-# 内容」当作参数/子命令传入（``xargs rm -rf`` / ``env A=1 rm -rf /`` / ``eval "…"``），
-# 内层调用不在 AST 建模范围内。归类为动态执行内容（默认 block，可配 review）。
-UNMODELED_EXECUTION_WRAPPERS: frozenset[str] = frozenset(
-    {"env", "nice", "ionice", "timeout", "stdbuf", "command", "builtin", "exec", "xargs", "su", "eval", "source", "."}
-)
-
 
 # ========== 包管理判定 ==========
 
@@ -134,8 +126,8 @@ def _is_package_install(name: str, args: list[str]) -> bool:
 
 def _python_module_install(entry: CommandEntry, source_text: str) -> bool:
     """``python[0-9.]*`` + ``-m`` / ``-mpip`` 指向包管理模块。"""
-    name = classify_word(entry.name_word, source_text)
-    if name.kind != "static" or not re.fullmatch(r"python[0-9.]*", name.text):
+    name = effective_command_name(entry, source_text)
+    if not name or not re.fullmatch(r"python[0-9.]*", name):
         return False
     values = [classify_word(word, source_text) for word in entry.argument_words]
     index = 0
@@ -171,9 +163,9 @@ def _stage_command_names(result: WalkResult, entry_ids: list[int], source_text: 
         entry = _entry_by_id(result, entry_id)
         if entry is None:
             continue
-        name = classify_word(entry.name_word, source_text)
-        if name.kind == "static":
-            names.add(name.text)
+        name = effective_command_name(entry, source_text)
+        if name is not None:
+            names.add(name)
     return names
 
 
@@ -339,6 +331,8 @@ def _pipeline_hits(context: RuleContext, *, downloader: str) -> Sequence[RuleHit
     依赖的 ``_stage_command_names`` / ``_pipeline_span`` 定义在本文件更靠后处：谓词体
     只在**调用期**解析它们，故定义顺序无碍（这也是谓词能住在本模块的原因）。
     """
+    if context.entry is not None:
+        return ()
     result = context.walked
     hits: list[RuleHit] = []
     source_text = result.source.text
@@ -418,21 +412,6 @@ def _pip_family_complement(spec: RuleSpec) -> RulePredicate:
 
 
 # ========== 公开入口 ==========
-
-
-def unmodeled_execution_wrapper_names(result: WalkResult) -> list[str]:
-    """返回本 source 中命中「未建模执行包装器」的**规范化命令名**（去重、保序）。
-
-    供 ``command_security._invocation_structure`` 按动态执行策略归类
-    （默认 block，可配 review）。仅识别经规范化（``/bin/xargs`` → ``xargs``）后的
-    精确命令名；不猜测包装器选项 schema。
-    """
-    names: list[str] = []
-    for entry in result.entries:
-        name = effective_command_name(entry, result.source.text)
-        if name is not None and name in UNMODELED_EXECUTION_WRAPPERS and name not in names:
-            names.append(name)
-    return names
 
 
 # ========== 参数限制（``args:restricted`` 的判据来源）==========
@@ -728,74 +707,85 @@ BLOCKLIST_CATEGORIES: frozenset[str] = frozenset(
 #
 # ``BLOCKLIST_RULES`` 收录的是「**已知危险**」——命中理由有实据：命令确实危险
 # （``rm -rf`` 会删盘）或参数确已越界（``uname -a`` 收集系统信息）。
-# 以下集合同样是**黑名单形态**（命中即硬拒、不可审批），但打回理由不是「危险」
-# 而是「**无法判定**」：
-#
-# - ``DYNAMIC_BLOCKLIST_RULES`` —— 执行内容静态不可知（category ``dynamic``）；
-# - ``INVOCATION_BLOCKLIST_RULES`` —— 调用形态未被 shell adapter 建模（category ``invocation``）。
-#
-# 两者 category 刻意**不**入 ``BLOCKLIST_CATEGORIES``——「解析失败」不该被说成
-# 「命中危险命令」，也不该被业务开关关掉（业务开关只应管「已知危险」）。
+# 动态执行和未建模调用各自受控，不跟随已知危险命令的总开关。
+# 动态规则命中后执行 dynamic_execution_policy，未建模调用命中后拒绝。
 
 
-# ---------- 无法判定类（两种）----------
+def _is_simple_file_operation(entry: CommandEntry, source: str, name: str) -> bool:
+    """仅识别独立的静态读取或压缩。匹配后仍由其余规则及未命中处置策略决定。"""
+    if entry.node.pos != (0, len(source)) or source[slice(*entry.name_word.pos)] != name:
+        return False
+    if len(entry.node.parts) != 1 + len(entry.original.argument_words):
+        return False
+    words = [classify_word(word, source) for word in entry.argument_words]
+    if not words or any(word.kind != "static" for word in words):
+        return False
+    args = [word.text for word in words]
+    # 操作数限定为普通文件名，不接受选项、赋值、特殊文件名或目录。
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args[-1]):
+        return False
+    if name == "awk":
+        return len(args) == 2 and bool(re.fullmatch(r"\{print \$[0-9]{1,4}\}", args[0]))
+    if name == "sed":
+        return len(args) == 3 and args[0] == "-n" and bool(re.fullmatch(r"[1-9][0-9]{0,8}p", args[1]))
+    if name == "tar":
+        return len(args) == 2 and args[0] == "-tf" and args[1].endswith(".tar")
+    if name == "zip":
+        return len(args) == 2 and bool(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.zip", args[0]))
+    return False
 
 
-def _dynamic_execution_content_hits(context: RuleContext) -> Sequence[RuleHit]:
-    """``dynamic:execution_content``：动态执行内容的**全部三个面**。
+def _dynamic_hit(context: RuleContext, entry: CommandEntry) -> RuleHit:
+    """命令名命中归属当前 entry，调用形态命中保留结构位置。"""
+    return RuleHit(
+        rule_id=context.spec.rule_id,
+        category=context.spec.category,
+        verdict=context.dynamic_execution_policy,  # type: ignore[arg-type]
+        reason=_spec_justification(context, name=entry.name_word.word),
+        owner_entry_id=entry.entry_id if context.entry is not None else None,
+        span=entry.node.pos,
+    )
 
-    - **entry 面**：命令名本身动态（含替换 / 变量）——归属该 entry；
-    - **结构面（解释器内联代码）**：``python -c`` / ``perl -e`` 等；
-    - **结构面（未建模包装器）**：``eval`` / ``source`` / ``xargs`` / ``env`` 等。
 
-    三者的 verdict 都取自 ``context.dynamic_execution_policy``（规则层 override
-    优先于该字段）——故本规则的 block 是**策略可调**的，不是固有属性。
-    合并成一个谓词是**正确的**：它们本就是同一条规则的三个触发面，
-    拆成两条 spec 反而会让平台配置只能改到一半。
-    """
+def _dynamic_command_name_hits(context: RuleContext) -> Sequence[RuleHit]:
     entry = context.entry
-    if entry is not None:
-        # entry 面：命令名动态（含替换 / 变量）。
-        if classify_word(entry.name_word, context.walked.source.text).kind != "static":
-            return (
-                RuleHit(
-                    rule_id=DYNAMIC_EXECUTION_CONTENT,
-                    verdict=context.dynamic_execution_policy,  # type: ignore[arg-type]
-                    reason=_spec_justification(context, name=entry.name_word.word),
-                    category="dynamic",
-                    owner_entry_id=entry.entry_id,
-                    span=entry.node.pos,
-                ),
-            )
+    if entry is None or classify_word(entry.name_word, context.walked.source.text).kind == "static":
         return ()
+    return (_dynamic_hit(context, entry),)
 
-    # 结构面：只在 source 粒度（entry=None）产出，避免与 entry 面重复计数。
-    hits: list[RuleHit] = []
-    wrapper_names = set(unmodeled_execution_wrapper_names(context.walked))
-    for candidate in context.walked.entries:
-        invocation = analyze_shell_invocation(candidate, source=context.walked.source)
-        if (
-            invocation.kind in ("dynamic", "interpreter_code")
-            or _resolved_name(candidate, context.walked) in wrapper_names
+
+def _invocation_hits(kind: str) -> RulePredicate:
+    """各调用形态独立参与规则过滤，使用同一次 argv 分析的结果。"""
+
+    def predicate(context: RuleContext) -> Sequence[RuleHit]:
+        if context.entry is not None:
+            return ()
+        return [
+            _dynamic_hit(context, entry) for entry, invocation in context.walked.invocations if invocation.kind == kind
+        ]
+
+    return predicate
+
+
+def _dynamic_file_operation_hits(context: RuleContext) -> Sequence[RuleHit]:
+    if context.entry is not None:
+        return ()
+    hits = []
+    for entry in context.walked.entries:
+        name = _resolved_name(entry, context.walked)
+        if name in {"awk", "sed", "tar", "zip"} and not _is_simple_file_operation(
+            entry, context.walked.source.text, name
         ):
-            hits.append(
-                RuleHit(
-                    rule_id=DYNAMIC_EXECUTION_CONTENT,
-                    verdict=context.dynamic_execution_policy,  # type: ignore[arg-type]
-                    reason=_spec_justification(context, name=candidate.name_word.word),
-                    category="dynamic",
-                    owner_entry_id=None,
-                    span=candidate.node.pos,
-                )
-            )
+            hits.append(_dynamic_hit(context, entry))
     return hits
 
 
 def _invocation_unsupported_hits(context: RuleContext) -> Sequence[RuleHit]:
     """``invocation:unsupported``：shell 调用形态已解析但执行语义未建模（结构明细）。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
-    for entry in context.walked.entries:
-        invocation = analyze_shell_invocation(entry, source=context.walked.source)
+    for entry, invocation in context.walked.invocations:
         if invocation.kind == "unsupported":
             hits.append(
                 RuleHit(
@@ -810,26 +800,35 @@ def _invocation_unsupported_hits(context: RuleContext) -> Sequence[RuleHit]:
     return hits
 
 
-#: 动态执行内容的 rule_id 常量（本模块拥有其规则，故字面量归属此）。
-DYNAMIC_EXECUTION_CONTENT = "dynamic:execution_content"
-
-#: ``invocation:unsupported`` 的 rule_id 常量。
+DYNAMIC_COMMAND_NAME = "dynamic:command_name"
+DYNAMIC_SHELL = "dynamic:shell"
+DYNAMIC_INTERPRETER = "dynamic:interpreter"
+DYNAMIC_STDIN = "dynamic:stdin"
+DYNAMIC_WRAPPER = "dynamic:wrapper"
+DYNAMIC_FILE_OPERATION = "dynamic:file_operation"
 INVOCATION_UNSUPPORTED = "invocation:unsupported"
 
-#: 动态执行类黑名单：执行内容**静态不可知**（含解释器内联代码 / 未建模包装器）。
-#:
-#: verdict 取自 ``dynamic_execution_policy``，可为 block 或 review——platform 可调。
-#: category ``dynamic`` 刻意不在 ``BLOCKLIST_CATEGORIES`` 内：理由不是「危险」，
-#: 而是「无法判定」。规则可由平台单独处置（关闭 / 替换）。
-DYNAMIC_BLOCKLIST_RULES: tuple[RuleSpec, ...] = (
-    RuleSpec(
-        rule_id=DYNAMIC_EXECUTION_CONTENT,
+
+def _dynamic_rule(rule_id: str, predicate: RulePredicate) -> RuleSpec:
+    return RuleSpec(
+        rule_id=rule_id,
         category="dynamic",
         verdict="block",
-        justification=JUSTIFICATION_TEMPLATES[DYNAMIC_EXECUTION_CONTENT],
-        predicate=_dynamic_execution_content_hits,
-    ),
+        justification=JUSTIFICATION_TEMPLATES[rule_id],
+        predicate=predicate,
+    )
+
+
+# 独立开关决定是否检查，命中后的 block / review 由 dynamic_execution_policy 统一决定。
+DYNAMIC_BLOCKLIST_RULES: tuple[RuleSpec, ...] = (
+    _dynamic_rule(DYNAMIC_COMMAND_NAME, _dynamic_command_name_hits),
+    _dynamic_rule(DYNAMIC_SHELL, _invocation_hits("dynamic")),
+    _dynamic_rule(DYNAMIC_INTERPRETER, _invocation_hits("interpreter_code")),
+    _dynamic_rule(DYNAMIC_STDIN, _invocation_hits("stdin")),
+    _dynamic_rule(DYNAMIC_WRAPPER, _invocation_hits("wrapper")),
+    _dynamic_rule(DYNAMIC_FILE_OPERATION, _dynamic_file_operation_hits),
 )
+
 
 #: 解析边界类黑名单：调用形态已解析但**执行语义未建模**。
 #:

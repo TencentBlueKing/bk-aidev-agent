@@ -20,7 +20,7 @@ to the current version of the project delivered to anyone in the future.
 本包承载各类安全检测原语与子包，全部以**纯函数 / 纯数据**形式提供，由调用方
 （``core`` 层的 wrapper、middleware 与 sandbox backend）直接调用：
 
-- ``file_safety`` —— 敏感路径判定（``deny_reason``）；
+- ``file_safety`` —— 敏感路径判定（``get_path_denial_reason``、``is_sensitive_path``）；
 - ``threat_patterns`` —— 注入 / 数据外泄检测与不可信内容包裹；
 - :mod:`~aidev_agent.packages.security.command` —— 命令执行安全四件套与编排入口；
 - :mod:`~aidev_agent.packages.security.redaction` —— 敏感信息脱敏。

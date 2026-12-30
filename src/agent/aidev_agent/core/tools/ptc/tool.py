@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from typing import Annotated, Any
 
 from jsonschema import validators
@@ -17,10 +18,11 @@ from aidev_agent.core.tools.tool_lazy_loading.catalog import LazyToolCatalog
 from aidev_agent.packages.interrupt_manager import is_approval_configured
 from aidev_agent.utils.loop import run_coro_sync
 
+from . import PTC_TOOL_NAME
 from .protocol import RESERVED_ARGUMENTS, PtcError, encode
 from .results import tool_result
+from .session import ResultFinalizer
 
-PTC_TOOL_NAME = "execute_python"
 DISALLOWED_TOOLS = frozenset(
     {
         PTC_TOOL_NAME,
@@ -87,6 +89,7 @@ class ExecutePythonTool(BaseTool):
     description: str = _BASE_DESCRIPTION
     args_schema: type[BaseModel] = ExecutePythonInput
     executor: Any = Field(exclude=True)
+    finalize: ResultFinalizer | None = Field(default=None, exclude=True, repr=False)
 
     def _run(self, code: str, inputs: dict | None = None, runtime: Any = None):
         return run_coro_sync(lambda: self._arun(code, inputs, runtime))
@@ -95,7 +98,9 @@ class ExecutePythonTool(BaseTool):
         if runtime is None or not runtime.tool_call_id:
             raise ToolException("execute_python requires a Runtime-bound tool call")
         try:
-            event = await self.executor.execute(runtime.tool_call_id, code, inputs or {}, runtime)
+            event = await self.executor.execute(
+                runtime.tool_call_id, code, inputs or {}, runtime, finalize=self.finalize
+            )
             return ToolMessage(
                 content=json.dumps(event, ensure_ascii=False, allow_nan=False),
                 name=self.name,
@@ -132,17 +137,15 @@ class PtcToolExecutor:
             self.validators[name] = validator(schema, registry=Registry())
         self.node = self._tool_node_factory(list(self.tools.values()))
 
-    async def execute(self, key, code, inputs, runtime):
+    async def execute(self, key, code, inputs, runtime, *, finalize: ResultFinalizer | None = None):
         execute_kwargs = runtime.config.get("configurable", {}).get("execute_kwargs")
         if getattr(execute_kwargs, "resume", None):
             raise PtcError("RESUME_UNSUPPORTED", "PTC does not yet support human-interrupt or cross-Worker resume")
 
-        async def invoke(event):
-            return await self._invoke(event, runtime)
+        invoke = partial(self._invoke, runtime=runtime)
+        return await self.manager.execute(key, code, inputs, invoke, runtime_state=runtime.state, finalize=finalize)
 
-        return await self.manager.execute(key, code, inputs, invoke, runtime_state=runtime.state)
-
-    async def _invoke(self, event, runtime):
+    async def _invoke(self, event, *, runtime):
         name, arguments = event["name"], event["arguments"]
         if name not in self.tools:
             return {

@@ -37,6 +37,12 @@ class TestRunner:
         last = bridge.run(request_factory("resume", call_id=second["call_id"], result={"ok": True, "value": 2}))
         assert last["result"] == [1, 2]
 
+    @pytest.mark.parametrize("cursor", [-1, True, 2])
+    def test_invalid_attach_cursor_does_not_consume_the_event(self, bridge, request_factory, cursor):
+        first = bridge.run(request_factory(code="from agent_tools import call\nresult = call('echo', {})"))
+        assert bridge.run(request_factory("attach", after_seq=cursor)) == {"transport_error": "INVALID_CURSOR"}
+        assert bridge.run(request_factory("attach", after_seq=0)) == first
+
     def test_conflicting_results_are_rejected(self, bridge, request_factory):
         first = bridge.run(request_factory(code="from agent_tools import call\nresult = call('echo', {})"))
         request = request_factory("resume", call_id=first["call_id"], result={"ok": True, "value": 1})

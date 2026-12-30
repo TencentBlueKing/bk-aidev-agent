@@ -40,16 +40,17 @@ to the current version of the project delivered to anyone in the future.
 **依赖方向**：``packages.security`` 约定 —— 仅标准库 / pydantic / langchain_core /
 ``pydantic_models`` / 本包内模块；**禁止** ``core`` / ``services`` / ``api``。
 
-**ReDoS 防护（T-06-12）**：PEM 跨行匹配用 ``re.DOTALL``，但 body 用**有界**量词
-（``{0,65536}``）；超过上限则不产出块（宁可漏也不让热路径失控）。
+PEM 扫描按顺序合并 BEGIN 和 END 标记，限制单块大小。批量熵检测复用有序区间，
+避免为每个候选重新查找 PEM、OpenSSH 和 data URI 的起点。
 """
 
 from __future__ import annotations
 
 import math
 import re
-from bisect import bisect_right
 from collections import Counter
+from collections.abc import Iterator
+from heapq import merge
 from typing import NamedTuple
 
 # ===== PEM 解析 / 分类（原 redaction/pem.py，260915-0dr 并入本文件）=====
@@ -203,9 +204,7 @@ def iter_pem_blocks(text: str, *, dash: int = 5) -> list[PemBlock]:
       * ``5``：标准 ``-----BEGIN X-----`` / ``-----END X-----``（本 detector 使用）；
       * ``4``：RFC 4716 ``---- BEGIN X ----`` / ``---- END X ----``（非秘密排除使用）。
 
-    匹配算法与旧 ``PemDetector.scan`` 逐字一致（分组捕获 + 代码比对 label，
-    非 backreference；body 起点到 END 起点不超过 ``_BODY_MAX``，超限不产出），
-    故对既有 5 短横行为是**零语义变更**的抽取。
+    单向合并 BEGIN 和 END 标记，按归一化标签配对，正文超过长度上限时不产出。
 
     Args:
         text: 原始文本。
@@ -222,33 +221,17 @@ def iter_pem_blocks(text: str, *, dash: int = 5) -> list[PemBlock]:
         begin_re, end_re = _BEGIN_RE, _END_RE
 
     blocks: list[PemBlock] = []
-    for begin in begin_re.finditer(text):
-        # 归一化 **在解析时** 完成（缺陷 8 根因修复）：PemBlock.label 保证是规范形式，
-        # 故 BEGIN/END 一致性比对与下游分类都建立在同一字符串上。
-        # ``-----BEGIN  PUBLIC KEY-----``（双空格）→ ``'PUBLIC KEY'``。
-        label = normalize_label(begin.group(1))
-        end = end_re.search(text, begin.end())
-        if end is None:
+    # 两个有序标记流各扫描一次。只保留最近的同名 BEGIN，遇到首个 END 后重置。
+    pending: dict[str, re.Match] = {}
+    for marker in merge(begin_re.finditer(text), end_re.finditer(text), key=lambda m: m.start()):
+        label = normalize_label(marker.group(1))
+        if marker.re is begin_re:
+            pending[label] = marker
             continue
-        # BEGIN/END label 必须一致（代码比对，非 backreference）—— 比对**归一化后**的 label：
-        # ``BEGIN  PUBLIC KEY`` + ``END PUBLIC KEY``（空白不对称）视为同一 label，与 PEM 语义一致（空白不承载信息），
-        # 并避免「空白变体」落到 unknown 而含糊。
-        if normalize_label(end.group(1)) != label:
-            continue
-        # 跨块错配（本次修正）：``end_re.search`` 找的是「本 BEGIN 之后的**任意** END」，
-        # 并不知道那个 END 属于谁。若本 BEGIN 与候选 END 之间还存在**同 label** 的 BEGIN，
-        # 说明本 BEGIN **自己未闭合** —— 该 END 属于更靠后的那个 BEGIN，不得借用。
-        # 否则 ``BEGIN K1  <正常内容>  BEGIN K2  END K2`` 会被并成一个跨块 span
-        # （``K1..END K2``），把中间的正常内容一并吞掉。
-        # 仅比对**同 label**：异 label 的介入者不构成「本 BEGIN 未闭合」的证据
-        # （PEM body 内嵌异名 header 的既有行为因此保持不变）。
-        between = begin_re.search(text, begin.end(), end.start())
-        if between is not None and normalize_label(between.group(1)) == label:
-            continue
-        # body 有界（T-06-12）：超限不产出
-        if end.start() - begin.end() > _BODY_MAX:
-            continue
-        blocks.append(PemBlock(begin.start(), end.end(), label, begin.end()))
+        begin = pending.get(label)
+        pending.clear()
+        if begin is not None and marker.start() - begin.end() <= _BODY_MAX:
+            blocks.append(PemBlock(begin.start(), marker.end(), label, begin.end()))
     return blocks
 
 
@@ -318,7 +301,7 @@ def iter_unterminated_secret_pem_spans(text: str) -> list[tuple[int, int]]:
     4. BEGIN 到区间末尾含**实质 body** —— 空壳（只有 BEGIN）与教学省略占位
        （``...`` / ``…``）保持原样，与 ``is_substantive_pem_body`` 同一字符集。
 
-    区间右界 = **下一个同拼写 BEGIN 的起点**（``bisect_right``，O(log n)），否则文末；
+    区间右界取下一条同拼写 BEGIN 的起点，否则取文末，
     并受 ``_BODY_MAX`` 约束（T-06-12 精神，不放大无界扫描）。
     5 短横与 4 短横（RFC 4716）两套拼写**各自独立**枚举，与 ``iter_pem_blocks`` 的
     消费方式一致（``PemDetector.scan`` 亦为两套相加）。
@@ -339,39 +322,27 @@ def iter_unterminated_secret_pem_spans(text: str) -> list[tuple[int, int]]:
         return []
 
     spans: list[tuple[int, int]] = []
-    for begin_re, end_re, dash in (
-        (_BEGIN_RE, _END_RE, 5),
-        (_RFC4716_BEGIN_RE, _RFC4716_END_RE, 4),
+    for begin_re, end_re in (
+        (_BEGIN_RE, _END_RE),
+        (_RFC4716_BEGIN_RE, _RFC4716_END_RE),
     ):
         begins = list(begin_re.finditer(text))
         if not begins:
             continue
-        # 已被识别为完整块的起点集合（复用共享解析源，不重跑正则、不另写解析）
-        complete_starts = {b.start for b in iter_pem_blocks(text, dash=dash)}
-        starts = [m.start() for m in begins]
+        # 只看相同标签的结束标记。异名 END 不取消此处的配对。
+        pending: dict[str, int] = {}
+        paired: set[int] = set()
+        for marker in merge(begins, end_re.finditer(text), key=lambda m: m.start()):
+            label = normalize_label(marker.group(1))
+            if marker.re is begin_re:
+                pending[label] = marker.start()
+            elif label in pending:
+                paired.add(pending.pop(label))
 
-        for match in begins:
-            if match.start() in complete_starts:
+        for index, match in enumerate(begins):
+            if match.start() in paired or classify_pem_label(normalize_label(match.group(1))) != "secret":
                 continue
-            label = normalize_label(match.group(1))
-            if classify_pem_label(label) != "secret":
-                continue
-            # 是否存在与本 BEGIN **配对**的 END？配对 = 同 label，且二者之间无同 label BEGIN。
-            paired_end = None
-            probe = end_re.search(text, match.end())
-            while probe is not None:
-                if normalize_label(probe.group(1)) == label:
-                    intervenes = begin_re.search(text, match.end(), probe.start())
-                    if intervenes is None or normalize_label(intervenes.group(1)) != label:
-                        paired_end = probe
-                        break
-                probe = end_re.search(text, probe.end())
-            if paired_end is not None:
-                continue  # 已闭合 —— 属 ``iter_pem_blocks`` 的辖区（含 label 错配形态）
-
-            # 右界：下一个同拼写 BEGIN 的起点，否则文末；再受 _BODY_MAX 约束。
-            index = bisect_right(starts, match.start())
-            boundary = starts[index] if index < len(starts) else len(text)
+            boundary = begins[index + 1].start() if index + 1 < len(begins) else len(text)
             span_end = min(boundary, match.end() + _BODY_MAX)
             # 空壳 / 教学省略豁免：无实质 body 则保持原样（与 is_substantive_pem_body 同字符集）。
             if _UNTERMINATED_SHELL_RE.match(text[match.end() : span_end]):
@@ -586,44 +557,37 @@ def is_fixed_hex(value: str) -> bool:
     return bool(_HEX_RE.match(value)) and len(value) in _HEX_EXCLUDE_LENGTHS
 
 
-# 占位符形态：值的**本身**就是一个「此处应有值但未填」的标记，
-# 而非指向别处的引用（后者由各 detector 的 ``_VAR_REF_RE`` 负责）。
-#
-# 与 `_VAR_REF_RE` 的分工（T-06-17 只覆盖了前者，本判据补齐后者）：
-#   - 引用型：`${VAR}` / `$VAR` / `{var}` / `os.getenv(...)` —— 取值来自运行环境；
-#   - 占位符型：`null` / `********` / `<REDACTED>` / `{{ jinja }}` / `!vault` /
-#     `...` / `changeme` —— 取值**根本不存在或已被人工遮蔽**。
-# 两者都不该被当作真实 secret 替换：前者替换会破坏配置模板，后者替换会污染
-# 已经脱敏过的文本（二次脱敏应幂等 —— README「二次脱敏结果应不变」）。
+# 通用占位符用于识别已遮盖的值和模板。凭据场景还要排除可能被实际设置的示例词。
 _PLACEHOLDER_RE = re.compile(
     r"""(?ix)^(
        null|none|nil|undefined|empty            # 空值关键字
       |\*{3,}|\.{3,}|-{3,}|_{3,}                # 星号 / 省略 / 分隔线掩码
-      |[<\[\(]\s?(redacted|hidden|removed|masked|omitted|secret)[^>\])]*\s?[>\]\)]  # 已脱敏标记
+      |[<\[\(]\s?(redacted|hidden|removed|masked|omitted|secret)(?:[_:-][\w.-]+)?\s?[>\]\)]  # 已脱敏标记
       |\{\{.*?\}\}                              # Jinja / Ansible Vault 模板
-      |![a-z_]+                                 # YAML tag（`!vault` / `!secret`）
-      |change\s?me|todo|placeholder|example|your[_-]?\w*
+      |!(?:vault|secret)                         # 已知 YAML 标签
+      |change\s?me|todo|placeholder|example
     )$""",
 )
 
 
 def is_placeholder_value(value: str) -> bool:
-    """判断值本身是否为「占位符 / 已脱敏标记」而非真实凭据。
-
-    Args:
-        value: 待判断的值本体（不含 key 与分隔符）。
-
-    Returns:
-        True 表示该值是占位符，调用方应跳过脱敏。
-
-    Note:
-        与 :func:`is_fixed_hex` / :func:`is_uuid_like` 同为**形状判据**，不依赖熵。
-        判据刻意保持精确字符串全等，不做「包含」匹配 ——
-        否则 `my-password-example` 这类真实值会被误豁免。
-    """
+    """判断完整的占位符或已有掩码。明确的凭据字段使用 is_credential_placeholder。"""
     if not value:
         return False
     return bool(_PLACEHOLDER_RE.match(value))
+
+
+def is_credential_placeholder(value: str) -> bool:
+    """示例词也可能是实际设置的密码。YAML 标签只在相应的语法位置豁免。"""
+    return value.lower() not in {
+        "!vault",
+        "!secret",
+        "changeme",
+        "change me",
+        "example",
+        "todo",
+        "placeholder",
+    } and is_placeholder_value(value)
 
 
 def is_monotonic_sequence(value: str) -> bool:
@@ -686,7 +650,9 @@ _PUBLIC_KEY_PREFIXES: tuple[str, ...] = (
 # 公钥前缀与其 body 命中之间的允许内容：空白 + base64 字符（**含**被熵候选字母表
 # 排除的 ``/`` 与 ``=`` 填充）。用于 :func:`is_public_key_span` 的回退扫描 ——
 # body 因 ``/`` 被切碎时，命中起点落在中段，中间必然含有 base64 字符。
-_PUBLIC_KEY_GAP_RE = re.compile(r"^(?=[\sA-Za-z0-9+/=]*$)[\sA-Za-z0-9+/=]*")
+_PUBLIC_KEY_START_RE = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, _PUBLIC_KEY_PREFIXES)) + ")")
+_PUBLIC_KEY_GAP_RE = re.compile(r"[\sA-Za-z0-9+/=]*")
+_CONTAINER_START_RE = re.compile("|".join(map(re.escape, _BASE64_CONTAINERS)))
 
 # 保留字段名（**公开**密码学参数，不是凭据）：`nonce=` / `salt=` / `iv=` 等。
 # 含义与 assignment 的 `_EXCLUDED_FIELD_NAMES` 一致，但作用于**裸熵**路径 ——
@@ -728,11 +694,39 @@ def is_non_secret_field_value(text: str, start: int) -> bool:
     Returns:
         True 表示该命中应作为非秘密参数被保留。
     """
-    prefix = text[:start]
-    match = _PRECEDING_KEY_RE.search(prefix)
-    if match is None:
+    # 仅回看紧邻候选的分隔符和字段，避免为每个候选复制并搜索整个前缀。
+    pos = start
+    while pos and text[pos - 1].isspace():
+        pos -= 1
+    if not pos or text[pos - 1] not in ":=":
         return False
-    return _normalize_field_name(match.group(1)) in _NON_SECRET_FIELD_NAMES
+    pos -= 1
+    while pos and text[pos - 1].isspace():
+        pos -= 1
+    while pos and text[pos - 1].isascii() and (text[pos - 1].isalnum() or text[pos - 1] in "_.-"):
+        pos -= 1
+    match = _PRECEDING_KEY_RE.match(text, pos, start)
+    return bool(match and _normalize_field_name(match.group(1)) in _NON_SECRET_FIELD_NAMES)
+
+
+def _public_key_ranges(text: str) -> Iterator[tuple[int, int]]:
+    for prefix in _PUBLIC_KEY_START_RE.finditer(text):
+        yield prefix.end(), _PUBLIC_KEY_GAP_RE.match(text, prefix.end()).end()
+
+
+def _container_ranges(text: str) -> Iterator[tuple[int, int]]:
+    limit = 0
+    for marker in _CONTAINER_START_RE.finditer(text):
+        if marker.start() < limit:
+            continue
+        boundary = _CONTAINER_GAP_RE.search(text, marker.end())
+        limit = boundary.start() if boundary else len(text)
+        yield marker.end(), limit
+
+
+def iter_entropy_exempt_ranges(text: str) -> Iterator[tuple[int, int]]:
+    """按起点遍历 OpenSSH 和 data URI 中允许出现高熵候选的起始位置（含两端）。"""
+    return merge(_public_key_ranges(text), _container_ranges(text))
 
 
 def is_public_key_span(text: str, start: int, end: int) -> bool:
@@ -768,21 +762,10 @@ def is_public_key_span(text: str, start: int, end: int) -> bool:
     Returns:
         True 表示该命中应为 OpenSSH 公钥 body 被硬排除。
     """
-    for prefix in _PUBLIC_KEY_PREFIXES:
-        idx = text.rfind(prefix, 0, start)
-        if idx == -1:
-            continue
-        # 前缀须是 token 起点（前一字符不是字母/数字/下划线），避免命中 `myssh-ed25519`
-        if idx > 0 and (text[idx - 1].isalnum() or text[idx - 1] == "_"):
-            continue
-        # 前缀与命中之间只允许空白 + base64 字符（含被字符类排除的 ``/``）
-        gap = text[idx + len(prefix) : start]
-        if _PUBLIC_KEY_GAP_RE.match(gap):
-            return True
-    return False
+    return any(left <= start <= right for left, right in _public_key_ranges(text))
 
 
-def is_pem_non_secret_span(text: str, start: int, end: int) -> bool:
+def is_pem_non_secret_span(text: str, start: int, end: int, *, blocks: list[PemBlock] | None = None) -> bool:
     """PEM 非秘密块硬排除（缺陷 4 / 缺陷 6 / 缺陷 7）：命中区间是否落在公钥 / 证书块内。
 
     **fail-closed 判据**：只有命中区间落在某个**已完整识别**的 PEM 非秘密块之内，
@@ -824,7 +807,9 @@ def is_pem_non_secret_span(text: str, start: int, end: int) -> bool:
     """
     # ``iter_pem_blocks`` / ``classify_pem_label`` 定义在本文件上方（合并前它们位于``redaction.pem``）——同文件直接调用，
     # 无循环依赖。
-    for block in iter_pem_blocks(text, dash=5) + iter_pem_blocks(text, dash=4):
+    if blocks is None:
+        blocks = iter_pem_blocks(text, dash=5) + iter_pem_blocks(text, dash=4)
+    for block in blocks:
         # 命中须落在块内（块起点在命中之前、块终点不早于命中终点）
         if block.start >= start or block.end < end:
             continue
@@ -876,14 +861,4 @@ def is_base64_container_span(text: str, start: int, end: int) -> bool:
     Returns:
         True 表示该命中应作为 base64 容器载荷被硬排除。
     """
-    for marker in _BASE64_CONTAINERS:
-        idx = text.rfind(marker, 0, start)
-        if idx == -1:
-            continue
-        # 命中区间须在该前缀之后
-        if idx + len(marker) > start:
-            continue
-        gap = text[idx + len(marker) : start]
-        if not _CONTAINER_GAP_RE.search(gap):
-            return True
-    return False
+    return any(left <= start <= right for left, right in _container_ranges(text))

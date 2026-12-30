@@ -26,6 +26,14 @@ from pathlib import Path
 MAX_FRAME = 1024 * 1024
 
 
+def runner_command():
+    command = [sys.executable, "-I"]
+    if "_loader" in globals():
+        loader = globals()["_loader"]
+        command.extend(["-c", loader, loader, globals()["_digest"]])
+    return [*command, str(Path(__file__).resolve())]
+
+
 def scope_closed():
     asset = Path(__file__).resolve()
     return Path(str(asset) + ".closed").exists() or (asset.parent / ".closed").exists()
@@ -107,7 +115,7 @@ class Execution:
         }
 
     def emit(self, kind, **fields):
-        event = {**self.base(), "seq": len(self.events) + 1, "type": kind, **fields}
+        event = {**fields, **self.base(), "seq": len(self.events) + 1, "type": kind}
         pack(event)
         self.events.append(event)
         if kind in {"finished", "failed", "cancelled"}:
@@ -138,7 +146,7 @@ class Execution:
         parent, child = socket.socketpair()
         try:
             self.process = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "worker", str(self.root), str(child.fileno())],
+                [*runner_command(), "worker", str(self.root), str(child.fileno())],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -164,28 +172,29 @@ class Execution:
                     self.logs.extend(chunk[: max(remaining, 0)])
                     self.log_truncated |= len(chunk) > remaining
 
+    def _read_until_terminal(self, reader):
+        while True:
+            message = receive(reader)
+            with self.condition:
+                if self.finished_at is not None:
+                    return None
+                kind = message.get("kind")
+                if kind in {"finished", "failed"}:
+                    return message
+                if kind != "call":
+                    raise ValueError("INVALID_WORKER_EVENT")
+                self.call_count += 1
+                if self.pending is not None or self.call_count > self.limits["max_tool_calls"]:
+                    raise ValueError("TOOL_BUDGET_EXCEEDED")
+                self.pending = f"{self.execution_id}:{len(self.events) + 1}"
+                self.emit("tool_call", call_id=self.pending, name=message["name"], arguments=message["arguments"])
+
     def read_worker(self):
         try:
             with self.channel.makefile("rb") as reader:
-                while True:
-                    message = receive(reader)
-                    with self.condition:
-                        if self.finished_at is not None:
-                            return
-                        kind = message.get("kind")
-                        if kind == "call":
-                            self.call_count += 1
-                            if self.pending is not None or self.call_count > self.limits["max_tool_calls"]:
-                                raise ValueError("TOOL_BUDGET_EXCEEDED")
-                            seq = len(self.events) + 1
-                            self.pending = f"{self.execution_id}:{seq}"
-                            self.emit(
-                                "tool_call", call_id=self.pending, name=message["name"], arguments=message["arguments"]
-                            )
-                        elif kind in {"finished", "failed"}:
-                            break
-                        else:
-                            raise ValueError("INVALID_WORKER_EVENT")
+                message = self._read_until_terminal(reader)
+            if message is None:
+                return
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self.process.wait(timeout=3)
             # Background children must not keep stdout open after user code ends.
@@ -194,64 +203,32 @@ class Execution:
             with self.condition:
                 if self.finished_at is None:
                     self.emit(
-                        kind,
-                        **{key: value for key, value in message.items() if key != "kind"},
+                        message["kind"],
+                        **{key: value for key, value in message.items() if key in {"result", "error"}},
                         stdout=self.logs[:16384].decode("utf-8", "replace"),
                         stdout_truncated=self.log_truncated or len(self.logs) > 16384,
                     )
         except BaseException as error:
             self.fail(str(error) if isinstance(error, ValueError) else "WORKER_EXITED")
 
-    def exchange(self, request):
-        outgoing = None
+    def _accept_result(self, call_id, result):
+        """Under the condition lock, reserve a result exactly once before sending it."""
+        result_hash = fingerprint(result)
+        previous = self.accepted.get(call_id)
+        if previous is not None:
+            if previous[0] != result_hash:
+                raise ValueError("RESUME_CONFLICT")
+            return previous[1], None
+        if call_id != self.pending or self.finished_at is not None:
+            raise ValueError("STALE_CALL")
+        cursor = self.events[-1]["seq"]
+        self.accepted[call_id] = (result_hash, cursor)
+        self.pending = None
+        return cursor, result
+
+    def _wait_for_event(self, cursor, wait_seconds):
         with self.condition:
-            operation = request["op"]
-            if scope_closed() and operation in {"start", "resume"}:
-                raise ValueError("RUNTIME_CLOSED")
-            if operation == "start":
-                self.start(request)
-                cursor = 0
-            else:
-                if self.execution_id is None and operation == "shutdown":
-                    self.execution_id = request["execution_id"]
-                elif request["execution_id"] != self.execution_id:
-                    raise ValueError("EXECUTION_LOST")
-                cursor = request.get("after_seq", 0)
-            if operation == "resume":
-                call_id, result = request["call_id"], request["result"]
-                result_hash = fingerprint(result)
-                previous = self.accepted.get(call_id)
-                if previous is not None:
-                    if previous[0] != result_hash:
-                        raise ValueError("RESUME_CONFLICT")
-                    cursor = previous[1]
-                else:
-                    if call_id != self.pending or self.finished_at is not None:
-                        raise ValueError("STALE_CALL")
-                    cursor = self.events[-1]["seq"]
-                    self.accepted[call_id] = (result_hash, cursor)
-                    self.pending = None
-                    # Commit acceptance before sending: uncertain delivery fails
-                    # the execution instead of injecting a possibly duplicate input.
-                    outgoing = result
-            elif operation in {"cancel", "shutdown"}:
-                if self.finished_at is None:
-                    self.emit("cancelled", error={"code": "CANCELLED", "message": "Execution cancelled"})
-                    terminate(self.process)
-                return self.events[-1]
-            elif operation not in {"start", "attach"}:
-                raise ValueError("INVALID_OPERATION")
-            if not isinstance(cursor, int) or isinstance(cursor, bool) or not 0 <= cursor <= len(self.events):
-                raise ValueError("INVALID_CURSOR")
-        # Never hold the state lock during worker I/O. A code process that
-        # stops reading must not prevent cancellation or its deadline.
-        if outgoing is not None:
-            try:
-                self.channel.sendall(pack(outgoing))
-            except OSError:
-                self.fail("WORKER_DISCONNECTED")
-        with self.condition:
-            wait_until = time.monotonic() + min(max(float(request.get("wait_seconds", 20)), 0), 30)
+            wait_until = time.monotonic() + min(max(float(wait_seconds), 0), 30)
             while True:
                 if cursor < len(self.events):
                     return self.events[cursor]
@@ -259,6 +236,50 @@ class Execution:
                 if remaining <= 0:
                     return {**self.base(), "seq": cursor, "type": "running"}
                 self.condition.wait(remaining)
+
+    def _check_request(self, request):
+        operation = request["op"]
+        if operation == "start":
+            return  # start() checks the scope and compares the entire initial request.
+        if operation == "resume" and scope_closed():
+            raise ValueError("RUNTIME_CLOSED")
+        if self.execution_id is None and operation == "shutdown":
+            self.execution_id = request["execution_id"]
+        elif request["execution_id"] != self.execution_id:
+            raise ValueError("EXECUTION_LOST")
+
+    def _cancel(self):
+        if self.finished_at is None:
+            self.emit("cancelled", error={"code": "CANCELLED", "message": "Execution cancelled"})
+            terminate(self.process)
+        return self.events[-1]
+
+    def exchange(self, request):
+        operation = request["op"]
+        outgoing = None
+        with self.condition:
+            self._check_request(request)
+            if operation == "start":
+                self.start(request)
+                cursor = 0
+            elif operation == "resume":
+                cursor, outgoing = self._accept_result(request["call_id"], request["result"])
+            elif operation == "attach":
+                cursor = request.get("after_seq", 0)
+                if not isinstance(cursor, int) or isinstance(cursor, bool) or not 0 <= cursor <= len(self.events):
+                    raise ValueError("INVALID_CURSOR")
+            elif operation in {"cancel", "shutdown"}:
+                return self._cancel()
+            else:
+                raise ValueError("INVALID_OPERATION")
+        # Never hold the state lock during worker I/O. A code process that
+        # stops reading must not prevent cancellation or its deadline.
+        if outgoing is not None:
+            try:
+                self.channel.sendall(pack(outgoing))
+            except OSError:
+                self.fail("WORKER_DISCONNECTED")
+        return self._wait_for_event(cursor, request.get("wait_seconds", 20))
 
 
 class RequestHandler(socketserver.StreamRequestHandler):
@@ -291,7 +312,9 @@ def supervise(root):
         os._exit(0)
     socket_path = socket_path_for(root)
     execution = Execution(root)
+    os.umask(0o177)
     with Server(str(socket_path), RequestHandler) as server:
+        os.umask(0o077)
         os.chmod(socket_path, 0o600)
         server.execution = execution
 
@@ -322,6 +345,28 @@ def supervise(root):
             socket_path.unlink(missing_ok=True)
 
 
+def launch_supervisor(root):
+    """A concurrent or retried start must not launch a second supervisor."""
+    with (root / "launch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        marker = root / "launched"
+        if marker.exists():
+            return
+        marker.touch(mode=0o600, exist_ok=False)
+        with (root / "supervisor.log").open("ab", buffering=0) as log:
+            bootstrap = subprocess.Popen(
+                [*runner_command(), "supervisor", str(root)],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                close_fds=True,
+                start_new_session=True,
+                env=runtime_environment(),
+            )
+            if bootstrap.wait(timeout=5) != 0:
+                raise ValueError("BOOTSTRAP_FAILED")
+
+
 def exchange(root, request):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     socket_path = socket_path_for(root)
@@ -332,23 +377,7 @@ def exchange(root, request):
     if (root / "stopped").exists():
         raise ValueError("EXECUTION_LOST")
     if request["op"] == "start":
-        with (root / "launch.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            marker = root / "launched"
-            if not marker.exists():
-                marker.touch(mode=0o600, exist_ok=False)
-                with (root / "supervisor.log").open("ab", buffering=0) as log:
-                    bootstrap = subprocess.Popen(
-                        [sys.executable, str(Path(__file__).resolve()), "supervisor", str(root)],
-                        stdin=subprocess.DEVNULL,
-                        stdout=log,
-                        stderr=log,
-                        close_fds=True,
-                        start_new_session=True,
-                        env=runtime_environment(),
-                    )
-                    if bootstrap.wait(timeout=5) != 0:
-                        raise ValueError("BOOTSTRAP_FAILED")
+        launch_supervisor(root)
     deadline = time.monotonic() + 5
     while not socket_path.exists():
         if request["op"] != "start" or time.monotonic() >= deadline:
@@ -408,26 +437,34 @@ def worker(root, descriptor):
         channel.close()
 
 
-if __name__ == "__main__":
-    mode, directory = sys.argv[1:3]
+def read_request(mode, payload):
+    if mode == "exchange-file":
+        path = Path(payload)
+        with path.open("rb") as stream:
+            data = stream.read(MAX_FRAME + 1)
+        path.unlink(missing_ok=True)
+    else:
+        data = base64.b64decode(payload, validate=True)
+    if len(data) > MAX_FRAME:
+        raise ValueError("PAYLOAD_TOO_LARGE")
+    return json.loads(data)
+
+
+def main(args):
+    mode, directory = args[:2]
     root = Path(directory).resolve()
     if mode == "supervisor":
-        supervise(root)
-    elif mode == "worker":
-        worker(root, int(sys.argv[3]))
-    elif mode in {"exchange", "exchange-file"}:
-        try:
-            if mode == "exchange-file":
-                with Path(sys.argv[3]).open("rb") as stream:
-                    payload = stream.read(MAX_FRAME + 1)
-                Path(sys.argv[3]).unlink(missing_ok=True)
-            else:
-                payload = base64.b64decode(sys.argv[3], validate=True)
-            if len(payload) > MAX_FRAME:
-                raise ValueError("PAYLOAD_TOO_LARGE")
-            response = exchange(root, json.loads(payload))
-        except Exception as error:
-            response = {"transport_error": str(error)}
-        sys.stdout.buffer.write(pack(response))
-    else:
+        return supervise(root)
+    if mode == "worker":
+        return worker(root, int(args[2]))
+    if mode not in {"exchange", "exchange-file"}:
         raise ValueError("INVALID_MODE")
+    try:
+        response = exchange(root, read_request(mode, args[2]))
+    except Exception as error:
+        response = {"transport_error": str(error)}
+    sys.stdout.buffer.write(pack(response))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

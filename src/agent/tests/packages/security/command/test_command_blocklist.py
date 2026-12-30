@@ -8,6 +8,7 @@ operand 位置判定、pipeline 相邻关系、包装命令与普通参数反例
 from __future__ import annotations
 
 import pytest
+
 from aidev_agent.packages.security.command import command_blocklist as cd
 from aidev_agent.packages.security.command.command_blocklist import (
     BLOCKLIST_CATEGORIES,
@@ -267,33 +268,45 @@ class TestBlacklistToggle:
 
 
 class TestPerRuleBlocklistSwitches:
-    """两条「无法判定」类规则各有独立开关，且**不**受 ``enable_command_blocklist`` 管辖。
-
-    它们的 category 是 ``dynamic`` / ``syntax``，均不在 ``BLOCKLIST_CATEGORIES`` 内，
-    故整族开关碰不到——这正是需要单条开关的原因。
-    """
+    """已识别的执行形态各自受控，未知内容沿用旧开关。"""
 
     DYNAMIC = "python3 -c 'print(1)'"
     UNSUPPORTED = "bash -c"
 
-    @pytest.mark.parametrize(
-        "command, off_field, on_field",
-        [
-            (DYNAMIC, "enable_command_blocklist_dynamic_exec", "enable_command_blocklist_unsupported"),
-            (UNSUPPORTED, "enable_command_blocklist_unsupported", "enable_command_blocklist_dynamic_exec"),
-        ],
-    )
-    def test_own_switch_off_releases_and_other_switch_does_not(self, command, off_field, on_field):
-        """关掉自己的开关 → 放行；关掉**对方**的开关 → 仍拦（证明两条互不相干）。"""
-        on = SecurityCommandSettings(**{off_field: True, on_field: True})
-        assert _labels(command), "对照：默认下必须命中，否则下面的断言恒真"
+    KNOWN = {
+        "shell": 'bash -c "$SCRIPT"',
+        "stdin": "sh",
+        "wrapper": "xargs echo",
+        "file_operation": "tar -tf $archive",
+    }
+
+    @pytest.mark.parametrize("kind", KNOWN)
+    def test_each_known_form_has_an_independent_default_on_switch(self, kind):
+        settings = SecurityCommandSettings(
+            enable_command_blocklist=False,
+            enable_command_blocklist_dynamic_exec=False,
+            rules=[{"rule_id": "dynamic:execution_content", "enabled": False}],
+        )
+        report = validate_command(self.KNOWN[kind], security_command_settings=settings)
+        assert report.verdict == "block"
+        assert f"dynamic:{kind}" in {item.rule_id for item in report.structure_findings}
+        off = settings.model_copy(update={f"enable_command_blocklist_dynamic_{kind}": False})
+        for other, command in self.KNOWN.items():
+            report = validate_command(command, security_command_settings=off)
+            assert (report.verdict == "block") is (other != kind)
+            assert (f"dynamic:{other}" in {item.rule_id for item in report.structure_findings}) is (other != kind)
+
+    @pytest.mark.parametrize("command", [DYNAMIC, "node --eval=0", "$CMD arg"])
+    def test_unknown_content_follows_legacy_switch(self, command):
+        assert validate_command(command, security_command_settings=SecurityCommandSettings()).verdict != "block"
+        on = SecurityCommandSettings(enable_command_blocklist_dynamic_exec=True)
         assert validate_command(command, security_command_settings=on).verdict == "block"
 
-        off = SecurityCommandSettings(**{off_field: False, on_field: True})
-        assert validate_command(command, security_command_settings=off).verdict == "allow"
-
-        other = SecurityCommandSettings(**{off_field: True, on_field: False})
-        assert validate_command(command, security_command_settings=other).verdict == "block"
+    def test_disabled_interpreter_check_does_not_skip_other_commands(self):
+        command = f"{self.DYNAMIC} && sh"
+        report = validate_command(command, security_command_settings=SecurityCommandSettings())
+        assert report.verdict == "block"
+        assert {hit.rule_id for hit in report.structure_findings} == {"dynamic:stdin"}
 
     @pytest.mark.parametrize("command", [DYNAMIC, UNSUPPORTED])
     def test_family_switch_does_not_govern_these_rules(self, command):
@@ -306,18 +319,14 @@ class TestPerRuleBlocklistSwitches:
         off = SecurityCommandSettings(enable_command_blocklist=False, **{field: True})
         assert validate_command(command, security_command_settings=off).verdict == "block"
 
-    @pytest.mark.parametrize(
-        "command, rule_id", [(DYNAMIC, "dynamic:execution_content"), (UNSUPPORTED, "invocation:unsupported")]
-    )
-    def test_switch_off_removes_the_rule_id_from_report(self, command, rule_id):
-        """关掉后该 rule_id 完全不出现在命中面（整条规则不贡献，而非降级为别的判定）。"""
-        field = (
-            "enable_command_blocklist_dynamic_exec"
-            if rule_id == "dynamic:execution_content"
-            else "enable_command_blocklist_unsupported"
+    def test_unsupported_switch_remains_independent(self):
+        settings = SecurityCommandSettings(
+            enable_command_blocklist_unsupported=False, enable_command_blocklist_dynamic_exec=True
         )
-        report = validate_command(command, security_command_settings=SecurityCommandSettings(**{field: False}))
-        assert not any(item.rule_id == rule_id for item in report.structure_findings)
+        report = validate_command(self.UNSUPPORTED, security_command_settings=settings)
+        assert report.verdict == "allow"
+        assert not any(item.rule_id == "invocation:unsupported" for item in report.structure_findings)
+        assert validate_command(self.DYNAMIC, security_command_settings=settings).verdict == "block"
 
 
 class TestOperandOptionSkipping:

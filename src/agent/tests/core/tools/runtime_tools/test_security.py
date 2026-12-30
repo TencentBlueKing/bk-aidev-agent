@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import pytest
+
 from aidev_agent.packages.security.command.command_allowlist import ALLOWED_COMMANDS
 from aidev_agent.packages.security.command.command_blocklist import AllowedFlagsOnly
 from aidev_agent.packages.security.command.command_parser import _check_script_path_allowed, _normalize_command_name
@@ -27,8 +28,7 @@ def _settings(**overrides) -> SecurityCommandSettings:
     """把逐字段覆盖值收成单一 settings 对象（``validate_command`` 的唯一配置入口）。
 
     基线**显式**开启结构约束族（``enable_command_syntax_rules=True``）与动态执行内容规则
-    （``enable_command_blocklist_dynamic_exec=True``），不依赖模型默认（二者默认均为
-    ``False``）；本文件多处断言这些规则命中 / 拒绝。调用方显式传入的
+    （``enable_command_blocklist_dynamic_exec=True``），不依赖模型默认；本文件多处断言这些规则命中 / 拒绝。调用方显式传入的
     同名覆盖优先。始终构造实例，绝不返回 ``None``：``validate_command`` 的该参数
     必填，省略即 ``TypeError``（缺失配置属 fail-open）。
     """
@@ -80,13 +80,10 @@ class TestAllowedCommands:
             "grep",
             "head",
             "tail",
-            "sed",
-            "awk",
             "diff",
             "echo",
             "sleep",
             "true",
-            "tar",
             "gzip",
             "bash",
             "sh",
@@ -230,8 +227,6 @@ class TestValidateCommandAllowed:
             "tail -f file.txt",
             "wc -l file.txt",
             "sort file.txt",
-            "awk '{print $1}' file.txt",
-            "sed s/foo/bar/g file.txt",
         ],
     )
     def test_simple_allowed_commands(self, command):
@@ -295,7 +290,7 @@ class TestValidateCommandAllowed:
         """CR-01：``python -c`` 内联代码 → 动态执行内容 block（不再落到允许列表 allow）。"""
         report = validate_command(command, security_command_settings=_settings())
         assert report.verdict == "block"
-        assert "dynamic:execution_content" in {item.rule_id for item in report.structure_findings}
+        assert "dynamic:interpreter" in {item.rule_id for item in report.structure_findings}
 
     def test_shell_with_allowed_script_path(self):
         assert _verdict("bash /workspace/script.sh") == "allow"
@@ -452,7 +447,7 @@ class TestValidateCommandEdgeCases:
         """执行位置的未引用 glob 无法静态确定 -> 动态策略默认 block。"""
         report = validate_command("*.sh", security_command_settings=_settings())
         assert report.verdict == "block"
-        assert "dynamic:execution_content" in _rule_ids("*.sh")
+        assert "dynamic:command_name" in _rule_ids("*.sh")
 
     def test_quoted_glob_command_name_is_static_review(self):
         """被引号保护的 glob 是静态字面，未命中允许列表则为 review（不是动态 block）。"""
@@ -586,3 +581,9 @@ class TestValidatePath:
     def test_validate_path_not_in_allowed_prefixes(self):
         with pytest.raises(ValueError, match="must start with one of"):
             validate_path("/etc/file.txt", allowed_prefixes=["/data/", "/workspace/"])
+
+
+@pytest.mark.parametrize("command", ["awk", "sed", "tar", "zip"])
+def test_commands_with_execution_capabilities_are_not_implicitly_allowed(command):
+    assert command not in ALLOWED_COMMANDS
+    assert _verdict(command) == "block"

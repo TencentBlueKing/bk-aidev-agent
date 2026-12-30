@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 from requests.exceptions import HTTPError
 
-from aidev_agent.core.tools.runtime_tools.paas_backend import ExecResult, PaasSandboxBackend
+from aidev_agent.core.tools.runtime_tools.paas_backend import ExecResult, PaasSandboxBackend, PaasSandboxError
 from aidev_agent.core.tools.runtime_tools.types import EditResult, ExecuteResult, ReadResult, WriteResult
 from aidev_agent.utils.tracing import set_agent_tracer
 
@@ -200,16 +200,21 @@ class TestPaasSandboxBackendLsInfo:
             # ls_info 使用 ["bash", "-c", cmd] 形式执行
             actual_cmd = cmd[-1] if isinstance(cmd, list) else cmd
             if actual_cmd.startswith("ls "):
-                return ExecResult(stdout="file1.txt\nsubdir/\n", stderr="", exit_code=0)
+                return ExecResult(stdout="file1.txt\n.env\nsubdir/\n", stderr="", exit_code=0)
             return ExecResult(stdout="", stderr="", exit_code=0)
 
         mock_ops.exec_handler = handler
 
         infos = backend.ls_info("/app")
         assert infos == [
+            {"path": "/app/.env", "is_dir": False},
             {"path": "/app/file1.txt", "is_dir": False},
             {"path": "/app/subdir/", "is_dir": True},
         ]
+        with pytest.raises(ValueError, match="拒绝访问敏感路径"):
+            backend.ls_info("/app/.ssh")
+        with pytest.raises(ValueError, match="拒绝访问敏感路径"):
+            backend.read("/app/.env")
 
     def test_ls_info_failure(self, backend, mock_ops):
         def handler(sandbox_id, cmd, **kw):
@@ -448,16 +453,19 @@ class TestPaasSandboxBackendEdit:
 class TestPaasSandboxBackendGrepGlob:
     def test_grep_parsing(self, backend, mock_ops):
         def handler(sandbox_id, cmd, **kw):
-            if cmd.startswith("grep "):
-                return ExecResult(stdout="/app/a.txt:1:hello world\n/app/b.txt:5:hello again\n", stderr="", exit_code=0)
-            return ExecResult(stdout="", stderr="", exit_code=0)
+            assert cmd[:2] == ["bash", "-c"]
+            assert cmd[2].startswith("grep ")
+            return ExecResult(
+                stdout="/app/a.txt\x001:hello world\n/app/.env\x002:private\n/app/b.txt\x005:hello again\n",
+                stderr="",
+                exit_code=0,
+            )
 
         mock_ops.exec_handler = handler
 
         out = backend.grep_raw("hello", path="/app")
         assert isinstance(out, list)
-        assert len(out) == 2
-        assert out[0]["path"] == "/app/a.txt"
+        assert [match["path"] for match in out] == ["/app/a.txt", "/app/b.txt"]
         assert out[0]["line"] == 1
         assert out[0]["text"] == "hello world"
 
@@ -467,11 +475,25 @@ class TestPaasSandboxBackendGrepGlob:
 
     def test_grep_with_glob_filter(self, backend, mock_ops):
         def handler(sandbox_id, cmd, **kw):
-            assert "--include=" in cmd
+            assert cmd[:2] == ["bash", "-c"]
+            assert "--include=*.py" in shlex.split(cmd[2])
             return ExecResult(stdout="", stderr="", exit_code=1)
 
         mock_ops.exec_handler = handler
-        backend.grep_raw("pattern", path="/app", glob="*.py")
+        assert backend.grep_raw("pattern", path="/app", glob="*.py") == []
+
+    @pytest.mark.parametrize("exit_code", [2, 127])
+    def test_grep_failure_does_not_return_partial_output(self, backend, mock_ops, exit_code):
+        def handler(sandbox_id, cmd, **kw):
+            return ExecResult(stdout="/app/a.txt\x001:partial\n", stderr="private diagnostic", exit_code=exit_code)
+
+        mock_ops.exec_handler = handler
+        with pytest.raises(PaasSandboxError, match=rf"grep.*{exit_code}") as exc:
+            backend.grep_raw("pattern", path="/app")
+
+        assert exc.value.code == "GREP_FAILED"
+        assert "partial" not in str(exc.value)
+        assert "private diagnostic" not in str(exc.value)
 
     def test_glob_info(self, backend, mock_ops):
         def handler(sandbox_id, cmd, **kw):

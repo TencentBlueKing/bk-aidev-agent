@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
+
 from aidev_agent.core.tools.runtime_tools.local_backend import FilesystemBackend
 from aidev_agent.core.tools.runtime_tools.provider import (
     _EMPTY_OUTPUT_HINT,
@@ -1216,18 +1218,18 @@ class TestSmartCommandApproval:
             command_approval_approvers="u1",
         )
 
-    def test_smart_allow_auto_passes(self):
-        """预分流：allow 灰名单命令自动放行（无需审批）。"""
-        from aidev_agent.packages.security.command.command_risk_assessor import CommandRiskAssessor
-        from aidev_agent.packages.security.command.command_security import enforce_command_security
+    def test_smart_allow_skips_approval(self, monkeypatch):
+        from unittest.mock import MagicMock
 
-        # touch 不在允许列表（灰名单），评估器返回 allow → 放行（不抛异常）
-        enforce_command_security(
-            "touch /tmp/foo.txt",
-            "local",
-            self._smart_settings(),
-            CommandRiskAssessor(_FakeRiskLLM("allow")),
+        from aidev_agent.packages.security.command import command_security
+        from aidev_agent.packages.security.command.command_risk_assessor import CommandRiskAssessor
+
+        approve = MagicMock(return_value=True)
+        monkeypatch.setattr(command_security, "require_command_approval", approve)
+        command_security.enforce_command_security(
+            "touch /tmp/foo.txt", "local", self._smart_settings(), CommandRiskAssessor(_FakeRiskLLM("allow"))
         )
+        approve.assert_not_called()
 
     def test_smart_block_rejects(self):
         """预分流：block 灰名单命令直接拒绝（复用 report 明细文案）。"""
@@ -1810,7 +1812,7 @@ class TestCommandConfigReachValidate:
         # 结构约束族基线显式开启（模型默认 False）：``script_dirs`` 的 ``changed`` 端
         # 依靠 ``syntax:script_path`` 拒绝，依赖默认会让该端静默放行、对照失效。
         values["enable_command_syntax_rules"] = True
-        # ``dynamic`` case 依赖 ``dynamic:execution_content`` 规则生效（模型默认 False）：
+        # ``dynamic`` case 依赖 ``dynamic:command_name`` 规则生效（模型默认 False）：
         # 基线端必须命中该规则才 block，故显式开启，否则两端均放行、对照失效。
         if case_id == "dynamic":
             values["enable_command_blocklist_dynamic_exec"] = True
@@ -1928,7 +1930,7 @@ class TestCommandExecutionGate:
     @pytest.mark.parametrize(
         "disposition, should_raise, expect_approval, expect_exec",
         [
-            ("allow", False, 0, 1),  # D-14 明确取舍：预分流 allow 直接放行
+            ("allow", False, 0, 1),  # 预分流允许，直接执行
             ("block", True, 0, 0),  # block 拒绝，且不进入审批
             ("approval", False, 1, 1),  # approval 经人工批准
         ],
@@ -1937,7 +1939,7 @@ class TestCommandExecutionGate:
     def test_dynamic_review_smart_tristate(
         self, asynchronous, monkeypatch, disposition, should_raise, expect_approval, expect_exec
     ):
-        """动态 review 沿用预分流三态；预分流 allow 不等于失败回退。"""
+        """动态 review 同样按预分流结果放行、拒绝或转人工审批。"""
 
         _, approvals = self._spies(monkeypatch)
 
@@ -2109,11 +2111,12 @@ class TestCommandExecutionGate:
         ],
     )
     def test_compound_pipeline_negatives_reach_review_or_allow(self, asynchronous, monkeypatch, command):
-        """反例：不产生 remote_exec 硬拒，按既定 review / allow 流程处理（不凭复合语法拒绝）。"""
+        """非远程执行命中仍按动态策略送审，普通管道不额外审批。"""
 
         _, approvals = self._spies(monkeypatch)
         settings = SecurityCommandSettings(
             enable_command_blocklist=True,
+            dynamic_execution_policy="review",
             command_review_disposition="approval",
             command_approval_approvers="u1",
         )
@@ -2121,6 +2124,26 @@ class TestCommandExecutionGate:
             tool, backend = self._resolve(tmpdir, settings)
             assert _invoke(tool, command, asynchronous) == "stub-ok"
             assert backend.calls == [command]
+
+            assert len(approvals) == (0 if command == "echo a | cat" else 1)
+
+    @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_serialized_dynamic_exec_only_controls_unresolved_calls(self, asynchronous, enabled):
+        settings = SecurityCommandSettings.model_validate_json(
+            json.dumps({"enable_command_blocklist_dynamic_exec": enabled, "command_review_disposition": "allow"})
+        )
+        command = "python3 -c 'print(3)'"
+        with TemporaryDirectory() as tmpdir:
+            tool, backend = self._resolve(tmpdir, settings)
+            if enabled:
+                with pytest.raises(ValueError, match="命令执行被拒绝"):
+                    _invoke(tool, command, asynchronous)
+            else:
+                assert _invoke(tool, command, asynchronous) == "stub-ok"
+            with pytest.raises(ValueError, match="命令执行被拒绝"):
+                _invoke(tool, 'bash -c "$SCRIPT"', asynchronous)
+            assert backend.calls == ([] if enabled else [command])
 
     @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
     @pytest.mark.parametrize(
@@ -2138,6 +2161,17 @@ class TestCommandExecutionGate:
         with TemporaryDirectory() as tmpdir:
             tool, backend = self._resolve(tmpdir, SecurityCommandSettings())
             assert _invoke(tool, command, asynchronous) == "stub-ok"
+            assert backend.calls == [command]
+
+    @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+    def test_wrapper_checks_reach_execution_gate(self, asynchronous):
+        command = "env LANG=C timeout 30 python3 report.py"
+        with TemporaryDirectory() as tmpdir:
+            tool, backend = self._resolve(tmpdir, SecurityCommandSettings())
+            assert _invoke(tool, command, asynchronous) == "stub-ok"
+            for denied in ["env LANG=C bash -c 'uname -z'", "env LANG=C timeout $duration ls"]:
+                with pytest.raises(ValueError, match="命令执行被拒绝"):
+                    _invoke(tool, denied, asynchronous)
             assert backend.calls == [command]
 
     def test_static_shell_child_and_path_blocks(self):

@@ -18,6 +18,8 @@ to the current version of the project delivered to anyone in the future.
 
 from __future__ import annotations
 
+import shutil
+
 from aidev_agent.core.tools.runtime_tools.bubblewrap_backend import BubblewrapFilesystemBackend
 from aidev_agent.pydantic_models import SandboxMode, SandboxPolicy
 
@@ -55,10 +57,10 @@ def test_prefix_translates_policy():
     policy = SandboxPolicy(readonly_paths=["/usr"], allow_network=False)
     backend = BubblewrapFilesystemBackend(sandbox_policy=policy, bwrap_path="bwrap")
     prefix = backend._prefix(writable=False)
-    assert prefix[:3] == ["bwrap", "--unshare-user", "--ro-bind"]
+    assert "--unshare-user" in prefix and "--clearenv" in prefix
     assert "--unshare-net" in prefix
     assert "--die-with-parent" in prefix
-    assert "--unshare-pid" not in prefix  # 受限容器与 --proc 挂载冲突，已去除
+    assert "--unshare-pid" in prefix and "--cap-drop" in prefix
 
 
 def test_prefix_allow_network_omits_unshare_net():
@@ -81,7 +83,8 @@ def test_backend_accepts_policy(tmp_path):
     policy = SandboxPolicy(readonly_paths=[], allow_network=False)
     sb = BubblewrapFilesystemBackend(root_dir=workspace, sandbox_policy=policy, bwrap_path="bwrap")
     prefix = sb._prefix(writable=True)
-    assert prefix[:2] == ["bwrap", "--unshare-user"]
+    binary = shutil.which("bwrap", path=BubblewrapFilesystemBackend._ENV["PATH"]) or "bwrap"
+    assert prefix[:2] == [binary, "--unshare-user"]
     assert ["--bind", workspace, workspace] in _windows(prefix)
     # model_copy 隔离：传入的 policy 不被后端内部降级污染
     assert sb._policy is not policy

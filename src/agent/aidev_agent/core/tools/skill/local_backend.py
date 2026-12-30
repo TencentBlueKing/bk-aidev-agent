@@ -16,23 +16,18 @@ MAX_SKILL_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 MAX_SKILL_NAME_LENGTH = 64
 MAX_SKILL_DESCRIPTION_LENGTH = 1024
 
-# 小写字母/数字和连字符，无前导/尾随连字符，无连续连字符
-SKILL_NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+SKILL_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 def _validate_skill_name(name: str, directory_name: str) -> tuple[bool, str]:
-    if not name:
+    if not isinstance(name, str) or not name:
         return False, "技能名称不能为空"
 
     if len(name) > MAX_SKILL_NAME_LENGTH:
         return False, f"技能名称长度 ({len(name)}) 超过限制 ({MAX_SKILL_NAME_LENGTH})"
 
-    if not SKILL_NAME_PATTERN.match(name):
-        # 不再强制小写字母/数字/连字符格式，仅打警告
-        logger.warning(
-            f"技能名称 '{name}' 不符合推荐格式（仅允许小写字母、数字和连字符，"
-            f"不能以连字符开头或结尾，不能有连续连字符）"
-        )
+    if not SKILL_NAME_PATTERN.fullmatch(name):
+        return False, "技能名称仅允许字母、数字、下划线和连字符，且必须以字母或数字开头"
 
     if name != directory_name:
         return False, f"技能名称 '{name}' 必须与目录名 '{directory_name}' 一致"

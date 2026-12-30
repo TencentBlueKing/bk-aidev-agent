@@ -48,7 +48,6 @@ import bashlex.ast as bashast
 from .command_definitions import (
     FORBIDDEN_COMMANDS,
     JUSTIFICATION_TEMPLATES,
-    CommandSource,
     Pattern,
     RuleContext,
     RuleHit,
@@ -58,12 +57,10 @@ from .command_definitions import (
     render_justification,
 )
 from .command_parser import (
-    CommandEntry,
     WalkResult,
     _check_script_path_allowed,
     _children,
     _normalize_command_name,
-    analyze_shell_invocation,
     has_unmodeled_execution,
 )
 
@@ -160,6 +157,8 @@ def _iter_nodes(result: Any) -> Any:
 
 def _syntax_background(context: RuleContext) -> Sequence[RuleHit]:
     """``syntax:background``：后台执行符 ``&``。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
     for node in _iter_nodes(context.walked):
         if node.kind == "operator" and node.op == "&":
@@ -171,6 +170,8 @@ def _syntax_background(context: RuleContext) -> Sequence[RuleHit]:
 
 def _syntax_pipe_amp(context: RuleContext) -> Sequence[RuleHit]:
     """``syntax:pipe_amp``：``|&`` 操作符。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
     for node in _iter_nodes(context.walked):
         if node.kind == "pipe" and getattr(node, "pipe", None) == "|&":
@@ -179,26 +180,21 @@ def _syntax_pipe_amp(context: RuleContext) -> Sequence[RuleHit]:
 
 
 def _syntax_forbidden_command(context: RuleContext) -> Sequence[RuleHit]:
-    """``syntax:forbidden_command``：命令名（**原始 word**）命中无条件禁用集合。
-
-    名字取 :func:`command_parser._entry_name`（原始 word，**不归一化**）——
-    故 ``/usr/bin/nohup`` 不命中。
-
-    内容从 ``context.spec.pattern`` 读取（**不是模块级 ``_FORBIDDEN_COMMAND_CONTENT``
-    快照**）：后者是导入期定格的，改 spec 内容不会生效——这正是本谓词存在的理由。
-    """
+    """按每层原始命令名匹配禁用规则，保留平台下发的匹配内容。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
-    source_text = context.walked.source.text
     pattern = getattr(context.spec, "pattern", None)
     if pattern is None or pattern.is_empty:
         # 无 pattern 登记（不应发生在内置规则上）：保守回落到本模块登记的形状。
         pattern = _FORBIDDEN_COMMAND_CONTENT
-    for node in _iter_nodes(context.walked):
-        if node.kind != "command":
-            continue
-        name = _entry_name(context.walked, node, source_text)
-        if name is not None and pattern.matches(name, []):
-            hits.append(_syntax_hit(SYNTAX_FORBIDDEN_COMMAND, node.pos, f"命令 '{name}' 不允许执行", context=context))
+    for entry in context.walked.entries:
+        for layer in (*entry.wrappers, entry):
+            name = layer.name_word.word
+            if pattern.matches(name, []):
+                hits.append(
+                    _syntax_hit(SYNTAX_FORBIDDEN_COMMAND, layer.node.pos, f"命令 '{name}' 不允许执行", context=context)
+                )
     return hits
 
 
@@ -209,6 +205,8 @@ def _syntax_redirect(context: RuleContext, *, heredoc: bool = False, herestring:
     故此处以参数区分本次是要哪一条——避免一个谓词产出三种 rule_id（那会让
     「一条 spec 一个谓词」的对应关系失效）。
     """
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
     source_id = context.walked.source.source_id
     for node in _iter_nodes(context.walked):
@@ -262,6 +260,8 @@ def _redirect_hits(node: Any, source_id: int, context: RuleContext) -> list[Rule
 
 def _syntax_brace_expansion(context: RuleContext) -> Sequence[RuleHit]:
     """``syntax:brace_expansion``：引号感知的大括号扩展（bashlex 不建模 ``{a,b}``）。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
     source_text = context.walked.source.text
     for item in context.walked.syntax_nodes:
@@ -281,6 +281,8 @@ def _syntax_brace_expansion(context: RuleContext) -> Sequence[RuleHit]:
 
 def _ast_unsupported_parameter(context: RuleContext) -> Sequence[RuleHit]:
     """``ast:unsupported_parameter_execution``：``parameter`` 内含未建模执行结构。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
     result = context.walked
     source_text = result.source.text
@@ -320,6 +322,8 @@ def _ast_unsupported_parameter(context: RuleContext) -> Sequence[RuleHit]:
 
 def _syntax_command_path(context: RuleContext) -> Sequence[RuleHit]:
     """``syntax:command_path``：命令名路径非法（路径遍历等），归该 entry。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
     for entry in context.walked.entries:
         try:
@@ -339,14 +343,14 @@ def _syntax_command_path(context: RuleContext) -> Sequence[RuleHit]:
 
 def _syntax_script_path(context: RuleContext) -> Sequence[RuleHit]:
     """``syntax:script_path``：脚本文本 word 不在 ``allowed_script_dirs`` 内，归该 entry。"""
+    if context.entry is not None:
+        return ()
     hits: list[RuleHit] = []
-    source_text = context.walked.source.text
     allowed = list(context.allowed_script_dirs)
-    for entry in context.walked.entries:
-        script_path = _script_operand(entry, source_text)
-        if script_path is None:
+    for entry, invocation in context.walked.invocations:
+        if invocation.kind != "script_path":
             continue
-        ok, detail = _check_script_path_allowed(script_path, allowed)
+        ok, detail = _check_script_path_allowed(invocation.target, allowed)
         if not ok:
             hits.append(
                 _syntax_hit(
@@ -358,14 +362,6 @@ def _syntax_script_path(context: RuleContext) -> Sequence[RuleHit]:
                 )
             )
     return hits
-
-
-def _script_operand(entry: CommandEntry, source_text: str) -> str | None:
-    """取 shell 命令的静态脚本文件操作数（供脚本目录政策使用）；非 shell 返回 ``None``。"""
-    invocation = analyze_shell_invocation(entry, source=CommandSource(entry.source_id, None, None, source_text))
-    if invocation.kind == "script_path":
-        return invocation.target
-    return None
 
 
 # ========== 语法规则 ==========
@@ -392,13 +388,6 @@ def _root_nodes(result: WalkResult) -> list[Any]:
             seen.add(id(entry.node))
             roots.append(entry.node)
     return roots
-
-
-def _entry_name(result: WalkResult, node: Any, source_text: str) -> str | None:
-    for entry in result.entries:
-        if entry.node is node:
-            return entry.name_word.word
-    return None
 
 
 _WORD_DELIMITERS = " \t\n;|&<>()"

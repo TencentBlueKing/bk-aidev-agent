@@ -780,13 +780,17 @@ class SecurityCommandSettings(BaseModel):
     - 评估时逐项关闭（观察单条命令防护能力对行为的影响）；
     - 出问题（误拦截 / 误放行）时通过平台下发关闭（应急熔断）。
 
-    **字段（14 个）的取值来源**：
+    **字段的取值来源**：
 
-    - ``enable_command_blocklist`` / ``enable_command_blocklist_dynamic_exec`` /
+    - ``enable_command_blocklist_dynamic_exec`` 控制动态命令名和解释器内容，默认关闭。
+      ``enable_command_blocklist_dynamic_shell`` / ``enable_command_blocklist_dynamic_stdin`` /
+      ``enable_command_blocklist_dynamic_wrapper`` / ``enable_command_blocklist_dynamic_file_operation``
+      默认开启。平台未下发时读取 ``BKAI_`` 加大写字段名对应的环境变量。
+    - ``enable_command_blocklist`` /
       ``enable_command_blocklist_unsupported`` / ``enable_command_syntax_rules`` /
       ``enable_command_review_auto`` /
       ``command_review_disposition`` / ``command_approval_approvers`` —— 环境变量兜底：
-      ``BKAI_ENABLE_COMMAND_BLOCKLIST`` / ``BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_EXEC`` /
+      ``BKAI_ENABLE_COMMAND_BLOCKLIST`` /
       ``BKAI_ENABLE_COMMAND_BLOCKLIST_UNSUPPORTED`` / ``BKAI_ENABLE_COMMAND_SYNTAX_RULES`` /
       ``BKAI_ENABLE_COMMAND_REVIEW_AUTO`` /
       ``BKAI_COMMAND_REVIEW_DISPOSITION`` / ``BKAI_COMMAND_APPROVAL_APPROVERS``；
@@ -817,7 +821,7 @@ class SecurityCommandSettings(BaseModel):
       与 Codex 一致地「下发 ``RuleSpec`` 形态」；**不支持正则**（``tokens`` 是 token 匹配，
       正则等于把远程 DoS 原语交给配置控制方，本仓库有 ReDoS 前科）。
 
-    它让平台可逐条替换可字面化规则（含 block→allow 降级），或按 id 关闭任一条规则。
+    平台可逐条替换可字面化规则，或按 id 关闭规则。
     **不可关闭 / 不可替换**的是**全部分析失败标识**（``parse:*`` / ``budget:*`` / ``input:*`` /
     ``empty:*`` / ``analysis:*`` / ``rule:internal_error`` / ``ast:unknown_node``）
     ——注意分析失败**不在规则命名空间内**（它们不是规则，不占 rule_id，也不参与本字段）。
@@ -830,13 +834,10 @@ class SecurityCommandSettings(BaseModel):
     ``review`` 的处置由两个正交字段描述（取代原 ``enable_command_approval`` +
     ``command_approval_mode`` 的耦合写法）：
 
-    - ``enable_command_review_auto``：处置档为 ``approval`` 时，是否先用智能风险评估器预分流以
-      减少人工审批量。为真且注入评估器时，评估器返回与处置档同一套词汇——``allow`` 省掉审批直接
-      放行 / ``block`` 直接拒绝（**覆盖**处置档），``approval`` 落回审批。处置档为 ``allow`` /
-      ``block`` 时不跑评估器（已能自动决定，跑是纯开销）。
+    - ``enable_command_review_auto``：审批模式下，辅助模型可以直接放行、拒绝或转人工审批。
     - ``command_review_disposition``：处置档，三选一 ``allow`` / ``approval`` / ``block``。
       ``allow`` / ``block`` 不需要审批人；``approval`` 消费 ``command_approval_approvers``
-      （无审批人时 fail-closed 拒绝）。默认 ``block``——等价旧「审批未启用」的 fail-closed 行为。
+      （无审批人时拒绝）。未配置时使用 ``allow``。
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -847,11 +848,23 @@ class SecurityCommandSettings(BaseModel):
     )
     enable_command_blocklist_dynamic_exec: bool = Field(
         default_factory=lambda: _env_bool("BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_EXEC", False),
-        description="动态执行内容规则 ``dynamic:execution_content`` 的开关"
-        "（env 兜底名 BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_EXEC；平台下发键同字段名）。"
-        "为假时该规则整条不参与判定（含其谓词），命中面为解释器内联代码 / 未建模执行包装器 / "
-        "动态命令名。**独立于** ``enable_command_blocklist``：后者只管「已知危险」族"
-        "（category 落在 BLOCKLIST_CATEGORIES 内），本条规则的 category 是 ``dynamic``，不在该族内",
+        description="检查动态命令名和无法静态确定执行内容的解释器调用",
+    )
+    enable_command_blocklist_dynamic_shell: bool = Field(
+        default_factory=lambda: _env_bool("BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_SHELL", True),
+        description="检查无法静态确定执行参数的 Shell 调用",
+    )
+    enable_command_blocklist_dynamic_stdin: bool = Field(
+        default_factory=lambda: _env_bool("BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_STDIN", True),
+        description="检查从标准输入读取执行内容的 Shell 调用",
+    )
+    enable_command_blocklist_dynamic_wrapper: bool = Field(
+        default_factory=lambda: _env_bool("BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_WRAPPER", True),
+        description="检查内层调用未建模的执行包装器",
+    )
+    enable_command_blocklist_dynamic_file_operation: bool = Field(
+        default_factory=lambda: _env_bool("BKAI_ENABLE_COMMAND_BLOCKLIST_DYNAMIC_FILE_OPERATION", True),
+        description="检查超出简单文件操作范围的 awk、sed、tar 和 zip 调用",
     )
     enable_command_blocklist_unsupported: bool = Field(
         default_factory=lambda: _env_bool("BKAI_ENABLE_COMMAND_BLOCKLIST_UNSUPPORTED", True),
@@ -872,14 +885,11 @@ class SecurityCommandSettings(BaseModel):
     )
     enable_command_review_auto: bool = Field(
         default_factory=lambda: _env_bool("BKAI_ENABLE_COMMAND_REVIEW_AUTO", False),
-        description="处置档为 approval 时，是否先用智能风险评估器预分流以减少人工审批量"
-        "（env 兜底名 BKAI_ENABLE_COMMAND_REVIEW_AUTO；平台下发键同字段名）。"
-        "为真且注入了评估器时：评估器返回 allow 省掉审批直接放行 / reject 直接拒绝"
-        "（二者**覆盖**处置档），approval 落回审批；处置档为 allow / block 时不跑评估器",
+        description="处置档为 approval 时启用模型预分流，按评估结果放行、拒绝或转人工审批。",
     )
     command_review_disposition: Literal["allow", "approval", "block"] = Field(
         default_factory=lambda: os.getenv("BKAI_COMMAND_REVIEW_DISPOSITION", "allow"),
-        description="命令落入 review（未命中任何规则）时的处置"
+        description="命令判定为 review 时的处置"
         "（env 兜底名 BKAI_COMMAND_REVIEW_DISPOSITION；平台下发键同字段名）："
         "allow=自动放行（尽量不影响业务）/ approval=走 ITSMT 审批 / block=直接拒绝（高敏感任务）",
     )
@@ -927,7 +937,7 @@ class SecurityCommandSettings(BaseModel):
         default=8,
         ge=1,
         le=64,
-        description="脚本文本再解析深度预算：root 为 0、child=parent+1 的嵌套再解析层数上限；"
+        description="包装命令和脚本再解析共享深度预算，根命令为 0，每层包装或子脚本增加 1，"
         "严格整数（拒 bool / 浮点 / 字符串数字），不读环境变量，只能由平台经 "
         "security_settings.command.max_reparse_depth 下发",
     )

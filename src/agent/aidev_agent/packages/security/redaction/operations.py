@@ -16,81 +16,15 @@ specific language governing permissions and limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 
-脱敏操作层：本包**全部 ``redact_*`` 出口**集中于此。
-
-**唯一出口是 detector 管线**（``scan_text`` / ``redact_text`` / ``redact_payload`` /
-``redact_for_export`` / ``count_sensitive_hits``）：所有 detector 扫描**同一份原始
-文本**，产出 ``Finding``；合并重叠区间后从后往前**一次性替换**（避免位移），
-替换与计数共享同一 ``ScanResult``。
-
-**已知值走同一条管线**：runtime 工具出口（``core/tools/runtime_tools``）把
-SBX / backend 的已知值并入 ``settings.known_sensitive_values`` 后调用
-``redact_text``，与其它命中一起在 ``merge_spans`` 中按 ``priority`` 决策。
-历史上曾有一条独立的「已知值精确替换」出口（``redact_known_values`` + legacy
-占位符 ``__BKAI_AGENT_REDACTED__``），因与本管线共用同一匹配机制却只改文案、
-且无生产调用点，已删除。
-
-**预筛选（缺陷 3 修复）**：每个 detector 的 ``scan()`` 自身在方法开头调用一次自家
-``could_match()`` —— 这是 ``detectors.Detector`` 协议既有契约，此前无调用点（dead code）。
-缺此守卫时 ``AssignmentDetector._KEY_VALUE_RE`` 在无 ``=`` / ``:`` 的长文本上
-O(n²) 退化。**预筛选所有权现由 ``scan()`` 独有**（T-vq0）：
-本模块**不再**显式调用 ``detector.could_match()``，避免同一预筛选跑两遍，
-也让「新 detector 忘记接入预筛选」不可能因调用方遗漏而复现。
-
-外层：本模块 ``_detectors_for_scan()`` ——
-PR2 已接入 9 个 detector；PR3 追加的 ``EntropyDetector`` 在同一列表末尾并入。
-
-**detector 清单（按证据强度降序）**：
-``registered``（100）> ``pem``（95）> ``headers`` / ``dsn``（90）> ``jwt``（88）>
-``cookie`` / ``url``（85）> ``vendor``（80）> ``assignment``（70）> ``entropy``（50）。
-顺序不决定语义（所有 detector 扫同一份原始文本，最终由 ``merge_spans``
-按 ``priority`` 决策），排列仅为可读性。
-
-**配置注入（T-06-24）**：``scan_text`` / ``redact_text`` / ``redact_payload`` 接受
-可选关键字参数 ``settings: SecurityRedactionSettings | None``，默认 ``None``
-回落 ``SecurityRedactionSettings()``（env 默认工厂路径）。调用方（``security_wrapper``）
-按需传平台下发实例 —— 叶节点不各自读环境变量，
-配置唯一入口是 ``AgentConfig.security_settings.redaction``。
-
-**保行替换（``preserve_line_breaks``）**：``scan_text`` / ``redact_text``
-接受可选关键字参数 ``preserve_line_breaks: bool = False``。默认 ``False`` ⇒
-输出与引入本参数之前**逐字节相同**。启用时**只改变替换输出**：把命中区间折叠为
-占位符的同时，**保留其原有的行分隔符**（``len(value.split("\\n")) - 1`` 个
-``"\\n"`` 原样保留），占位符占首行、其余被遮行留空 —— 即「被遮 N 行 ⇒ 输出 N 行」，
-故展示层加入的行号不会因为掩码压缩行数而错位。``\\r\\n`` 天然满足守恒。
-
-检测集合 / ``merge_spans`` 结果 / ``unique_findings`` / ``raw_rule_hits`` 在该参数
-的任何取值下都相同 —— 它**不参与检测阶段**。
-
-用途：runtime 工具（``core/tools/runtime_tools``）必须先对**原文**完成整段脱敏，
-再由 provider 添加 ``行号 + TAB``，否则「格式化后的展示字符」会被后续 guard
-当成秘密正文而误报；同时跨行掩码若压缩行数，展示行号会与源码行号错位。
-无换行（单行 / 空串）时输出与默认替换相同，故该参数对单行输入是空操作。
-
----
-
-**已知值只有一个通道**：``scan_text`` 的已知值取自 ``settings.known_sensitive_values``，
-**没有独立的 ``known_values`` 参数** —— 此前那个参数是 6 跳透传链，且与 ``settings``
-语义重复：调用方若只设了 ``settings.known_sensitive_values`` 而漏传 ``known_values``，
-脱敏会**静默失效**。收敛为单通道后该缺陷不复现。
-
-**匹配机制**：``RegisteredSecretDetector`` 组内按值长度降序，长值优先命中，
-顺序无关；并经 ``merge_spans`` 消解重叠 span。历史上那条独立出口曾是逐值
-``str.replace``，顺序即列表顺序 —— 短值先替换会把长值切碎
-（``["abc", "abcdef"]`` 对 ``abcdef`` 只得到 ``__REDACTED__def``）。
-删除该出口后，这个「未复用 detector」的缺陷也从根上消失。
-
-**依赖方向**：本包只复用同包内的 ``detectors`` / ``findings``，
-**禁止** import ``aidev_agent.config`` / 任何 backend 类型 / ``core`` / ``services`` /
-``api`` —— 配置与 backend 的解析留在**调用方（core）**。
-
-公开接口：``redact_text`` / ``redact_payload`` / ``scan_text`` /
-``count_sensitive_hits`` / ``redact_for_export``。
+识别和替换共用标量判断与 JSON 边界。识别模式不改写来源。
 """
 
 from __future__ import annotations
 
-import re
+import json
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from aidev_agent.packages.security.redaction.detectors import (
@@ -108,39 +42,14 @@ from aidev_agent.packages.security.redaction.detectors import (
     VendorTokenDetector,
 )
 from aidev_agent.packages.security.redaction.findings import Finding, ScanResult, merge_spans
+from aidev_agent.packages.security.redaction.json_parser import is_json_text, iter_json_fragments, iter_json_values
 from aidev_agent.packages.security.redaction.masking import mask
 from aidev_agent.packages.security.redaction.policy import RedactionPurpose, mask_style_for
 from aidev_agent.pydantic_models import SecurityRedactionSettings
 
-# 凭据字段名后缀（不区分大小写，忽略分隔符）——迁移自旧实现
-_CREDENTIAL_FIELD_SUFFIXES: tuple[str, ...] = (
-    "apikey",
-    "api_key",
-    "access_key",
-    "access_token",
-    "secret",
-    "secret_key",
-    "app_secret",
-    "password",
-    "passwd",
-    "pwd",
-    "token",
-    "auth_token",
-    "credential",
-    "credentials",
-    "private_key",
-    "authorization",
-)
-
-_NORMALIZED_CREDENTIAL_SUFFIXES: tuple[str, ...] = tuple(
-    re.sub(r"[^a-z0-9]", "", suffix.lower()) for suffix in _CREDENTIAL_FIELD_SUFFIXES
-)
-
-
-def _is_credential_field(key: str) -> bool:
-    """判断字段名是否为凭据字段（忽略大小写与下划线 / 连字符等分隔符）。"""
-    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
-    return normalized.endswith(_NORMALIZED_CREDENTIAL_SUFFIXES)
+from .fields import assigned_field, field_name, is_property, resolve_field
+from .utils import _normalize_field_name
+from .values import SensitiveValues, is_distinct
 
 
 def _split_known_sensitive_values(raw: str | None) -> list[str]:
@@ -152,75 +61,30 @@ def _split_known_sensitive_values(raw: str | None) -> list[str]:
     return [v.strip() for v in (raw or "").split(",") if v.strip()]
 
 
+# 固定顺序，只实例化已开启的检测器。DSN 与 JDBC 共用开关。
+_SIMPLE_DETECTORS = (
+    ("enable_redact_private_keys", PemDetector),
+    ("enable_redact_authorization_headers", HeadersDetector),
+    ("enable_redact_jwt", JwtDetector),
+    ("enable_redact_dsn_passwords", DsnDetector),
+    ("enable_redact_dsn_passwords", DsnJdbcDetector),
+    ("enable_redact_cookies", CookieDetector),
+    ("enable_redact_url_credentials", UrlDetector),
+    ("enable_redact_vendor_tokens", VendorTokenDetector),
+    ("enable_redact_structured_fields", AssignmentDetector),
+)
+
+
 def _detectors_for_scan(*, settings: SecurityRedactionSettings) -> list[Detector]:
-    """组装本次扫描的 detector 列表（新 detector 的接入点）。
-
-    按证据强度降序排列（registered > pem > headers/dsn > jwt > cookie/url >
-    vendor > assignment > entropy）；顺序不决定语义 —— 所有 detector
-    扫描同一份原始文本，由 ``scan_text`` 统一 ``merge_spans`` 后按 ``priority`` 决策。
-
-    已知敏感值取自 ``settings.known_sensitive_values``（逗号分隔原文）——
-    **唯一配置通道是 ``settings``**：不再有独立的 ``known_values`` 参数，
-    避免同一条配置数据出现两个入口（后者会被静默忽略）。空值 ⇒ 空 detector
-    ⇒ ``could_match`` 返回 False ⇒ 零命中。本模块不读 env / backend
-    （依赖方向硬约束，配置由调用方经 ``settings`` 传入）。
-
-    裸熵兜底（``EntropyDetector``）排在**最后**，阈值与开关取自 ``settings``。
-
-    **开关（组装层独占，全字段平等）**：
-
-    - ``enable_redact_secrets`` 是**总开关**，也是**硬熔断**：置 False 时本函数
-      直接返回 ``[]`` —— 不存在任何绕过它的子项，脱敏引擎完全不跑。
-    - 其余各 ``enable_redact_*`` 是**分项开关**，作用域仅限自己的 detector：
-      关闭 ⇒ 该 detector 根本不构造、不入列表。
-      DSN 与 JDBC 串共用 ``enable_redact_dsn_passwords``，二者要么都在、要么都不在。
-    - **子项无法穿透总开关**：总开关为 False 时逐项判断根本不会执行，
-      故「关闭总开关 + 打开某子项」仍然是全关（无优先级冲突语义）。
-    - **本列表不是脱敏出口的全部**：``redact_payload`` 的字段名驱动整体掩码
-      （凭据字段分支）不经本函数，但同样受 ``enable_redact_secrets`` 硬熔断与
-      ``enable_redact_structured_fields`` 分项管辖（见 ``redact_payload``）。
-
-    分项开关关闭 **不等于** 该能力彻底失效 —— 脱敏是多 detector 分层兜底，
-    同一份文本可能被更高层的 detector 命中（例：关掉 ``enable_redact_structured_fields``
-    后 ``password=<高熵值>`` 仍可能由裸熵兜底遮掉）。要彻底关闭脱敏用总开关。
-
-    开关的**唯一实现方式是整项排除**：关闭的 detector **不进**返回列表，
-    故不参与 ``scan_text`` 的扫描循环。detector 自身不持有任何门控状态
-    （``detectors`` 模块里没有 ``enabled`` 构造参数 / 实例属性）——
-    「扫什么」是 detector 的职责，「这轮要不要跑」是本函数的决策。
-    代价是**返回列表的长度随开关变化**（默认全开时为 11；总开关关闭时为 0），
-    调用方需要「列表成员即本轮全跑」这一不变量的地方（如断言 / 计数）须以此为前提。
-    """
-    # 总开关 = 硬熔断：关闭时引擎完全不跑，任何分项开关都不可绕过（无优先级冲突语义）
+    """总开关优先。注册值与裸熵检测器使用本次调用的配置，不共享状态。"""
     if not settings.enable_redact_secrets:
         return []
-
-    # 以下逐项判断分项开关：关闭 ⇒ 该 detector 不构造、不入列表。
     detectors: list[Detector] = []
     if settings.enable_redact_registered_secrets:
-        detectors.append(
-            RegisteredSecretDetector.from_values(
-                _split_known_sensitive_values(settings.known_sensitive_values),
-            )
-        )
-    if settings.enable_redact_private_keys:
-        detectors.append(PemDetector())
-    if settings.enable_redact_authorization_headers:
-        detectors.append(HeadersDetector())
-    if settings.enable_redact_jwt:
-        detectors.append(JwtDetector())
-    if settings.enable_redact_dsn_passwords:
-        detectors.extend([DsnDetector(), DsnJdbcDetector()])
-    if settings.enable_redact_cookies:
-        detectors.append(CookieDetector())
-    if settings.enable_redact_url_credentials:
-        detectors.append(UrlDetector())
-    if settings.enable_redact_vendor_tokens:
-        detectors.append(VendorTokenDetector())
-    if settings.enable_redact_structured_fields:
-        detectors.append(AssignmentDetector())
+        values = _split_known_sensitive_values(settings.known_sensitive_values)
+        detectors.append(RegisteredSecretDetector.from_values(values))
+    detectors.extend(detector() for option, detector in _SIMPLE_DETECTORS if getattr(settings, option))
     if settings.enable_redact_bare_entropy:
-        # 裸熵兜底（最低优先级 priority=50，阈值经 SecurityRedactionSettings 下发）
         detectors.append(
             EntropyDetector(
                 min_length=settings.redact_secrets_min_length,
@@ -231,36 +95,8 @@ def _detectors_for_scan(*, settings: SecurityRedactionSettings) -> list[Detector
 
 
 def _preserve_line_breaks_in(value: str, placeholder: str) -> str:
-    """把 ``value`` 压成占位符，**保留其原有的行分隔符**（间隔数守恒）。
-
-    ``value`` 是被命中区间的原文，``placeholder`` 是该出口的替换文案
-    （typed sentinel / legacy 占位符 / partial 掩码，取决于调用方）。
-
-    判据是 ``value.split("\\n")`` 的**元素个数**：占位符占第一个元素，
-    其余每个元素替换为一个空串，元素间用 ``"\\n"`` 连接 —— 即
-    ``len(value.split("\\n")) - 1`` 个换行**原样保留**（不是新增）：
-
-    - ``"BEGIN\\nBODY\\nEND"`` ⇒ ``"[REDACTED:private_key]\\n\\n"``
-      —— 原来 2 个 LF，替换后仍是 2 个 LF ⇒ 仍是 3 行（占位符 + 2 个空行），
-      故区间后（或展示层加的）行号不会因为掩码压缩而错位。
-    - ``"A\\nB"``（多行已知值）⇒ ``legacy + "\\n"`` —— 同样是「行数守恒」。
-
-    **区间自带的末换行照常保留**（这是本函数存在的全部意义：不丢分隔符）。
-    因此若区间末尾的换行同时也是下一行的分隔符，输出会多出一个空行 ——
-    这是刻意的：调用方（``provider``）只应对**整行对齐**的文本使用本模式，
-    那时「被遮 N 行」与「输出 N 行」严格等价。
-
-    ``\\r\\n`` 天然满足守恒：``"A\\r\\nB\\r\\n"`` ⇒ ``split("\\n")`` 得
-    ``["A\\r", "B\\r", ""]``，尾部空串产出空占位符，故仍是 3 个元素 / 3 行。
-
-    本函数**只作用于替换输出**：不参与检测，不改变 span 合并或命中计数。
-    """
-    parts = value.split("\n")
-    if len(parts) <= 1:
-        # 无换行 ⇒ 与默认替换逐字相同
-        return placeholder
-    # 首元素放占位符，其余元素清空；空元素同样清空 ⇒ 分隔符数量与原文一致
-    return "\n".join([placeholder, *("" for _ in parts[1:])])
+    """被替换区间保留原有 LF 数量，避免运行时工具的展示行号发生偏移。"""
+    return placeholder + "\n" * value.count("\n")
 
 
 def _apply_replacements(
@@ -271,7 +107,7 @@ def _apply_replacements(
     settings: SecurityRedactionSettings,
     preserve_line_breaks: bool = False,
 ) -> str:
-    """从后往前一次性替换（避免位移），保持未命中区间字节级不变。
+    """按合并后的有序区间拼接一次，避免多段 PEM 重复复制整篇文本。
 
     partial 掩码阈值由 ``settings`` 派生并显式传给 :func:`mask`（T-urf-03）——
     阈值不再硬编码在 ``masking`` 模块中。
@@ -284,23 +120,23 @@ def _apply_replacements(
         return text
 
     style = mask_style_for(purpose)
-    partial_min_len = settings.redact_partial_min_len
-    partial_head = settings.redact_partial_head
-    partial_tail = settings.redact_partial_tail
-    result = text
-    for finding in sorted(findings, key=lambda f: f.start, reverse=True):
+    parts = []
+    cursor = 0
+    for finding in findings:
         raw = text[finding.start : finding.end]
         masked = mask(
             raw,
             kind=finding.kind,
             style=style,
-            partial_min_len=partial_min_len,
-            partial_head=partial_head,
-            partial_tail=partial_tail,
+            partial_min_len=settings.redact_partial_min_len,
+            partial_head=settings.redact_partial_head,
+            partial_tail=settings.redact_partial_tail,
         )
         replacement = _preserve_line_breaks_in(raw, masked) if preserve_line_breaks else masked
-        result = result[: finding.start] + replacement + result[finding.end :]
-    return result
+        parts.extend((text[cursor : finding.start], replacement))
+        cursor = finding.end
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 def scan_text(
@@ -322,7 +158,7 @@ def scan_text(
             见 :func:`_detectors_for_scan`。
         preserve_line_breaks: 保行替换开关，默认 ``False``（与改动前逐字节相同）。
             ``True`` 时命中区间跨 N 行就仍占 N 行 —— 首行放掩码、其后留空，
-            换行序列按原文保留（``\\r\\n`` 作为一个单位）。**只作用于替换阶段**：
+            命中区间按 LF 的数量保留空行。**只作用于替换阶段**：
             检测集合 / span 合并 / ``unique_findings`` / ``raw_rule_hits``
             在任何取值下都相同。用途是让 runtime 工具在**加展示行号之前**脱敏时
             不压缩行数，从而保持源码行号与原文一致。
@@ -335,32 +171,331 @@ def scan_text(
         return ScanResult(redacted_text=text, unique_findings=0, raw_rule_hits={})
 
     effective_settings = settings if settings is not None else SecurityRedactionSettings()
-    raw: list[Finding] = []
-    for detector in _detectors_for_scan(settings=effective_settings):
-        # 预筛选已由 ``detector.scan()`` 自身承担（T-vq0）：
-        # 该 detector 的 ``could_match`` 是「廉价预筛选」，此前由本循环调用；
-        # 现移入 ``scan``，调用方不再重复判定
-        # （缺陷 3 的守卫仍由各 detector 自助持有）。
-        raw.extend(detector.scan(text))
 
-    merged = merge_spans(raw)
+    if not effective_settings.enable_redact_secrets:
+        return ScanResult(text, 0, {})
+    scan = _Scan(effective_settings, purpose, preserve_line_breaks=preserve_line_breaks)
+    redacted = scan.scalar(text)
+    return ScanResult(redacted, scan.count, dict(scan.hits))
 
-    # 计数按合并前（raw）口径，同一 rule_id 出现几次计几次
-    raw_rule_hits: dict[str, int] = {}
-    for finding in raw:
-        raw_rule_hits[finding.rule_id] = raw_rule_hits.get(finding.rule_id, 0) + 1
 
-    return ScanResult(
-        redacted_text=_apply_replacements(
-            text,
-            merged,
-            purpose=purpose,
-            settings=effective_settings,
-            preserve_line_breaks=preserve_line_breaks,
-        ),
-        unique_findings=len(merged),
-        raw_rule_hits=raw_rule_hits,
-    )
+def _text_parts(text: str, raw: list[Finding]) -> Iterator[tuple[str, list[Finding] | None, str]]:
+    """保留跨区间命中（如整块 PEM）。独立 JSON 片段用 None 标识并保留赋值的字段名。"""
+    if "{" not in text and "[" not in text:
+        yield text, raw, ""
+        return
+    ordered = sorted(raw, key=lambda f: f.start)
+    text_start = first_hit = next_hit = 0
+    blocked_until = rescan_until = 0
+
+    def advance(boundary: int, span: tuple[int, int]) -> bool:
+        """消费边界前开始的命中，返回当前 JSON 是否仍可切分。"""
+        nonlocal next_hit, blocked_until, rescan_until
+        start = span[0]
+        while next_hit < len(ordered) and ordered[next_hit].start < boundary:
+            hit = ordered[next_hit]
+            next_hit += 1
+            if hit.end > boundary:
+                # 仅从 JSON 内部跨出的行头交给字段检测，后续正文需补扫。
+                if hit.kind == "authorization_header" and hit.start > start:
+                    rescan_until = max(rescan_until, hit.end)
+                else:
+                    blocked_until = max(blocked_until, hit.end)
+            elif (hit.start, hit.end) == span and hit.confidence != "exact":
+                # 精确匹配交给 document 保留结构，其他整段命中仍按正文处理。
+                blocked_until = max(blocked_until, hit.end)
+        return blocked_until <= start
+
+    def plain(end: int, stop: int) -> tuple[str, list[Finding], str]:
+        part = text[text_start:end]
+        local = ordered[first_hit:stop]
+        if text_start:
+            local = [replace(f, start=f.start - text_start, end=f.end - text_start) for f in local]
+        if text_start < rescan_until:
+            # 上一个 JSON 中的整行规则可能遮住后续正文里的独立认证头。
+            local.extend(HeadersDetector().scan(part[: rescan_until - text_start]))
+        return part, local, ""
+
+    for span in iter_json_fragments(text):
+        start, end = span
+        # 左边界被阻断时，片段内部的命中仍属正文，留到下一次推进。
+        if not advance(start, span):
+            continue
+        first_inside = next_hit
+        if not advance(end, span):
+            continue
+        if text_start < start:
+            yield plain(start, first_inside)
+        yield text[start:end], None, assigned_field(text, start, text_start)
+        first_hit, text_start = next_hit, end
+
+    if text_start == 0:
+        yield text, raw, ""
+    elif text_start < len(text):
+        yield plain(len(text), len(ordered))
+
+
+def _in_rendered_mask(text: str, finding: Finding) -> bool:
+    """精确值匹配不得二次改写自己生成的标记，任意其他外部标签仍须检查。"""
+    if finding.confidence != "exact":
+        return False
+    for tag in ("[REDACTED:credential]", "[REDACTED:registered_secret]"):
+        start = text.rfind("[", max(0, finding.end - len(tag)), finding.start + 1)
+        if start >= 0 and text.startswith(tag, start):
+            return True
+    return False
+
+
+@dataclass(repr=False)
+class _Scan:
+    """每次调用独享。collect 接收命中的原值，apply_masks 控制是否回写，两项能力相互独立。"""
+
+    settings: SecurityRedactionSettings
+    purpose: RedactionPurpose = RedactionPurpose.MODEL_OUTPUT
+    apply_masks: bool = True
+    collect: set[str | int] | None = None
+    derived: SensitiveValues | None = None
+    preserve_line_breaks: bool = False
+
+    def __post_init__(self):
+        self.detectors = [] if self.derived else _detectors_for_scan(settings=self.settings)
+        self.matcher = self.derived or next(
+            (d for d in self.detectors if isinstance(d, RegisteredSecretDetector)), None
+        )
+        self.key_name = None if self.derived else field_name
+        self.count = 0
+        self.changed = False
+        self.hits: Counter[str] = Counter()
+
+    def payload(self, obj: Any, path: tuple[str, ...] = (), siblings: Mapping[str, Any] | None = None) -> Any:
+        if isinstance(obj, dict):
+            result = {}
+            for key, value in obj.items():
+                name = key if isinstance(key, str) else ""
+                if self.key_name:
+                    name = self.key_name(name, obj)
+                result[key] = self.payload(value, (*path, name), obj)
+            return result
+        if isinstance(obj, (list, tuple)):
+            items = (self.payload(item, path, siblings) for item in obj)
+            return tuple(items) if isinstance(obj, tuple) else list(items)
+        return self.scalar(obj, path, siblings)
+
+    def scalar(
+        self,
+        value: Any,
+        path: tuple[str, ...] = (),
+        siblings: Mapping[str, Any] | None = None,
+        *,
+        source: str = "",
+        start: int = 0,
+        end: int | None = None,
+        inherited: Finding | None = None,
+    ) -> Any:
+        """标量只决定走哪条处理路径。未命中的数值和布尔值保留原类型。"""
+        if value is None:
+            return value
+        quoted = isinstance(value, str)
+        # JSON 字符串已解码，数值和布尔值按需读取原文，保留精度和拼写。
+        text = value if quoted else source[start:end] or str(value)
+        if inherited:
+            return self._render(text, [replace(inherited, start=0, end=len(text))])
+
+        key, field = self._detect_field(path, siblings, text, quoted=quoted)
+        if isinstance(value, bool) and not field:
+            return value
+        if quoted and is_json_text(text):
+            return self.document(text, path, field, as_value=bool(path))
+        hits = (
+            self.derived.scan(text, path, numeric=not quoted)
+            if self.derived
+            else self._detect_text(text, key, field, value)
+        )
+        if not quoted or field:
+            return self._render(text, hits) if hits else value
+        return "".join(
+            self.document(part, (*path, parent) if parent else path)
+            if findings is None
+            else self._render(part, findings)
+            for part, findings, parent in _text_parts(text, hits)
+        )
+
+    def _detect_field(
+        self,
+        path: tuple[str, ...],
+        siblings: Mapping[str, Any] | None,
+        text: str,
+        *,
+        quoted: bool,
+    ) -> tuple[str, Finding | None]:
+        """返回字段语义和整值命中。即使没有整值命中，Cookie 和认证头仍需提取内部凭据。"""
+        if self.derived or not path or not text:
+            return "", None
+        settings = self.settings
+        siblings = siblings or {}
+        key = resolve_field(path, siblings)
+        name = _normalize_field_name(key)
+        if len(path) > 1 and _normalize_field_name(path[-2]) in CookieDetector.CONTAINER_NAMES:
+            names = (key, siblings.get("name"), siblings.get("key")) if name == "value" else (key,)
+            if key == "cookie_value" or any(map(CookieDetector.is_sensitive_name, names)):
+                # Cookie 开关独立。关闭时也不能让 token 等名称落入普通字段规则。
+                return "", CookieDetector.field_finding(0, len(text)) if settings.enable_redact_cookies else None
+
+        if settings.enable_redact_authorization_headers and HeadersDetector.is_header(key):
+            # 已确认的认证头只豁免合法变量引用，不重复执行普通字段判定。
+            matched = not (text.startswith("$") and AssignmentDetector.is_field_exempt(key, text, quoted=quoted))
+        else:
+            matched = settings.enable_redact_structured_fields and bool(
+                AssignmentDetector.field_kind(key, text, quoted=quoted)
+            )
+        return name, AssignmentDetector.field_finding(key, 0, len(text)) if matched else None
+
+    def _detect_text(self, text: str, key: str, field: Finding | None, value: Any) -> list[Finding]:
+        if field and self.collect is not None and type(value) is int:
+            # PTC 对数值型来源保留类型，不能把字符串口令 "1" 扩散到普通数字。
+            self.collect.add(value)
+            if not self.apply_masks:
+                return []
+        hits = [hit for detector in self.detectors for hit in detector.scan(text)]
+        if field:
+            hits.append(field)
+        if key in {"cookie", "setcookie"} and self.settings.enable_redact_cookies:
+            hits.extend(CookieDetector().scan_header_value(text))
+        if (
+            self.collect is not None
+            and key.endswith("authorization")
+            and self.settings.enable_redact_authorization_headers
+        ):
+            # 子工具可能只返回 Bearer 之后的凭据，保留其原值，但不修改实际替换区间。
+            header = f"Authorization: {text}"
+            self.collect.update(header[f.start : f.end] for f in HeadersDetector().scan(header))
+        return hits
+
+    def _render(self, text: str, findings: list[Finding]) -> str:
+        if "[REDACTED:" in text:
+            findings = [f for f in findings if not _in_rendered_mask(text, f)]
+        if not findings:
+            return text
+        if self.collect is not None:
+            # 先记录各命中的原文，重叠区间合并后将无法区分嵌套凭据。
+            self.collect.update(text[f.start : f.end] for f in findings if f.end > f.start)
+        if not self.apply_masks:
+            return text
+        merged = merge_spans(findings)
+        self.count += len(merged)
+        self.hits.update(f.rule_id for f in findings)
+        output = _apply_replacements(
+            text, merged, purpose=self.purpose, settings=self.settings, preserve_line_breaks=self.preserve_line_breaks
+        )
+        self.changed |= output != text
+        return output
+
+    def document(
+        self, text: str, path: tuple[str, ...], field: Finding | None = None, *, as_value: bool = False
+    ) -> str:
+        """嵌入的文档按标量回写。序列化的凭据字段整体替换，识别时仍读取内部原值。"""
+        whole = (self.matcher.exact_match(text) if self.matcher else None) or field
+        outer = None
+        rewrite = self.apply_masks
+        preserve_metadata = False
+        if whole:
+            preserve_metadata = whole.confidence != "exact"
+            if as_value:
+                # 字段整体替换时不拼接会被丢弃的内部 JSON。
+                outer = whole
+                rewrite = False
+            if self.collect is not None:
+                # 仍要先识别内部原值，保护后续工具回显。
+                self.collect.add(text)
+            elif outer:
+                return self._render(text, [outer])
+
+        parts = []
+        cursor = 0
+        for start, end, keys, value, siblings in iter_json_values(text, key_name=self.key_name):
+            # 精确值覆盖所有叶子。普通凭据字段下的元数据仍要独立检测。
+            inherited = None if preserve_metadata and keys and is_property(keys[-1]) else whole
+            masked = self.scalar(value, path + keys, siblings, source=text, start=start, end=end, inherited=inherited)
+            if rewrite and masked != value:
+                parts.extend((text[cursor:start], json.dumps(masked, ensure_ascii=False)))
+                cursor = end
+        if outer:
+            return self._render(text, [outer])
+        parts.append(text[cursor:])
+        return "".join(parts)
+
+
+def identify_sensitive_values(sources: Iterable[dict], *, settings: SecurityRedactionSettings) -> set[str | int]:
+    """只在宿主内存中识别来源。返回值不得写入配置、工具消息或持久状态。"""
+    values: set[str | int] = set()
+    if settings.enable_redact_secrets:
+        scan = _Scan(settings, apply_masks=False, collect=values)
+        for source in sources:
+            scan.payload(source)
+    return values
+
+
+@dataclass(repr=False)
+class RedactionScope:
+    """一个 Runtime 的宿主侧策略。只保留有辨识度的值，短值不跨执行传播。"""
+
+    settings: SecurityRedactionSettings
+
+    def __post_init__(self):
+        self.settings = self.settings.model_copy(deep=True)
+        self.clear()
+
+    def clear(self) -> None:
+        self._retained: frozenset[str] = frozenset()
+        self._matcher: SensitiveValues | None = None
+        self.finish()
+
+    def finish(self) -> None:
+        """仅清除当前执行的短值。PTC manager 串行化同一 Runtime 的执行。"""
+        self._current: set[str | int] = set()
+
+    def _remember(self, sources: Iterable[dict]) -> set[str | int]:
+        """发布不可变匹配器，供并行或后续的工具使用。其余值只在当前执行内传播。"""
+        values = identify_sensitive_values(sources, settings=self.settings)
+        retained = frozenset(str(v) for v in values if is_distinct(str(v)))
+        if not retained <= self._retained:
+            self._retained |= retained
+            self._matcher = SensitiveValues(self._retained)
+        return {v for v in values if str(v) not in retained}
+
+    def observe(self, sources: Iterable[dict]) -> None:
+        """子调用一旦完成即识别，后续超时或取消不丢失已确认的凭据。"""
+        self._current.update(self._remember(sources))
+
+    def redact(self, result: Any) -> Any:
+        """保护后续工具回显的凭据。保持配置和原始数据不变。"""
+        return _redact_values(result, self._matcher, self.settings)
+
+    def __call__(
+        self, result: dict, sources: Iterable[dict] = (), *, truncated: frozenset[tuple[str, ...]] = frozenset()
+    ) -> dict:
+        if not self.settings.enable_redact_secrets:
+            return result
+        current = self._current.copy()
+        if sources:
+            # 单次调用保持原接口，不把它的短值带到下一次调用。
+            current.update(self._remember(sources))
+        if truncated and self.settings.enable_redact_registered_secrets:
+            current.update(_split_known_sensitive_values(self.settings.known_sensitive_values))
+        if not current and not truncated:
+            return self.redact(result)
+        return _redact_values(result, SensitiveValues(current | self._retained, truncated), self.settings)
+
+
+def _redact_values(result: Any, matcher: SensitiveValues | None, settings: SecurityRedactionSettings) -> Any:
+    if not matcher:
+        return result
+    return _Scan(settings, derived=matcher).payload(result)
+
+
+def redact_derived_result(result: dict, sources: Iterable[dict], *, settings: SecurityRedactionSettings) -> dict:
+    """单次调用入口。作用域不会进入共享配置。"""
+    return RedactionScope(settings)(result, sources)
 
 
 def redact_text(
@@ -381,12 +516,7 @@ def redact_text(
     Returns:
         脱敏后的文本。
     """
-    return scan_text(
-        text,
-        purpose=purpose,
-        settings=settings,
-        preserve_line_breaks=preserve_line_breaks,
-    ).redacted_text
+    return scan_text(text, purpose=purpose, settings=settings, preserve_line_breaks=preserve_line_breaks).redacted_text
 
 
 def redact_payload(
@@ -395,64 +525,27 @@ def redact_payload(
     purpose: RedactionPurpose = RedactionPurpose.LOG,
     settings: SecurityRedactionSettings | None = None,
 ) -> Any:
-    """递归脱敏结构化数据（dict / list / tuple）。
+    """递归处理原生结构，保留字典键、元组与未命中标量的类型。"""
 
-    对 dict 中字段名为凭据字段**且值不是容器**的项做整体掩码；容器值**递归进入**
-    而非整体替换（解 D6）；str 走 :func:`redact_text`；其余原样返回。
-
-    Args:
-        obj: 任意嵌套的 dict / list / tuple / str / 其他。
-        purpose: 脱敏出口语义。
-        settings: 脱敏配置（``None`` 回落 ``SecurityRedactionSettings()``）；见 :func:`scan_text`。
-            已知敏感值经此递归透传（``settings`` 即唯一配置通道）。
-
-    Returns:
-        脱敏后的同构数据结构。
-
-    开关口径（与 ``scan_text`` / runtime 工具出口对齐）：
-
-    - ``enable_redact_secrets`` 是总开关：置 False 时本函数**立即返回原对象**，
-      结构化字段掩码与 ``redact_text`` 均不执行 —— 属三出口统一的硬熔断。
-    - ``enable_redact_structured_fields`` 是分项开关：置 False 时**字段名驱动的整体
-      掩码**（凭据字段分支）不执行，但递归进入的字符串仍走 :func:`redact_text`
-      （由文本引擎各自的分项开关管辖，可被更高层兜底命中）—— 与
-      ``_detectors_for_scan`` 中 ``AssignmentDetector`` 共用同一开关语义。
-    """
-    effective_settings = settings if settings is not None else SecurityRedactionSettings()
-
-    # 总开关硬熔断：与 ``scan_text``（``_detectors_for_scan`` 返回空）对齐，
-    # 一次判定覆盖整棵子树，保证 enable_redact_secrets=False 时三出口口径一致。
-    if not effective_settings.enable_redact_secrets:
+    effective = settings if settings is not None else SecurityRedactionSettings()
+    if not effective.enable_redact_secrets:
         return obj
+    return _Scan(effective, purpose).payload(obj)
 
-    if isinstance(obj, dict):
-        style = mask_style_for(purpose)
-        result: dict[Any, Any] = {}
-        for key, value in obj.items():
-            if (
-                effective_settings.enable_redact_structured_fields
-                and isinstance(key, str)
-                and _is_credential_field(key)
-                and not isinstance(value, (dict, list, tuple))
-            ):
-                result[key] = mask(
-                    str(value),
-                    kind="credential",
-                    style=style,
-                    partial_min_len=effective_settings.redact_partial_min_len,
-                    partial_head=effective_settings.redact_partial_head,
-                    partial_tail=effective_settings.redact_partial_tail,
-                )
-            else:
-                result[key] = redact_payload(value, purpose=purpose, settings=effective_settings)
-        return result
-    if isinstance(obj, list):
-        return [redact_payload(item, purpose=purpose, settings=effective_settings) for item in obj]
-    if isinstance(obj, tuple):
-        return tuple(redact_payload(item, purpose=purpose, settings=effective_settings) for item in obj)
-    if isinstance(obj, str):
-        return redact_text(obj, purpose=purpose, settings=effective_settings)
-    return obj
+
+def redact_tool_content(content: Any, *, settings: SecurityRedactionSettings | None = None) -> Any:
+    """同一条模型消息中，凭据也可能被重复写入说明或其他业务字段。"""
+    effective = settings if settings is not None else SecurityRedactionSettings()
+    if not effective.enable_redact_secrets:
+        return content
+    values: set[str | int] = set()
+    scan = _Scan(effective, collect=values)
+    masked = scan.payload(content)
+    if not scan.changed:
+        return masked
+    # 只传播本条消息中的高辨识度值。字段顺序未知，引用可能出现在凭据之前。
+    retained = {str(v) for v in values if is_distinct(str(v))}
+    return _redact_values(masked, SensitiveValues(retained), effective)
 
 
 def count_sensitive_hits(text: str, *, settings: SecurityRedactionSettings | None = None) -> dict[str, int]:
@@ -489,8 +582,6 @@ def count_sensitive_hits(text: str, *, settings: SecurityRedactionSettings | Non
 
 def redact_for_export(obj: Any) -> Any:
     """导出 / 上报前的强制脱敏入口（等价于 ``purpose=EXPORT``）。"""
-    if isinstance(obj, str):
-        return redact_text(obj, purpose=RedactionPurpose.EXPORT)
     return redact_payload(obj, purpose=RedactionPurpose.EXPORT)
 
 

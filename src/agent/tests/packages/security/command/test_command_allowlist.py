@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import pytest
+
 from aidev_agent.packages.security.command.command_allowlist import (
     ALLOWED_COMMANDS,
     ALLOWLIST_GROUPS,
@@ -104,8 +105,12 @@ class TestAllowlistEquivalence:
     @pytest.mark.parametrize("command", sorted(_ALL_ALLOWED))
     @pytest.mark.parametrize("args", _ARG_FORMS, ids=["bare", "one-path", "two-paths"])
     def test_every_command_remains_allowed(self, command, args):
-        """名字命中即放行、参数不参与 —— 纯名字 tokens + 无修饰符的 Pattern 语义。"""
-        assert _verdict(f"{command} {args}".strip()) == "allow"
+        """只测试名字规则，动态执行规则另有独立测试。"""
+        text = f"{command} {args}".strip()
+        report = validate_command(text, security_command_settings=_settings())
+        assert report.findings[0].rule_ids == ("allowlist:allowed",)
+        expected = "block" if not args and command in {"sh", "bash", "zsh"} else "allow"
+        assert report.verdict == expected
 
     @pytest.mark.parametrize("command", ["/bin/ls", "/usr/bin/cat /etc/hosts"])
     def test_absolute_paths_are_allowed(self, command):

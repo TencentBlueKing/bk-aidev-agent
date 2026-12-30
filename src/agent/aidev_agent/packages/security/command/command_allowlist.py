@@ -48,7 +48,7 @@ from .command_definitions import (
     names,
     render_justification,
 )
-from .command_parser import effective_command_args, effective_command_name
+from .command_parser import CommandEntry, effective_command_args, effective_command_name
 
 # ========== 允许列表命令定义 ==========
 
@@ -60,11 +60,9 @@ ALLOWLIST_GROUPS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "system_info": frozenset({"pwd", "date", "hostname", "whoami", "id", "uptime", "uname", "free"}),
         "file_dir": frozenset({"ls", "dir", "cd", "stat", "readlink", "file", "df", "cp", "mv", "mkdir"}),
-        "file_content": frozenset(
-            {"cat", "head", "tail", "grep", "egrep", "wc", "sort", "uniq", "cut", "tr", "awk", "sed", "diff"}
-        ),
+        "file_content": frozenset({"cat", "head", "tail", "grep", "egrep", "wc", "sort", "uniq", "cut", "tr", "diff"}),
         "basic_tool": frozenset({"echo", "printf", "true", "false", "sleep", "clear", "reset"}),
-        "archive": frozenset({"tar", "gzip", "zip"}),
+        "archive": frozenset({"gzip"}),
         "script": frozenset({"bash", "sh", "zsh", "python", "python3"}),
     }
 )
@@ -85,6 +83,18 @@ _ALLOWED_COMMANDS_SOURCE: frozenset[str] = frozenset().union(*ALLOWLIST_GROUPS.v
 #: 处置（review）不由本模块表达：那是 ``command_security`` 的控制流（见其
 #: ``_evaluate_rules``），不是一条规则。
 ALLOWLIST_ALLOWED = "allowlist:allowed"
+
+
+def _match_allowed_name(entry: CommandEntry, source_text: str, pattern: Pattern, *, allow_lookup: bool) -> str | None:
+    """先匹配命令本身。名称查询只借用允许规则，查询目标没有执行参数。"""
+    name = effective_command_name(entry, source_text)
+    if name is None:
+        return None
+    if pattern.matches(name, effective_command_args(entry, source_text)):
+        return name
+    if allow_lookup and entry.lookup_name and pattern.matches(entry.lookup_name, []):
+        return entry.lookup_name
+    return None
 
 
 def _allowed_hits(context: RuleContext) -> Sequence[RuleHit]:
@@ -124,12 +134,10 @@ def _allowed_hits(context: RuleContext) -> Sequence[RuleHit]:
     entry = context.entry
     if entry is None:
         return ()
-    source_text = context.walked.source.text
-    name = effective_command_name(entry, source_text)
+    pattern = context.spec.pattern
+    assert pattern is not None
+    name = _match_allowed_name(entry, context.walked.source.text, pattern, allow_lookup=context.spec.verdict == "allow")
     if name is None:
-        return ()
-    args = effective_command_args(entry, source_text)
-    if not context.spec.pattern.matches(name, args):
         return ()
     ensure_template_params_filled(context.spec.rule_id, {"name": name})
     return (
@@ -155,7 +163,7 @@ ALLOWLIST_RULES: tuple[RuleSpec, ...] = (
         category="allowlist",
         verdict="allow",
         justification=JUSTIFICATION_TEMPLATES[ALLOWLIST_ALLOWED],
-        # ``pattern`` 是**判定真源**：``_allowed_hits`` 调 ``context.spec.pattern.matches``，
+        # ``pattern`` 是**判定真源**：``_allowed_hits`` 传入 ``context.spec.pattern``，
         # 故平台用一条同 id 的完整声明替换本规则的内容（构造期重建 pattern）
         # 对本规则**自动生效**——把内容与判定放在同一个字段上，是这一自动性的前提。
         pattern=Pattern(tokens=(names(*_ALLOWED_COMMANDS_SOURCE),)),

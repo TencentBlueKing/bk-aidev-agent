@@ -864,6 +864,7 @@ class TestNormalizeSessionPvPath:
             ("files/a\x00.png", "含控制字符"),
             ("files/../secret.txt", "包含 .."),
             ("$STORAGE_PATH/session/", "归一化后为空"),
+            ("$STORAGE_PATH/session//fixture.txt", "不允许绝对路径"),
         ],
     )
     def test_message_carries_reason_and_raw_path(self, path, reason):

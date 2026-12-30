@@ -58,9 +58,6 @@ class LocalBridge:
     async def exchange(self, request, timeout=None):
         return await asyncio.to_thread(self.run, request)
 
-    def bind_runtime_state(self, state):
-        self.runtime_state = state
-
     def close(self):
         identities = {event.get("execution_id"): event for event in self.events if "supervisor_pid" in event}
         for execution_id, event in identities.items():

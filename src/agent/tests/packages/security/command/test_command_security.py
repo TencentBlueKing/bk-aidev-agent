@@ -35,6 +35,8 @@ from typing import get_args
 
 import bashlex
 import pytest
+from pydantic import ValidationError
+
 from aidev_agent.packages.security import command as command_pkg
 from aidev_agent.packages.security.command import command_allowlist as cwl
 from aidev_agent.packages.security.command import command_blocklist as cdb
@@ -85,7 +87,6 @@ from aidev_agent.packages.security.command.command_security import (
     validate_command,
 )
 from aidev_agent.pydantic_models import RuleSpecConfig, SecurityCommandSettings, SecuritySettings
-from pydantic import ValidationError
 from tests.packages.security.command._walk_helpers import _walk_shared, _walk_source_text, _walk_with_budget
 
 #: 测试基线配置：**显式**开启结构约束族与动态执行内容规则，不依赖模型默认。
@@ -368,9 +369,9 @@ class TestApprovalBranch:
         assert review["findings"][0]["verdict"] == "review"
         assert review["findings"][0]["rules"] == []
 
-    def test_smart_allow_passes_smart_block_rejected(self):
-        """预分流三态：allow 放行、block 拒绝（复用 report 明细文案）、approval 落处置档。"""
+    def test_smart_allow_and_block_skip_approval(self, monkeypatch):
         ss = self._approval_settings(enable_command_review_auto=True)
+        monkeypatch.setattr(cs, "require_command_approval", lambda *a, **kw: pytest.fail("不应发起人工审批"))
         enforce_command_security("touch /tmp/x", "local", ss, type("R", (), {"assess": lambda self, c: "allow"})())
         # block 文案复用 report 明细（含「未命中任何规则」），不再丢理由
         with pytest.raises(ValueError, match="命令执行被拒绝：.*未命中任何规则"):
@@ -1101,7 +1102,7 @@ class TestDynamicExecution:
             "$CMD arg", security_command_settings=_cmd_settings(enable_command_blocklist_dynamic_exec=True)
         )
         assert report.verdict == "block"
-        assert "dynamic:execution_content" in {rule.rule_id for finding in report.findings for rule in finding.rules}
+        assert "dynamic:command_name" in {rule.rule_id for finding in report.findings for rule in finding.rules}
 
     @pytest.mark.parametrize("command", ["ls $HOME", "ls *.py", "echo $CMD"])
     def test_dynamic_content_in_arguments_is_not_dynamic_execution(self, command):
@@ -1115,7 +1116,7 @@ class TestDynamicExecution:
         """执行位置的 ANSI-C / locale 引号不得被称为已解码静态字面。"""
         report = validate_command("$'ls' -la", security_command_settings=_cmd_settings())
         assert report.verdict == "block"
-        assert "dynamic:execution_content" in {rule.rule_id for finding in report.findings for rule in finding.rules}
+        assert "dynamic:command_name" in {rule.rule_id for finding in report.findings for rule in finding.rules}
 
     def test_forced_dynamic_execution_is_hard_blocked(self):
         """未建模执行结构 + 显式 review 策略仍硬 block（不降级）。"""
@@ -1221,7 +1222,7 @@ class TestAstSyntax:
         """
         report = validate_command(command, security_command_settings=_cmd_settings())
         assert report.verdict == "block"
-        assert "dynamic:execution_content" in {item.rule_id for item in report.structure_findings}
+        assert "dynamic:interpreter" in {item.rule_id for item in report.structure_findings}
 
     @pytest.mark.parametrize("command", ["python3 -c 'print(1)'", "perl -e 'system(\"ls\")'"])
     def test_interpreter_inline_code_respects_review_policy(self, command):
@@ -1233,13 +1234,13 @@ class TestAstSyntax:
 
     @pytest.mark.parametrize(
         "command",
-        ['eval "ls"', "xargs ls", "env FOO=1 ls", "timeout 5 ls", "su -c 'ls'"],
+        ['eval "ls"', "xargs ls", "env FOO=1 ls", "timeout $duration ls", "su -c 'ls'"],
     )
     def test_unmodeled_execution_wrappers_are_blocked(self, command):
         """未建模执行包装器按动态执行内容归类（默认 block，非 review）。"""
         report = validate_command(command, security_command_settings=_cmd_settings())
         assert report.verdict == "block"
-        assert "dynamic:execution_content" in {item.rule_id for item in report.structure_findings}
+        assert "dynamic:wrapper" in {item.rule_id for item in report.structure_findings}
 
 
 class TestParameterExecutionGuard:
@@ -1349,12 +1350,11 @@ class TestSudoInnerView:
 
     @pytest.mark.parametrize("command", ["sudo -E ls", "sudo -H ls", "sudo -i"])
     def test_unmodeled_sudo_forms_fail_closed(self, command):
-        """未建模的 sudo 选项形态（``-E`` / ``-H`` / ``-i``）保持 review，绝不 allow。
-
-        内层名不可得时命令名留在 ``sudo``（不在静态允许列表里）-> 走审批而非静默放行。
-        """
-        report = validate_command(command, security_command_settings=_cmd_settings())
-        assert report.verdict == "review"
+        """关闭动态 Shell 检查不影响无法建立内层视图的包装命令。"""
+        settings = SecurityCommandSettings(enable_command_blocklist_dynamic_shell=False)
+        report = validate_command(command, security_command_settings=settings)
+        assert {item.rule_id for item in report.structure_findings} == {"dynamic:wrapper"}
+        assert report.verdict == "block"
         assert "allowlist:allowed" not in _rule_ids(command)
 
     @pytest.mark.parametrize(
@@ -2088,16 +2088,16 @@ _COMMAND_DIR = pathlib.Path(cs.__file__).parent
 
 
 class TestRegistryShape:
-    """注册表必须是 29 条、无重复、命名空间式 id 的前缀与 category 一致。"""
+    """注册表必须是 34 条、无重复、命名空间式 id 的前缀与 category 一致。"""
 
-    def test_exactly_29_rules(self):
-        """全部 29 条 rule_id 已登记（14 命名空间式 + 15 危险标签）。
+    def test_exactly_34_rules(self):
+        """全部 34 条 rule_id 已登记（19 命名空间式 + 15 危险标签）。
 
         分析失败（13 条）**不在此**：它们不是规则，由 ``AnalysisFailure`` 承载。
         ``review`` **也不在此**：它不是规则，是「未命中任何规则」的处置，
         由 ``_evaluate_rules`` 的控制流产出。
         """
-        assert len(RULE_SPECS) == 29
+        assert len(RULE_SPECS) == 34
 
     def test_no_duplicate_rule_ids(self):
         """dict 构造不会吞掉重复项——数量自检已保证，这里显式断言一次。"""
@@ -2123,13 +2123,18 @@ class TestRegistryShape:
             ("syntax:command_path", "syntax"),
             ("syntax:script_path", "syntax"),
             ("ast:unsupported_parameter_execution", "ast"),
-            ("dynamic:execution_content", "dynamic"),
+            ("dynamic:command_name", "dynamic"),
+            ("dynamic:shell", "dynamic"),
+            ("dynamic:interpreter", "dynamic"),
+            ("dynamic:stdin", "dynamic"),
+            ("dynamic:wrapper", "dynamic"),
+            ("dynamic:file_operation", "dynamic"),
             ("invocation:unsupported", "invocation"),
             ("allowlist:allowed", "allowlist"),
         ],
     )
     def test_namespaced_prefix_equals_category(self, rule_id, category):
-        """多数命名空间式 id 的前缀等于 category（13/14；另一条见下表例外）。"""
+        """多数命名空间式 id 的前缀等于 category（18/19；另一条见下表例外）。"""
         assert RULE_SPECS[rule_id].category == category
 
     @pytest.mark.parametrize(
@@ -2187,8 +2192,7 @@ _RULE_ID_RE = re.compile(
 #:
 #: - ``command_allowlist`` / ``command_syntax_rules`` / ``command_security``：
 #:   各自拥有并导出所产出规则的 id 常量与 ``*_RULES`` —— 数据模块拥有自己的规则。
-#: - ``command_blocklist``：拥有 ``dynamic:execution_content`` /
-#:   ``invocation:unsupported`` 两条命名空间式 id，故是定义方。
+#: - ``command_blocklist`` 定义动态执行和未建模调用规则。
 #: - ``command_definitions``：**分析失败 id 的定义方**。``AnalysisFailure`` 枚举在此定义
 #:   13 个失败标识的字面量；它们不是规则，故不在 ``RULE_SPECS``，但字面量本身必须有
 #:   一处归属地。该模块同时承载「规则身份 / 生效机制」与规则文案（
@@ -2318,13 +2322,13 @@ class TestRegistryCoversLiterals:
         assert len(BLOCKLIST_RULE_IDS) == 16
 
     def test_namespaced_ids_are_all_defined_in_registry(self):
-        """14 条命名空间式 id 都定义在当前代码里（字面量的唯一归属地）。
+        """19 条命名空间式 id 都定义在当前代码里（字面量的唯一归属地）。
 
-        14 条构成：allowlist 1 + syntax 9 + ast 1 + dynamic 1 + args 1 + invocation 1。
+        19 条构成：allowlist 1 + syntax 9 + ast 1 + dynamic 6 + args 1 + invocation 1。
         分析失败的 13 条只出现在 ``command_definitions`` / ``command_security`` 的常量里。
         """
         namespaced = {rid for rid in RULE_SPECS if ":" in rid}
-        assert len(namespaced) == 14
+        assert len(namespaced) == 19
         assert namespaced <= _all_literals()
 
 
@@ -2349,7 +2353,12 @@ _CORPUS: tuple[tuple[str, str, dict], ...] = (
     ("python_module_package_install", "python3 -m pip install requests", {}),
     # ---- 可配规则 ----
     ("allowlist:allowed", "ls", {}),
-    ("dynamic:execution_content", 'eval "rm -rf /"', {}),
+    ("dynamic:command_name", "$CMD arg", {"enable_command_blocklist_dynamic_exec": True}),
+    ("dynamic:shell", 'bash -c "$SCRIPT"', {}),
+    ("dynamic:interpreter", "python3 -c 'print(1)'", {"enable_command_blocklist_dynamic_exec": True}),
+    ("dynamic:stdin", "sh", {}),
+    ("dynamic:wrapper", "env FOO=1 date", {}),
+    ("dynamic:file_operation", "tar -tf $archive", {}),
     ("args:restricted", "uname -z", {}),
     ("invocation:unsupported", "bash -E /tmp/x.sh", {}),
     ("syntax:background", "echo a &", {}),
@@ -2412,11 +2421,11 @@ class TestCorpusTriggersRegisteredRules:
         assert rule_id in _rule_ids(command, **overrides)
 
     def test_corpus_covers_every_registered_rule(self):
-        """语料覆盖全部 29 条规则——注册表里没有「登记了但从不产出」的孤儿。
+        """语料覆盖全部 34 条规则——注册表里没有「登记了但从不产出」的孤儿。
 
         **这是双向断言的一半**（规则侧）。必须与
         :meth:`test_corpus_covers_every_analysis_failure` 一起看：只断言「覆盖
-        规则集合」时，规则集合缩到 29 会让断言**仍然通过**，而 13 条分析
+        规则集合」时，规则集合缩到 34 会让断言**仍然通过**，而 13 条分析
         失败的覆盖证明力**静默消失**。
         """
         covered = {item[0] for item in _CORPUS}
@@ -2719,6 +2728,7 @@ _DATA_MODULES = (
     "command_allowlist",
     "command_blocklist",
     "command_parser",
+    "command_wrappers",
     "command_syntax_rules",
 )
 
@@ -3050,8 +3060,6 @@ class TestContentValuesArePinned:
             "uniq",
             "cut",
             "tr",
-            "awk",
-            "sed",
             "diff",
             "echo",
             "printf",
@@ -3060,9 +3068,7 @@ class TestContentValuesArePinned:
             "sleep",
             "clear",
             "reset",
-            "tar",
             "gzip",
-            "zip",
             "bash",
             "sh",
             "zsh",
@@ -3070,7 +3076,7 @@ class TestContentValuesArePinned:
             "python3",
         }
         assert expected == ALLOWLIST_COMMANDS
-        assert len(expected) == 46
+        assert len(expected) == 42
 
     @pytest.mark.parametrize(
         ("label", "command", "flags"),
@@ -3306,17 +3312,17 @@ class TestRuleInvariantsEntryPoint:
     def test_catches_rule_without_predicate(self):
         """缺谓词 = 规则**永不生效**（最危险的静默失效）。"""
         with pytest.raises(AssertionError, match="永不生效"):
-            _assert_rule_invariants(self._mutated(predicate=None), expected_count=29)
+            _assert_rule_invariants(self._mutated(predicate=None), expected_count=34)
 
     def test_catches_missing_double_sided_samples(self):
         """只写 match 是单向自测，守不住判定的边界。"""
         with pytest.raises(AssertionError, match="单向自测无效"):
-            _assert_rule_invariants(self._mutated(not_match=()), expected_count=29)
+            _assert_rule_invariants(self._mutated(not_match=()), expected_count=34)
 
     def test_catches_sample_inconsistent_with_its_pattern(self):
         """样例与 pattern 脱节时（样例成了骗人的注释）必须变红。"""
         with pytest.raises(AssertionError):
-            _assert_rule_invariants(self._mutated(match=("ls -la",)), expected_count=29)
+            _assert_rule_invariants(self._mutated(match=("ls -la",)), expected_count=34)
 
 
 class TestRulePredicateVocabulary:
@@ -3715,6 +3721,10 @@ _SWITCH_VOCABULARY = frozenset(
     {
         "enable_command_blocklist",
         "enable_command_blocklist_dynamic_exec",
+        "enable_command_blocklist_dynamic_shell",
+        "enable_command_blocklist_dynamic_stdin",
+        "enable_command_blocklist_dynamic_wrapper",
+        "enable_command_blocklist_dynamic_file_operation",
         "enable_command_blocklist_unsupported",
         "enable_command_syntax_rules",
         "_PER_RULE_GATES",
@@ -3725,7 +3735,7 @@ _SWITCH_VOCABULARY = frozenset(
 
 #: 其中**直接**由 ``_active_specs`` 引用的名字。
 #:
-#: 两个逐条开关名（``..._dynamic_exec`` / ``..._unsupported``）**不在此集**：
+#: 动态执行和未建模调用的逐条开关名**不在此集**：
 #: 它们住在 ``_PER_RULE_GATES`` 的 lambda 体里（模块级定义），``_active_specs``
 #: 只引用映射名 ``_PER_RULE_GATES``，故反向自证只要求这 5 个直接名字。
 _DIRECT_SWITCH_NAMES = frozenset(
@@ -3787,3 +3797,69 @@ class TestSwitchFilteringHappensAtConstruction:
         """``_evaluate_rules`` 遍历的是 ``active_specs``，不是 ``specs``。"""
         names = _function_body_names(_parse_module(_AGGREGATION_MODULE), "_evaluate_rules")
         assert "active_specs" in names, "_evaluate_rules 应遍历 rule_set.active_specs"
+
+
+@pytest.mark.parametrize("command", ["sh", "python3 -u", "python3 '-c' 'pass'", "python3 -Ic 'pass'", "node --eval=0"])
+def test_unresolved_execution_is_blocked_when_enabled(command):
+    assert _run(command, SecurityCommandSettings(enable_command_blocklist_dynamic_exec=True)).verdict == "block"
+
+
+@pytest.mark.parametrize("name", ["sh", "/bin/sh", "sudo sh", "/usr/bin/sudo -n /bin/sh"])
+def test_shell_analysis_uses_the_same_name_as_policy(name):
+    report = _run(f"{name} '-c' 'echo ok'")
+    assert len(report.sources) == 2
+    assert report.sources[-1].text == "echo ok"
+
+
+@pytest.mark.parametrize(
+    "command", ["tar -tf report.tar", "zip report.zip notes.txt", "sed -n 1p notes.txt", "awk '{print $1}' notes.txt"]
+)
+def test_simple_file_operations_retain_normal_review_policy(command):
+    settings = SecurityCommandSettings(enable_command_blocklist_dynamic_exec=False)
+    assert validate_command(command, security_command_settings=settings).verdict == "review"
+    enforce_command_security(command, "local", settings)
+    with pytest.raises(ValueError):
+        enforce_command_security(command, "local", SecurityCommandSettings(command_review_disposition="block"))
+
+
+@pytest.mark.parametrize(
+    "command", ["tar -tf $archive", "zip report.zip *.txt", "sed -n 1p notes.txt extra", "awk '{print $1}' -"]
+)
+def test_unmodeled_file_operations_block_by_default(command):
+    assert validate_command(command, security_command_settings=SecurityCommandSettings()).verdict == "block"
+
+
+@pytest.mark.parametrize(
+    "command", ["python3 -c 'print(3)'", "$CMD arg", 'bash -c "$SCRIPT"', "sh", "xargs echo", "tar -tf $archive"]
+)
+def test_dynamic_review_follows_disposition(monkeypatch, command):
+    approvals = []
+    monkeypatch.setattr(cs, "require_command_approval", lambda cmd, **kwargs: approvals.append(cmd) or True)
+    settings = SecurityCommandSettings(
+        enable_command_blocklist_dynamic_exec=True,
+        dynamic_execution_policy="review",
+        command_review_disposition="allow",
+    )
+    assert validate_command(command, security_command_settings=settings).verdict == "review"
+    enforce_command_security(command, "local", settings)
+    settings.command_review_disposition = "block"
+    with pytest.raises(ValueError, match="命令执行被拒绝"):
+        enforce_command_security(command, "local", settings)
+    assert not approvals
+    settings.command_review_disposition = "approval"
+    enforce_command_security(command, "local", settings)
+    assert approvals == [command]
+
+
+def test_rules_and_nested_sources_share_invocation_analysis(monkeypatch):
+    calls = []
+    analyze = cp.analyze_command_invocation
+
+    def counted(entry, *, source):
+        calls.append((source.source_id, entry.entry_id))
+        return analyze(entry, source=source)
+
+    monkeypatch.setattr(cp, "analyze_command_invocation", counted)
+    report = _run("bash -c 'echo ok' && bash /tmp/ok.sh")
+    assert len(report.sources) == 2
+    assert len(calls) == len(set(calls)) == 3

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import pytest
+
 from aidev_agent.core.tools.runtime_tools.e2b_backend import E2BSandboxBackend
 from aidev_agent.core.tools.runtime_tools.types import EditResult, ExecuteResult, ReadResult, WriteResult
 
@@ -165,6 +166,7 @@ class TestE2BSandboxBackendLsInfo:
 
         dummy_files = DummyFiles()
         dummy_files._list_entries = [
+            DummyEntryInfo(name=".env", path="/workspace/.env", entry_type=FileType.FILE),
             DummyEntryInfo(name="file1.txt", path="/workspace/file1.txt", entry_type=FileType.FILE),
             DummyEntryInfo(name="subdir", path="/workspace/subdir", entry_type=FileType.DIR),
         ]
@@ -173,9 +175,11 @@ class TestE2BSandboxBackendLsInfo:
         backend = E2BSandboxBackend()
         infos = backend.ls_info("/workspace")
         assert infos == [
+            {"path": "/workspace/.env", "is_dir": False},
             {"path": "/workspace/file1.txt", "is_dir": False},
             {"path": "/workspace/subdir/", "is_dir": True},
         ]
+        assert "拒绝访问敏感路径" in backend.read("/workspace/.env")
 
 
 class TestE2BSandboxBackendRead:
@@ -261,6 +265,7 @@ class TestE2BSandboxBackendRead:
         out = backend.read("/root/.ssh/id_rsa")
         assert isinstance(out, str)
         assert "拒绝访问敏感路径" in out
+        assert "命中敏感目录 .ssh" in out
 
     def test_read_has_no_transform_parameter(self):
         """第一版的 transform 回调参数已移除，且不保留兼容路径。"""
@@ -325,7 +330,7 @@ class TestE2BSandboxBackendGrepGlobUploadDownloadExecute:
     def test_grep_parsing(self):
         def handler(cmd: str, _timeout=None):
             if cmd.startswith("grep "):
-                return DummyCmdResult(stdout="/workspace/a.txt:1:hello\n", exit_code=0)
+                return DummyCmdResult(stdout="/workspace/a.txt\x001:hello\n", exit_code=0)
             return DummyCmdResult(exit_code=0)
 
         DummySandbox.handler = handler
@@ -427,3 +432,43 @@ class TestConfigStatePassThrough:
         assert "state" in params, "ls_info 缺少 state 参数"
         assert params["config"].kind == inspect.Parameter.KEYWORD_ONLY, "config 应为 keyword-only"
         assert params["state"].kind == inspect.Parameter.KEYWORD_ONLY, "state 应为 keyword-only"
+
+
+def test_remote_write_and_edit_report_denial_reason():
+    backend = E2BSandboxBackend()
+    path = "/workspace/.env"
+    for result in (backend.write(path, "new"), backend.edit(path, "old", "new")):
+        assert "命中环境变量文件" in result.error
+    assert not DummySandbox.create_calls
+
+
+def test_remote_listing_and_search_skip_denied_root():
+    backend = E2BSandboxBackend()
+    path = "/workspace/.ssh"
+    assert backend.ls_info(path) == []
+    assert backend.grep_raw("example", path=path) == []
+    assert backend.glob_info("*", path=path) == []
+    assert not DummySandbox.create_calls
+
+
+def test_remote_search_does_not_return_restricted_paths():
+    from aidev_agent.core.tools.runtime_tools.utils import parse_grep_matches
+
+    raw = "/workspace/.env\x001:hidden\n/workspace/name:1\x002:visible\n"
+    assert parse_grep_matches(raw) == [{"path": "/workspace/name:1", "line": 2, "text": "visible"}]
+
+
+def test_remote_transfer_denies_restricted_paths():
+    backend = E2BSandboxBackend()
+    assert backend.upload_files([("/workspace/.env", b"x")])[0]["error"]
+    result = backend.download_files(["/workspace/.env"])[0]
+    assert result["error"] and result["content"] is None
+
+
+@pytest.mark.parametrize("name", ["invalid/name", "invalid name", "name\n"])
+def test_skill_name_must_be_one_safe_directory(name):
+    from aidev_agent.core.tools.skill.local_backend import _validate_skill_name
+
+    assert not _validate_skill_name(name, name)[0]
+    with pytest.raises(ValueError, match="skill name"):
+        E2BSandboxBackend()._prepare_skill_runtime("/unused", name)
