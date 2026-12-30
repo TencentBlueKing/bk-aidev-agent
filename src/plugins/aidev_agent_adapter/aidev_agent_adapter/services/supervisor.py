@@ -3,7 +3,9 @@
 import asyncio
 import hashlib
 import json
+import os
 import secrets
+import stat
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -30,12 +32,30 @@ class LocalState:
     identity: str
 
 
-def confined_command(command, workspace, home):
+def check_executable(engine: str, path: Path) -> None:
+    if path.name != engine or path.resolve(strict=True) != path:
+        raise PermissionError("invalid local engine path")
+    info = path.stat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid not in (0, os.getuid())
+        or info.st_mode & 0o6022
+        or not os.access(path, os.X_OK)
+    ):
+        raise PermissionError("unsafe local engine binary")
+
+
+def confined_command(command, workspace, home, executable=None):
     """Linux 上固定只读工作区及系统运行库，独立可写 HOME。缺少隔离器时禁止裸跑。"""
     args = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--share-net"]
     for path in ("/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf", "/etc/hosts"):
         if Path(path).exists():
             args.extend(("--ro-bind", path, path))
+    if executable:
+        check_executable(command[0], executable)
+        target = f"/opt/aidev/{command[0]}"
+        args.extend(("--ro-bind", str(executable), target))
+        command = (target, *command[1:])
     return [
         *args,
         "--dev",
@@ -66,6 +86,15 @@ class LocalApproval:
     async def confirm(self, run, item, description, future):
         if not sys.stdin.isatty() or not description:
             return False
+        prompt = asyncio.create_task(self._prompt(run, item, description, future))
+        try:
+            await asyncio.wait({future, prompt}, return_when=asyncio.FIRST_COMPLETED)
+            return future.result() if future.done() else prompt.result()
+        finally:
+            prompt.cancel()
+            await asyncio.gather(prompt, return_exceptions=True)
+
+    async def _prompt(self, run, item, description, future):
         async with self.lock:
             if future.done():
                 return False
@@ -87,18 +116,26 @@ class LocalApproval:
 
 
 class RuntimeInstance(SessionManager):
-    def __init__(self, root, identity, command, workspace, approval=None):
+    def __init__(self, root, identity, command, workspace, approval=None, executable=None):
         self.root = private_directory(root)
         super().__init__(LocalState(root / "journal", identity))
         self.provider = LOCAL_PROVIDERS[command[0]]
         self.command = self.provider.command
+        self.executable = executable
         self.workspace = workspace
         self.approval = approval
         self.approvals = {}
+        self.clients = {}
+
+    async def cancel(self, run_id):
+        client = self.clients.get(run_id)
+        if client is not None:
+            client.stopping = True
+        await super().cancel(run_id)
 
     async def _ask(self, run, item, description):
         # 远程仅能请求，不能从平台下发永久授权。
-        if not item or run in self.approvals:
+        if not item or run in self.approvals or self._tasks.get(run) in self._stop_requests:
             return False
         future = asyncio.get_running_loop().create_future()
         self.approvals[run] = (item, future)
@@ -147,7 +184,7 @@ class RuntimeInstance(SessionManager):
                 if self.workspace.resolve(strict=True) != self.workspace:
                     raise PermissionError
                 home = private_directory(self.root / hashlib.sha256(thread.encode()).hexdigest())
-                args = confined_command(self.command, self.workspace, home)
+                args = confined_command(self.command, self.workspace, home, self.executable)
                 reader, writer, _ = await stack.enter_async_context(
                     spawn_isolated_stdio_transport(
                         *args,
@@ -171,6 +208,8 @@ class RuntimeInstance(SessionManager):
                 client = self.provider.client(
                     reader, writer, mapper, lambda item, description: self._ask(run, item, description)
                 )
+                self.clients[run] = client
+                stack.callback(self.clients.pop, run)
                 stack.push_async_callback(client.close)
                 native = await client.open("/workspace", self.journal.remote_session(thread))
                 if not native or self.journal.bound_to_other_thread(thread, native):
@@ -181,6 +220,7 @@ class RuntimeInstance(SessionManager):
                 try:
                     reason = await asyncio.shield(prompt)
                 except asyncio.CancelledError:
+                    client.stopping = True
                     if run in self.approvals:
                         _, pending = self.approvals[run]
                         if not pending.done():
@@ -200,7 +240,13 @@ class RuntimeInstance(SessionManager):
                     self.journal.abort(run, "CANCELLED", "Engine confirmed cancellation")
                 else:
                     mapper.finish(reason)
-        except (Exception, asyncio.CancelledError):
+        except asyncio.CancelledError:
+            if dispatched:
+                self.journal.abort(run, "EXECUTION_UNKNOWN", "Engine outcome unknown")
+            else:
+                self.journal.abort(run, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
+            raise
+        except Exception:
             self.journal.abort(run, "EXECUTION_UNKNOWN" if dispatched else "NOT_DISPATCHED", "Engine unavailable")
 
     async def close(self):
@@ -270,7 +316,12 @@ class RuntimeSupervisor:
         if instance_id not in self.instances:
             identity = self.environment.fingerprint() + ":" + instance_id
             self.instances[instance_id] = RuntimeInstance(
-                self.root / instance_id, identity, command, workspace, self.approval
+                self.root / instance_id,
+                identity,
+                command,
+                workspace,
+                self.approval,
+                self.environment.executables.get(command[0]),
             )
         return await self.instances[instance_id].handle(packet)
 
