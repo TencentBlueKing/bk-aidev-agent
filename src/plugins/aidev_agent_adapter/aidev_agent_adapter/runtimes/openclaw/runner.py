@@ -60,6 +60,7 @@ from ...services.proxies import (
 )
 from ...services.runner import serve_runner
 from ...services.tool_runtime import DiscoveryTracker
+from ...services.upgrade import exec_native
 from ...telemetry import progress
 from ...telemetry.engine_relay import engine_trace_receiver
 from ...telemetry.otel import configure_otel, configure_relay_otel, platform_engine_export
@@ -813,6 +814,7 @@ async def run_bootstrap():
 
 
 def main() -> None:
+    exec_native("aidev-openclaw-adapter")
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path)
     parser.add_argument("--runner", action="store_true")

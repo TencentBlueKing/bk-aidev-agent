@@ -13,6 +13,7 @@ from .runtimes.registry import run_from_env, run_runtime
 from .services.adapter import Adapter
 from .services.config_sync import ConfigSynchronizer
 from .services.journal import Journal
+from .services.upgrade import exec_native
 
 __all__ = ["load_settings", "main", "run"]
 
@@ -75,6 +76,7 @@ async def run(args) -> None:
 
 
 def main() -> None:
+    exec_native("aidev-agent-adapter")
     parser = argparse.ArgumentParser(description="AIDev 配置同步、ACP / AG-UI 适配与多 Runtime 启动")
     parser.add_argument("--config", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)

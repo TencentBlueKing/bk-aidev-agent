@@ -13,6 +13,7 @@ from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import native
 from ..protocols.models import Settings
 
 TIMINGS: ContextVar[dict | None] = ContextVar("upgrade_timings", default=None)
@@ -103,7 +104,7 @@ def should_upgrade(target: str | None, *, current: str | None = None) -> bool:
     return parsed_target > parsed_current
 
 
-def _install(target: str) -> Path:
+def _install(target: str, *, require_native: bool = False, parent: str = "/tmp") -> Path:
     if not isinstance(target, str) or len(target) > 32 or not _VERSION.fullmatch(target):
         raise ValueError("invalid Adapter version")
     index = os.environ.get("AIDEV_ADAPTER_INDEX_URL") or os.environ.get("PIP_EXTRA_INDEX_URL", "")
@@ -112,7 +113,7 @@ def _install(target: str) -> Path:
     url = urlsplit(index)
     if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
         raise ValueError("missing trusted Adapter index")
-    directory = Path(tempfile.mkdtemp(prefix="aidev-wheel-", dir="/tmp"))
+    directory = Path(tempfile.mkdtemp(prefix="aidev-wheel-", dir=parent))
     # 不继承业务票据、用户 pip 配置、全局 extra-index 或工作目录的模块搜索路径。
     env = {"PIP_CONFIG_FILE": os.devnull, "HOME": str(directory), "PATH": os.defpath}
     timings = TIMINGS.get()
@@ -159,6 +160,9 @@ def _install(target: str) -> Path:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        package = directory / "aidev_agent_adapter"
+        if require_native or os.path.lexists(package / "_native"):
+            native.verify(package, target)
         if timings is not None:
             timings["verify_ms"] = int((time.monotonic() - started) * 1000)
     except BaseException:
@@ -185,3 +189,29 @@ def restart(directory: Path, environment: dict[str, str]) -> None:
         [sys.executable, "-P", "-s", "-c", "from aidev_agent_adapter.cli import main; main()", "serve", "--runner"],
         env,
     )
+
+
+def exec_native(command: str) -> None:
+    """Pure wheels keep Python entry points. An explicit override also permits emergency fallback."""
+    package = Path(__file__).resolve().parents[1]
+    if os.getenv("AIDEV_ADAPTER_IMPLEMENTATION") == "python" or not os.path.lexists(package / "_native"):
+        return
+    try:
+        root = native.verify(package, CURRENT_VERSION)
+        env = {**os.environ, "AIDEV_NATIVE_PYTHON": sys.executable}
+        target = env.pop("AIDEV_TARGET_ADAPTER_VERSION", "")
+        bootstrap = ["serve", "--runner"] if command == PACKAGE else ["--runner"]
+        if sys.argv[1:] == bootstrap and should_upgrade(target):
+            try:
+                directory = _install(target)
+                if not os.path.lexists(directory / "aidev_agent_adapter" / "_native"):
+                    restart(directory, env)
+                    return
+                binary = directory / "aidev_agent_adapter" / "_native" / command
+                os.execve(binary, [str(binary), *sys.argv[1:]], env)
+            except Exception:
+                print("Adapter upgrade failed; retaining current version", file=sys.stderr)
+        binary = root / command
+        os.execve(binary, [str(binary), *sys.argv[1:]], env)
+    except Exception:
+        raise SystemExit("Native Adapter validation or launch failed") from None
