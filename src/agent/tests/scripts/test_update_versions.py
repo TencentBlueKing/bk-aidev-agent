@@ -142,10 +142,6 @@ def create_repo_fixture(repo_root: Path) -> None:
         repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION",
         """2.0.0rc12""",
     )
-    write_file(
-        repo_root / "template/adapter/VERSION",
-        """0.2.89\n""",
-    )
 
 
 def test_update_repo_versions_updates_all_target_files(tmp_path):
@@ -166,7 +162,6 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
         "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
         "template/remote/{{cookiecutter.project_name}}/VERSION",
-        "template/adapter/VERSION",
         "template/adapter/manifest.json",
     }
     assert 'version = "2.0.0b1"' in (repo_root / "src/agent/pyproject.toml").read_text(encoding="utf-8")
@@ -344,7 +339,6 @@ def test_sync_template_sdk_versions_supports_selected_templates(tmp_path):
     assert {path.as_posix() for path in updated_files} == {
         "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
-        "template/adapter/VERSION",
         "template/adapter/manifest.json",
     }
     for filename in ("pyproject.toml", "requirements.txt"):
@@ -376,11 +370,14 @@ def _set_adapter_fixture(
         version = "{pyproject_version}"
         """,
     )
-    adapter_version_file = repo_root / "template/adapter/VERSION"
+    adapter_version_file = repo_root / "template/adapter/manifest.json"
     if template_version is None:
         adapter_version_file.unlink(missing_ok=True)
     else:
-        write_file(adapter_version_file, f"{template_version}\n")
+        write_file(
+            adapter_version_file,
+            json.dumps({"schema_version": 1, "version": template_version, "default_impl": "python"}),
+        )
 
 
 def test_real_repo_adapter_version_matches_template():
@@ -394,7 +391,7 @@ def test_real_repo_adapter_version_matches_template():
 def test_bulk_release_version_reads_adapter_version_from_pyproject_even_with_builtin_only(
     tmp_path, monkeypatch, capsys, initial_template_version
 ):
-    """不传 adapter 参数，批量发版直接读取 aidev_agent_adapter/pyproject.toml 写入 adapter/VERSION"""
+    """不传 adapter 参数，批量发版直接读取 aidev_agent_adapter/pyproject.toml 写入 adapter/manifest.json"""
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
     create_repo_fixture(repo_root)
@@ -410,7 +407,7 @@ def test_bulk_release_version_reads_adapter_version_from_pyproject_even_with_bui
     assert (repo_root / "template/builtin/{{cookiecutter.project_name}}/VERSION").read_text(
         encoding="utf-8"
     ) == "3.2.0rc305"
-    # 仅选 builtin 时，remote 的 SDK 版本保持原样，adapter/VERSION 直接从源包 pyproject.toml 同步
+    # 仅选 builtin 时，remote 的 SDK 版本保持原样，adapter/manifest.json 直接从源包 pyproject.toml 同步
     assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
         encoding="utf-8"
     ) == "2.0.0rc12"
@@ -463,7 +460,7 @@ def test_check_and_sync_adapter_version_consistency(tmp_path, monkeypatch, capsy
     create_repo_fixture(repo_root)
     _set_adapter_fixture(repo_root, "0.2.90", "0.2.89")
 
-    with pytest.raises(ValueError, match="Adapter version mismatch"):
+    with pytest.raises(ValueError, match="manifest.json"):
         module.check_adapter_version_consistency(repo_root)
 
     monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
@@ -499,9 +496,9 @@ def test_sync_and_check_adapter_version_accepts_prerelease_suffixes(tmp_path, mo
     assert json.loads((repo_root / "template/adapter/manifest.json").read_text()) == {
         "schema_version": 1,
         "default_impl": "python",
-        "python": {"version": prerelease_version},
+        "version": prerelease_version,
     }
-    assert (repo_root / module.ADAPTER_TEMPLATE_VERSION_REL_PATH).read_text() == prerelease_version + "\n"
+    assert not (repo_root / "template/adapter/VERSION").exists()
     assert module.check_adapter_version_consistency(repo_root) == prerelease_version
 
     monkeypatch.setattr(sys, "argv", ["update_versions.py", "--check-adapter-version", "--repo-root", str(repo_root)])
@@ -518,7 +515,7 @@ def test_sync_adapter_version_cli_fails_on_invalid_source_version(tmp_path, monk
     monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
     assert module.main() == 1
     assert "Error:" in capsys.readouterr().out
-    assert (repo_root / "template/adapter/VERSION").read_text(encoding="utf-8").strip() == "0.2.89"
+    assert json.loads((repo_root / module.ADAPTER_MANIFEST_REL_PATH).read_text())["version"] == "0.2.89"
 
 
 @pytest.mark.parametrize("bad_version", ['1.0.0"\nmalicious="1', "1.0.0;rm -rf /", "invalid-ver"])
@@ -545,10 +542,10 @@ def test_main_rejects_invalid_bulk_version_without_modifying_files(tmp_path, mon
         "{",
         "[]",
         "{}",
-        '{"schema_version":1,"default_impl":"python","python":{"version":"0.2.88","version":"0.2.89"}}',
-        '{"schema_version":true,"default_impl":"python","python":{"version":"0.2.89"}}',
+        '{"schema_version":1,"default_impl":"python","version":"0.2.88","version":"0.2.89"}',
+        '{"schema_version":true,"default_impl":"python","version":"0.2.89"}',
         '{"schema_version":1,"default_impl":"python","python":{"version":"0.2.90"}}',
-        '{"schema_version":1,"default_impl":"python","python":{"version":"0.2.89"},"extra":{}}',
+        '{"schema_version":1,"default_impl":"python","version":"0.2.89","extra":{}}',
     ],
 )
 def test_manifest_check_is_read_only_and_sync_repairs(tmp_path, monkeypatch, capsys, invalid):
@@ -574,7 +571,6 @@ def test_builtin_sdk_sync_skips_adapter(tmp_path):
     _, updated = module.sync_template_sdk_versions(tmp_path, templates="builtin")
     assert all(path.parts[:2] == ("template", "builtin") for path in updated)
     assert manifest.read_text() == "untouched"
-    assert (tmp_path / module.ADAPTER_TEMPLATE_VERSION_REL_PATH).read_text() == "0.2.89\n"
     with pytest.raises(ValueError, match="Unknown template"):
         module.parse_templates("adapter")
 
@@ -595,7 +591,8 @@ def test_shared_version_check_rejects_noncanonical_content(tmp_path, invalid):
     module = load_update_versions_module()
     create_repo_fixture(tmp_path)
     module.sync_template_adapter_version(tmp_path)
-    shared = tmp_path / module.ADAPTER_TEMPLATE_VERSION_REL_PATH
+    shared = tmp_path / module.ADAPTER_MANIFEST_REL_PATH
+    invalid = json.dumps(module.adapter_manifest(invalid))
     shared.write_text(invalid)
     with pytest.raises(ValueError):
         module.check_adapter_version_consistency(tmp_path)

@@ -1,7 +1,5 @@
 {
   "schema_version": 1,
-  "default_impl": "python",
-  "python": {
-    "version": "0.2.92"
-  }
+  "version": "0.2.92",
+  "default_impl": "python"
 }
