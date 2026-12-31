@@ -698,7 +698,9 @@ ai-chat-container（:data-ai-size="size"）
 
 ## 模型选择
 
-`ChatContainer` 将 `models`、`v-model:selected-model` 与 `@model-change` 透传至内部 [ChatInput](/components/input/chat-input)。传入 `models` 后，发送按钮左侧展示 [ModelSelector](/components/input/model-selector)；选中值为模型的 `llm_name`，发送时可读取当前 `selectedModel`。模型支持思考深度时，`v-model:reasoning-effort` 与 `@reasoning-effort-change` 同样透传，用法见 [ModelSelector 思考深度](/components/input/model-selector#思考深度)。
+将会话当前模型的 `llm_name` 绑定到 `v-model:selected-model`，并通过 `models` 传入可选列表。展开[内置选择器](/components/input/model-selector#搜索与键盘操作)时，列表会定位到该模型。用户确认选择后，`@model-change` 返回完整模型对象，发送消息时可读取 `selectedModel`。
+
+`ChatContainer` 将这些绑定透传给 [ChatInput](/components/input/chat-input#模型选择)。模型支持思考深度时，使用 `v-model:reasoning-effort` 和 `@reasoning-effort-change` [同步档位](/components/input/model-selector#思考深度)。
 
 ```vue
 <template>
@@ -718,14 +720,10 @@ ai-chat-container（:data-ai-size="size"）
   import { ChatContainer, type IModelOption, type Message, type TagSchema } from '@blueking/chat-x';
 
   const inputValue = ref('');
-  // 选中值为 llm_name
-  const selectedModel = ref('GPT-4');
   const messages = ref<Message[]>([]);
-  const models: IModelOption[] = [
-    { id: 1, llm_name: 'GPT-4', property: { support_thinking: true } },
-    { id: 2, llm_name: 'Claude 3', property: { support_thinking_quick: true } },
-    { id: 3, llm_name: 'DeepSeek', property: { support_vision: true } },
-  ];
+  // models 由接入方提供，示例中包含 llm_name 为 DeepSeek 的模型。
+  const { models } = defineProps<{ models: IModelOption[] }>();
+  const selectedModel = ref('DeepSeek');
 
   const handleSendMessage = async (content: string, docSchema: TagSchema) => {
     // 发送时可读取 selectedModel.value
@@ -824,7 +822,7 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 | selectShortcut | `(shortcut: Shortcut)`                 | 选择快捷指令（继承自 ChatInput）     |
 | deleteShortcut | —                                      | 删除已选快捷指令（继承自 ChatInput） |
 | deleteFile     | `(file: Partial<UploadFile>)`          | 取消输入框附件（继承自 ChatInput）；业务方根据 `file.id` 调用删除接口，UI 立即移除，不等待结果 |
-| modelChange    | `(model: IModelOption)`                | 切换模型（继承自 ChatInput）         |
+| modelChange    | `(model: IModelOption)`                | 用户确认模型选择时触发，包含再次确认当前模型 |
 | reasoningEffortChange | `(model: IModelOption, effort: ReasoningEffort)` | 调整思考深度（继承自 ChatInput）     |
 
 ### Slots
@@ -881,6 +879,8 @@ ChatContainer 的 Props 继承自 `ChatInputProps` 和 `MessageContainerProps`�
 
 ## 类型定义
 
+模型选项使用 `@blueking/chat-x` 导出的 [IModelOption](/components/input/model-selector#类型定义)。
+
 ```typescript
 import type { Component } from 'vue';
 import {
@@ -913,28 +913,6 @@ interface CustomTab<T extends CustomTabData<Record<string, unknown>>> {
   closable?: boolean; // 缺省 true；false 时隐藏默认关闭按钮
   loadOnSelect?: boolean; // 缺省 true；false 时跳过 onCustomTabChange 和 getSideRenderComponent
   data?: T & { messageUid?: string };
-}
-
-// 模型选项（透传至 ChatInput / ModelSelector，贴合后端接口结构；能力标签由 property 派生）
-interface IModelOption {
-  id: number;
-  llm_code: string;
-  llm_name: string; // 展示名，同时作为选中值
-  llm_type: string;
-  space_auth_mode: string;
-  user_auth_mode: string;
-  max_token_size: number;
-  property: {
-    support_thinking?: boolean; // → 深度思考
-    support_thinking_quick?: boolean; // → 快速思考
-    support_vision?: boolean; // → 图生文
-    [key: string]: unknown;
-  };
-  icon?: string;
-  description?: string;
-  base_model?: string;
-  tag_names?: string[];
-  disabled?: boolean; // 前端扩展字段
 }
 
 // 快捷指令

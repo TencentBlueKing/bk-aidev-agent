@@ -42,7 +42,7 @@ sinceVersion: 1.0.0
   const inputUpload = ref('');
   const inputSlot = ref('');
   const inputModel = ref('');
-  const selectedModelId = ref('GPT-4');
+  const selectedModel = ref('DeepSeek');
 
   // 统一菜单数据源：同一份数组按 type 分发到 / @ \ 与 + 号
   const menuSources = [
@@ -588,7 +588,9 @@ const defaultFiles: UploadFile[] = [
 
 ## 模型选择
 
-传入 `models` 后在发送按钮左侧展示 [ModelSelector](/components/input/model-selector)。选中值（模型的 `llm_name`）通过 `v-model:selected-model` 双向绑定，`@model-change` 可获取完整模型对象，能力标签由组件依据 `property` 自动派生。模型带 `property.reasoning` 时，可在选项 hover 卡片里调节思考深度，档位通过 `v-model:reasoning-effort` 绑定，`@reasoning-effort-change` 通知接入方写入会话（详见 [ModelSelector 思考深度](/components/input/model-selector#思考深度)）。默认选择器展开时会收起输入框菜单；自定义 `#model-selector` 时需自行处理。
+传入非空的 `models`，用 `v-model:selected-model` 绑定当前模型的 `llm_name`。展开内置[模型选择器](/components/input/model-selector#搜索与键盘操作)时，输入框菜单收起，模型列表自动定位到当前选择。确认选择后，`@model-change` 返回完整模型对象。
+
+组件根据 `property` 展示能力标签。支持[思考深度](/components/input/model-selector#思考深度)的模型可在描述卡片里调档，用 `v-model:reasoning-effort` 绑定档位，在 `@reasoning-effort-change` 中写入会话。
 
 ```vue
 <template>
@@ -607,7 +609,7 @@ const defaultFiles: UploadFile[] = [
 <div class="demo">
   <ChatInputComp
     v-model="inputModel"
-    v-model:selected-model="selectedModelId"
+    v-model:selected-model="selectedModel"
     message-status="complete"
     :models="models"
     :on-send-message="handleSendMessage"
@@ -615,7 +617,7 @@ const defaultFiles: UploadFile[] = [
   />
 </div>
 
-也可通过 `#model-selector` 插槽完全自定义，插槽参数为 `{ models, selectedModel, reasoningEffort }`：
+使用 `#model-selector` 自定义选择器时，插槽提供 `models`、`selectedModel` 和 `reasoningEffort`。展开时的菜单收起和选中项定位由自定义组件处理。
 
 ```vue
 <template>
@@ -737,7 +739,7 @@ const defaultFiles: UploadFile[] = [
 | 事件名            | 参数                                                                  | 触发时机                                                     |
 | ----------------- | --------------------------------------------------------------------- | ------------------------------------------------------------ |
 | update:modelValue | `(value: string \| TagSchema, selectedResourceList: IInputMenuItem[])` | 编辑器值变化；第二参数为文档中能在 `menuSources` 反查到的条目 |
-| modelChange       | `(model: IModelOption)`                                               | 用户切换模型                                                 |
+| modelChange       | `(model: IModelOption)`                                               | 用户确认模型选择时触发，包含再次确认当前模型 |
 | reasoningEffortChange | `(model: IModelOption, effort: ReasoningEffort)`                  | 用户在模型描述卡片里调整思考深度                             |
 | selectShortcut    | `(shortcut: Shortcut)`                                                | 点击底部快捷指令按钮                                         |
 | deleteShortcut    | -                                                                     | 点击已选快捷指令旁的关闭按钮                                 |

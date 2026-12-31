@@ -44,6 +44,7 @@
       v-model:selected-shortcut="selectedShortcut"
       :enable-selection="false"
       :execution-tab-visible="true"
+      :features="{ fileUpload: true, messageShare: false }"
       :menu-sources="MOCK_MENU_SOURCES"
       :message-tools="customMessageTools"
       :messages="messages"
@@ -65,7 +66,6 @@
       }"
       :shortcuts="shortcuts"
       :size="'small'"
-      :features="{ fileUpload: true, messageShare: false }"
       :timezone="timezone"
       :update-tools="customUpdateTools"
       @confirm-share="handleConfirmShare"
@@ -253,8 +253,8 @@
   const asideCollapsed = shallowRef(true);
   const userInput = shallowRef<string | TagSchema>('');
   const selectedShortcut = deepRef<null | Shortcut>(null);
-  // 模型选择器：默认选中首个模型（值为 llm_name）
-  const selectedModel = shallowRef<string>(MOCK_MODELS[0].llm_name);
+  // 预选非首项，方便验证展开时的定位和键盘导航。
+  const selectedModel = shallowRef<string>(MOCK_MODELS[2].llm_name);
   const handleModelChange = (model: IModelOption) => {
     console.log('model change:', model);
   };

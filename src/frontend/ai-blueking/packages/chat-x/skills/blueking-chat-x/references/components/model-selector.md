@@ -2,7 +2,7 @@
 
 > 能力域：输入交互 ｜ 导入：`import { ModelSelector } from '@blueking/chat-x'` ｜ since 1.0.0
 
-聊天输入区的模型下拉选择器，支持搜索过滤、能力标签与键盘导航。 选项 hover 时弹出描述卡片（模型名 + 描述），模型带 property.reasoning 时卡片底部可调思考深度， 通过 v-model:reasoningEffort 与 reasoningEffortChange 交给接入方写入会话。 源码位置：src/components/chat-input/model-selector/model-selector.vue。
+用 v-model 绑定模型的 llm_name。展开或清空搜索时定位当前模型，找不到时高亮首项。 输入关键词后从首条匹配结果开始，用上下键移动高亮，按 Enter 确认。 支持思考深度的模型可在描述卡片中调档，通过 v-model:reasoningEffort 与 reasoningEffortChange 同步到会话。 源码位置：src/components/chat-input/model-selector/model-selector.vue。
 
 **关联**：chat-input（传入 models 后在发送按钮左侧默认渲染）、input-attachment（通过 before-send 插槽与发送按钮成组布局）
 
@@ -14,11 +14,8 @@
 
 - **源码位置**：`src/components/chat-input/model-selector/model-selector.vue`
 - **能力域**：输入交互
-- **能力说明**：基于 Tippy 下拉的模型选择器，包含触发器、搜索面板、能力标签，以及 hover 描述卡片（含思考深度滑块）；数据过滤逻辑由 `useModelSelector` composable 承担。
 
-> **能力域**：输入交互
-
-可在 [ChatInput](/components/input/chat-input) 传入 `models` 后自动出现在发送按钮左侧，也可单独使用。
+在 [ChatInput](/components/input/chat-input#模型选择) 中传入非空的 `models`，即可在发送按钮左侧选择模型。也可以单独使用 `ModelSelector`。
 
 ## 组件结构
 
@@ -34,7 +31,7 @@ ModelSelector（Tippy 容器，theme: ai-model-selector）
 
 ## 基础用法
 
-选中值为模型的 `llm_name`；能力标签由组件依据 `property`（`support_thinking` / `support_thinking_quick` / `support_vision`）自动派生，无需调用方传入。示例里带了 `description` 的模型，悬停该选项约 300ms 后会看到描述卡片。
+用 `v-model` 绑定模型的 `llm_name`。下面的示例预选了第三项 `DeepSeek`，展开时会直接高亮这一项。组件根据 `property` 显示深度思考、快速思考和图生文等能力标签。
 
 ```vue
 <template>
@@ -49,24 +46,17 @@ ModelSelector（Tippy 容器，theme: ai-model-selector）
   import { ref } from 'vue';
   import { ModelSelector, type IModelOption } from '@blueking/chat-x';
 
-  // 选中值为 llm_name
-  const selectedModel = ref('DeepSeek-V4-Pro-Online-32k');
+  const selectedModel = ref('DeepSeek');
+  const defaults = {
+    llm_type: 'chat.completion',
+    max_token_size: 4096,
+    space_auth_mode: 'PUBLIC',
+    user_auth_mode: 'PUBLIC',
+  };
   const models: IModelOption[] = [
-    {
-      id: 119,
-      llm_code: 'DeepSeek-V4-Pro-Online-32k',
-      llm_name: 'DeepSeek-V4-Pro-Online-32k',
-      llm_type: 'chat.completion',
-      space_auth_mode: 'APPLY',
-      user_auth_mode: 'PUBLIC',
-      max_token_size: 4096,
-      icon: 'https://example.com/deepseek.png',
-      description: 'DeepSeek-V4-Pro 旗舰版本，支持超长上下文与复杂任务处理',
-      base_model: 'deepseek',
-      tag_names: [],
-      // support_thinking → 深度思考、support_vision → 图生文
-      property: { support_thinking: true, support_vision: true, max_model_len: 32000 },
-    },
+    { ...defaults, id: 1, llm_code: 'gpt-4', llm_name: 'GPT-4', property: { support_thinking: true } },
+    { ...defaults, id: 2, llm_code: 'claude-3', llm_name: 'Claude 3', property: { support_thinking_quick: true } },
+    { ...defaults, id: 3, llm_code: 'deepseek', llm_name: 'DeepSeek', property: { support_vision: true } },
   ];
 
   const handleModelChange = (model: IModelOption) => {
@@ -74,6 +64,13 @@ ModelSelector（Tippy 容器，theme: ai-model-selector）
   };
 </script>
 ```
+
+## 搜索与键盘操作
+
+- **展开列表**时，搜索框自动获得焦点，列表滚动到当前模型。未选择模型或列表中找不到当前模型时，高亮首项。
+- **输入关键词**后，列表按模型名称过滤，忽略大小写，并高亮首条匹配结果。清空搜索或重新展开列表时，恢复完整列表并定位到当前模型。
+- **按 ↑ 或 ↓** 循环移动高亮，选中值保持不变。模型有描述或支持思考深度时，会显示对应的描述卡片。
+- **按 `Enter`** 确认高亮的模型并收起列表。禁用项或无匹配结果时，按 `Enter` 不会提交选择。
 
 ## 思考深度
 
@@ -154,22 +151,16 @@ ModelSelector（Tippy 容器，theme: ai-model-selector）
 
 | 事件名                | 参数                                             | 说明                                                       |
 | --------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
-| change                | `(model: IModelOption)`                          | 用户选中模型时触发                                         |
+| change                | `(model: IModelOption)`                          | 选中模型时触发。再次点击当前模型或按 `Enter` 确认当前模型也会触发 |
 | reasoningEffortChange | `(model: IModelOption, effort: ReasoningEffort)` | 用户在描述卡片里改了思考深度时触发（拖动跨档会按经过的档位各触发一次）。接入方据此写入会话，连续触发时建议自行防抖 |
 | show                  | —                                                | 下拉展开时触发（ChatInput 用来收起输入框菜单）             |
 
 ## 类型定义
 
+模型相关类型均可从 `@blueking/chat-x` 导入。
+
 ```typescript
-import type {
-  IModelCapability,
-  IModelOption,
-  IModelProperty,
-  IModelReasoning,
-  IReasoningEffortOption,
-  ModelCapabilityTheme,
-  ReasoningEffort,
-} from '@blueking/chat-x';
+import type { Component } from 'vue';
 
 type ModelCapabilityTheme = 'default' | 'primary' | 'success' | 'warning';
 
@@ -234,11 +225,10 @@ interface IModelOption {
 1. `models` 为空或 `disabled` 为 `true` 时，下拉不会展开。
 2. 下拉默认在触发器下方展开，右边缘对齐（`placement: 'bottom-end'`）；下方空间不足时自动翻转到上方。可通过 `tippyOptions.placement` 指定方向，经 `ChatContainer` 使用时来自 `commonTippyOptions.placement`。
 3. 选中值为模型的 `llm_name`；能力标签由组件依据 `property` 的 `support_thinking` / `support_thinking_quick` / `support_vision` 派生，文案走内置 i18n。
-4. `description` 去掉首尾空白后有内容，或模型带 `property.reasoning.supported_efforts` 时，鼠标停在选项上约 300ms 后弹出白底描述卡片：标题为模型名，正文为纯文本描述（不解析 HTML，最多 3 行，超出省略；无描述显示 `--`）。卡片可交互，鼠标从选项移入卡片不会关闭；离开选项和卡片约 100ms 后关闭，列表滚动、搜索替换列表、下拉收起时立即关闭。同一列表同时只有一张卡片。两者都没有时不展示卡片，名称用原生 `title` 显示全名。禁用项同样展示卡片，但滑块不可操作。
+4. `description` 去掉首尾空白后有内容，或模型带 `property.reasoning.supported_efforts` 时，鼠标停在选项上约 300ms 后弹出白底描述卡片：标题为模型名，正文为纯文本描述（不解析 HTML，最多 3 行，超出省略；无描述显示 `--`）。卡片可交互，鼠标从选项移入卡片不会关闭；卡片已展示时划过其他选项也不会立刻关闭（上方弹出时鼠标必须经过中间项），停在新选项上约 300ms 后再切换。离开选项和卡片约 100ms 后关闭，列表滚动、搜索替换列表、下拉收起时立即关闭。同一列表同时只有一张卡片。两者都没有时不展示卡片，名称用原生 `title` 显示全名。禁用项同样展示卡片，但滑块不可操作。
 5. 描述卡片默认 `appendTo` 为 `document.body`、`placement` 为 `auto`、`zIndex` 为 `EDITOR_MENU_Z_INDEX`（10001）。`tippyOptions` 的这三项会覆盖默认值，并与下拉共用；经 `ChatContainer` 使用时它们来自 `commonTippyOptions`（全屏会把 `appendTo` 改到全屏容器）。`trigger`、主题等其余字段只作用于下拉。
 6. 思考深度：滑块分段数为档位数减 1，第 i 档时前 i 段高亮、滑块中心落在第 i 个分段交界（首末档贴住轨道两端），点击或拖动时吸附到离指针最近的交界；按下以及拖动跨档都会立刻选中该档（同一档不重复触发）。悬停或拖动经过某一档时，在该交界上方显示档位名称，移出轨道后消失；键盘调档时气泡跟随滑块，失焦后消失。只有一个档位时显示为整条且不可操作；右侧档位文案悬停时用原生 `title` 展示 `desc`。在非当前模型的卡片上改档位，会先选中该模型（触发 `change`），再写入档位（触发 `reasoningEffortChange`），下拉保持展开。拖动中鼠标移出卡片不会关闭，松开后才按鼠标位置判断。`mandatory` 由服务端配置档位列表时体现（如不提供 `none`），组件不额外处理。
-7. 展开面板后会自动聚焦搜索框；列表支持键盘上下选择与 Enter 确认（复用 `useMenuKeydown`）。上下键移动高亮后，等本次 `scrollIntoView` 触发的滚动事件过去，再在下一帧展示当前项的描述卡片；该项没有描述且不支持思考深度时收起卡片。悬停仍保持约 300ms 延迟。
-8. 图标由 [ResourceIcon](/components/helper/resource-icon) 渲染（`type="model"`）：支持图片 URL 或 Vue 组件，URL 加载失败自动回退到内置兜底图标；未提供 `icon` 时不渲染图标位。
+7. 图标由 [ResourceIcon](/components/helper/resource-icon) 渲染（`type="model"`）：支持图片 URL 或 Vue 组件，URL 加载失败自动回退到内置兜底图标；未提供 `icon` 时不渲染图标位。
 
 ## 关联组件
 

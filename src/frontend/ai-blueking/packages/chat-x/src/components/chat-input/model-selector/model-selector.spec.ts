@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { defineComponent, h } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 
 import { type VueWrapper, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -203,6 +203,50 @@ describe('ModelSelector', () => {
       expect(wrapper.emitted('show')).toHaveLength(1);
     });
 
+    it('展开时定位已选模型，直接回车不会误选第一项', async () => {
+      wrapper = mount(ModelSelector, {
+        props: { models: mockModels, modelValue: 'DeepSeek' },
+      });
+      await nextTick();
+      const selected = wrapper.get<HTMLElement>('.ai-model-selector-panel-option.is-selected').element;
+      expect(wrapper.get('.ai-model-selector-panel-option.is-active').element).toBe(selected);
+
+      // 浮层挂到页面后才有实际尺寸，展开时需要重新定位。
+      const panel = wrapper.get('.ai-model-selector-panel').element;
+      Object.defineProperty(panel, 'offsetParent', { value: document.body });
+      const list = wrapper.get('.ai-model-selector-panel-list').element;
+      Object.defineProperty(list, 'clientHeight', { value: 60 });
+      Object.defineProperty(selected, 'offsetTop', { value: 64 });
+      Object.defineProperty(selected, 'offsetHeight', { value: 32 });
+
+      wrapper.getComponent({ name: 'Tippy' }).vm.$emit('show');
+      await nextTick();
+
+      expect(list.scrollTop).toBeLessThanOrEqual(selected.offsetTop);
+      expect(list.scrollTop + list.clientHeight).toBeGreaterThanOrEqual(selected.offsetTop + selected.offsetHeight);
+      expect(wrapper.emitted('change')).toBeUndefined();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(wrapper.emitted('change')).toEqual([[mockModels[2]]]);
+    });
+
+    it('搜索后重新展开应清空关键字，并按完整列表恢复已选模型的导航索引', async () => {
+      wrapper = mount(ModelSelector, {
+        props: { models: mockModels, modelValue: 'DeepSeek' },
+      });
+      const tippy = wrapper.getComponent({ name: 'Tippy' });
+      const activeName = () => wrapper.get('.is-active .ai-model-selector-panel-option-name').text();
+      tippy.vm.$emit('show');
+      await nextTick();
+      await wrapper.get('.ai-model-selector-panel-search-input input').setValue('gpt');
+      expect(activeName()).toBe('GPT-4');
+
+      tippy.vm.$emit('hidden');
+      tippy.vm.$emit('show');
+      await nextTick();
+      expect(wrapper.findAll('.ai-model-selector-panel-option')).toHaveLength(mockModels.length);
+      expect(activeName()).toBe('DeepSeek');
+    });
+
     it('disabled 时不应展开也不抛出 show', async () => {
       wrapper = mount(ModelSelector, {
         props: { models: mockModels, disabled: true },
@@ -296,8 +340,7 @@ describe('ModelSelector', () => {
           reasoningEffort: 'low',
         },
       });
-      const hide = (wrapper.findComponent({ name: 'Tippy' }).vm.$.exposed as { hide: ReturnType<typeof vi.fn> })
-        .hide;
+      const hide = (wrapper.findComponent({ name: 'Tippy' }).vm.$.exposed as { hide: ReturnType<typeof vi.fn> }).hide;
       panel().vm.$emit('reasoningEffortChange', reasoningModels[1], 'medium');
 
       expect(calls).toEqual(['change', 'reasoningEffortChange']);
