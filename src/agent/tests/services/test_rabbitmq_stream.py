@@ -18,9 +18,11 @@ from aidev_agent.services.messages_handler.rabbitmq_stream import (
     _StreamSubscription,
 )
 from aidev_agent.services.messages_handler.streaming_helper import GeneratorStreamingHelper
-from rstream import ConsumerOffsetSpecification, OffsetType, OnClosedErrorInfo
+from rstream import ConfirmationStatus, ConsumerOffsetSpecification, OffsetType, OnClosedErrorInfo, Producer, schema
 from rstream.client import BrokerResolutionMaxRetryError
 from rstream.connection import ConnectionClosed
+from rstream.producer import _Publisher
+from rstream.utils import MonotonicSeq
 
 
 def _make_handler() -> RabbitMQStreamMessageHandler:
@@ -148,16 +150,17 @@ def test_stream_subscription_times_out_without_message():
         subscription.read(offset=0, timeout=0)
 
 
+@pytest.mark.parametrize("error", [BrokerResolutionMaxRetryError, ConnectionClosed])
 @pytest.mark.parametrize("recovers", [True, False])
-def test_receipt_retry_never_leaves_a_buffered_started(recovers):
+def test_receipt_retry_never_leaves_a_buffered_started(recovers, error):
     handler = _make_handler()
-    failure = BrokerResolutionMaxRetryError("leader unavailable")
+    failure = error()
     handler._stream_runtime.publish.side_effect = [failure, [0] if recovers else failure]
     receipt = {"kind": "started", "run_id": "run"}
     if recovers:
         handler.publish_receipt("task", receipt, expires_at=time.time() + 30)
     else:
-        with pytest.raises(BrokerResolutionMaxRetryError):
+        with pytest.raises(error):
             handler.publish_receipt("task", receipt, expires_at=time.time() + 30)
     assert handler._stream_runtime.publish.call_count == 2
     handler.flush("task")
@@ -256,6 +259,49 @@ def test_get_messages_since_preserves_transport_error_after_retry(failure):
     assert raised.value.__cause__ is retry_error
     assert raised.value.cause is retry_error
     assert _submitted_names(submitted) == ["_get_subscription", "_restart_producer", "_get_subscription"]
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_publish_confirmed_handles_rstream_confirm_before_or_after_send_returns(early):
+    """只替换传输层，验证客户端在发送返回前后都能收到整批确认。"""
+    runtime, _ = _make_runtime([])
+    runtime._known_streams = {"stream"}
+    producer = Producer(host="localhost", username="", password="")
+    runtime._producer = producer
+
+    async def send_publish_frame(frame):
+        confirm = schema.PublishConfirm(
+            publisher_id=frame.publisher_id,
+            publishing_ids=[message.publishing_id for message in frame.messages],
+        )
+        if early:
+            await producer._on_publish_confirm(confirm, publisher)
+        else:
+            asyncio.create_task(producer._on_publish_confirm(confirm, publisher))
+
+    client = SimpleNamespace(send_publish_frame=AsyncMock(side_effect=send_publish_frame))
+    publisher = _Publisher(id=1, reference="stream", stream="stream", sequence=MonotonicSeq(), client=client)
+    producer._publishers[publisher.id] = publisher
+
+    ids = asyncio.run(runtime._publish_confirmed("stream", [b"first", b"second"], "stream", 60))
+
+    assert sorted(ids) == [1, 2]
+    client.send_publish_frame.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("codes", "error"), [([-1], ConnectionClosed), ([17], RuntimeError), ([-1, 17], RuntimeError)])
+def test_publish_confirmed_distinguishes_disconnect_from_broker_rejection(codes, error):
+    runtime, _ = _make_runtime([])
+    runtime._known_streams = {"stream"}
+
+    async def send_batch(stream, payloads, *, publisher_name, on_publish_confirm):
+        for message_id, code in enumerate(codes, start=1):
+            on_publish_confirm(ConfirmationStatus(message_id, is_confirmed=False, response_code=code))
+        return list(range(1, len(codes) + 1))
+
+    runtime._producer = SimpleNamespace(send_batch=send_batch)
+    with pytest.raises(error):
+        asyncio.run(runtime._publish_confirmed("stream", [b"payload"] * len(codes), "stream", 60))
 
 
 def test_publish_marks_producer_stale_without_retry():
