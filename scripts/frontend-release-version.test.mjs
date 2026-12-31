@@ -117,6 +117,20 @@ test('ai-blueking peer 仍是旧版本或写成 workspace:* 时都报错', () =>
   }
 });
 
+test('ai-blueking 未声明 chat-x peer 时 check 通过且 prepare 不补回', () => {
+  const root = makeFixture();
+  editJson(root, PATHS.aiBlueking, pkg => {
+    delete pkg.peerDependencies['@blueking/chat-x'];
+  });
+  const result = checkReleaseConfig(root);
+  assert.equal(result.ok, true, result.errors.join('\n'));
+  const prepared = prepareReleaseConfig(root, '3.2.0-beta.10');
+  assert.equal(prepared.ok, true, prepared.errors.join('\n'));
+  const pkg = JSON.parse(readFileSync(path.join(root, PATHS.aiBlueking), 'utf8'));
+  assert.equal(Object.hasOwn(pkg.peerDependencies, '@blueking/chat-x'), false);
+  assert.equal(pkg.peerDependencies.vue, '^3.5.24');
+});
+
 test('web devDependencies 或 lockfile specifier 漂移时报错', () => {
   const root = makeFixture();
   editJson(root, PATHS.web, pkg => {

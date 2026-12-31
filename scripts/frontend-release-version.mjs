@@ -9,7 +9,7 @@
  * 约束（规划师评审定稿）：
  * - chat-helper / chat-x / ai-blueking 三包版本必须一致，且为严格 semver；
  * - ai-blueking 的 dependencies 中 chat-helper、chat-x 继续 workspace:*；
- *   peerDependencies['@blueking/chat-x'] 本轮保持显式精确值，等于三包版本；
+ *   peerDependencies['@blueking/chat-x'] 若声明则保持显式精确值，等于三包版本；未声明时不补回；
  * - 文档 web/package.json 的 devDependencies 中三包精确版本等于三包版本；
  * - src/frontend/pnpm-lock.yaml 的 web importer 中三包 specifier 等于三包版本。
  *
@@ -124,7 +124,7 @@ export function checkReleaseConfig(root) {
     errors.push("ai-blueking dependencies['@blueking/chat-x'] 必须是 workspace:*");
   }
   const peer = aiBlueking.peerDependencies?.['@blueking/chat-x'];
-  if (typeof peer !== 'string' || peer.startsWith('workspace:') || peer !== version) {
+  if (peer !== undefined && (typeof peer !== 'string' || peer.startsWith('workspace:') || peer !== version)) {
     errors.push(
       `ai-blueking peerDependencies['@blueking/chat-x'] 必须精确等于三包版本 ${version}（当前：${peer}）；本轮不允许 workspace:* 或范围`,
     );
@@ -202,8 +202,9 @@ export function prepareReleaseConfig(root, version) {
   aiBlueking.dependencies = aiBlueking.dependencies || {};
   aiBlueking.dependencies['@blueking/chat-helper'] = 'workspace:*';
   aiBlueking.dependencies['@blueking/chat-x'] = 'workspace:*';
-  aiBlueking.peerDependencies = aiBlueking.peerDependencies || {};
-  aiBlueking.peerDependencies['@blueking/chat-x'] = version;
+  if (Object.hasOwn(aiBlueking.peerDependencies || {}, '@blueking/chat-x')) {
+    aiBlueking.peerDependencies['@blueking/chat-x'] = version;
+  }
   writeJson(aiFile, aiBlueking);
 
   const web = readJson(webFile);
