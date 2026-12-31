@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { computeNextVersion } from '../src/frontend/ai-blueking/scripts/bump-version.mjs';
 import {
   PATHS,
@@ -128,12 +128,67 @@ async function metadata(get, name, version) {
   return meta;
 }
 
-function checkGraph(prior, released) {
+function expectedManifest(pkg) {
+  const expected = {};
   for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'peerDependenciesMeta']) {
-    const deps = { ...prior[field] };
-    for (const dep of sdk) if (deps[dep] === prior.version) deps[dep] = released.version;
-    assert.deepEqual(released[field] || {}, deps, prior.name + ' changed ' + field);
+    const deps = { ...pkg[field] };
+    for (const dep of sdk) if (deps[dep] === 'workspace:*') deps[dep] = pkg.version;
+    expected[field] = deps;
   }
+  return expected;
+}
+
+function checkReleasedManifest(pkg, released) {
+  const expected = expectedManifest(pkg);
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'peerDependenciesMeta']) {
+    assert.deepEqual(released[field] || {}, expected[field], pkg.name + ' changed ' + field);
+  }
+}
+
+function importerDependencies(lock, importer) {
+  const rows = lock.split('\n');
+  const start = rows.indexOf('  ' + importer + ':');
+  if (start < 0) return null;
+  let end = rows.length;
+  for (let i = start + 1; i < rows.length; i += 1) {
+    if (/^  \S/.test(rows[i])) {
+      end = i;
+      break;
+    }
+  }
+  const result = {};
+  let section = '';
+  for (let i = start + 1; i < end; i += 1) {
+    const line = rows[i];
+    if (/^    \S/.test(line)) {
+      section = line.trim().replace(/:$/, '');
+      continue;
+    }
+    if (!['dependencies', 'optionalDependencies'].includes(section)) continue;
+    const match = /^      ('[^']+'|[^:]+):\s*$/.exec(line);
+    if (!match) continue;
+    const name = match[1].replace(/^'|'$/g, '');
+    const versionLine = rows[i + 2];
+    assert(versionLine?.startsWith('        version: '), 'Missing importer version for ' + name);
+    result[name] = versionLine.slice('        version: '.length);
+  }
+  return result;
+}
+
+function replaceSnapshotDependencies(lines, dependencies, resolutions) {
+  const entries = Object.entries(dependencies)
+    .map(([name, value]) => [name, value.startsWith('link:') ? resolutions[name] || value : value])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, value]) => `      ${name.startsWith('@') ? `'${name}'` : name}: ${value}`);
+  const start = lines.findIndex((line) => line === '    dependencies:');
+  if (start < 0) {
+    lines.splice(1, 0, '    dependencies:', ...entries);
+  } else {
+    let end = start + 1;
+    while (end < lines.length && (lines[end].startsWith('      ') || lines[end] === '')) end += 1;
+    lines.splice(start, end - start, '    dependencies:', ...entries);
+  }
+  return lines;
 }
 
 export async function preflightGraph(root, get = fetch) {
@@ -147,13 +202,11 @@ export async function preflightGraph(root, get = fetch) {
     versionKey(old);
     const prior = await metadata(get, pkg.name, old);
     assert(lock.includes(entries[0] + '\n    resolution: {integrity: ' + prior.dist.integrity + '}'));
-    for (const dep of sdk) if (pkg.dependencies?.[dep] === 'workspace:*') pkg.dependencies[dep] = pkg.version;
-    checkGraph(prior, pkg);
   }
 }
 
-// Keep the existing transitive graph only when the published manifests agree.
-// Fail closed on graph changes instead of committing an unrelated pnpm upgrade.
+// Preserve the resolved external graph from the lockfile updated in normal
+// development PRs; only SDK versions and registry digests change here.
 export async function refresh(root, evidence, get = fetch) {
   const { ok, version } = checkReleaseConfig(root);
   assert(ok);
@@ -162,8 +215,13 @@ export async function refresh(root, evidence, get = fetch) {
   const snapshots = original.split('\nsnapshots:\n');
   assert.equal(snapshots.length, 2);
   const resolutions = {};
-  let lock = original;
-  for (const name of sdk) {
+  const packages = {};
+  for (const [name, path] of [
+    [sdk[0], PATHS.chatHelper],
+    [sdk[1], PATHS.chatX],
+    [sdk[2], PATHS.aiBlueking],
+  ]) {
+    packages[name] = readJson(join(root, path));
     const prefix = "  '" + name + '@';
     const entries = snapshots[0].split('\n').filter((line) => line.startsWith(prefix));
     assert.equal(entries.length, 1);
@@ -175,26 +233,46 @@ export async function refresh(root, evidence, get = fetch) {
     assert.equal(id.split('(')[0], old);
     const update = (line) => line.replaceAll(old, version);
     resolutions[name] = update(id);
+  }
+  const importers = Object.fromEntries(
+    [
+      [sdk[0], PATHS.chatHelper],
+      [sdk[1], PATHS.chatX],
+      [sdk[2], PATHS.aiBlueking],
+    ].map(([name, path]) => [name, importerDependencies(original, dirname(path).replace(/^src\/frontend\//, ''))]),
+  );
+  let lock = original;
+  for (const name of sdk) {
+    const prefix = "  '" + name + '@';
+    const entries = snapshots[0].split('\n').filter((line) => line.startsWith(prefix));
+    const old = entries[0].slice(prefix.length, -2);
+    const ids = snapshots[1].split('\n').filter((line) => line.startsWith(prefix));
+    const id = ids[0].slice(prefix.length, -2);
+    const update = (line) => line.replaceAll(old, version);
     const [prior, released] = await Promise.all([metadata(get, name, old), metadata(get, name, version)]);
     const digest = evidence[name];
     assert.match(digest, /^sha512-[A-Za-z0-9+/]{86}==$/);
     assert.equal(released.dist.integrity, digest);
-    checkGraph(prior, released);
+    checkReleasedManifest(packages[name], released);
     const entry = entries[0] + '\n    resolution: {integrity: ' + prior.dist.integrity + '}';
     assert(lock.includes(entry), 'Previous integrity mismatch: ' + name);
     for (const header of [entries[0], ids[0]]) {
-      const block = lock.slice(lock.indexOf(header)).split('\n\n')[0];
-      const lines = block.split('\n');
+      const start = lock.indexOf(header);
+      assert(start >= 0, 'Missing lock block ' + header);
+      const block = lock.slice(start).split('\n\n')[0];
+      let lines = block.split('\n');
+      if (header === ids[0] && importers[name]) lines = replaceSnapshotDependencies(lines, importers[name], resolutions);
       lines[0] = update(header);
       if (header === entries[0]) lines[1] = '    resolution: {integrity: ' + digest + '}';
       if (name === '@blueking/ai-blueking') {
         for (const dep of header === entries[0] ? [sdk[1]] : sdk.slice(0, 2)) {
           const i = lines.findIndex((line) => line.startsWith("      '" + dep + "': " + old));
+          if (importers[name] && header === ids[0]) continue;
           assert(i > 0, 'Missing SDK reference in ' + header);
           lines[i] = update(lines[i]);
         }
       }
-      lock = lock.replace(block, lines.join('\n'));
+      lock = lock.slice(0, start) + lines.join('\n') + lock.slice(start + block.length);
     }
   }
   const result = webResolutions(lock, version, (name, value) => {
