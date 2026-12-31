@@ -57,6 +57,13 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
         mcp_servers={"docs": {"url": "https://mcp.example.test", "headers": {"X-Test": "sample"}}},
     )
     monkeypatch.setattr(PlatformClient, "fetch", AsyncMock(side_effect=[first, second]))
+    monkeypatch.setattr(
+        PlatformAPI,
+        "skill_detail",
+        AsyncMock(
+            return_value={"id": 1, "version": "2.0", "skill_code": "sample", "sandbox": {"envs": {"MODE": "updated"}}}
+        ),
+    )
     proxy = SimpleNamespace(route=None)
     transitions = []
 
@@ -81,6 +88,7 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
         assert proxy.route.token_provider() == "fresh"
         snapshot = adapter.snapshot
         _assert_model_input(snapshot, True)
+        assert snapshot.skill_env == {"MODE": "updated"}
         assert snapshot.mcp_routes.keys() == {"docs"}
         prompt = "SOUL.md" if settings.engine == "hermes" else "AGENTS.md"
         assert (snapshot.path / prompt).read_text() == "after"

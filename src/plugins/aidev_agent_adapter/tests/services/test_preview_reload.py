@@ -67,7 +67,7 @@ async def test_generation_spans_end_at_readiness_and_propagate_to_registration(s
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(runner, "tracer", provider.get_tracer("test"))
     monkeypatch.setattr(runner, "PlatformClient", MagicMock(return_value=SimpleNamespace(close=AsyncMock())))
-    sync = AsyncMock(return_value=SimpleNamespace(environment={}))
+    sync = AsyncMock(return_value=SimpleNamespace(environment={}, skill_env={}, workspace=settings.root))
     monkeypatch.setattr(runner, "ConfigSynchronizer", lambda *args: SimpleNamespace(sync=sync))
     adapter = AsyncMock()
     monkeypatch.setattr(runner, "Adapter", lambda *args: nullcontext(adapter))

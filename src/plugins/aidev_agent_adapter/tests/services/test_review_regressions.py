@@ -93,6 +93,8 @@ async def test_skill_code_participates_in_revision(settings, platform, api_data,
     renamed = tmp_path / "agent_volume" / "skills" / "renamed"
     renamed.mkdir(parents=True)
     (renamed / "SKILL.md").write_text("---\nname: renamed\ndescription: test\n---\nInstruction", encoding="utf-8")
+    (tmp_path / "agent_volume/.skill-versions/renamed").write_text("2.0")
+    api_data["skill"]["skill_code"] = "renamed"
     api_data["agent"]["skills"][0]["skill_code"] = "renamed"
     try:
         after = await sync.sync()

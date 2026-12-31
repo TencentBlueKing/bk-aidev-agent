@@ -33,6 +33,21 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 
+def _skill_detail(request):
+    return httpx.Response(
+        200,
+        json={
+            "result": True,
+            "data": {
+                "id": 10,
+                "skill_code": "abc_skill",
+                "version": request.url.params["version"],
+                "sandbox": {"envs": {"CUSTOM_VALUE": "only-in-memory"}},
+            },
+        },
+    )
+
+
 def _setup_agent_dir(tmp_path: Path) -> Path:
     agent_dir = tmp_path / "agent"
     agent_dir.mkdir()
@@ -328,6 +343,8 @@ async def test_agent_info_sync_reads_latest_volume_skill_ignoring_agent_info_ver
     requests_seen: list[tuple[str, dict[str, str]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("runtime_env") == "true":
+            return _skill_detail(request)
         requests_seen.append((request.url.path, dict(request.url.params)))
         assert request.url.path == "/openapi/aidev/agents/v1/agents/demo_app/"
         assert request.url.params["version"] == version
@@ -348,6 +365,7 @@ async def test_agent_info_sync_reads_latest_volume_skill_ignoring_agent_info_ver
         await client.close()
 
     assert requests_seen == [("/openapi/aidev/agents/v1/agents/demo_app/", {"version": version})]
+    assert snapshot.skill_env == {"CUSTOM_VALUE": "only-in-memory"}
     assert snapshot.path == agent_dir
     assert not any(entry.is_symlink() for entry in agent_dir.iterdir())
     assert not (agent_dir / "AGENTS.md").exists()
@@ -371,6 +389,8 @@ async def test_agent_info_sync_keeps_previous_generation_when_download_is_invali
     monkeypatch.setattr(OpenClawSpec, "agent_dir", agent_dir)
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("runtime_env") == "true":
+            return _skill_detail(request)
         return httpx.Response(
             200,
             json={
@@ -444,7 +464,7 @@ async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(t
         assert restore is not None
         assert settings.access_token.get_secret_value() == "fresh"
         assert credential_store is not None and credential_store.token == "fresh"
-        assert settings.engine_env["AIDEV_ACCESS_TOKEN"] == "fresh"
+        assert settings.engine_env["ACCESS_TOKEN"] == "fresh"
         assert "OPENCLAW_MODEL_KEY" not in settings.engine_env
         assert "OPENCLAW_APP_AUTH" not in settings.engine_env
         assert settings.engine_env["AIDEV_MCP_0_HEADER_0"] == "original-mcp"
@@ -703,12 +723,16 @@ async def test_first_openclaw_generation_creates_its_private_rollback_checkpoint
 
 async def test_hermes_renders_bound_volume_skill_into_fresh_snapshot(tmp_path, monkeypatch):
     volume = tmp_path / "volume"
-    _write_skill(volume, "abc_skill", "latest skill")
+    _write_skill(volume, "abc_skill", "latest skill", version="0.0.5")
     monkeypatch.setattr(config_sync, "AGENT_VOLUME", volume)
     settings = _build_settings(tmp_path)
     settings.engine = EngineType.HERMES
     settings.openclaw_model_provider = None
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"result": True, "data": _agent_info()}))
+    transport = httpx.MockTransport(
+        lambda request: _skill_detail(request)
+        if request.url.params.get("runtime_env")
+        else httpx.Response(200, json={"result": True, "data": _agent_info()})
+    )
     client = PlatformClient(settings, transport=transport)
     try:
         snapshot = await ConfigSynchronizer(settings, client).sync()
@@ -718,7 +742,7 @@ async def test_hermes_renders_bound_volume_skill_into_fresh_snapshot(tmp_path, m
 
 
 @pytest.mark.parametrize(
-    "mode", ["download", "visible_on_retry", "wrong_digest", "wrong_skill_code", "denied", "symlink"]
+    "mode", ["download", "markerless", "visible_on_retry", "wrong_digest", "wrong_skill_code", "denied", "symlink"]
 )
 async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, archive, mode):
     agent_dir = _setup_agent_dir(tmp_path)
@@ -729,6 +753,8 @@ async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, arc
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(memory))
     monkeypatch.setattr(config_sync, "tracer", provider.get_tracer(__name__))
+    if mode == "markerless":
+        _write_skill(volume, "abc_skill", "unversioned")
     if mode == "symlink":
         volume.mkdir(parents=True)
         (volume / "skills").symlink_to(tmp_path)
@@ -742,6 +768,8 @@ async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, arc
     downloads = []
 
     def handler(request):
+        if request.url.params.get("runtime_env") == "true":
+            return _skill_detail(request)
         if request.url.path.endswith("/agents/demo_app/"):
             return httpx.Response(200, json={"data": _agent_info(mcps=[])})
         downloads.append(request.url.path)
@@ -766,7 +794,7 @@ async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, arc
     client = PlatformClient(profile, transport=httpx.MockTransport(handler))
     try:
         sync = ConfigSynchronizer(profile, client)
-        if mode in {"download", "visible_on_retry"}:
+        if mode in {"download", "markerless", "visible_on_retry"}:
             snapshot = await sync.sync()
             assert snapshot.skill_versions[0][:2] == ("abc_skill", "0.0.5" if mode == "visible_on_retry" else "0.0.2")
             assert (
@@ -788,10 +816,14 @@ async def test_pv_skill_visibility_and_exact_fallback(tmp_path, monkeypatch, arc
             assert item.attributes["aidev.skill.checks"] == 2
             assert item.attributes["aidev.skill.visible"]
         if downloads:
-            assert not volume.exists()
+            if mode == "markerless":
+                assert (volume / "skills/abc_skill/SKILL.md").read_text() == "unversioned"
+                assert snapshot.skill_env == {"CUSTOM_VALUE": "only-in-memory"}
+            else:
+                assert not volume.exists()
             assert spans["adapter.skill.download"].parent.span_id == item.context.span_id
             assert not item.attributes["aidev.skill.visible"]
-            assert item.status.is_ok == (mode == "download")
+            assert item.status.is_ok == (mode in {"download", "markerless"})
     finally:
         await client.close()
 
@@ -963,6 +995,8 @@ async def test_agent_info_sync_downloads_latest_skill_ignoring_legacy_versioned_
     skill_requests: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("runtime_env") == "true":
+            return _skill_detail(request)
         if request.url.path == "/openapi/aidev/agents/v1/agents/demo_app/":
             data = _agent_info(prompt_text="latest-prompt", skill_version="0.0.1", mcps=[])
             return httpx.Response(200, json={"result": True, "code": "success", "data": data})
@@ -1008,6 +1042,8 @@ async def test_explicit_skill_version_pin_is_enforced_during_sync(tmp_path, monk
     skill_requests: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("runtime_env") == "true":
+            return _skill_detail(request)
         if request.url.path == "/openapi/aidev/agents/v1/agents/demo_app/":
             return httpx.Response(200, json={"result": True, "code": "success", "data": _agent_info(mcps=[])})
         if request.url.host == "bkrepo.example":

@@ -395,13 +395,37 @@ async def _serve_multiplexed_runner(
                 except ValueError:
                     logger.warning("Invalid configuration reload frame")
                     continue
-            if kind == "credential.refresh" and frame.get("epoch") == epoch and on_credential_refresh is not None:
+            if (
+                kind in {"credential.refresh", "credential.rotate"}
+                and frame.get("epoch") == epoch
+                and on_credential_refresh is not None
+            ):
                 token = frame.get("access_token")
                 version = frame.get("version")
                 if isinstance(token, str) and token.strip() and type(version) is int and version > 0:
-                    on_credential_refresh(token, version)
+                    if kind == "credential.refresh":
+                        # 旧协议没有派发屏障，只允许尚未创建引擎的连接原地刷新。
+                        if not adapter.settings._engine_has_token:
+                            on_credential_refresh(token, version)
+                        continue
+                    # Gateway 已停止准入且所有已派发轮次均已收到终态。等本地发送及取消任务完成后才换代。
+                    # 收到 rotate 后旧连接不再接收新轮次，重复版本也必须重连并上报当前版本。
+                    if version <= adapter.settings._credential_version:
+                        return None
+                    await asyncio.gather(*senders.values(), *cancellations, return_exceptions=True)
+                    await adapter.drain_turns()
+                    if on_credential_refresh(token, version):
+                        return {
+                            "rotate_engine": True,
+                            "access_token": token.strip(),
+                            "credential_version": version,
+                            "generation": adapter.settings.generation,
+                            "revision": adapter.settings.source_revision,
+                        }
                 else:
                     logger.warning("Ignoring invalid credential refresh frame")
+                if kind == "credential.rotate":
+                    return None
                 continue
             if frame.get("epoch") != epoch or kind is None:
                 continue
@@ -592,7 +616,11 @@ async def serve_runner(
                                 **lifecycle.registration(),
                                 combined_update=True,
                                 agent_version=selected.version,
-                                **({"credential_refresh": True} if on_credential_refresh is not None else {}),
+                                **(
+                                    {"credential_rotation": True, "credential_version": selected._credential_version}
+                                    if on_credential_refresh is not None
+                                    else {}
+                                ),
                                 **({"persistent_sessions": True} if selected.persistent_sessions else {}),
                                 ticket=ticket_value,
                                 **(
@@ -646,6 +674,8 @@ async def serve_runner(
                             session_binding_ack=session_binding and ready.get("session_binding_ack") is True,
                             on_credential_refresh=on_credential_refresh,
                         )
+                        if change is not None and change.get("rotate_engine"):
+                            return change
                         if change is not None:
                             started = time.monotonic()
                             with startup_span(

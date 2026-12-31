@@ -11,7 +11,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -23,7 +23,13 @@ from .platform import PlatformConfigService
 from .references import ReferenceTurns
 from ..exceptions import PlatformError
 from ..packages.isolation import engine_identity, reclaim_adapter_directory
-from ..packages.storage import directory_fd, private_directory, write_private
+from ..packages.storage import (
+    PROJECT_WORKSPACE,
+    directory_fd,
+    engine_writable_directory,
+    private_directory,
+    write_private,
+)
 from ..protocols.models import Bundle, GenerationOptions, Settings
 from ..runtimes.base import NAME
 from ..runtimes.driver import all_runtime_subdirs, get_engine_driver
@@ -128,6 +134,7 @@ class Snapshot:
     engine_config: Path | None = None
     model_code: str | None = None
     mcp_routes: dict = field(default_factory=dict, repr=False, compare=False)
+    skill_env: dict[str, str] = field(default_factory=dict, repr=False, kw_only=True)
     skill_versions: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
     # 仅在内存中随快照换代和回滚，不从引擎可写的运行目录读取预期值。
     framework_system_prompt: str | None = field(default=None, repr=False)
@@ -179,7 +186,7 @@ class ConfigSynchronizer:
             root = settings.root / "runtime"
         if any(parent.is_symlink() for parent in root.absolute().parents):
             raise ValueError("symlinked configuration parent is not allowed")
-        excluded = set() if self.direct_layout else set(all_runtime_subdirs())
+        excluded = set() if self.direct_layout else {*all_runtime_subdirs(), "engine-storage"}
         if self.mounted_layout and self.direct_layout and not root.is_symlink():
             # 旧 .revisions 布局由 _install_agent_files 在锁内整体替换。
             # 不沿链接收回权限，也不允许任意目标混入白名单。
@@ -236,17 +243,12 @@ class ConfigSynchronizer:
                 if self.settings.config_source == "agent_info" and bundle.skills:
                     with tempfile.TemporaryDirectory(prefix=".skills-", dir=self.root) as scratch:
                         volume_skills = await self._resolve_volume_skills(bundle.skills, Path(scratch))
-                        if self.settings._effective_config:
-                            try:
-                                async with asyncio.timeout(0.8):
-                                    await self.fingerprint_skills(
-                                        self.platform,
-                                        bundle.skills,
-                                        {skill["skill_code"]: digest for skill, _, digest in volume_skills},
-                                    )
-                            except TimeoutError:
-                                self.settings._effective_config = None
-                        return self._publish(bundle, packages, shared, volume_skills)
+                        env = await self.fingerprint_skills(
+                            self.platform,
+                            bundle.skills,
+                            {skill["skill_code"]: digest for skill, _, digest in volume_skills},
+                        )
+                        return replace(self._publish(bundle, packages, shared, volume_skills), skill_env=env)
                 if self.settings.config_source != "agent_info" and (not self.mounted_layout or shared is None):
                     packages = [(skill, await self.platform.download(skill)) for skill in bundle.skills]
                 return self._publish(bundle, packages, shared, volume_skills)
@@ -273,7 +275,8 @@ class ConfigSynchronizer:
                     span.set_attribute("aidev.skill.checks", attempt)
                     if self._skill_visible(skill_dir):
                         volume_version = self._volume_skill_version(code)
-                        if not pinned_version or volume_version == pinned_version:
+                        # 无版本标记时无法匹配 Skill Detail，等待卷就绪后仍缺失则走绑定下载。
+                        if volume_version and (not pinned_version or volume_version == pinned_version):
                             span.set_attributes({"aidev.skill.visible": True, "aidev.skill.source": "volume"})
                             visible = True
                             break
@@ -310,10 +313,12 @@ class ConfigSynchronizer:
         return digest.hexdigest()
 
     @classmethod
-    async def fingerprint_skills(cls, client, skills, installed=None):
+    async def fingerprint_skills(cls, client, skills, installed=None) -> dict[str, str]:
+        """安装时必须取得精确版本环境，只有复用探测允许降级至完整重载。"""
         settings = client.settings
-        if not settings._effective_config or not skills:
-            return
+        if not skills or (installed is None and not settings._effective_config):
+            return {}
+        merged = {}
         try:
             values = []
             for skill in skills:
@@ -337,14 +342,21 @@ class ConfigSynchronizer:
                     skill["id"],
                     code,
                     version,
-                ) or not isinstance(envs, (dict, list)):
+                ) or not isinstance(envs, dict):
                     raise PlatformError("unknown Skill environment")
+                merge_skill_env(merged, envs, settings.engine_env)
                 values.append((code, version, digest, envs))
+            if not settings._effective_config:
+                return merged
             settings._effective_config["skill_environment"] = hashlib.sha256(
                 json.dumps(values, sort_keys=True).encode()
             ).hexdigest()
+            return merged
         except Exception:
             settings._effective_config = None
+            if installed is not None:
+                raise
+            return {}
 
     @staticmethod
     def _volume_skill_version(code: str) -> str:
@@ -760,3 +772,137 @@ class ConfigSynchronizer:
                 target.chmod(0o700)
         elif source.exists():
             raise PlatformError("unexpected file type in published agent resource")
+
+
+_DEPLOYMENT = (
+    "BK_API_URL_TMPL",
+    "BKPAAS_APP_ID",
+    "BKPAAS_BK_DOMAIN",
+    "BKPAAS_ENGINE_REGION",
+    "BKPAAS_ENVIRONMENT",
+    "BKPAAS_MAJOR_VERSION",
+)
+_RESERVED = {
+    *_DEPLOYMENT,
+    "ACCESS_TOKEN",
+    "BKAI_USERNAME",
+    "TENANT_ID",
+    "WORKSPACE",
+    "STORAGE_PATH",
+    "HOME",
+    "PATH",
+    "SHELL",
+    "USER",
+    "LOGNAME",
+    "PWD",
+    "OLDPWD",
+    "ENV",
+    "BASH_ENV",
+    "IFS",
+    "CDPATH",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "LANG",
+    "TZ",
+    "TERM",
+    "BASHOPTS",
+    "SHELLOPTS",
+    "GCONV_PATH",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "JAVA_HOME",
+    "CLASSPATH",
+    "LOCPATH",
+    "HOSTALIASES",
+    "LOCALDOMAIN",
+    "RES_OPTIONS",
+    "TZDIR",
+    "NLSPATH",
+    "VIRTUAL_ENV",
+    "POSIXLY_CORRECT",
+    "BROWSER",
+    "PAGER",
+    "EDITOR",
+    "VISUAL",
+    "RUBYOPT",
+    "PERL5OPT",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "ZDOTDIR",
+    "SANDBOX_ID",
+}
+_CONTROL_PREFIXES = (
+    "AIDEV_",
+    "CHANNEL_",
+    "OPENCLAW_",
+    "HERMES_",
+    "OPENCODE_",
+    "PI_",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "OTEL_",
+    "LD_",
+    "DYLD_",
+    "PYTHON",
+    "NODE_",
+    "NPM_",
+    "BUN_",
+    "XDG_",
+    "LC_",
+    "SSL_",
+    "GIT_",
+    "MALLOC_",
+    "PERL",
+    "RUBY",
+    "PIP_",
+    "UV_",
+    "GEM_",
+    "SSH_",
+    "ZSH_",
+    "KRB5_",
+    "BASH_",
+    "GLIBC_",
+    "BKPAAS_",
+)
+
+
+def merge_skill_env(merged, envs, engine):
+    for key, value in envs.items():
+        if value is None:
+            continue
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise PlatformError("invalid Skill environment key")
+        if key.upper() in _RESERVED or key.upper().startswith(_CONTROL_PREFIXES) or key in engine:
+            continue
+        if not isinstance(value, str) or "\x00" in value:
+            raise PlatformError(f"invalid Skill environment: {key}")
+        if key in merged and merged[key] != value:
+            raise PlatformError(f"conflicting Skill environment: {key}")
+        merged[key] = value
+
+
+def runtime_environment(settings: Settings, snapshot: Snapshot) -> dict[str, str]:
+    """仅在启动子进程时合并，快照的公开 environment 仍可供 CLI 展示。"""
+    storage = (
+        Path("/app/.storage")
+        if settings.mounted_storage
+        else engine_writable_directory(settings.root / "engine-storage", boundary=settings.root, recursive=False)
+    )
+    settings._engine_has_token = True
+    return {
+        **snapshot.skill_env,
+        **{key: value for key, value in settings.engine_env.items() if key != "AIDEV_ACCESS_TOKEN"},
+        **{key: os.environ.get(key, "") for key in _DEPLOYMENT},
+        "BKAI_USERNAME": settings.subject_id,
+        "TENANT_ID": settings.tenant_id,
+        "ACCESS_TOKEN": settings.access_token.get_secret_value(),
+        "WORKSPACE": str(PROJECT_WORKSPACE if settings.mounted_storage else snapshot.workspace),
+        "STORAGE_PATH": str(storage),
+    }

@@ -68,6 +68,8 @@ async def reuse_configuration(settings: Settings, change: dict, refresh) -> str:
         and change["access_token"].strip() != settings.access_token.get_secret_value()
     ):
         return "credential_conflict"
+    if settings._engine_has_token and change["access_token"].strip() != settings.access_token.get_secret_value():
+        return "credential_changed"
     if any(
         key.startswith("AIDEV_MCP_")
         or key
@@ -75,6 +77,7 @@ async def reuse_configuration(settings: Settings, change: dict, refresh) -> str:
             "OPENCLAW_MODEL_KEY",
             "OPENCLAW_APP_AUTH",
             "AIDEV_ACCESS_TOKEN",
+            "ACCESS_TOKEN",
             "AIDEV_HERMES_MODEL_TOKEN",
             "AIDEV_HERMES_APP_AUTH",
         }
@@ -112,7 +115,7 @@ async def reuse_configuration(settings: Settings, change: dict, refresh) -> str:
 def registration_settings(settings, change):
     if not change:
         return settings
-    return settings.model_copy(
+    selected = settings.model_copy(
         update={
             "version": change["agent_version"],
             "generation": change["generation"],
@@ -120,3 +123,7 @@ def registration_settings(settings, change):
             "access_token": SecretStr(change["access_token"]),
         }
     )
+    # 仅候选注册帧使用新版本；收到 runner.ready 后再提交给当前代的凭据存储。
+    if change.get("credential_version") is not None:
+        selected._credential_version = change["credential_version"]
+    return selected

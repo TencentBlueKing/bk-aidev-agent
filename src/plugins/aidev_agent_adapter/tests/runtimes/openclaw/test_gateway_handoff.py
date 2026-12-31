@@ -106,7 +106,7 @@ async def test_only_compatible_wheel_receives_gateway(tmp_path, settings, monkey
 
     def restart(directory, env):
         assert directory == tmp_path
-        assert env["AIDEV_ACCESS_TOKEN"] == settings.access_token.get_secret_value()
+        assert env["ACCESS_TOKEN"] == settings.access_token.get_secret_value()
         assert ("AIDEV_OPENCLAW_HANDOFF_FD" in env) == compatible
         if compatible:
             assert os.get_inheritable(int(env["AIDEV_OPENCLAW_HANDOFF_FD"]))

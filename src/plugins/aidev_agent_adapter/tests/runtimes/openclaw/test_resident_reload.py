@@ -118,8 +118,8 @@ async def test_unconfirmed_reload_releases_old_process_before_restart(tmp_path, 
 
 
 @pytest.mark.parametrize("published,missing", [(False, False), (True, False), (False, True)])
-async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
-    settings, tmp_path, monkeypatch, published, missing
+async def test_credential_rotation_restarts_gateway_and_rebinds_proxy(
+    settings, tmp_path, monkeypatch, published, missing, deployment_env
 ):
     settings.version = "1.0.0" if published else "draft"
     settings.source_revision = "a" * 64
@@ -132,7 +132,12 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
     runner.configure_gateway(settings)
     monkeypatch.setattr(OpenClawSpec, "agent_dir", tmp_path / "agent")
     monkeypatch.setenv("AIDEV_OPENCLAW_DIRECT_GATEWAY", "1")
-    bundle = Bundle(agent_code="app", version=settings.version, prompt="Old", model_code="one")
+    settings.subject_id = "alice"
+    skill = {"id": 1, "skill_code": "sample", "version": "2.0"}
+    bundle = Bundle(agent_code="app", version=settings.version, prompt="Old", model_code="one", skills=[skill])
+    monkeypatch.setattr(
+        PlatformAPI, "skill_detail", AsyncMock(return_value={**skill, "sandbox": {"envs": {"CUSTOM": "fixture"}}})
+    )
 
     async def fetch(client, *args, **kwargs):
         assert client.settings.version == bundle.version
@@ -156,6 +161,11 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
 
     @asynccontextmanager
     async def process(binary, env, stream):
+        assert env["ACCESS_TOKEN"] == ("fresh" if processes else settings.access_token.get_secret_value())
+        assert env["TENANT_ID"] == settings.tenant_id
+        assert env["BKAI_USERNAME"] == "alice" and env["CUSTOM"] == "fixture"
+        assert env["WORKSPACE"] == "/app/workspace" and env["STORAGE_PATH"] == "/app/.storage"
+        assert deployment_env.items() <= env.items()
         processes.append(Path(env["OPENCLAW_CONFIG_PATH"]))
         yield SimpleNamespace(returncode=None, wait=asyncio.Event().wait)
         callbacks.append("stop")
@@ -166,7 +176,7 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
         assert profile["skills"]["load"]["watch"] is False
         assert profile["models"]["catalogRefresh"] == {"enabled": False}
         assert profile["gateway"]["reload"]["mode"] == "hybrid"
-        assert not callbacks
+        assert callbacks == ["stop"] * (len(registrations) - 1)
         inputs = profile["models"]["providers"]["demo"]["models"][0]["input"]
         assert inputs == (["text"] if len(registrations) == 1 or missing else ["text", "image"])
         if len(registrations) == 1:
@@ -210,11 +220,11 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
         expected["reload_failed"] = True
         runner.PlatformClient.download_bound_skill.assert_awaited_once()
     assert registrations == [{}, expected]
-    assert len(processes) == 1
-    assert callbacks == ["stop"]
+    assert len(processes) == 2
+    assert callbacks == ["stop", "stop"]
     assert proxy.route is None
-    runner.wait_for_gateway.assert_awaited_once()
-    runner.recover_stale_gateway_lock.assert_awaited_once()
+    assert runner.wait_for_gateway.await_count == 2
+    assert runner.recover_stale_gateway_lock.await_count == 2
 
 
 @pytest.mark.parametrize("raw", ["", "bad", "0", "-0.1", "NaN", "inf", "-inf", "1e999"])

@@ -145,6 +145,7 @@ async def test_stale_then_equivalent_registration(published, monkeypatch):
         await runner.serve_runner(adapter, "wss://example.com", "test", "1", on_credential_refresh=refresh)
     registrations = [item for item in sent if item["type"] == "runner.register"]
     assert [item["generation"] for item in registrations] == [100, 101]
+    assert [item["credential_version"] for item in registrations] == [0, 2]
     assert registrations[-1]["reload_proof"] == "receipt"
     assert (
         adapter.settings.version,
@@ -414,7 +415,7 @@ async def test_skill_environment_and_files_are_checked(published, monkeypatch, s
     adapter, change, refresh, _, data = published
     data.update(config_generation=100, skills=[{"skill_code": "sample", "id": 10, "version": "1"}])
     markers = config_sync.AGENT_VOLUME / ".skill-versions"
-    markers.mkdir()
+    markers.mkdir(exist_ok=True)
     (markers / "sample").write_text("1")
     detail = {"id": 10, "version": "1", "skill_code": "sample", "sandbox": {"envs": {"MODE": "one"}}}
     monkeypatch.setattr(PlatformAPI, "skill_detail", AsyncMock(return_value=detail))
@@ -535,3 +536,52 @@ async def test_advanced_draft_only_permitted_for_rollback(published):
             await client.fetch_agent_info()
     finally:
         await client.close()
+
+
+async def test_same_token_reuse_advertises_pending_version_only_on_candidate(published, monkeypatch):
+    adapter, change, refresh, store, _ = published
+    assert refresh("same", 1)
+    adapter.settings._engine_has_token = True
+    change["access_token"] = "same"
+    sent = []
+    socket = AsyncMock()
+    socket.__aenter__.return_value = socket
+    monkeypatch.setattr(runner, "DirectConnection", lambda *args, **kwargs: socket)
+    ready = {"type": "runner.ready", "epoch": 3}
+    reload_frame = {**change, "type": "config.reload", "epoch": 3}
+    socket.recv.side_effect = [json.dumps(frame) for frame in (ready, reload_frame, {**ready, "epoch": 4})] + [
+        asyncio.CancelledError()
+    ]
+
+    async def capture(raw):
+        frame = json.loads(raw)
+        if frame["type"] == "runner.register":
+            sent.append((frame["credential_version"], adapter.settings._credential_version, store.version))
+
+    socket.send.side_effect = capture
+    with pytest.raises(asyncio.CancelledError):
+        await runner.serve_runner(adapter, "wss://example.com", "test", "1", on_credential_refresh=refresh)
+    assert sent == [(1, 1, 1), (2, 1, 1)]
+    assert adapter.settings._credential_version == store.version == 2
+
+
+@pytest.mark.parametrize("version", [0, 1, 2, 3])
+async def test_ignored_rotation_reconnects_with_live_version(published, monkeypatch, version):
+    adapter, _, refresh, store, _ = published
+    assert refresh("current", 2)
+    adapter.drain_turns = AsyncMock()
+    rejected = Mock(return_value=False)
+    socket = AsyncMock()
+    socket.__aenter__.return_value = socket
+    monkeypatch.setattr(runner, "DirectConnection", lambda *args, **kwargs: socket)
+    ready = {"type": "runner.ready", "epoch": 3}
+    rotate = {"type": "credential.rotate", "epoch": 3, "version": version, "access_token": "candidate"}
+    socket.recv.side_effect = [json.dumps(frame) for frame in (ready, rotate, {**ready, "epoch": 4})] + [
+        asyncio.CancelledError()
+    ]
+    with pytest.raises(asyncio.CancelledError):
+        await runner.serve_runner(adapter, "wss://example.com", "test", "1", on_credential_refresh=rejected)
+    frames = [json.loads(call.args[0]) for call in socket.send.await_args_list]
+    assert [f["credential_version"] for f in frames if f["type"] == "runner.register"] == [2, 2]
+    assert rejected.call_count == adapter.drain_turns.await_count == int(version > 2)
+    assert store.version == 2 and store.token == "current"

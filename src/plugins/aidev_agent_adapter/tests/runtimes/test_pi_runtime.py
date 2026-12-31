@@ -548,7 +548,9 @@ async def test_pi_build_command_isolates_extensions_and_skills(tmp_path):
         assert "--skill" not in cmd_empty
 
 
-async def test_pi_adapter_subprocess_env_sets_managed_mcp_config_and_strips_on_symlink(tmp_path, monkeypatch):
+async def test_pi_adapter_subprocess_env_sets_managed_mcp_config_and_strips_on_symlink(
+    tmp_path, monkeypatch, deployment_env
+):
     env_dump = tmp_path / "captured_env.json"
     fake_pi = tmp_path / "fake_pi_env.py"
     fake_pi.write_text(
@@ -556,6 +558,10 @@ async def test_pi_adapter_subprocess_env_sets_managed_mcp_config_and_strips_on_s
 import json, os, sys
 from pathlib import Path
 Path({json.dumps(str(env_dump))}).write_text(json.dumps({{
+    "deployment": all(os.environ.get(k)==v for k,v in {deployment_env!r}.items()),
+    "paths": os.environ.get("WORKSPACE")==os.getcwd() and os.environ.get("STORAGE_PATH")==str(Path(os.environ["HOME"]).parent/"engine-storage"),
+    "identity": os.environ.get("BKAI_USERNAME")=="alice" and os.environ.get("TENANT_ID")=="default",
+    "current": os.environ.get("ACCESS_TOKEN")=="tok-v1" and os.environ.get("MODE")=="pi-test",
     "AIDEV_PI_MCP_CONFIG": os.environ.get("AIDEV_PI_MCP_CONFIG"),
     "AIDEV_PI_TOOL_REGISTRY_URL": os.environ.get("AIDEV_PI_TOOL_REGISTRY_URL"),
 }}), encoding="utf-8")
@@ -571,6 +577,7 @@ for raw in sys.stdin:
     def make_env_case(case_name: str, tamper: str | None = None):
         case_dir = tmp_path / case_name
         settings = _pi_settings(case_dir)
+        settings.subject_id = "alice"
         _configure_proxy_profile(settings, "http://127.0.0.1:44444/v1")
         settings.command = [sys.executable, str(fake_pi)]
         settings.engine_env["AIDEV_PI_MCP_CONFIG"] = "/tmp/inherited-untrusted.json"
@@ -584,9 +591,11 @@ for raw in sys.stdin:
 
     # 1. 正常受管路径：覆盖继承值并指向 pi_home/mcp.json；ready 后处于窗口外拒绝写入（409），close 后端点停止监听
     settings, snapshot, _ = make_env_case("normal")
+    snapshot.skill_env["MODE"] = "pi-test"
     async with PiAdapter(settings, snapshot) as adapter:
         await adapter.ready()
         captured = json.loads(env_dump.read_text(encoding="utf-8"))
+        assert captured["current"] and captured["deployment"] and captured["paths"] and captured["identity"]
         assert captured["AIDEV_PI_MCP_CONFIG"] == str(settings.state_root / "pi-runtime" / "mcp.json")
         registry_url = captured["AIDEV_PI_TOOL_REGISTRY_URL"]
         assert registry_url and registry_url.startswith("http://127.0.0.1:")

@@ -50,7 +50,7 @@ from ...packages.storage import (
 )
 from ...protocols.models import Settings
 from ...services.adapter import Adapter
-from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
+from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot, runtime_environment
 from ...services.managed import enter_generation
 from ...services.proxies import (
     CredentialStore,
@@ -499,8 +499,8 @@ class OpenClawLauncher(BaseRuntimeRunner):
                 updated.engine_env["OPENCLAW_APP_AUTH"] = json.dumps(
                     {"bk_app_code": updated.agent_app_code, "access_token": token}
                 )
-        if "AIDEV_ACCESS_TOKEN" in updated.engine_env:
-            updated.engine_env["AIDEV_ACCESS_TOKEN"] = token
+        if updated.engine_env.pop("AIDEV_ACCESS_TOKEN", None) is not None or "ACCESS_TOKEN" in updated.engine_env:
+            updated.engine_env["ACCESS_TOKEN"] = token
         next_settings = updated.model_copy(deep=True)
         next_settings.version = change.get("agent_version", settings.version)
         next_settings.source_revision = change["revision"]
@@ -508,7 +508,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
         next_settings.engine_env = {
             key: value
             for key, value in next_settings.engine_env.items()
-            if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
+            if not key.startswith("AIDEV_MCP_") and key not in {"ACCESS_TOKEN", "AIDEV_ACCESS_TOKEN"}
         }
         next_preview = None if next_settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
         return updated, preview, next_settings, next_preview
@@ -612,7 +612,7 @@ async def prepare_generation(
         )
         _rewrite_openclaw_mcp_urls(snapshot, mcp_urls)
     logger.info("OpenClaw configuration synchronized in %d ms", round((loop.time() - sync_started) * 1000))
-    env = {**settings.engine_env, **snapshot.environment}
+    env = {**runtime_environment(settings, snapshot), **snapshot.environment}
     if snapshot_path := getattr(snapshot, "path", None):
         grant_engine_readonly_access(snapshot_path, boundary=settings.root)
     if engine_home := env.get("HOME"):

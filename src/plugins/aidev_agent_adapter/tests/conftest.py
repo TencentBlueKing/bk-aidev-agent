@@ -24,6 +24,8 @@ def settings(tmp_path, monkeypatch):
     (skill_dir / "SKILL.md").write_text("---\nname: sample\ndescription: test\n---\nInstruction", encoding="utf-8")
     (skill_dir / "scripts").mkdir()
     (skill_dir / "scripts" / "helper.py").write_text("print('ok')", encoding="utf-8")
+    (agent_volume / ".skill-versions").mkdir()
+    (agent_volume / ".skill-versions/sample").write_text("2.0")
     monkeypatch.setattr(config_sync_module, "AGENT_VOLUME", agent_volume)
     return Settings(
         endpoint="https://platform.example",
@@ -68,6 +70,7 @@ def api_data(archive):
             "skills": [{"id": 1, "skill_code": "sample", "version": "2.0"}],
         },
         "skill": {
+            "sandbox": {"envs": {}},
             "id": 1,
             "version": "2.0",
             "skill_code": "sample",
@@ -85,7 +88,7 @@ def platform(settings, api_data, archive):
             return httpx.Response(200, content=archive)
         assert request.headers["X-Bk-Tenant-Id"] == "tenant"
         if "/agents/skill/" in request.url.path:
-            assert request.url.params["agent_version"] == "1.0.0"
+            assert request.url.params["agent_version"] == settings.version
             data = api_data["skill"]
         else:
             assert request.url.params["version"] == settings.version
@@ -135,3 +138,18 @@ def controlled_connection(adapter):
     connection = ControlledConnection()
     adapter._connection = connection
     return connection
+
+
+@pytest.fixture
+def deployment_env(monkeypatch):
+    values = {
+        "BK_API_URL_TMPL": "https://{api_name}.example",
+        "BKPAAS_APP_ID": "test-platform",
+        "BKPAAS_BK_DOMAIN": "example",
+        "BKPAAS_ENGINE_REGION": "open",
+        "BKPAAS_ENVIRONMENT": "stag",
+        "BKPAAS_MAJOR_VERSION": "3",
+    }
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    return values

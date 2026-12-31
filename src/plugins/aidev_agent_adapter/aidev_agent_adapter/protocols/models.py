@@ -46,6 +46,7 @@ USER_VOLUME = Path("/app/.storage/user")
 
 
 class Settings(BaseModel):
+    _engine_has_token: bool = PrivateAttr(default=False)
     _credential_version: int = PrivateAttr(default=0)
     _authorization: str | frozenset[str] | None = PrivateAttr(default=None)
     _effective_config: dict[str, str] | None = PrivateAttr(default=None)
@@ -171,6 +172,10 @@ class Bundle(BaseModel):
 def load_settings(path: Path) -> Settings:
     """从本地 JSON 配置文件加载 Settings，并从环境变量注入平台凭据。"""
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["access_token"] = os.environ["AIDEV_ACCESS_TOKEN"]
+    data["access_token"] = (
+        os.environ["ACCESS_TOKEN"] if "ACCESS_TOKEN" in os.environ else os.environ["AIDEV_ACCESS_TOKEN"]
+    )
+    if os.environ.get("BKAI_USERNAME"):
+        data["subject_id"] = os.environ["BKAI_USERNAME"]
     data["app_secret"] = os.environ.get("AIDEV_APP_SECRET", "")
     return Settings.model_validate(data)

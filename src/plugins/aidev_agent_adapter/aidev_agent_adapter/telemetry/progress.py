@@ -381,7 +381,7 @@ async def reporting():
         logger.warning("Skipping startup progress URL due to origin mismatch")
         yield
         return
-    token = os.environ.get("AIDEV_ACCESS_TOKEN", "")
+    token = os.environ.get("ACCESS_TOKEN", os.environ.get("AIDEV_ACCESS_TOKEN", ""))
     # 凭据边界：明文 HTTP 绝不发送 bk_app_secret。
     secret = os.environ.get("AIDEV_APP_SECRET", "") if url_scheme == "https" and (same_channel or same_platform) else ""
     headers = gateway_headers(app_code, tenant, token, secret) if app_code and token else {}

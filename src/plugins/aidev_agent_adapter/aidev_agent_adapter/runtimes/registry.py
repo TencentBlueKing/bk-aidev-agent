@@ -48,6 +48,8 @@ async def run_from_env() -> None:
 
 async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
     environment = os.environ.copy()
+    if "AIDEV_ACCESS_TOKEN" in environment:
+        environment.setdefault("ACCESS_TOKEN", environment.pop("AIDEV_ACCESS_TOKEN"))
     target = os.environ.pop("AIDEV_TARGET_ADAPTER_VERSION", "")
     try:
         async with progress.reporting():
@@ -61,6 +63,8 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
         # 复用原始配置，避免把引擎进程的本地代理地址当成新的上游。
         profile = json.loads(environment["AIDEV_ADAPTER_CONFIG"])
         settings = change.settings
+        for name in ("AIDEV_ACCESS_TOKEN", "ACCESS_TOKEN"):
+            profile.get("engine_env", {}).pop(name, None)
         if settings.source_revision:
             profile.update(
                 version=settings.version, source_revision=settings.source_revision, generation=settings.generation
@@ -74,7 +78,7 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
             profile["engine_env"] = {
                 k: v
                 for k, v in profile.get("engine_env", {}).items()
-                if not k.startswith("AIDEV_MCP_") and k != "AIDEV_ACCESS_TOKEN"
+                if not k.startswith("AIDEV_MCP_") and k not in {"ACCESS_TOKEN", "AIDEV_ACCESS_TOKEN"}
             }
         for field in ("traceparent", "tracestate"):
             name = "AIDEV_STARTUP_" + field.upper()
@@ -82,7 +86,8 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
             if field in change.carrier:
                 environment[name] = change.carrier[field]
         environment["AIDEV_ADAPTER_CONFIG"] = json.dumps(profile)
-        environment["AIDEV_ACCESS_TOKEN"] = settings.access_token.get_secret_value()
+        environment.pop("AIDEV_ACCESS_TOKEN", None)
+        environment["ACCESS_TOKEN"] = settings.access_token.get_secret_value()
         environment.pop("AIDEV_STARTUP_PROGRESS_URL", None)
         directory = change.directory
         state = handoff_v1.current()
@@ -93,7 +98,7 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
                 if driver is not None
                 else (package / "packages/handoff_v1.py").is_file()
             )
-            if state.gateway.live and compatible:
+            if state.gateway.live and compatible and not settings._engine_has_token:
                 with state.transfer(environment) as inherited:
                     upgrade.restart(directory, inherited)
                     return

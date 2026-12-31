@@ -15,7 +15,7 @@ from acp.schema import ClientCapabilities, RequestPermissionResponse
 from opentelemetry import context, metrics, trace
 
 from .builtin_mcp import knowledge_prompt
-from .config_sync import Snapshot
+from .config_sync import Snapshot, runtime_environment
 from .managed import ManagedAdapter
 from .vision import (
     PreparedTurnMedia,
@@ -210,7 +210,7 @@ class Adapter(ManagedAdapter):
             engine_writable_directory(self.working_directory, boundary=self.settings.root)
         environment = {
             "HOME": str(engine_home),
-            **self.settings.engine_env,
+            **runtime_environment(self.settings, self.snapshot),
             **self.snapshot.environment,
         }
         with self.runtime.phase("connect"):
