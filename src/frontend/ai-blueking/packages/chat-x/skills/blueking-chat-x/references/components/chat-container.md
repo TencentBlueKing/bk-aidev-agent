@@ -716,7 +716,7 @@ ai-chat-container（:data-ai-size="size"）
 
 <script setup lang="ts">
   import { ref } from 'vue';
-  import { ChatContainer, type IModelOption, type Message } from '@blueking/chat-x';
+  import { ChatContainer, type IModelOption, type Message, type TagSchema, type UserMessage } from '@blueking/chat-x';
 
   const inputValue = ref('');
   const messages = ref<Message[]>([]);
@@ -733,8 +733,8 @@ ai-chat-container（:data-ai-size="size"）
   ];
   const selectedModel = ref('DeepSeek');
 
-  const handleSendMessage = async () => {
-    console.log('本次使用的模型', selectedModel.value);
+  const handleSendMessage = async (content: UserMessage['content'], docSchema: TagSchema) => {
+    console.log('发送消息', { model: selectedModel.value, content, docSchema });
   };
   const handleModelChange = (model: IModelOption) => {
     console.log('选中模型', model);
