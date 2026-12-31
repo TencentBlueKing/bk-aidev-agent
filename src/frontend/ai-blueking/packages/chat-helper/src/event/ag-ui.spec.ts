@@ -326,6 +326,30 @@ describe('AGUIProtocol steer_accepted', () => {
   });
 });
 
+describe('AGUIProtocol 引用文档', () => {
+  const url = 'https://example.com/agent-develop/knowledgebase?id=7';
+  const source = 'https://wiki.example.com/p/12#part';
+  const doc = { name: '[1] 指南', url, originFile: source, citation_index: 1 };
+
+  it.each([CustomEventName.ReferenceDocument, CustomEventName.KnowledgeRagResult])(
+    '%s 提供统一原文地址且保留实时引用元数据',
+    name => {
+      const message = useMessage({} as IMediatorModule);
+      const protocol = new AGUIProtocol();
+      protocol.injectMessageModule(message);
+      if (name === CustomEventName.KnowledgeRagResult) {
+        protocol.onMessage({ type: EventType.Custom, name: CustomEventName.KnowledgeRagStart, value: {} });
+      }
+      protocol.onMessage({ type: EventType.Custom, name, value: [doc] });
+      const expected = [{ ...doc, originFileUrl: source }];
+      expect(message.list.value[0].content).toMatchObject(
+        name === CustomEventName.ReferenceDocument ? expected : { referenceDocument: expected },
+      );
+      expect(doc).not.toHaveProperty('originFileUrl');
+    },
+  );
+});
+
 describe('AGUIProtocol MESSAGES_SNAPSHOT ownership', () => {
   const snapshotEvent = (messages: Array<Record<string, unknown>>) => ({
     type: EventType.MessagesSnapshot,

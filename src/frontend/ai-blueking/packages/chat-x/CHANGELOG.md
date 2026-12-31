@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-31 16:44:03
+
+### Fixed
+
+- 点击[引用文档](./wikis/components/rendering/reference-content.md#标题与操作图标)标题时优先打开原文，没有原文时打开预览。回答结束或重新打开会话后，仍可通过“预览内容”和“跳转详情”分别查看预览和原文。只有一个可用地址时隐藏这两个图标。
+
+### Changed
+
+- 自定义引用数据时，用 `originFileUrl` 传入原文地址，用 `url` 传入预览地址，仍兼容旧字段 `originFile`。链接支持 HTTP(S) 地址和以单个 `/` 开头的站内路径。使用 `@blueking/chat-helper` 加载历史消息的应用，请同步升级该包。
+
 ## 2026-12-31 12:10:04
 
 ### Fixed

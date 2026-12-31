@@ -30,16 +30,16 @@ exportStatus: internal
 
   // 引用文档列表
   const refDocs = [
-    { name: 'Vue 3 组合式 API 指南', url: 'https://example.com/vue3-composition', originFile: 'vue3-composition.md' },
-    { name: 'TypeScript 高级类型手册', url: 'https://example.com/ts-advanced', originFile: 'ts-advanced.pdf' },
-    { name: '蓝鲸前端开发规范 v2.0', url: 'https://example.com/bk-standard', originFile: 'bk-standard.docx' },
+    { name: 'Vue 3 组合式 API 指南', url: 'https://example.com/preview/vue3-composition', originFileUrl: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html' },
+    { name: 'TypeScript 高级类型手册', url: 'https://example.com/ts-advanced' },
+    { name: '蓝鲸前端开发规范 v2.0', url: 'https://example.com/bk-standard' },
   ];
 
   // 知识检索结果（单引用）
   const ragContent = {
     content: '根据知识库检索，Vue 3 引入了 Composition API，提供了一种更灵活的方式来组织组件逻辑。与 Options API 相比，开发者可以按照逻辑关注点来组织代码，而不是按选项类型（data、methods、computed 等）分割。',
     referenceDocument: [
-      { name: '知识库文档：Composition API 详解', url: 'https://example.com/kb1', originFile: 'kb1.md' },
+      { name: '知识库文档：Composition API 详解', url: 'https://example.com/kb1', originFileUrl: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html' },
     ],
   };
 
@@ -47,9 +47,9 @@ exportStatus: internal
   const ragContentMultiRef = {
     content: '经过知识库检索，以下是关于**蓝鲸智云 (BK-CI)** 持续集成平台的核心概念：\n\n1. **流水线 (Pipeline)**：用于编排 CI/CD 任务的核心组件\n2. **模板 (Template)**：可复用的流水线配置片段\n3. **凭证管理 (Credential)**：安全存储敏感信息的机制',
     referenceDocument: [
-      { name: 'BK-CI 用户指南', url: 'https://example.com/bkci-guide', originFile: 'bkci-guide.md' },
-      { name: '流水线配置参考', url: 'https://example.com/pipeline-ref', originFile: 'pipeline-ref.pdf' },
-      { name: '最佳实践手册', url: 'https://example.com/best-practice', originFile: 'best-practice.docx' },
+      { name: 'BK-CI 用户指南', url: 'https://example.com/bkci-guide' },
+      { name: '流水线配置参考', url: 'https://example.com/pipeline-ref' },
+      { name: '最佳实践手册', url: 'https://example.com/best-practice' },
     ],
   };
 
@@ -109,7 +109,7 @@ exportStatus: internal
 
 `activityType` 必须为 `MessageContentType.ReferenceDocument`（`'reference_document'`），`content` 传入文档对象数组。
 
-标题自动显示文档数量，始终展示文档图标，`status` 不影响标题和图标。
+面板标题显示文档数量和文档图标，不随 `status` 变化。点击列表中的文档标题优先打开原文，缺少原文时打开 `url`。
 
 ```vue
 <!-- 消费方：经 MessageRender 渲染 -->
@@ -130,10 +130,10 @@ exportStatus: internal
     content: [
       {
         name: 'Vue 3 组合式 API 指南',
-        url: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html',
-        originFile: 'composition-api.md',
+        url: 'https://example.com/preview/vue3-composition',
+        originFileUrl: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html',
       },
-      { name: 'TypeScript 高级类型手册', url: 'https://www.typescriptlang.org/docs/', originFile: 'ts-advanced.pdf' },
+      { name: 'TypeScript 高级类型手册', url: 'https://www.typescriptlang.org/docs/' },
     ],
   };
 </script>
@@ -179,7 +179,7 @@ exportStatus: internal
     content: {
       content: '根据知识库检索，Vue 3 引入了 Composition API...',
       referenceDocument: [
-        { name: '知识库文档：Composition API 详解', url: 'https://example.com/kb1', originFile: 'kb1.md' },
+        { name: '知识库文档：Composition API 详解', url: 'https://example.com/kb1', originFileUrl: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html' },
       ],
     },
   };
@@ -589,9 +589,10 @@ import { MessageContentType } from '@blueking/chat-x';
 
 // 引用文档条目
 type ReferenceDocumentContent = {
-  name: string; // 文档名称（显示文本）
-  url: string; // 文档访问链接
-  originFile: string; // 原始文件名
+  name: string; // 文档标题
+  url: string; // 预览地址，缺少原文时作为标题链接
+  originFileUrl?: string; // 原文地址
+  originFile?: string; // 兼容旧字段，优先使用 originFileUrl
 };
 
 // 知识检索内容（knowledge_rag 模式）

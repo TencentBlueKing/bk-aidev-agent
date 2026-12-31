@@ -92,6 +92,60 @@ describe('ReferenceContent', () => {
 
   afterEach(() => {
     wrapper?.unmount();
+    vi.restoreAllMocks();
+  });
+
+  describe('引用跳转', () => {
+    const source = 'https://docs.example.com/guide?lang=zh#deploy';
+    const preview = 'https://example.com/agent-develop/knowledgebase?id=1';
+
+    it.each([
+      { originFile: source },
+      { originFileUrl: source },
+      { originFileUrl: source, originFile: 'https://example.com/old' },
+    ])('标题和详情打开原文，预览保留知识库地址 %o', async fields => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      wrapper = mount(ReferenceContent, {
+        props: { content: [{ name: '指南', url: preview, ...fields }] },
+      });
+
+      await wrapper.get('.ai-reference-item-title').trigger('click');
+      await wrapper.get('.mock-preview-icon').trigger('click');
+      await wrapper.get('.mock-target-icon').trigger('click');
+      expect(open.mock.calls).toEqual([
+        [source, '_blank', 'noopener,noreferrer'],
+        [preview, '_blank', 'noopener,noreferrer'],
+        [source, '_blank', 'noopener,noreferrer'],
+      ]);
+    });
+
+    it.each([
+      [{ url: preview }, preview],
+      [{ url: preview, originFile: 'guide.md' }, preview],
+      [{ url: preview, originFileUrl: 'javascript:void(0)' }, preview],
+      [{ url: source, originFile: source }, source],
+      [{ url: '', originFileUrl: source }, source],
+      [{ url: '/preview', originFileUrl: '  ' }, `${window.location.origin}/preview`],
+    ] as const)('只有一个可用地址时不提供重复操作 %o', async (fields, expected) => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      wrapper = mount(ReferenceContent, {
+        props: { content: [{ name: '指南', ...fields }] },
+      });
+      await wrapper.get('.ai-reference-item-title').trigger('click');
+      expect(open).toHaveBeenCalledWith(expected, '_blank', 'noopener,noreferrer');
+      expect(wrapper.find('.mock-preview-icon').exists()).toBe(false);
+      expect(wrapper.find('.mock-target-icon').exists()).toBe(false);
+    });
+
+    it('两条地址均无效时不打开窗口', async () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      wrapper = mount(ReferenceContent, {
+        props: { content: [{ name: '指南', url: 'javascript:void(0)', originFile: '//example.com' }] },
+      });
+      await wrapper.get('.ai-reference-item-title').trigger('click');
+      expect(open).not.toHaveBeenCalled();
+      expect(wrapper.find('.mock-target-icon').exists()).toBe(false);
+    });
   });
 
   describe('渲染测试', () => {

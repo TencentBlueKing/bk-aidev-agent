@@ -69,14 +69,14 @@ graph TD
 \`\`\``;
 
   const refDocs = [
-    { name: 'Vue 3 官方文档', url: 'https://vuejs.org', originFile: 'vue3-guide.md' },
-    { name: 'Vite 官方文档', url: 'https://vitejs.dev', originFile: 'vite-guide.md' },
-    { name: 'TypeScript 手册', url: 'https://www.typescriptlang.org', originFile: '' },
+    { name: 'Vue 3 官方文档', url: 'https://vuejs.org', originFileUrl: 'https://vuejs.org/guide/introduction.html' },
+    { name: 'Vite 官方文档', url: 'https://vitejs.dev', originFileUrl: 'https://vite.dev/guide/' },
+    { name: 'TypeScript 手册', url: 'https://www.typescriptlang.org' },
   ];
 
   const refDocsNoOrigin = [
-    { name: 'Vue 3 官方文档', url: 'https://vuejs.org', originFile: '' },
-    { name: 'Vite 官方文档', url: 'https://vitejs.dev', originFile: '' },
+    { name: 'Vue 3 官方文档', url: 'https://vuejs.org' },
+    { name: 'Vite 官方文档', url: 'https://vitejs.dev' },
   ];
 </script>
 
@@ -216,32 +216,23 @@ ContentRender
     {
       name: 'Vue 3 官方文档',
       url: 'https://vuejs.org',
-      originFile: 'vue3-guide.md', // 有 originFile 时显示预览和跳转图标
+      originFileUrl: 'https://vuejs.org/guide/introduction.html',
     },
     {
       name: 'TypeScript 手册',
       url: 'https://www.typescriptlang.org',
-      originFile: '', // 无 originFile 时不显示操作图标
     },
   ];
 </script>
 ```
 
-**渲染效果**（悬停条目查看图标，有 `originFile` 的条目显示预览和跳转图标）
+点击标题优先打开 `originFileUrl` 指向的原文，兼容旧字段 `originFile`。没有原文时打开 `url`。
 
 <div class="demo">
   <ContentRenderComp :content="refDocs" />
 </div>
 
-### ReferenceContent 图标显示规则
-
-| 条件                           | 显示图标                                     |
-| ------------------------------ | -------------------------------------------- |
-| 始终                           | 文档图标（红色）                             |
-| `url` 和 `originFile` 均不为空 | 预览图标（悬停可见）                         |
-| `url` 和 `originFile` 均不为空 | 跳转图标（悬停可见，打开 `originFile` 链接） |
-
-无 `originFile` 时只显示文档图标（点击文档名跳转 `url`）：
+仅当原文与预览地址都可用且不同时，悬停会显示“预览内容”和“跳转详情”。前者打开 `url`，后者打开原文。只有一个地址或两个地址相同时，只显示文档图标和标题。
 
 <div class="demo">
   <ContentRenderComp :content="refDocsNoOrigin" />
@@ -323,9 +314,10 @@ import { MessageContentType, MessageStatus } from '@blueking/chat-x';
 
 // 引用文档内容
 type ReferenceDocumentContent = {
-  name: string; // 显示名称（为空时该条目被过滤，不渲染）
-  url: string; // 文档访问地址（点击文档名跳转）
-  originFile: string; // 原始文件地址（非空时显示预览和跳转图标）
+  name: string; // 文档标题
+  url: string; // 预览地址，缺少原文时作为标题链接
+  originFileUrl?: string; // 原文地址
+  originFile?: string; // 兼容旧字段，优先使用 originFileUrl
 };
 
 // 内容类型（ContentType = keyof ContentMap）
@@ -345,7 +337,7 @@ enum MessageContentType {
 ## 使用场景
 
 - **AI 文本回复渲染**：`AssistantMessage` 内部用 `ContentRender` 渲染 AI 回复内容，`status` 配合流式响应
-- **知识库引用展示**：`ActivityMessage` 内部用 `ContentRender` 渲染引用文档列表
+- **知识库引用展示**：将文档数组传给 `ContentRender` 即可展示引用列表
 - **代码展示**：Markdown 代码块由 `CodeContent` 自动高亮（Atom One Dark 主题，支持 180+ 语言）
 - **数学公式**：行内 `$...$` 和块级 `$$...$$`，由 KaTeX 渲染
 - **流程图**：Mermaid 代码块自动渲染为 SVG 图表

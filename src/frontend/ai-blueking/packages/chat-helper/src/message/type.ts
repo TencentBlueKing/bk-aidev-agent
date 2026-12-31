@@ -119,6 +119,7 @@ export interface IActivityMessageApi extends IBaseMessageApi {
   content:
     | IArtifactsGeneratedCustomValue
     | IFlowAgentResultCustomValue
+    | IKnowledgeRag
     | IKnowledgeRagApi
     | IReferenceDocumentApi
     | IRunInitializationCustomValue;
@@ -512,15 +513,18 @@ export interface IReasoningMessageApi extends IBaseMessageApi {
 
 export type IReferenceDocument = {
   name: string;
+  /** 旧版实时事件使用的原文地址。 */
+  originFile?: string;
+  /** 独立于知识库预览的原文地址。 */
   originFileUrl?: string;
   url: string;
 }[];
 
-export type IReferenceDocumentApi = {
-  name: string;
+export type IReferenceDocumentApi = (IReferenceDocument[number] & {
+  /** 原始落库记录通常用 url 存原文，origin_file 存预览。 */
+  origin_file?: string;
   origin_file_url?: string;
-  url: string;
-}[];
+})[];
 
 export interface IRunAgentInput {
   context: IContext[];

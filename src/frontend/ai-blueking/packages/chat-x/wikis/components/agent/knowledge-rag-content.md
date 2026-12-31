@@ -162,9 +162,10 @@ export type KnowledgeRagMessageContent = {
 };
 
 export type ReferenceDocumentContent = {
-  name: string;
-  originFile: string;
-  url: string;
+  name: string; // 文档标题
+  url: string; // 预览地址，缺少原文时作为标题链接
+  originFileUrl?: string; // 原文地址
+  originFile?: string; // 兼容旧字段，优先使用 originFileUrl
 };
 ```
 

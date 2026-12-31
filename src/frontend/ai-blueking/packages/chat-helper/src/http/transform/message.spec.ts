@@ -40,6 +40,98 @@ const baseApi = {
   status: 'complete',
 } as unknown as IMessageApi;
 
+describe('引用文档消息转换', () => {
+  const source = 'https://docs.example.com/guide?next=/agent-develop/knowledgebase#api';
+  const preview = '/app/agent-develop/knowledgebase?id=42';
+  const activity: IActivityMessageApi = {
+    role: MessageRole.Activity,
+    activity_type: ActivityType.ReferenceDocument,
+    status: MessageStatus.Complete,
+    content: [],
+  };
+
+  it.each([
+    { url: preview, origin_file_url: source },
+    { url: preview, originFileUrl: source },
+    { url: preview, originFile: source },
+    { url: preview, originFileUrl: 'https://', originFile: source },
+    { url: source, origin_file: preview },
+    { url: preview, origin_file: source },
+    { url: source, origin_file: preview, origin_file_url: '' },
+  ])('快照与不同版本的历史能还原相同的原文和预览 %o', fields => {
+    const item = { name: '文档', ...fields };
+    const local = transferMessageApi2Message({ ...activity, content: [item] });
+    expect(local.content).toMatchObject([{ name: '文档', url: preview, originFileUrl: source }]);
+    expect(transferMessage2MessageApi(local).content).toEqual([
+      { name: '文档', url: preview, origin_file_url: source },
+    ]);
+  });
+
+  it('兼容 AG-UI 快照中已转为驼峰的知识检索引用', () => {
+    const content = { content: '摘要', referenceDocument: [{ name: '文档', url: preview, originFileUrl: source }] };
+    const local = transferMessageApi2Message({ ...activity, activity_type: ActivityType.KnowledgeRag, content });
+    expect(local.content).toEqual(content);
+  });
+
+  it('旧历史只有预览地址时保留有效链接', () => {
+    const local = transferMessageApi2Message({
+      ...activity,
+      content: [{ name: '上传文档', url: '', origin_file: preview }],
+    });
+    expect(local.content).toMatchObject([{ url: preview }]);
+  });
+
+  it('忽略夹在引用列表里的空值，保留可用文档', () => {
+    const local = transferMessageApi2Message({
+      ...activity,
+      content: [null, { name: '文档', url: preview, origin_file_url: source }],
+    });
+    expect(local.content).toMatchObject([{ name: '文档', url: preview, originFileUrl: source }]);
+  });
+
+  it('历史里的两个预览地址不能被当作原文和预览', () => {
+    const local = transferMessageApi2Message({
+      ...activity,
+      content: [{ name: '上传文档', url: '/app//agent-develop/knowledgebase?id=42', origin_file: preview }],
+    });
+    expect(local.content).toEqual([{ name: '上传文档', url: preview }]);
+  });
+
+  it('历史里的文件名不能覆盖原有的文档地址', () => {
+    const local = transferMessageApi2Message({
+      ...activity,
+      content: [{ name: '文档', url: source, origin_file: 'guide.md' }],
+    });
+    expect(local.content).toMatchObject([{ url: source }]);
+  });
+
+  it('知识检索的嵌套引用在读写时也区分原文和预览', () => {
+    const local = transferMessageApi2Message({
+      ...activity,
+      activity_type: ActivityType.KnowledgeRag,
+      content: { content: '摘要', reference_document: [{ name: '指南', url: source, origin_file: preview }] },
+    });
+    expect(local.content).toMatchObject({
+      content: '摘要',
+      referenceDocument: [{ name: '指南', url: preview, originFileUrl: source }],
+    });
+    expect(transferMessage2MessageApi(local).content).toEqual({
+      content: '摘要',
+      reference_document: [{ name: '指南', url: preview, origin_file_url: source }],
+    });
+  });
+
+  it('保存旧版实时消息时保留 originFile 中的原文', () => {
+    const api = transferMessage2MessageApi({
+      role: MessageRole.Activity,
+      activityType: ActivityType.ReferenceDocument,
+      status: MessageStatus.Complete,
+      content: [{ name: '指南', url: preview, originFile: source }],
+    });
+    expect(api.content).toEqual([{ name: '指南', url: preview, origin_file_url: source }]);
+  });
+});
+
 describe('user message binary content transform', () => {
   it('keeps output_id when converting from API', () => {
     const result = transferMessageApi2Message({ ...baseApi, content: [binaryApi] } as IMessageApi);

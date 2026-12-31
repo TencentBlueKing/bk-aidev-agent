@@ -23,6 +23,8 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { resolveWebUrl } from '../../../../../utils/resolve-web-url';
+
 // srcdoc 仅允许自包含的交互报告。sandbox 负责隔离宿主，CSP 限制脚本加载与资源请求。
 const PREVIEW_CSP = [
   "default-src 'none'",
@@ -38,22 +40,7 @@ const PREVIEW_CSP = [
 export const buildHtmlPreviewDocument = (content: string) =>
   `<!doctype html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><meta name="referrer" content="no-referrer"></head>${content}`;
 
-/** 只允许 HTTP(S) 和站内根路径。根路径绑定宿主 origin，避免受页面 <base> 影响。 */
-export const resolvePreviewUrl = (value: string): string | undefined => {
-  if (typeof value !== 'string' || /[\\\u0000-\u001f\u007f]/.test(value)) return;
-  const raw = value.trim();
-  const isRootPath = raw.startsWith('/') && !raw.startsWith('//');
-  if (!isRootPath && !/^https?:\/\/[^/]/i.test(raw)) return;
-  try {
-    const url = isRootPath ? new URL(raw, window.location.origin) : new URL(raw);
-    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) {
-      return url.href;
-    }
-  } catch {
-    // 签名地址可能包含凭据，不在错误提示或日志中回显。
-    return;
-  }
-};
+export const resolvePreviewUrl = resolveWebUrl;
 
 /** 本地上传的文件只允许读取本站创建的 Blob，不能将这个地址直接交给 iframe。 */
 const isLocalArtifactBlob = (value: string) => {
