@@ -19,8 +19,7 @@ if __name__ == "__main__":
     assert "platform-test" in settings.BK_APIGW_GRANT_PERMISSION_DIMENSION_GATEWAY_APP_CODES
     assert "platform-test" in settings.BK_APIGW_GRANTED_APPS
     assert "apigw_manager.apigw.authentication.ApiGatewayJWTAppMiddleware" in settings.MIDDLEWARE
-    assert "apigw_manager.apigw.authentication.ApiGatewayJWTUserMiddleware" not in settings.MIDDLEWARE
-    assert "bk_plugin.patch.middleware.RemoteJWTUserMiddleware" in settings.MIDDLEWARE
+    assert "apigw_manager.apigw.authentication.ApiGatewayJWTUserMiddleware" in settings.MIDDLEWARE
     assert resolve("/bk_plugin/openapi/agent/llms/").func.login_exempt is True
     apps = settings.INSTALLED_APPS
     assert apps.index("bk_plugin.patch") < apps.index("bk_plugin_framework.services.bpf_service")

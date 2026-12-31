@@ -301,15 +301,6 @@ class CrawChatCompletionViewSet(PluginViewSet):
     allow_header_access_token = False
     allow_verified_app_impersonation = False
 
-    def _get_access_token(self, request, username):
-        return _resolve_user_access_token(
-            request,
-            username,
-            oauth_client=oauth_client,
-            allow_header_token=self.allow_header_access_token,
-            allow_verified_app_impersonation=self.allow_verified_app_impersonation,
-        )
-
     def _build_session_writer(self, rm: Any, session_code: str, username: str, run_id: str) -> Any:
         if not session_code or rm is None:
             return None
@@ -395,7 +386,13 @@ class CrawChatCompletionViewSet(PluginViewSet):
         stream = True if raw_stream is None else bool(raw_stream)
         tenant_id = resolve_tenant_id(request) or getattr(request, "TENANT_ID", "")
 
-        access_token = self._get_access_token(request, username)
+        access_token = _resolve_user_access_token(
+            request,
+            username,
+            oauth_client=oauth_client,
+            allow_header_token=self.allow_header_access_token,
+            allow_verified_app_impersonation=self.allow_verified_app_impersonation,
+        )
         if not access_token:
             return _error_response("用户凭据不可用，请重新登录", status_code=403, error_type="PermissionDenied")
 
