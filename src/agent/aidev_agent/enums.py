@@ -126,8 +126,8 @@ class ChannelType(str, enum.Enum):
 class AgentCapability(enum.StrEnum):
     """SDK 和插件需要主动控制的能力。"""
 
-    # 第三方框架按需显式声明，多个键用英文逗号分隔，仅作为子智能体时示例：
-    # LABEL io.blueking.aidev.capabilities="can_be_sub_agent"
+    # 第三方单智能体默认可被关联，无需在 Dockerfile 声明。Flow 不可被关联。
+    # 父端关联能力仍需单独声明，例如 LABEL io.blueking.aidev.capabilities="agent_sub_link"
     AGENT_SUB_LINK = "agent_sub_link"  # 允许关联子智能体
     CAN_BE_SUB_AGENT = "can_be_sub_agent"  # 允许被关联，不从父端能力推导
     SESSION_STEER = "session_steer"
