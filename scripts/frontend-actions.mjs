@@ -232,8 +232,14 @@ async function authorize(stage) {
       // A write job already holds npm-release-write. Never wait on another writer here.
       await predecessors(stage, sha, ids);
     }
-    const parent = await api(runPath(batch));
-    checkRun(parent, batch, form, base);
+    let parent;
+    for (let j = 0; j < 24; j++) {
+      parent = await api(runPath(batch));
+      checkRun(parent, batch, form, base);
+      if (parent.status === 'in_progress') break;
+      assert.equal(parent.status, 'queued', 'Parent stopped');
+      await sleep(5000);
+    }
     assert.equal(parent.status, 'in_progress');
     await requireWriter(parent.actor.login);
     compatible(sha, await head(), true);
