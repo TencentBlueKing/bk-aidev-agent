@@ -2385,10 +2385,12 @@ class ChatAgentBuilder:
         return self.ctx.agent_config.related_skills
 
     def build_subagents(self, agent_code: str) -> list[Any]:
-        """构建子 Agent 规格，基于 ping 检查动态选择 BKAI/LOCAL 后端。
+        """构建子 Agent 规格，选择 BKAI/LOCAL 后端。
 
-        - 始终构造 Client 并通过 ping 判断远端可达性；
-          api_url 有值时传入 endpoint，否则由 get_client 自动构建
+        - 第三方框架子 Agent 只能在自身引擎中执行，固定走 BKAI 且不 ping；
+          远端不可用时由实际调用抛出异常，不影响主 Agent 构建
+        - 原生子 Agent 通过 ping 判断远端可达性，不可达时回退 LOCAL
+        - Client 的 endpoint：api_url 有值时传入，否则由 get_client 自动构建
         - BKAI 路径：仅构造 `AgentSpec(params={"agent_code", "client"})` 远端服务可用，走 API 网关直调，无需构造 agent_cls/ctx
         - LOCAL 路径：通过 `resource_manager.get_agent_config(agent_code=child_agent_code, version=None)` 获取子 Agent 配置
           每条子 Agent 产出 ``AgentSpec(params={"agent_cls", "ctx"})``，
@@ -2427,7 +2429,6 @@ class ChatAgentBuilder:
             if not child_agent_code:
                 continue
 
-            # ★ 始终构造 Client 并通过 ping 判断远端可达性
             # api_url 有值时传入 endpoint，否则由 get_client 自动构建
             # validate_endpoint=True：若平台提供的 url 不含环境，则由 get_client 自动补全
             access_token = (self._executor_info or {}).get("access_token", "")
@@ -2441,13 +2442,18 @@ class ChatAgentBuilder:
                 validate_endpoint=True,
                 tenant_id=tenant_id,
             )
-            try:
-                bkai_client.ping()
+            if agent.get("is_third_party_agent"):
+                # 主进程无法运行第三方引擎，禁止回退 LOCAL
                 is_remote = True
-                logger.info("build_subagents: ping %s → available, is_remote", child_agent_code)
-            except Exception:
-                is_remote = False
-                logger.info("build_subagents: ping %s → unavailable, fallback to LOCAL", child_agent_code)
+                logger.info("build_subagents: %s is third-party, always remote", child_agent_code)
+            else:
+                try:
+                    bkai_client.ping()
+                    is_remote = True
+                    logger.info("build_subagents: ping %s → available, is_remote", child_agent_code)
+                except Exception:
+                    is_remote = False
+                    logger.info("build_subagents: ping %s → unavailable, fallback to LOCAL", child_agent_code)
 
             if is_remote:
                 # BKAI 路径：只需 client（远端服务可用，走 API 网关直调）
@@ -2519,7 +2525,7 @@ class ChatAgentBuilder:
                         },
                     )
                 )
-            logger.info("build_subagents: ping %s → available, is_remote %s", child_agent_code, str(specs))
+            logger.info("build_subagents: %s added, is_remote=%s", child_agent_code, is_remote)
         return specs
 
     def build_knowledge_query_options(self) -> KnowledgeSettings:

@@ -174,7 +174,7 @@ def consume_sse_stream(
         的 tool_calls 参数直接使用）
 
     Raises:
-        RuntimeError: 收到 type=="error" 的 SSE 事件时抛出（由调用方的
+        RuntimeError: 收到 type=="error" 或 AG-UI RUN_ERROR 事件时抛出（由调用方的
             统一 except 处理，转换为 failed 结果）
     """
     text_parts: list[str] = []
@@ -202,6 +202,8 @@ def consume_sse_stream(
             tool_count += 1
         elif event_type == "error":
             raise RuntimeError(event.get("error", "Unknown stream error"))
+        elif event_type == "RUN_ERROR":
+            raise RuntimeError(event.get("message") or "Unknown stream error")
 
         if progress_callback:
             step_content = detect_intermediate_step(event, events)

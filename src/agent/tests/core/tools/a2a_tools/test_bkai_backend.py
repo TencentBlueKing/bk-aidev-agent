@@ -335,6 +335,23 @@ class TestBkAiBackendExecuteException:
         with pytest.raises(RuntimeError, match="Remote agent error"):
             backend.execute(spec, "hello", session_code="sess_test")
 
+    @pytest.mark.parametrize(
+        "event, expected",
+        [
+            ('{"type": "RUN_ERROR", "message": "sandbox start failed"}', "sandbox start failed"),
+            ('{"type": "RUN_ERROR"}', "Unknown stream error"),
+        ],
+    )
+    def test_run_error_event_raises(self, event: str, expected: str) -> None:
+        """AG-UI RUN_ERROR 视为执行失败，即使之前已有文本、之后补发了 RUN_FINISHED。"""
+        mock_client = _make_mock_client()
+        lines = ['{"type": "TEXT_MESSAGE_CONTENT", "delta": "partial"}', event, '{"type": "RUN_FINISHED"}']
+        mock_resp = _setup_stream_response(mock_client, [f"data: {line}" for line in lines])
+
+        with pytest.raises(RuntimeError, match=expected):
+            BkAiBackend().execute(_make_bkai_spec(client=mock_client), "hello", session_code="sess_test")
+        mock_resp.close.assert_called_once()
+
     def test_http_exception_raises(self) -> None:
         """HTTP 连接异常时，execute() 抛 ConnectionError。"""
         backend = BkAiBackend()

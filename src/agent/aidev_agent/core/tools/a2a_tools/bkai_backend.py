@@ -77,7 +77,7 @@ class BkAiBackend:
 
         Raises:
             ValueError: session_code 为空或 client 缺失/类型不符时
-            RuntimeError: SSE 流式过程中收到 type=="error" 事件
+            RuntimeError: SSE 流式过程中收到 type=="error" 或 RUN_ERROR 事件
             Exception: HTTP 请求失败、网络异常等由 _run_subagent 抛出
         """
         # 1. session_code 必须非空

@@ -595,3 +595,22 @@ def test_api_url_used_as_endpoint_for_ping():
     assert len(specs) == 1
     assert specs[0].backend_type == AgentBackendType.BKAI
     assert specs[0].params["client"] is mock_client
+
+
+@pytest.mark.parametrize(
+    "is_third_party, expected_backend, expected_pings",
+    [(True, AgentBackendType.BKAI, 0), (False, AgentBackendType.LOCAL, 1)],
+)
+def test_unavailable_child_only_falls_back_to_local_for_native_agent(is_third_party, expected_backend, expected_pings):
+    """子应用不可达时，仅原生子智能体回退 LOCAL；第三方固定走远端，且不影响主智能体构建。"""
+    mock_client = MagicMock()
+    mock_client.ping.side_effect = ConnectionError("unreachable")
+    child = {"agent_code": "child_code", "agent_name": "Child Agent", "is_third_party_agent": is_third_party}
+
+    with patch("aidev_agent.api.bk_agent.BkAgentApi.get_client", return_value=mock_client):
+        builder = _make_parent_builder(parent_related_agents=[child])
+        specs = builder.build_subagents("parent_code")
+
+    assert [spec.backend_type for spec in specs] == [expected_backend]
+    assert mock_client.ping.call_count == expected_pings
+    assert builder.ctx.resource_manager.get_agent_config.called is not is_third_party
