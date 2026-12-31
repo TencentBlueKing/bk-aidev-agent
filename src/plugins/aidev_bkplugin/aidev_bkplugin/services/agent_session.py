@@ -22,6 +22,7 @@ from aidev_agent.services.messages_handler.constants import TimeoutConfig
 from aidev_agent.utils.tracing import get_current_trace_id
 from django.conf import settings
 
+from . import plugin_execution
 from ..constants import AGUI_PROTOCOL_VERSION
 from ..enums import PluginPollTaskState
 
@@ -107,6 +108,7 @@ class SessionManager:
     ):
         self.username = username
         self.plugin_execution_id = plugin_execution_id
+        self.stream_status = ""
         self.trace_id = get_current_trace_id() or ""
         self.agent_code = agent_code or settings.APP_CODE
         self.resource_manager = resource_manager or resource_manager_factory()
@@ -179,6 +181,11 @@ class SessionManager:
             data.setdefault("property", {})["trace_id"] = self.trace_id
         if self.plugin_execution_id and role in (PromptRole.ASSISTANT.value, PromptRole.AI.value):
             data.setdefault("property", {})["extra"] = {"plugin_execution_id": self.plugin_execution_id}
+            self.stream_status = (
+                SessionsStatus.FAILED.value
+                if status == ChatContentStatus.ERROR.value
+                else SessionsStatus.FINISHED.value
+            )
         client = self._client()
         result = client.api.create_chat_session_content(json=data, headers=self._user_headers())
         saved = result.get("data", {})
@@ -377,9 +384,14 @@ class SessionManager:
     def poll_task_state(self, session_code: str, *, turn_id: str = "") -> tuple[PluginPollTaskState, str]:
         """查询本轮 Agent 是否结束。返回 (state, detail)。
 
-        插件 2.0 以 ``session.status`` 判断单轮会话状态。
+        独立异步 Chat 使用执行记录，其他入口沿用会话状态。
         """
-        status = str(self.retrieve_session(session_code).get("status") or "")
+        if self.plugin_execution_id:
+            status, error = plugin_execution.execution_status(self.plugin_execution_id)
+            if error:
+                return PluginPollTaskState.FAILED, error
+        else:
+            status = str(self.retrieve_session(session_code).get("status") or "")
         if status in (SessionsStatus.PENDING.value, SessionsStatus.RUNNING.value):
             return PluginPollTaskState.RUNNING, ""
         if status in (SessionsStatus.FAILED.value, SessionsStatus.CANCELLED.value):

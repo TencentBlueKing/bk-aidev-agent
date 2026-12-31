@@ -2,7 +2,7 @@
 
 from django.db import models
 
-__all__ = ["Checkpoint", "Write", "EventSubscription", "EventDelivery", "OutputStreamEvent"]
+__all__ = ["Checkpoint", "Write", "EventSubscription", "EventDelivery", "OutputStreamEvent", "PluginChatExecution"]
 
 
 class Checkpoint(models.Model):
@@ -95,3 +95,12 @@ class OutputStreamEvent(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["trace_id", "sequence"], name="unique_output_stream_event"),
         ]
+
+
+class PluginChatExecution(models.Model):
+    """异步插件 Chat 的执行状态。正文和思考仍保存在会话中。"""
+
+    trace_id = models.CharField(max_length=64, primary_key=True)
+    status = models.CharField(max_length=16)
+    error = models.TextField(default="")
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
