@@ -12,6 +12,11 @@ from aidev_agent.services.agent.registry import ChatBuildExtras
 from langgraph.checkpoint.memory import MemorySaver
 
 
+def test_sub_agent_capability_keys_are_independent():
+    assert AgentCapability.AGENT_SUB_LINK.value == "agent_sub_link"
+    assert AgentCapability.CAN_BE_SUB_AGENT.value == "can_be_sub_agent"
+
+
 def test_react_builder_disables_ask_user_question_orthogonal_to_mode_default():
     options = AgentExecutorKwargs(
         execute_kwargs=ExecuteKwargs(mode="default"),
