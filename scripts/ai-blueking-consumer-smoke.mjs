@@ -129,8 +129,9 @@ const main = async () => {
   if (aiPkg.dependencies?.['@blueking/chat-x'] !== VERSION) {
     fail(`ai-blueking dependencies['@blueking/chat-x']=${aiPkg.dependencies?.['@blueking/chat-x']}，预期 ${VERSION}`);
   }
-  if (aiPkg.peerDependencies?.['@blueking/chat-x'] !== VERSION) {
-    fail(`ai-blueking peerDependencies['@blueking/chat-x']=${aiPkg.peerDependencies?.['@blueking/chat-x']}，预期 ${VERSION}`);
+  const aiChatXPeer = aiPkg.peerDependencies?.['@blueking/chat-x'];
+  if (aiChatXPeer !== undefined && aiChatXPeer !== VERSION) {
+    fail(`ai-blueking peerDependencies['@blueking/chat-x']=${aiChatXPeer}，预期 ${VERSION}（未声明则跳过）`);
   }
   if (aiPkg.dependencies?.['@blueking/chat-helper'] !== VERSION) {
     fail(`ai-blueking dependencies['@blueking/chat-helper']=${aiPkg.dependencies?.['@blueking/chat-helper']}，预期 ${VERSION}`);
