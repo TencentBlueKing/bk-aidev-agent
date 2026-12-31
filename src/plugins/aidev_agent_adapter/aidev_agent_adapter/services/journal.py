@@ -7,6 +7,7 @@ import os
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
+from time import time_ns
 from typing import Any
 
 from ag_ui.core import RunStartedEvent
@@ -174,12 +175,15 @@ class Journal:
         sequence = self.db.execute(
             "SELECT COALESCE(MAX(sequence),0)+1 FROM events WHERE run_id=?", (run_id,)
         ).fetchone()[0]
+        payload = event.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if payload.get("timestamp") is None:
+            payload["timestamp"] = time_ns() // 1_000_000
         envelope = {
             "runId": run_id,
             "threadId": row[0],
             "sequence": sequence,
             "eventId": f"{run_id}:{sequence}",
-            "event": event.model_dump(mode="json", by_alias=True, exclude_none=True),
+            "event": payload,
         }
         self.db.execute("INSERT INTO events VALUES (?,?,?)", (run_id, sequence, json.dumps(envelope)))
         if terminal:
