@@ -708,7 +708,6 @@ ai-chat-container（:data-ai-size="size"）
     v-model="inputValue"
     v-model:selected-model="selectedModel"
     :messages="messages"
-    message-status="complete"
     :models="models"
     :on-send-message="handleSendMessage"
     @model-change="handleModelChange"
@@ -717,19 +716,28 @@ ai-chat-container（:data-ai-size="size"）
 
 <script setup lang="ts">
   import { ref } from 'vue';
-  import { ChatContainer, type IModelOption, type Message, type TagSchema } from '@blueking/chat-x';
+  import { ChatContainer, type IModelOption, type Message } from '@blueking/chat-x';
 
   const inputValue = ref('');
   const messages = ref<Message[]>([]);
-  // models 由接入方提供，示例中包含 llm_name 为 DeepSeek 的模型。
-  const { models } = defineProps<{ models: IModelOption[] }>();
+  const defaults = {
+    llm_type: 'chat.completion',
+    max_token_size: 4096,
+    space_auth_mode: 'PUBLIC',
+    user_auth_mode: 'PUBLIC',
+  };
+  const models: IModelOption[] = [
+    { ...defaults, id: 1, llm_code: 'gpt-4', llm_name: 'GPT-4', property: { support_thinking: true } },
+    { ...defaults, id: 2, llm_code: 'claude-3', llm_name: 'Claude 3', property: { support_thinking_quick: true } },
+    { ...defaults, id: 3, llm_code: 'deepseek', llm_name: 'DeepSeek', property: { support_vision: true } },
+  ];
   const selectedModel = ref('DeepSeek');
 
-  const handleSendMessage = async (content: string, docSchema: TagSchema) => {
-    // 发送时可读取 selectedModel.value
+  const handleSendMessage = async () => {
+    console.log('本次使用的模型', selectedModel.value);
   };
   const handleModelChange = (model: IModelOption) => {
-    console.log('切换模型:', model);
+    console.log('选中模型', model);
   };
 </script>
 ```
