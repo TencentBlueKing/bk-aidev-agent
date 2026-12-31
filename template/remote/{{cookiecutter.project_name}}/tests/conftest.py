@@ -24,6 +24,9 @@ os.environ.setdefault("BKPAAS_APP_SECRET", "demo-secret")
 
 if not settings.configured:
     settings.configure(
+        RUN_VER="open",
+        BK_LOGIN_URL="https://login.example.com",
+        BK_LOGIN_INNER_URL="https://login.example.com",
         APP_CODE="demo-craw-agent",
         SECRET_KEY="demo-secret",
         BK_APP_CODE="demo-craw-agent",

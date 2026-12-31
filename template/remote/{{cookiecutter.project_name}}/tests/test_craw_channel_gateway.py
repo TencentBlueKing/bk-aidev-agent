@@ -322,7 +322,7 @@ def test_template_security_surface_routes_and_config():
     assert 'include("aidev_bkplugin.openapi.urls")' not in openapi_urls
     assert "OpenapiAgentAbilitiesViewSet" not in openapi_urls
     assert "OpenapiCrawAbilitiesViewSet" in openapi_urls
-    assert '_router.register("abilities", OpenapiCrawAbilitiesViewSet, "abilities")' in openapi_urls
+    assert '"agent/abilities/"' in openapi_urls
     assert 'include("aidev_bkplugin.private.urls")' not in private_urls
     assert "PrivatePingViewSet" not in private_urls
     assert "PrivateCrawPingViewSet" in private_urls

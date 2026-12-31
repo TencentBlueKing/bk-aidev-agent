@@ -18,7 +18,6 @@ from aidev_agent.services.sandbox_pv_files import (
     SandboxFileInvalidArgumentError,
     normalize_session_pv_path,
 )
-from aidev_bkplugin.openapi.views import OpenapiPluginViewSet
 from aidev_bkplugin.packages.apigw.permissions import ApigwPermission
 from aidev_bkplugin.packages.drf.exception import (
     record_client_error_on_span,
@@ -510,12 +509,6 @@ class CrawChatCompletionViewSet(PluginViewSet):
                 "run_id": run_id,
             }
         )
-
-
-class OpenapiCrawChatCompletionViewSet(OpenapiPluginViewSet, CrawChatCompletionViewSet):
-    """应用态 OpenAPI 薄壳对话入口：经 APIGW 验签并要求已验证用户身份。"""
-
-    allow_header_access_token = True
 
 
 class PrivateCrawChatCompletionViewSet(PrivatePluginViewSet, CrawChatCompletionViewSet):
