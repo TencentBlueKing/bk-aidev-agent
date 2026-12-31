@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from http.client import HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
@@ -125,7 +125,7 @@ def download(offer):
     if not parse_version(version) or parse_version(version) <= parse_version(CURRENT_VERSION):
         raise ValueError("not an upgrade")
     url = urlsplit(offer["url"])
-    if url.scheme != "https" or not url.hostname or url.username or url.fragment:
+    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.fragment:
         raise ValueError("invalid URL")
     path = ROOT / "bundle" / (version + ".zip")
     if path.exists() or path.is_symlink():
@@ -141,9 +141,10 @@ def download(offer):
             other.unlink()
     part = path.with_suffix(".part")
     try:
-        connection = HTTPSConnection(url.hostname, url.port, timeout=30)
+        transport = HTTPSConnection if url.scheme == "https" else HTTPConnection
+        connection = transport(url.hostname, url.port, timeout=30)
         try:
-            connection.request("GET", url.path + ("?" + url.query if url.query else ""))
+            connection.request("GET", (url.path or "/") + ("?" + url.query if url.query else ""))
             with connection.getresponse() as response:
                 if response.status != 200:
                     raise ValueError("download failed")
