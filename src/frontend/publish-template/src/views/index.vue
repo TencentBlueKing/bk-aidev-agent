@@ -29,7 +29,7 @@
           </router-link>
         </section>
         <section class="user-name" style="font-size: 14px; color: #7b7d8a">
-          {{ userName }}
+          <bk-user-display-name :user-id="userName"></bk-user-display-name>
         </section>
       </section>
     </template>
