@@ -12,7 +12,7 @@
 - 首次从核心三包 `3.2.0-beta.8`、ai 的 chat-x peer 和 web 三项 devDependencies `3.2.0-beta.7`、插件及两个内置模板 pin `3.2.0b8` 收敛到 `3.2.0-beta.9` / `3.2.0b9`。ai 的两个 SDK dependencies 保留 `workspace:*`，打包时展开为精确版本。此后要求原版本对齐；ai 若声明 `peerDependencies['@blueking/chat-x']` 则必须等于三包版本，未声明时表单不会补回。
 - docs 按 `web/package.json` 自己的预发布序列计算。以首批为例，`3.2.1-beta.3` → `3.2.1-beta.4`，若已占用则依次尝试 .5 等，最多 100 次。正式版基线没有安全的自动递增规则，停止。版本在准备时固定，重试不重新选版。
 - 表单启动时的 `github.sha` 为 B。prepare 将版本清单和锁文件变更提交到兼容的 develop 最新提交，得到准备提交 P。reserve 在上游 develop 调度四个子运行，核实四个真实 `head_sha` 一致后才授权。这个提交是发布来源 **S**。通常 S 等于 P。若排队期间仅合入 Adapter 等无关改动，S 可以是 P 的后继。每个子运行的 workflow、checkout、构建、OIDC 和证据都固定在 S。
-- S 的 web importer 保留精确 specifier，三个 resolution 临时链接到同一工作区，并保留上一版 registry 快照。准备前检查旧摘要和依赖图，两套工作区分别冻结校验。docs 构建前根据三个已验收的 tarball 更新 web 解析、包条目、已声明的 peer、快照和 SHA-512，执行冻结安装。只有 SDK 版本和摘要可变，若外部依赖图发生变化，先在普通开发 PR 中处理依赖升级。最终回写 job 从干净的 S 重算，只能提交 `src/frontend/pnpm-lock.yaml`。没有 push 发布入口。
+- S 的 web importer 保留精确 specifier，三个 resolution 临时链接到同一工作区，并保留上一版 registry 快照。准备前检查旧摘要和依赖图，两套工作区分别冻结校验。docs 构建前根据三个已验收的 tarball 更新 web 解析、包条目、已声明的 peer、快照和 SHA-512，执行冻结安装。只有 SDK 版本和摘要可变；外部依赖图发生变化时，须先在普通开发 PR 更新 `src/frontend/pnpm-lock.yaml` 并通过冻结校验，表单刷新 SDK 快照时沿用锁文件里已有的外部解析，不会自行升级外部依赖。最终回写 job 从干净的 S 重算，只能提交 `src/frontend/pnpm-lock.yaml`。没有 push 发布入口。
 
 文档站的导航和版本徽标读取 `web/package.json` 中三个 SDK 的精确依赖。通用安装命令只写包名，发布时不改 README、Wiki、示例或更新日志。builtin 和 remote 模板的 `aidev-ai-blueking` 依赖按同一 Python 版本更新。
 
