@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import logging
+import time
 import weakref
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
@@ -23,6 +24,7 @@ class SessionManager:
         self._unrecoverable: set[str] = set()
         self._on_session_bound: Callable[[str, str, str], Any] | None = None
         self._closed = False
+        self.last_finished_at = time.monotonic()
         self._locks = weakref.WeakValueDictionary()
 
     @asynccontextmanager
@@ -38,6 +40,7 @@ class SessionManager:
         def finished(done: asyncio.Task) -> None:
             if self._tasks.get(run_id) is done:
                 self._tasks.pop(run_id)
+                self.last_finished_at = time.monotonic()
                 if done.cancelled() and done in self._stop_requests:
                     self.journal.abort(run_id, "CANCELLED_BEFORE_DISPATCH", "Request cancelled before dispatch")
 

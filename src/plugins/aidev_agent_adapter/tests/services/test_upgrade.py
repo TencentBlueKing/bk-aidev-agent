@@ -377,3 +377,10 @@ async def test_upgrade_only_carries_dispatch_trace_across_exec(settings, tmp_pat
     launcher = registry.get_runtime_launcher(settings.engine)
     await launcher.supervise_with_checkpoints(settings, None, "binary", None, generation_fn=generation)
     assert generation.call_args.args[4:6] == ({}, {"traceparent": parent})
+
+
+def test_supervised_runner_never_uses_legacy_pip_upgrade(monkeypatch):
+    monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
+    assert not upgrade.should_upgrade("0.2.93rc95", current="0.2.93rc94")
+    monkeypatch.delenv("AIDEV_ADAPTER_SUPERVISED")
+    assert upgrade.should_upgrade("0.2.93rc95", current="0.2.93rc94")

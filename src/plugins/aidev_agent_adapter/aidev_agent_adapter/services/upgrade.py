@@ -91,7 +91,8 @@ def parse_version(raw: str | None) -> tuple[int, int, int, int, int] | None:
 
 def should_upgrade(target: str | None, *, current: str | None = None) -> bool:
     """仅当目标版本严格高于当前版本时才执行升级；非法目标版本交由安装阶段显式拒绝。"""
-    if not target:
+    # 守护模式只允许通过本地许可切换，不能由启动提示或旧版 WS 指令触发 pip。
+    if not target or os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1":
         return False
     active = CURRENT_VERSION if current is None else current
     if target == active:

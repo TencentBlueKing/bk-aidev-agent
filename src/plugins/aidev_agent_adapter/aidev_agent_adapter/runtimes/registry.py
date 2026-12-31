@@ -12,7 +12,7 @@ from ..packages import handoff_v1
 from ..packages.isolation import clear_runner_ticket, harden_process, store_runner_ticket
 from ..packages.storage import write_private
 from ..protocols.models import load_settings
-from ..services import upgrade
+from ..services import lifecycle, upgrade
 from ..telemetry import progress
 
 
@@ -104,6 +104,8 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
 
 async def _launch_from_env() -> None:
     raw_profile = os.environ.pop("AIDEV_ADAPTER_CONFIG")
+    if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1":
+        raw_profile = json.dumps(lifecycle.restore_profile(json.loads(raw_profile)))
     raw_ticket = os.environ.pop("CHANNEL_RUNNER_TICKET")
     store_runner_ticket(raw_ticket)
     os.environ.pop("CHANNEL_RUNNER_TICKET_FILE", None)
