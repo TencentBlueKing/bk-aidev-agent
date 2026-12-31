@@ -146,7 +146,7 @@ EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
 
 ADAPTER_MANIFEST_REL_PATH = Path("template/adapter/manifest.json")
 ADAPTER_PYPROJECT_REL_PATH = Path("src/plugins/aidev_agent_adapter/pyproject.toml")
-ADAPTER_TEMPLATE_VERSION_REL_PATH = Path("template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION")
+ADAPTER_TEMPLATE_VERSION_REL_PATH = Path("template/adapter/VERSION")
 
 DEFAULT_TEMPLATES: tuple[str, ...] = ("builtin", "remote")
 _SAFE_VERSION_RE = re.compile(
@@ -329,7 +329,7 @@ def read_adapter_version(repo_root: Path) -> str:
 
 
 def adapter_manifest(version: str) -> dict[str, object]:
-    # adapter 是发行元数据目录，不参与 Cookiecutter 模板选择。旧版 remote 仍读取单行 ADAPTER_VERSION。
+    # adapter 是发行元数据目录，不参与 Cookiecutter 模板选择。
     return {"schema_version": 1, "default_impl": "python", "python": {"version": version}}
 
 
@@ -343,9 +343,9 @@ def _unique_manifest_fields(pairs: list[tuple[str, object]]) -> dict[str, object
 def check_adapter_version_consistency(repo_root: Path) -> str:
     source_version = read_adapter_version(repo_root)
     template_version_path = repo_root / ADAPTER_TEMPLATE_VERSION_REL_PATH
-    if not template_version_path.exists():
+    if not template_version_path.is_file():
         raise ValueError(f"Missing template adapter version file: {ADAPTER_TEMPLATE_VERSION_REL_PATH.as_posix()}")
-    template_version = template_version_path.read_text(encoding="utf-8").strip()
+    template_version = template_version_path.read_text(encoding="utf-8").removesuffix("\n")
     validate_adapter_version(template_version)
     if template_version != source_version:
         raise ValueError(
@@ -369,9 +369,9 @@ def sync_template_adapter_version(repo_root: Path, adapter_version: str | None =
         read_adapter_version(repo_root) if adapter_version is None else validate_adapter_version(adapter_version)
     )
     template_version_path = repo_root / ADAPTER_TEMPLATE_VERSION_REL_PATH
+    template_version_path.parent.mkdir(parents=True, exist_ok=True)
     template_version_path.write_text(f"{source_version}\n", encoding="utf-8")
     manifest_path = repo_root / ADAPTER_MANIFEST_REL_PATH
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(adapter_manifest(source_version), indent=2) + "\n", encoding="utf-8")
     return source_version, ADAPTER_TEMPLATE_VERSION_REL_PATH
 
@@ -416,12 +416,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--check-adapter-version",
         action="store_true",
-        help="Check that ADAPTER_VERSION and adapter/manifest.json match src/plugins/aidev_agent_adapter/pyproject.toml.",
+        help="Check that adapter/VERSION and adapter/manifest.json match src/plugins/aidev_agent_adapter/pyproject.toml.",
     )
     parser.add_argument(
         "--sync-adapter-version",
         action="store_true",
-        help="Sync ADAPTER_VERSION and adapter/manifest.json from src/plugins/aidev_agent_adapter/pyproject.toml.",
+        help="Sync adapter/VERSION and adapter/manifest.json from src/plugins/aidev_agent_adapter/pyproject.toml.",
     )
     return parser.parse_args()
 

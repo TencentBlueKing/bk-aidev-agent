@@ -143,7 +143,7 @@ def create_repo_fixture(repo_root: Path) -> None:
         """2.0.0rc12""",
     )
     write_file(
-        repo_root / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION",
+        repo_root / "template/adapter/VERSION",
         """0.2.89\n""",
     )
 
@@ -166,7 +166,7 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
         "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
         "template/remote/{{cookiecutter.project_name}}/VERSION",
-        "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION",
+        "template/adapter/VERSION",
         "template/adapter/manifest.json",
     }
     assert 'version = "2.0.0b1"' in (repo_root / "src/agent/pyproject.toml").read_text(encoding="utf-8")
@@ -344,7 +344,7 @@ def test_sync_template_sdk_versions_supports_selected_templates(tmp_path):
     assert {path.as_posix() for path in updated_files} == {
         "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
-        "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION",
+        "template/adapter/VERSION",
         "template/adapter/manifest.json",
     }
     for filename in ("pyproject.toml", "requirements.txt"):
@@ -376,7 +376,7 @@ def _set_adapter_fixture(
         version = "{pyproject_version}"
         """,
     )
-    adapter_version_file = repo_root / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION"
+    adapter_version_file = repo_root / "template/adapter/VERSION"
     if template_version is None:
         adapter_version_file.unlink(missing_ok=True)
     else:
@@ -394,7 +394,7 @@ def test_real_repo_adapter_version_matches_template():
 def test_bulk_release_version_reads_adapter_version_from_pyproject_even_with_builtin_only(
     tmp_path, monkeypatch, capsys, initial_template_version
 ):
-    """不传 adapter 参数，批量发版直接读取 aidev_agent_adapter/pyproject.toml 写入 remote/ADAPTER_VERSION"""
+    """不传 adapter 参数，批量发版直接读取 aidev_agent_adapter/pyproject.toml 写入 adapter/VERSION"""
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
     create_repo_fixture(repo_root)
@@ -410,7 +410,7 @@ def test_bulk_release_version_reads_adapter_version_from_pyproject_even_with_bui
     assert (repo_root / "template/builtin/{{cookiecutter.project_name}}/VERSION").read_text(
         encoding="utf-8"
     ) == "3.2.0rc305"
-    # 仅选 builtin 时，remote 的 SDK 版本保持原样，ADAPTER_VERSION 直接从源包 pyproject.toml 同步
+    # 仅选 builtin 时，remote 的 SDK 版本保持原样，adapter/VERSION 直接从源包 pyproject.toml 同步
     assert (repo_root / "template/remote/{{cookiecutter.project_name}}/VERSION").read_text(
         encoding="utf-8"
     ) == "2.0.0rc12"
@@ -518,9 +518,7 @@ def test_sync_adapter_version_cli_fails_on_invalid_source_version(tmp_path, monk
     monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
     assert module.main() == 1
     assert "Error:" in capsys.readouterr().out
-    assert (repo_root / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION").read_text(
-        encoding="utf-8"
-    ).strip() == "0.2.89"
+    assert (repo_root / "template/adapter/VERSION").read_text(encoding="utf-8").strip() == "0.2.89"
 
 
 @pytest.mark.parametrize("bad_version", ['1.0.0"\nmalicious="1', "1.0.0;rm -rf /", "invalid-ver"])
@@ -579,3 +577,37 @@ def test_builtin_sdk_sync_skips_adapter(tmp_path):
     assert (tmp_path / module.ADAPTER_TEMPLATE_VERSION_REL_PATH).read_text() == "0.2.89\n"
     with pytest.raises(ValueError, match="Unknown template"):
         module.parse_templates("adapter")
+
+
+def test_sync_creates_shared_metadata_without_remote(tmp_path):
+    module = load_update_versions_module()
+    write_file(tmp_path / module.ADAPTER_PYPROJECT_REL_PATH, '[project]\nversion = "0.2.93rc333"')
+    module.sync_template_adapter_version(tmp_path)
+    assert module.check_adapter_version_consistency(tmp_path) == "0.2.93rc333"
+    assert not (tmp_path / "template/remote").exists()
+    assert not (
+        Path(__file__).resolve().parents[4] / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION"
+    ).exists()
+
+
+@pytest.mark.parametrize("invalid", [" 0.2.89", "0.2.89 ", "0.2.89\n\n", "0.2.89\n1.0.0"])
+def test_shared_version_check_rejects_noncanonical_content(tmp_path, invalid):
+    module = load_update_versions_module()
+    create_repo_fixture(tmp_path)
+    module.sync_template_adapter_version(tmp_path)
+    shared = tmp_path / module.ADAPTER_TEMPLATE_VERSION_REL_PATH
+    shared.write_text(invalid)
+    with pytest.raises(ValueError):
+        module.check_adapter_version_consistency(tmp_path)
+    assert shared.read_text() == invalid
+
+
+def test_release_ignores_legacy_remote_version(tmp_path):
+    module = load_update_versions_module()
+    create_repo_fixture(tmp_path)
+    legacy = tmp_path / "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION"
+    write_file(legacy, "9.9.9")
+    _set_adapter_fixture(tmp_path, "0.2.93rc333", None)
+    module.update_repo_versions(tmp_path, "3.2.0", templates="builtin")
+    assert legacy.read_text() == "9.9.9"
+    assert module.check_adapter_version_consistency(tmp_path) == "0.2.93rc333"
