@@ -4,7 +4,7 @@
 
 在上游 [Actions → Release frontend candidates](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/frontend-release.yml) 点 **Run workflow**，分支选 `develop`，唯一字段 `version` 填本次 SDK 目标版本。发布期间可照常合入无关 PR，按需完成环境和 PR 审批。不要单独运行四个 Internal publish 工作流。无需手工改版本、提交、填 SHA、传 run ID 或刷新锁文件。
 
-**可见性**　四个 npm 包都公开发布到 `rel-<表单 run ID>-stage`。候选可以按精确版本安装。不会移动 `beta`、`rc`、`latest` 等标签，`promote-npm-dist-tag.yml` 仍只读。**PyPI 上传会立即公开**，没有对应的候选标签或事务回滚。下游步骤失败不会撤回已发文件。
+**可见性**　四个 npm 包都公开发布到 `rel-<表单 run ID>-stage`。候选可以按精确版本安装。候选表单不会移动 `beta`、`rc`、`latest` 等标签。正式提升须另走下文的人工审批。**PyPI 上传会立即公开**，没有对应的候选标签或事务回滚。下游步骤失败不会撤回已发文件。
 
 ## 版本与源提交
 
@@ -68,6 +68,39 @@ GitHub 调度接受分支或标签。reserve 连续调度四个 develop 工作�
 - **PyPI 部分上传**　只下载本 run 原始构建物和历次上传记录。`.json` 为成功回执，`.pending` 代表已收 200 待核实，重跑只回读该文件。`.unknown` 表示响应丢失或不明，停止自动恢复。确认已上传的文件后，只补传明确未上传的缺件。重复上传、标识或摘要冲突、额外文件、缺少原回执或构建物均须停止核查。不可覆盖、删除或用重建产物替换。
 - **锁回写失败**　四包已发，单独重跑原表单失败的 writeback 即可，无需重发。若发布输入或锁文件发生冲突，或提交树、批次、证据不匹配，流程拒写。维护者应核查差异，按正常 PR 审核解决冲突，禁止强推、混用批次或手动改正式标签。
 
+## 正式提升 npm dist-tag
+
+### 一次性配置
+
+由包维护者逐包在 npm Settings → Trusted publishing **新增** GitHub Actions 绑定。组织填 `TencentBlueKing`，仓库填 `bk-aidev-agent`，环境填 `npm-release`，workflow 只填文件名。保留下表原绑定的直接发布权限。新绑定勾选 **Allow npm dist-tag**，不开启直接 `npm publish`。不要删除或替换原绑定。
+
+| npm 包 | 保留 publish 绑定 | 新增 dist-tag 绑定 |
+| --- | --- | --- |
+| @blueking/chat-helper | publish-chat-helper.yml | promote-npm-dist-tag.yml |
+| @blueking/chat-x | publish-chat-x.yml | promote-npm-dist-tag.yml |
+| @blueking/ai-blueking | publish-ai-blueking.yml | promote-npm-dist-tag.yml |
+| ai-blueking-docs | publish-ai-blueking-docs.yml | promote-npm-dist-tag.yml |
+
+[npm 的 OIDC dist-tag 权限](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing)独立于直接发布，默认关闭。每包最多 10 个绑定，npm stage publish 是平台基础权限。使用 GitHub 托管 runner、Node 24 和 npm 11.21.3（11.x 至少 11.21.0）。无需 npm 长效凭据，公开标签查询或 whoami 不能证明写权限。
+
+保护上游 develop，限制能修改工作流和发布脚本的人员。按 [GitHub 环境保护](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) 为 `npm-release` 选择 Selected branches and tags，只允许 **branch** `develop`，不添加 tag 规则。指定独立 required reviewers，防止自审，禁止管理员绕过。仅提升的 write job 申请 `id-token: write`，两个 job 都只有 `actions: read` 和 `contents: read` 的仓库权限。提升与候选写 job 共用 `npm-release-write`，按 [queue: max](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency) 串行，最多 100 个等待项，超限的新请求会取消。不要靠提交顺序推断执行次序。
+
+### 操作
+
+1. 在上游 [Actions → Promote npm dist-tags](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/promote-npm-dist-tag.yml) 选 **Run workflow → develop**。填成功的候选**表单** `batch_id`，选 `target_tag`，保持 `mode=plan`，`confirm` 留空。不能输入子运行、版本、SHA 或 stage。四包必须全部匹配渠道，`latest` 只接受稳定版，`beta`、`rc` 分别只接受 `-beta.N`、`-rc.N`。docs 用 S 的独立版本，若渠道不同则整批停止。
+2. 核对 Summary 的 B、P、S、子运行和 attempt、四包摘要、完整标签快照和 PLAN。确认业务授权及四个 npm 绑定后，再从 develop 新开一次，填相同批次和渠道，`mode=write`，`confirm` 精确填写 `PROMOTE <batch_id> TO <target_tag>`。此运行先重新生成只读计划。审批人必须核对**本次**计划与预期一致再批准环境。审批后若 develop、证据或标签快照发生变化，停止并重新计划。
+3. 例，批次 `51488430971` 选 `beta`，确认串 `PROMOTE 51488430971 TO beta`。预期三个 SDK 的 beta 从 `3.2.0-beta.8` 到 `3.2.0-beta.11`，docs 从 `3.2.1-beta.3` 到 `3.2.1-beta.6`。先逐包更新目标，再清理四处 `rel-51488430971-stage`。回读验证其余标签（含失败批次的 stage）保持不变。无需重发 npm 或 PyPI。此例同样受证据保留期和实时校验约束。
+
+信任依据是上游受保护分支上的同批授权和 GitHub [运行记录](https://docs.github.com/en/rest/actions/workflow-jobs)、[不可变归档及摘要](https://docs.github.com/en/rest/actions/artifacts)，不依赖未验签的 provenance 文本。只接受统一授权协议生效后的表单。核对 B → 准备提交 P → S → 当前 develop、批次 prepare 和 lock 提交、授权内容与四个精确子 ID。要求原构建、原发布和当前验收的归档绑定正确的 run、SHA、成功上传步骤和时间窗。原授权或写入可来自较早 attempt，验收必须对应当前成功 attempt，子运行不能晚于表单验收。只读 job 按 GitHub SHA-256 验证 ZIP，核对记录、tgz 内清单和 registry 实物 SHA-512，不安装候选。写 job 重新查询授权、运行、归档 ID 和摘要、版本、npm 实物及标签并重算计划指纹，不解包 Actions 归档。缺失、过期、混批、旧协议或 stage 不符均拒绝。证据无法恢复时必须以新版本重新完成候选流程。
+
+### 提升中断与恢复
+
+- **先停写**。取消、超时、断连均可能发生在服务端生效之后。保留 plan 和 write 日志，暂停同包手工变更，查清排队请求。按四包的 `before`、PLAN、ISSUE、VERIFIED、RESTORED 与 UNRESOLVED 逐项列出包、标签、原值、预期和现值。`null` 表示标签不存在。强制取消可能没有回滚日志，即使最后一项没有 VERIFIED 也要查。
+- **重新取证**。对四个包逐个运行只读的 `npm dist-tag ls <包名> --registry=https://registry.npmjs.org/`，等待可见性稳定，核对精确版本和摘要。网络异常、先旧值后超时或发现第三方改写时不要盲目重发。正常失败会逆序独立复查已发命令，仅当前仍等于本次写入值才恢复原值，原来不存在才移除。回滚也会回读，无法确认的项目交人工复核。npm 没有跨包事务或标签条件写，读取与写入间的竞态、相同值被别人重写、缓存或延迟生效都无法完全排除。
+- **按实况处理**。全部目标已对齐且四个 stage 已清理时仅复核留档。若四个 stage 仍正确，可重新 plan，已对齐的目标会跳过，重新授权后新开 write。禁止重跑旧 write。若只清理了一部分或有未知项，流程拒绝继续。由维护者根据原快照、写入日志和 registry 审计确认归属后另行审批恢复，先逆序还原确属本次删除的 stage，再逆序恢复确属本次变更的目标。每项写前重新比对，出现其它值立即停止，写后再次回读全部四包，不能把同名候选手工改绑到别的批次。
+
 ## 本地回归
 
-在仓库根目录运行 `node --test scripts/*.test.mjs` 和 `actionlint .github/workflows/frontend-release.yml .github/workflows/publish-*.yml .github/workflows/promote-npm-dist-tag.yml`。隔离演练使用临时 Git 仓库和模拟的 Actions、npm、PyPI，不验证线上权限、真实 OIDC 或注册表写入。当前 ChatBot 冒烟覆盖公开挂载和渲染，首次引入 features 接口时应同步增加可见行为正反例。
+在仓库根目录运行 `node --test scripts/*.test.mjs` 和 `test-frontend-release.yml` 的 actionlint 命令。固定的 v1.7.12 尚不认识 queue，CI 仅忽略该键的旧语法误报，另用测试校验队列值。隔离演练使用临时 Git 仓库和模拟的 Actions、npm、PyPI，不验证线上权限、真实 OIDC 或注册表写入。当前 ChatBot 冒烟覆盖公开挂载和渲染，首次引入 features 接口时应同步增加可见行为正反例。
+
+本地只读核验需要最新上游 develop 完整历史、Node 24、已具备上游只读权限的 gh、tar 和 unzip。例如 `BATCH_ID=51488430971 TARGET_TAG=beta node scripts/promote_npm_dist_tags.mjs plan`。本地不支持写入。
