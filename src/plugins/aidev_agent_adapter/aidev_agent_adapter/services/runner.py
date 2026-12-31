@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import random
+import subprocess
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
@@ -18,7 +19,7 @@ from pydantic import SecretStr
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
-from . import upgrade
+from . import lifecycle, upgrade
 from .adapter import Adapter
 from .managed import registration_settings as _registration_settings
 from .managed import reuse_configuration
@@ -190,6 +191,9 @@ async def _serve_multiplexed_runner(
     session_binding_ack: bool = False,
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict[str, Any] | None:
+    control = lifecycle.Lifecycle(epoch, adapter)
+    preparing = None
+    verifying = False
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
     senders: dict[str, asyncio.Task] = {}
@@ -271,12 +275,20 @@ async def _serve_multiplexed_runner(
                 windows.pop(key)
                 bindings.pop(key, None)
 
+    async def prepare_candidate(frame):
+        await control.prepare(frame)
+        if control.candidate:
+            await control.tick(writer)
+
     async def heartbeat_loop() -> None:
         if relay:
             await _send_relay_spans_multiplex(writer, epoch)
+        if control.enabled:
+            await writer.send_control("runner.heartbeat", epoch=epoch, check_adapter=await control.tick(writer))
         while True:
             await asyncio.sleep(HEARTBEAT_INTERVAL)
-            await writer.send_control("runner.heartbeat", epoch=epoch)
+            check = control.enabled and not verifying and await control.tick(writer)
+            await writer.send_control("runner.heartbeat", epoch=epoch, **({"check_adapter": True} if check else {}))
             if relay:
                 await _send_relay_spans_multiplex(writer, epoch)
 
@@ -306,6 +318,30 @@ async def _serve_multiplexed_runner(
                 logger.warning("Ignoring non-object Runner control frame")
                 continue
             kind = frame.get("type")
+            if control.enabled and frame.get("epoch") == epoch:
+                if kind == "adapter.check":
+                    await writer.send_control("runner.heartbeat", epoch=epoch, check_adapter=True)
+                    continue
+                if kind == "adapter.offer":
+                    if not control.pending and (preparing is None or preparing.done()):
+                        preparing = asyncio.create_task(prepare_candidate(frame))
+                    continue
+                if kind == "adapter.decision":
+                    verifying = True
+                    try:
+                        if await asyncio.to_thread(control.accept, frame.get("permit")):
+                            raise SystemExit(0)
+                    except (OSError, TimeoutError, subprocess.SubprocessError):
+                        logger.warning("Adapter permit persistence failed")
+                    finally:
+                        verifying = False
+                    if frame.get("permit"):
+                        await writer.send_control(
+                            "adapter.abort", epoch=epoch, operation=frame["permit"]["claims"]["operation"]
+                        )
+                    continue
+                if kind in {"chat.submit", "chat.resume"}:
+                    control.idle = time.monotonic()
             if kind == "adapter.upgrade" and frame.get("epoch") == epoch:
                 target = frame.get("version")
                 if not upgrade.should_upgrade(target):
@@ -340,6 +376,8 @@ async def _serve_multiplexed_runner(
                 raise upgrade.RestartAdapter(directory, adapter.settings, reload, carrier)
             if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
                 try:
+                    if control.enabled and frame.get("reuse_runner_credential") is True:
+                        frame["access_token"] = adapter.settings.access_token.get_secret_value()
                     change = ReloadConfiguration.model_validate(frame).for_runner(adapter.settings.version)
                     if change["generation"] <= adapter.settings.generation:
                         logger.info("Ignoring stale configuration generation")
@@ -450,6 +488,9 @@ async def _serve_multiplexed_runner(
             senders[session] = task
             task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
     finally:
+        if preparing:
+            preparing.cancel()
+            await asyncio.gather(preparing, return_exceptions=True)
         if callable(set_bound_cb):
             set_bound_cb(None)
         tasks = [
@@ -548,6 +589,7 @@ async def serve_runner(
                                 sandbox_id=sandbox_id,
                                 session_multiplex=True,
                                 adapter_version=upgrade.CURRENT_VERSION,
+                                **lifecycle.registration(),
                                 combined_update=True,
                                 agent_version=selected.version,
                                 **({"credential_refresh": True} if on_credential_refresh is not None else {}),
@@ -568,8 +610,11 @@ async def serve_runner(
                                 **carrier,
                             )
                             ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
+                            if ready.get("type") == "adapter.rollback":
+                                lifecycle.rollback(ready)
                             if ready.get("type") != "runner.ready":
                                 raise ValueError("runner registration rejected")
+                        lifecycle.confirm(ready, selected)
                         if pending is not None:
                             if not on_credential_refresh(pending["access_token"], pending["credential_version"]):
                                 return pending
