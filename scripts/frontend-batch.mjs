@@ -88,9 +88,13 @@ export function prepare(root, { version, docs }) {
   assert(packages.every((pkg) => pkg.version === previous));
   const web = readJson(files.web);
   assert.equal(web.name, 'ai-blueking-docs');
-  const peer = packages[2].peerDependencies['@blueking/chat-x'];
-  assert(peer === previous || (previous === '3.2.0-beta.8' && peer === '3.2.0-beta.7'), 'Unexpected peer drift');
-  for (const name of sdk) assert.equal(web.devDependencies[name], peer);
+  const peer = packages[2].peerDependencies?.['@blueking/chat-x'];
+  assert(
+    peer === undefined || peer === previous || (previous === '3.2.0-beta.8' && peer === '3.2.0-beta.7'),
+    'Unexpected peer drift',
+  );
+  const webVersion = peer ?? previous;
+  for (const name of sdk) assert.equal(web.devDependencies[name], webVersion);
   for (const name of sdk.slice(0, 2)) assert.equal(packages[2].dependencies[name], 'workspace:*');
   const py = toPythonVersion(previous);
   for (const [file, pattern] of [
@@ -105,8 +109,8 @@ export function prepare(root, { version, docs }) {
       [py],
     );
   const before = readFileSync(files.lockfile, 'utf8');
-  webResolutions(before, peer, (name, value) => {
-    assert(value.split('(')[0] === peer || value === link(name), 'Unexpected web resolution');
+  webResolutions(before, webVersion, (name, value) => {
+    assert(value.split('(')[0] === webVersion || value === link(name), 'Unexpected web resolution');
     return value;
   });
   const result = prepareReleaseConfig(root, version);
