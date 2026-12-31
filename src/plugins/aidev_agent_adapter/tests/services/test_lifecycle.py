@@ -157,7 +157,7 @@ async def test_prefetch_cache(case, tmp_path, monkeypatch, scheme):
         dict(
             version="9.9.9",
             sha256=hashlib.sha256(data).hexdigest(),
-            url=f"{scheme}://example.com/generic/temporary/pkg",
+            url=f"{scheme}://cdn.example:8080/download/pkg?token=test",
             immediate=True,
         )
     )
@@ -248,7 +248,7 @@ async def test_runner_rejects_trial_via_rollback_frame(tmp_path, monkeypatch, se
         "ftp://example.com/generic/temporary/pkg",
         "http://user@example.com/generic/temporary/pkg",
         "http://example.com/generic/temporary/pkg#fragment",
-        "http://example.com/other/pkg",
+        "http:///missing-host",
     ],
 )
 def test_download_rejects_invalid_url(url):
