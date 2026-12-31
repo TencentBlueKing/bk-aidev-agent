@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from textwrap import dedent
@@ -166,6 +167,7 @@ def test_update_repo_versions_updates_all_target_files(tmp_path):
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
         "template/remote/{{cookiecutter.project_name}}/VERSION",
         "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION",
+        "template/adapter/manifest.json",
     }
     assert 'version = "2.0.0b1"' in (repo_root / "src/agent/pyproject.toml").read_text(encoding="utf-8")
     assert '"aidev-agent>=2.0.0b1"' in (repo_root / "src/plugins/aidev_bkplugin/pyproject.toml").read_text(
@@ -305,6 +307,7 @@ def test_main_updates_only_specified_component_versions(tmp_path, monkeypatch, c
     exit_code = module.main()
 
     assert exit_code == 0
+    assert module.check_adapter_version_consistency(repo_root) == "0.2.89"
     assert 'version = "1.1.0b13"' in (repo_root / "src/agent/pyproject.toml").read_text(encoding="utf-8")
     assert 'version = "3.0.0rc1"' in (repo_root / "src/plugins/aidev_ai_blueking/pyproject.toml").read_text(
         encoding="utf-8"
@@ -342,6 +345,7 @@ def test_sync_template_sdk_versions_supports_selected_templates(tmp_path):
         "template/remote/{{cookiecutter.project_name}}/pyproject.toml",
         "template/remote/{{cookiecutter.project_name}}/requirements.txt",
         "template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION",
+        "template/adapter/manifest.json",
     }
     for filename in ("pyproject.toml", "requirements.txt"):
         remote = repo_root / "template/remote/{{cookiecutter.project_name}}" / filename
@@ -483,7 +487,7 @@ def test_check_adapter_version_cli_fails_on_missing_or_mismatch(tmp_path, monkey
     assert "Error:" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("prerelease_version", ["0.2.90a1", "0.2.90b2", "0.2.90rc1"])
+@pytest.mark.parametrize("prerelease_version", ["0.2.90a1", "0.2.90b2", "0.2.90rc1", "0.2.93rc333"])
 def test_sync_and_check_adapter_version_accepts_prerelease_suffixes(tmp_path, monkeypatch, capsys, prerelease_version):
     module = load_update_versions_module()
     repo_root = tmp_path / "repo"
@@ -492,6 +496,12 @@ def test_sync_and_check_adapter_version_accepts_prerelease_suffixes(tmp_path, mo
 
     monkeypatch.setattr(sys, "argv", ["update_versions.py", "--sync-adapter-version", "--repo-root", str(repo_root)])
     assert module.main() == 0
+    assert json.loads((repo_root / "template/adapter/manifest.json").read_text()) == {
+        "schema_version": 1,
+        "default_impl": "python",
+        "python": {"version": prerelease_version},
+    }
+    assert (repo_root / module.ADAPTER_TEMPLATE_VERSION_REL_PATH).read_text() == prerelease_version + "\n"
     assert module.check_adapter_version_consistency(repo_root) == prerelease_version
 
     monkeypatch.setattr(sys, "argv", ["update_versions.py", "--check-adapter-version", "--repo-root", str(repo_root)])
@@ -528,3 +538,44 @@ def test_main_rejects_invalid_bulk_version_without_modifying_files(tmp_path, mon
     assert module.main() == 1
     assert "Error:" in capsys.readouterr().out
     assert {path: path.read_bytes() for path in repo_root.rglob("*") if path.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        "{",
+        "[]",
+        "{}",
+        '{"schema_version":1,"default_impl":"python","python":{"version":"0.2.88","version":"0.2.89"}}',
+        '{"schema_version":true,"default_impl":"python","python":{"version":"0.2.89"}}',
+        '{"schema_version":1,"default_impl":"python","python":{"version":"0.2.90"}}',
+        '{"schema_version":1,"default_impl":"python","python":{"version":"0.2.89"},"extra":{}}',
+    ],
+)
+def test_manifest_check_is_read_only_and_sync_repairs(tmp_path, monkeypatch, capsys, invalid):
+    module = load_update_versions_module()
+    create_repo_fixture(tmp_path)
+    manifest = tmp_path / "template/adapter/manifest.json"
+    if invalid is not None:
+        write_file(manifest, invalid)
+    monkeypatch.setattr(sys, "argv", ["update_versions.py", "--check-adapter-version", "--repo-root", str(tmp_path)])
+    assert module.main() == 1
+    assert "manifest.json" in capsys.readouterr().out
+    assert (manifest.read_text() if manifest.exists() else None) == invalid
+    module.sync_template_adapter_version(tmp_path)
+    assert module.main() == 0
+
+
+def test_builtin_sdk_sync_skips_adapter(tmp_path):
+    module = load_update_versions_module()
+    create_repo_fixture(tmp_path)
+    (tmp_path / module.ADAPTER_PYPROJECT_REL_PATH).unlink()
+    manifest = tmp_path / module.ADAPTER_MANIFEST_REL_PATH
+    write_file(manifest, "untouched")
+    _, updated = module.sync_template_sdk_versions(tmp_path, templates="builtin")
+    assert all(path.parts[:2] == ("template", "builtin") for path in updated)
+    assert manifest.read_text() == "untouched"
+    assert (tmp_path / module.ADAPTER_TEMPLATE_VERSION_REL_PATH).read_text() == "0.2.89\n"
+    with pytest.raises(ValueError, match="Unknown template"):
+        module.parse_templates("adapter")

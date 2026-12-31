@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import tomllib
 from collections.abc import Sequence
@@ -143,6 +144,7 @@ TEMPLATE_VERSION_TARGETS: dict[str, set[Path]] = {
 # 这些组件需通过 per-component 参数（如 `aidev_ai_blueking_version=...`）单独发布。
 EXCLUDED_FROM_BULK_UPDATE: set[str] = {"ai_blueking"}
 
+ADAPTER_MANIFEST_REL_PATH = Path("template/adapter/manifest.json")
 ADAPTER_PYPROJECT_REL_PATH = Path("src/plugins/aidev_agent_adapter/pyproject.toml")
 ADAPTER_TEMPLATE_VERSION_REL_PATH = Path("template/remote/{{cookiecutter.project_name}}/ADAPTER_VERSION")
 
@@ -283,9 +285,8 @@ def update_repo_versions(
     file_rules = build_file_rules(repo_root, versions, templates=selected_templates)
     adapter_version = read_adapter_version(repo_root)
     updated_files = apply_file_rules(repo_root, file_rules)
-    _, adapter_path = sync_template_adapter_version(repo_root, adapter_version=adapter_version)
-    if adapter_path not in updated_files:
-        updated_files.append(adapter_path)
+    sync_template_adapter_version(repo_root, adapter_version=adapter_version)
+    updated_files.extend((ADAPTER_TEMPLATE_VERSION_REL_PATH, ADAPTER_MANIFEST_REL_PATH))
     return updated_files
 
 
@@ -317,15 +318,26 @@ def sync_template_sdk_versions(
     adapter_version = read_adapter_version(repo_root) if "remote" in selected_templates else None
     updated_files = apply_file_rules(repo_root, file_rules)
     if adapter_version is not None:
-        _, adapter_path = sync_template_adapter_version(repo_root, adapter_version=adapter_version)
-        if adapter_path not in updated_files:
-            updated_files.append(adapter_path)
+        sync_template_adapter_version(repo_root, adapter_version=adapter_version)
+        updated_files.extend((ADAPTER_TEMPLATE_VERSION_REL_PATH, ADAPTER_MANIFEST_REL_PATH))
     return versions, updated_files
 
 
 def read_adapter_version(repo_root: Path) -> str:
     version = read_project_version(repo_root / ADAPTER_PYPROJECT_REL_PATH)
     return validate_adapter_version(version)
+
+
+def adapter_manifest(version: str) -> dict[str, object]:
+    # adapter 是发行元数据目录，不参与 Cookiecutter 模板选择。旧版 remote 仍读取单行 ADAPTER_VERSION。
+    return {"schema_version": 1, "default_impl": "python", "python": {"version": version}}
+
+
+def _unique_manifest_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate adapter manifest field")
+    return fields
 
 
 def check_adapter_version_consistency(repo_root: Path) -> str:
@@ -340,6 +352,15 @@ def check_adapter_version_consistency(repo_root: Path) -> str:
             f"Adapter version mismatch: {ADAPTER_PYPROJECT_REL_PATH.as_posix()}={source_version!r}, "
             f"{ADAPTER_TEMPLATE_VERSION_REL_PATH.as_posix()}={template_version!r}"
         )
+    manifest_path = repo_root / ADAPTER_MANIFEST_REL_PATH
+    if not manifest_path.is_file():
+        raise ValueError(f"Missing adapter manifest: {ADAPTER_MANIFEST_REL_PATH}")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_manifest_fields)
+    except ValueError as err:
+        raise ValueError(f"Invalid {ADAPTER_MANIFEST_REL_PATH}: {err}") from err
+    if manifest != adapter_manifest(source_version) or type(manifest["schema_version"]) is not int:
+        raise ValueError(f"Invalid {ADAPTER_MANIFEST_REL_PATH}: expected Python adapter {source_version}")
     return source_version
 
 
@@ -349,6 +370,9 @@ def sync_template_adapter_version(repo_root: Path, adapter_version: str | None =
     )
     template_version_path = repo_root / ADAPTER_TEMPLATE_VERSION_REL_PATH
     template_version_path.write_text(f"{source_version}\n", encoding="utf-8")
+    manifest_path = repo_root / ADAPTER_MANIFEST_REL_PATH
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(adapter_manifest(source_version), indent=2) + "\n", encoding="utf-8")
     return source_version, ADAPTER_TEMPLATE_VERSION_REL_PATH
 
 
@@ -392,12 +416,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--check-adapter-version",
         action="store_true",
-        help="Check that template/remote ADAPTER_VERSION matches src/plugins/aidev_agent_adapter/pyproject.toml.",
+        help="Check that ADAPTER_VERSION and adapter/manifest.json match src/plugins/aidev_agent_adapter/pyproject.toml.",
     )
     parser.add_argument(
         "--sync-adapter-version",
         action="store_true",
-        help="Sync template/remote ADAPTER_VERSION from src/plugins/aidev_agent_adapter/pyproject.toml.",
+        help="Sync ADAPTER_VERSION and adapter/manifest.json from src/plugins/aidev_agent_adapter/pyproject.toml.",
     )
     return parser.parse_args()
 
@@ -420,7 +444,7 @@ def main() -> int:
             print(f"Error: {err}")
             return 1
         print(f"Synced adapter version: {adapter_version}")
-        print(f"Updated 1 file:\n  {updated_path.as_posix()}")
+        print(f"Updated 2 files:\n  {updated_path.as_posix()}\n  {ADAPTER_MANIFEST_REL_PATH.as_posix()}")
         return 0
 
     if args.sync_template_sdk_versions:
