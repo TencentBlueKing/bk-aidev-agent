@@ -89,14 +89,15 @@ GitHub 调度接受分支或标签。reserve 连续调度四个 develop 工作�
 
 1. 在上游 [Actions → Promote npm dist-tags](https://github.com/TencentBlueKing/bk-aidev-agent/actions/workflows/promote-npm-dist-tag.yml) 选 **Run workflow → develop**。填成功的候选**表单** `batch_id`，选 `target_tag`，保持 `mode=plan`，`confirm` 留空。不能输入子运行、版本、SHA 或 stage。四包必须全部匹配渠道，`latest` 只接受稳定版，`beta`、`rc` 分别只接受 `-beta.N`、`-rc.N`。docs 用 S 的独立版本，若渠道不同则整批停止。
 2. 核对 Summary 的 B、P、S、子运行和 attempt、四包摘要、完整标签快照和 PLAN。确认业务授权及四个 npm 绑定后，再从 develop 新开一次，填相同批次和渠道，`mode=write`，`confirm` 精确填写 `PROMOTE <batch_id> TO <target_tag>`。此运行先重新生成只读计划。审批人必须核对**本次**计划与预期一致再批准环境。审批后若 develop、证据或标签快照发生变化，停止并重新计划。
-3. 例，批次 `51488430971` 选 `beta`，确认串 `PROMOTE 51488430971 TO beta`。预期三个 SDK 的 beta 从 `3.2.0-beta.8` 到 `3.2.0-beta.11`，docs 从 `3.2.1-beta.3` 到 `3.2.1-beta.6`。先逐包更新目标，再清理四处 `rel-51488430971-stage`。回读验证其余标签（含失败批次的 stage）保持不变。无需重发 npm 或 PyPI。此例同样受证据保留期和实时校验约束。
+3. 例，批次 `51488430971` 选 `beta`，确认串 `PROMOTE 51488430971 TO beta`。预期三个 SDK 的 beta 从 `3.2.0-beta.8` 到 `3.2.0-beta.11`，docs 从 `3.2.1-beta.3` 到 `3.2.1-beta.6`。逐包更新目标后，先统一复读四包（包括已对齐而跳过的包），确认每包目标和 `rel-51488430971-stage` 均指向该包的精确版本。任一缺失、漂移或不可读时不开始清理。每次删除前仍复查该包，完成后回读四包并检查其余标签（含失败批次的 stage）。无需重发 npm 或 PyPI。此例同样受证据保留期和实时校验约束。
 
 信任依据是上游受保护分支上的同批授权和 GitHub [运行记录](https://docs.github.com/en/rest/actions/workflow-jobs)、[不可变归档及摘要](https://docs.github.com/en/rest/actions/artifacts)，不依赖未验签的 provenance 文本。只接受统一授权协议生效后的表单。核对 B → 准备提交 P → S → 当前 develop、批次 prepare 和 lock 提交、授权内容与四个精确子 ID。要求原构建、原发布和当前验收的归档绑定正确的 run、SHA、成功上传步骤和时间窗。原授权或写入可来自较早 attempt，验收必须对应当前成功 attempt，子运行不能晚于表单验收。只读 job 按 GitHub SHA-256 验证 ZIP，核对记录、tgz 内清单和 registry 实物 SHA-512，不安装候选。写 job 重新查询授权、运行、归档 ID 和摘要、版本、npm 实物及标签并重算计划指纹，不解包 Actions 归档。缺失、过期、混批、旧协议或 stage 不符均拒绝。证据无法恢复时必须以新版本重新完成候选流程。
 
 ### 提升中断与恢复
 
 - **先停写**。取消、超时、断连均可能发生在服务端生效之后。保留 plan 和 write 日志，暂停同包手工变更，查清排队请求。按四包的 `before`、PLAN、ISSUE、VERIFIED、RESTORED 与 UNRESOLVED 逐项列出包、标签、原值、预期和现值。`null` 表示标签不存在。强制取消可能没有回滚日志，即使最后一项没有 VERIFIED 也要查。
-- **重新取证**。对四个包逐个运行只读的 `npm dist-tag ls <包名> --registry=https://registry.npmjs.org/`，等待可见性稳定，核对精确版本和摘要。网络异常、先旧值后超时或发现第三方改写时不要盲目重发。正常失败会逆序独立复查已发命令，仅当前仍等于本次写入值才恢复原值，原来不存在才移除。回滚也会回读，无法确认的项目交人工复核。npm 没有跨包事务或标签条件写，读取与写入间的竞态、相同值被别人重写、缓存或延迟生效都无法完全排除。
+- **重新取证**。对四个包逐个运行只读的 `npm dist-tag ls <包名> --registry=https://registry.npmjs.org/`，等待可见性稳定，核对精确版本和摘要。网络异常、先旧值后超时或发现第三方改写时不要盲目重发。npm 没有跨包事务或标签条件写，整批复读是逐包进行的，无法完全排除读写间竞态、同值改写、缓存或延迟生效。
+- **核对自动回滚**。失败后逆序复查已发命令。即使写入已 VERIFIED，补偿前读到原值也不能证明恢复。仅在未见外部冲突且间隔 3 秒连续两次读到本次写入值时才补偿，原来不存在才移除。每项补偿后回读，逆序处理结束再独立核对四包的目标与 stage 快照。按 UNRESOLVED 的 `from`、`to`、`observed` 和 `reason` 人工复核，`unreadable` 表示末次不可读，`untouched` 表示本次未写该标签。单项 RESTORED 不能代表整批恢复，末次读到原值也不能消除前面的未决项。
 - **按实况处理**。全部目标已对齐且四个 stage 已清理时仅复核留档。若四个 stage 仍正确，可重新 plan，已对齐的目标会跳过，重新授权后新开 write。禁止重跑旧 write。若只清理了一部分或有未知项，流程拒绝继续。由维护者根据原快照、写入日志和 registry 审计确认归属后另行审批恢复，先逆序还原确属本次删除的 stage，再逆序恢复确属本次变更的目标。每项写前重新比对，出现其它值立即停止，写后再次回读全部四包，不能把同名候选手工改绑到别的批次。
 
 ## 本地回归

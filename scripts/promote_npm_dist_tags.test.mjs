@@ -221,6 +221,157 @@ for (const [operation, index] of [
   });
 }
 
+for (const [tag, stopAfter] of [
+  ['beta', 1],
+  [stage, 5],
+]) {
+  for (const fault of ['timeout', 'stale', 'recover', 'external', 'lost rollback', 'audit timeout', 'late drift']) {
+    test('verified ' + tag + ' interrupted at next package, rollback: ' + fault, async () => {
+      const { io, run, logs, tags, initial, writes } = rehearsal();
+      const { read, change } = io;
+      // Also exercise a rollback add restoring a previously present beta.
+      tags[helper].beta = initial[helper].beta = old;
+      let stopped = false;
+      let reads = 0;
+      let compensations = 0;
+      let after = 0;
+      io.read = name => {
+        if (!stopped && name === chat && writes.length === stopAfter) {
+          stopped = true;
+          throw new Error('Next package unavailable');
+        }
+        if (!stopped || name !== helper) return read(name);
+        const stale = { ...read(name), [tag]: initial[name][tag] };
+        if (!compensations) {
+          reads++;
+          if (reads === 1 || fault === 'stale') return stale;
+          if (fault === 'timeout' || (fault === 'recover' && reads === 2)) throw new Error('Timeout');
+          if (fault === 'external') tags[name][tag] = '9.0.0';
+        } else {
+          after++;
+          if (fault === 'lost rollback' && after === 1) return stale;
+          if (fault === 'audit timeout' && after > 1) throw new Error('No second confirmation');
+          if (fault === 'late drift' && after > 1) tags[name][tag] = '9.0.0';
+        }
+        return read(name);
+      };
+      io.change = (name, key, version) => {
+        if (stopped && name === helper && key === tag) {
+          compensations++;
+          if (fault === 'lost rollback') throw new Error('No mutation, lost response');
+          change(name, key, version);
+          throw new Error('Lost response after mutation');
+        }
+        change(name, key, version);
+      };
+      await assert.rejects(run(), /Next package unavailable/);
+      const entries = prefix =>
+        logs
+          .filter(line => line.startsWith(prefix + ' '))
+          .map(line => JSON.parse(line.slice(prefix.length + 1)))
+          .filter(op => op.name === helper && op.tag === tag);
+      assert(reads > 1);
+      assert.equal(compensations, ['timeout', 'stale', 'external'].includes(fault) ? 0 : 1);
+      for (const other of [chat, ai, docs]) assert.deepEqual(tags[other], initial[other]);
+      if (fault === 'recover') {
+        assert.deepEqual(tags, initial);
+        assert.equal(entries('RESTORED').length, 1);
+        assert.equal(entries('UNRESOLVED').length, 0);
+      } else {
+        assert.equal(entries('RESTORED').length, 0);
+        assert.equal(entries('UNRESOLVED').length, 1);
+        assert(!logs.at(-1).includes('0 unresolved'));
+        if (['external', 'late drift'].includes(fault)) assert.equal(tags[helper][tag], '9.0.0');
+      }
+    });
+  }
+}
+
+for (const fault of ['ai drift', 'docs drift', 'missing target', 'stage drift', 'missing stage', 'timeout']) {
+  test('whole batch checked before any stage removal: ' + fault, async () => {
+    const { plan, io, run, tags, writes, initial } = rehearsal();
+    const { change, read } = io;
+    const skipDocs = fault !== 'ai drift';
+    if (skipDocs) tags[docs].beta = initial[docs].beta = plan.packages[3].version;
+    const adds = skipDocs ? 3 : 4;
+    io.change = (...args) => {
+      change(...args);
+      if (writes.length !== adds) return;
+      if (fault === 'ai drift') tags[ai].beta = '9.0.0';
+      if (fault === 'docs drift') tags[docs].beta = '9.0.0';
+      if (fault === 'missing target') delete tags[docs].beta;
+      if (fault === 'stage drift') tags[docs][stage] = '9.0.0';
+      if (fault === 'missing stage') delete tags[docs][stage];
+    };
+    io.read = name => {
+      if (fault === 'timeout' && name === docs && writes.length >= adds) throw new Error('Timeout');
+      return read(name);
+    };
+    await assert.rejects(run());
+    assert(!writes.some(([, key]) => key === stage));
+    assert.deepEqual(tags[helper], initial[helper]);
+    assert.deepEqual(tags[chat], initial[chat]);
+    if (fault === 'ai drift') assert.equal(tags[ai].beta, '9.0.0');
+    if (skipDocs) assert(!writes.some(([name]) => name === docs));
+  });
+}
+
+test('a conflict seen at the batch check survives stale rollback reads', async () => {
+  const { io, run, writes, logs, tags, plan } = rehearsal();
+  const { change, read } = io;
+  let seen = false;
+  io.change = (...args) => {
+    change(...args);
+    if (writes.length === 4) tags[ai].beta = '9.0.0';
+  };
+  io.read = name => {
+    if (name === ai && writes.length >= 4) {
+      if (seen) return { ...read(ai), beta: plan.packages[2].version };
+      seen = true;
+    }
+    return read(name);
+  };
+  await assert.rejects(run(), /Target drift/);
+  assert.equal(tags[ai].beta, '9.0.0');
+  assert.equal(writes.filter(([name]) => name === ai).length, 1);
+  assert(logs.some(line => line.startsWith('UNRESOLVED') && line.includes(ai) && line.includes('9.0.0')));
+});
+
+test('target drift during first removal stops cleanup and restores only the removed stage', async () => {
+  const { io, run, tags, writes, initial } = rehearsal();
+  const { change } = io;
+  io.change = (...args) => {
+    change(...args);
+    if (writes.length === 5) tags[helper].beta = '9.0.0';
+  };
+  await assert.rejects(run(), /Target drift during cleanup/);
+  assert.deepEqual(
+    writes.filter(([, tag]) => tag === stage),
+    [
+      [helper, stage, null],
+      [helper, stage, initial[helper][stage]],
+    ],
+  );
+  assert.equal(tags[helper].beta, '9.0.0');
+  for (const name of [chat, ai, docs]) assert.deepEqual(tags[name], initial[name]);
+});
+
+test('all targets skipped: batch gate and immediate per-package check both precede cleanup', async () => {
+  const { io, run, writes, tags, plan } = rehearsal();
+  for (const p of plan.packages) tags[p.name].beta = p.before.beta = p.version;
+  const { read } = io;
+  const reads = [];
+  io.read = name => {
+    const current = read(name);
+    reads.push(name);
+    if (reads.length === 8) delete tags[helper][stage];
+    return current;
+  };
+  await assert.rejects(run(), /Stage drift/);
+  assert.deepEqual(reads, [...names, ...names, helper]);
+  assert.deepEqual(writes, []);
+});
+
 test('cancellation after each add: fresh plan skips existing targets and never rolls them back', async () => {
   for (let count = 1; count <= 4; count++) {
     const { plan, io, run, writes, tags } = rehearsal();
