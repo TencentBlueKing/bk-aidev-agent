@@ -34,35 +34,63 @@ export function operations({ packages, target, stage }) {
 // decide from a cached read. Reconcile the current operation too, in reverse.
 export async function execute(plan, { read, change, log, pause = sleep }) {
   const { packages, target, stage } = plan;
+  const steps = operations(plan);
+  // Track both tags even if the target was already aligned. Planned steps
+  // share their state with this table; only issued steps enter the journal.
+  const watched = new Map();
+  for (const { name, before } of packages) {
+    watched.set(
+      name,
+      [target, stage].map(tag => {
+        const step = steps.find(op => op.name === name && op.tag === tag);
+        const entry = step ?? { name, tag, from: value(before, tag) };
+        entry.status = 'untouched';
+        return entry;
+      }),
+    );
+  }
   const journal = [];
-  async function readCurrent(name) {
-    const tags = await read(name);
-    // A later stale read must not erase a conflict already seen in a batch
-    // check or while checking the other tag of the same package.
-    for (const op of journal) {
-      if (op.name !== name) continue;
-      const current = value(tags, op.tag);
-      if (current !== op.from && (current !== op.to || op.status === 'compensated')) {
-        op.conflict = current;
-        op.reason = 'Concurrent change: ' + name + ' ' + op.tag;
-      }
+  let recovering = false;
+  let cleaning = false;
+  async function readCurrent(name, { allowUnavailable = false, preflight = false } = {}) {
+    let tags;
+    try {
+      tags = await read(name);
+    } catch (error) {
+      if (allowUnavailable) return;
+      throw error;
     }
+    const entries = watched.get(name);
+    for (const op of entries) {
+      if ('conflict' in op) continue;
+      const current = value(tags, op.tag);
+      // Only an in-flight write or recovery of an issued write can see
+      // either endpoint. A skipped or not-yet-issued tag must not move.
+      const transitioning = op.status === 'uncertain' || (recovering && op.status === 'applied');
+      const expected = op.status === 'applied' ? op.to : op.from;
+      if (transitioning ? [op.from, op.to].includes(current) : current === expected) continue;
+      op.conflict = current;
+      op.reason =
+        (op.tag === target ? 'Target drift' : 'Stage drift') + (cleaning ? ' during cleanup' : '') + ': ' + name;
+    }
+    // Record both conflicts before stopping. During recovery a conflict
+    // blocks only that tag, so unrelated compensations can still proceed.
+    const conflict = entries.find(op => 'conflict' in op);
+    if (!recovering && conflict) throw new Error(preflight ? 'Snapshot changed: ' + name : conflict.reason);
     return tags;
   }
   async function observe(op, desired, confirmations = 1) {
     let consecutive = 0;
     for (let i = 0; i < 6; i++) {
       if (i) await pause(3000);
-      let tags;
-      try {
-        tags = await readCurrent(op.name);
-      } catch {
+      const tags = await readCurrent(op.name, { allowUnavailable: true });
+      if (!tags) {
         consecutive = 0;
         continue;
       }
       if ('conflict' in op) throw new Error(op.reason);
       consecutive = value(tags, op.tag) === desired ? consecutive + 1 : 0;
-      if (consecutive === confirmations) return tags;
+      if (consecutive === confirmations) return;
     }
     throw new Error('Unconfirmed: ' + op.name + ' ' + op.tag);
   }
@@ -81,9 +109,9 @@ export async function execute(plan, { read, change, log, pause = sleep }) {
     assert.equal(value(current, target), expectedTarget, 'Target drift: ' + name);
   }
   try {
-    for (const p of packages) assert.deepEqual(await read(p.name), p.before, 'Snapshot changed: ' + p.name);
-    let cleaning = false;
-    for (const op of operations(plan)) {
+    for (const p of packages)
+      assert.deepEqual(await readCurrent(p.name, { preflight: true }), p.before, 'Snapshot changed: ' + p.name);
+    for (const op of steps) {
       if (op.tag === stage && !cleaning) {
         // Include targets already aligned at plan time. Keep the per-write
         // check below: this batch read is not a registry transaction.
@@ -94,10 +122,9 @@ export async function execute(plan, { read, change, log, pause = sleep }) {
       await requireTags(op.name, version, op.tag === target ? op.from : version);
       op.status = 'uncertain';
       journal.push(op);
-      const after = await issue(op, op.to);
+      await issue(op, op.to);
       op.status = 'applied';
       log('VERIFIED ' + JSON.stringify(op));
-      if (op.tag === stage) assert.equal(after[target], version, 'Target drift during cleanup: ' + op.name);
     }
     for (const p of packages) {
       const current = await readCurrent(p.name);
@@ -109,7 +136,15 @@ export async function execute(plan, { read, change, log, pause = sleep }) {
     log('Verified all four targets and stage removals.');
   } catch (error) {
     log('STOP ' + error.message);
-    if (!journal.length) throw error;
+    recovering = true;
+    if (!journal.length) {
+      for (const entries of watched.values()) {
+        for (const op of entries) {
+          if ('conflict' in op) log('UNRESOLVED ' + JSON.stringify({ ...op, observed: op.conflict }));
+        }
+      }
+      throw error;
+    }
     for (const op of journal.reverse()) {
       if ('conflict' in op) continue;
       try {
@@ -127,23 +162,16 @@ export async function execute(plan, { read, change, log, pause = sleep }) {
     await pause(3000);
     const unresolved = [];
     for (const p of packages) {
-      let current;
-      try {
-        current = await read(p.name);
-      } catch {
-        // Keep auditing other packages even when this one is unreadable.
-      }
-      for (const tag of [target, stage]) {
-        const op = journal.find(item => item.name === p.name && item.tag === tag);
-        const from = value(p.before, tag);
-        const observed = current ? value(current, tag) : 'unreadable';
-        if (op?.reason || observed !== from) {
+      const current = await readCurrent(p.name, { allowUnavailable: true });
+      for (const op of watched.get(p.name)) {
+        const observed = current ? value(current, op.tag) : 'unreadable';
+        if (op.reason || observed !== op.from) {
           unresolved.push({
-            ...(op ?? { name: p.name, tag, from, status: 'untouched' }),
+            ...op,
             observed,
-            reason: op?.reason ?? 'Final snapshot not confirmed',
+            reason: op.reason ?? 'Final snapshot not confirmed',
           });
-        } else if (op) {
+        } else if (op.status === 'compensated') {
           log('RESTORED ' + JSON.stringify({ ...op, status: 'restored' }));
         }
       }
