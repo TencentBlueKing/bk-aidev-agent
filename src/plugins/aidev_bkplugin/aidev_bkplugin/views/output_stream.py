@@ -37,7 +37,10 @@ def output_stream(request, execution):
         )
 
     trace_id = execution.trace_id
-    after_sequence = parse_after_sequence(request.GET.get("after_sequence") or request.META.get("HTTP_LAST_EVENT_ID"))
+    # EventSource 自动重连时 URL 不变，最新游标在 Last-Event-ID 中。
+    after_sequence = parse_after_sequence(request.META.get("HTTP_LAST_EVENT_ID")) or parse_after_sequence(
+        request.GET.get("after_sequence")
+    )
 
     def is_finished() -> bool:
         return execution.state in {State.SUCCESS, State.FAIL} or get_execution_state(trace_id) in {

@@ -169,6 +169,56 @@ class TestBkpluginExecution:
             assert "_preview_trace_id" not in execute_payload
             assert "output_stream_enabled" not in storage
 
+    @pytest.mark.parametrize("input_text,turn_id", [("", ""), ("", "shared"), ("question", "shared")])
+    def test_preview_isolates_turns_in_same_session(self, mocker, monkeypatch, input_text, turn_id):
+        from aidev_bkplugin.services.execution_preview import get_turn_reasoning_messages
+
+        contents = [{"role": "user", "property": {"turn_id": "shared"}}]
+        _patch_poll_client(monkeypatch, contents, SessionsStatus.FINISHED.value)
+        mocker.patch.object(SessionManager, "get_or_create_by_thread_id", return_value="session")
+        save = mocker.patch.object(SessionManager, "save_content", return_value={})
+        mocker.patch.object(agent_bkplugin.BkpluginChat, "_build_chat_context", return_value=[])
+        task = mocker.patch.object(agent_bkplugin, "run_bkplugin_background_agent_task")
+        records = {}
+        for trace_id in ("first", "second"):
+            runner = agent_bkplugin.BkpluginChat(
+                chat_history=[],
+                execute_kwargs={"session_code": "session", "turn_id": turn_id},
+                input_text=input_text,
+                preview_trace_id=trace_id,
+            )
+            records[trace_id] = runner.dispatch_async()
+            turn = records[trace_id]["turn_id"]
+            assert turn and turn != "shared"
+            assert task.delay.call_args.kwargs["execute_payload"]["turn_id"] == turn
+            if input_text:
+                assert save.call_args.kwargs["turn_id"] == turn
+            contents.append({"role": "reasoning", "property": {"turn_id": turn}, "content": [trace_id]})
+            contents.append(
+                {"role": "assistant", "property": {"turn_id": turn}, "content": trace_id, "status": "complete"}
+            )
+
+        for trace_id, storage in records.items():
+            messages = get_turn_reasoning_messages(contents, storage["turn_id"])
+            assert [message["content"] for message in messages] == [[trace_id]]
+            assert agent_bkplugin.poll_bkplugin_agent(storage) == (
+                PluginPollTaskState.SUCCESS,
+                trace_id,
+                AgentType.CHAT,
+            )
+
+    @pytest.mark.parametrize("trace_id,resume", [("", None), ("trace", [{"interruptId": "interrupt-1"}])])
+    def test_chat_without_preview_keeps_turn(self, mocker, trace_id, resume):
+        mocker.patch.object(SessionManager, "get_or_create_by_thread_id", return_value="session")
+        mocker.patch.object(agent_bkplugin.BkpluginChat, "_build_chat_context", return_value=[])
+        mocker.patch.object(agent_bkplugin, "run_bkplugin_background_agent_task")
+        runner = agent_bkplugin.BkpluginChat(
+            chat_history=[], execute_kwargs={"turn_id": "existing", "resume": resume}, preview_trace_id=trace_id
+        )
+        storage = runner.dispatch_async()
+        assert storage["turn_id"] == "existing"
+        assert "output_stream_enabled" not in storage
+
     def test_enqueue_background_uses_delay(self):
         from aidev_bkplugin.services.agent_bkplugin import BkpluginChat
 

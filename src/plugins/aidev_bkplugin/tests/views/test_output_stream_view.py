@@ -161,23 +161,25 @@ def test_preview_connection_limit_releases_slot_on_disconnect(record, mocker):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_stream_supports_after_sequence_and_last_event_id_resume(record):
+@pytest.mark.parametrize(
+    "query,header,expected",
+    [("1", None, [2, 3]), (None, "1", [2, 3]), ("1", "2", [3]), ("1", "invalid", [2, 3])],
+)
+def test_stream_supports_after_sequence_and_last_event_id_resume(record, query, header, expected):
     observer = OutputStreamObserver(record.trace_id)
     observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "一"}])
     observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "二"}])
+    observer._publish([{"type": "TEXT_MESSAGE_CONTENT", "delta": "三"}])
     observer._publish([{"type": END_EVENT, "reason": "completed"}])
 
-    by_query = views.output_stream(_request(query="after_sequence=1"), record)
-    query_body = b"".join(by_query.streaming_content).decode()
-    assert 'event: ready\ndata: {"output_key": "output", "resumed": true}' in query_body
-    assert "一" not in query_body
-    assert 'id: 2\nevent: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "二"}' in query_body
-
-    by_header = views.output_stream(_request(headers={"HTTP_LAST_EVENT_ID": "1"}), record)
-    header_body = b"".join(by_header.streaming_content).decode()
-    assert 'event: ready\ndata: {"output_key": "output", "resumed": true}' in header_body
-    assert "一" not in header_body
-    assert 'id: 2\nevent: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "二"}' in header_body
+    request = _request(
+        query=f"after_sequence={query}" if query else "",
+        headers={"HTTP_LAST_EVENT_ID": header} if header else {},
+    )
+    body = b"".join(views.output_stream(request, record).streaming_content).decode()
+    assert 'event: ready\ndata: {"output_key": "output", "resumed": true}' in body
+    assert [line for line in body.splitlines() if line.startswith("id: ")] == [f"id: {seq}" for seq in expected]
+    assert 'event: agui\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "三"}' in body
 
 
 def test_reasoning_propagates_tenant_id_to_session_manager(record, reasoning_route, mocker):

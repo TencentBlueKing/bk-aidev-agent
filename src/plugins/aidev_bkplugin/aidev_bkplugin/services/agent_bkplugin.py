@@ -396,14 +396,18 @@ class BkpluginChat(BkpluginAgentRunner):
         return result["choices"][0]["delta"]["content"]
 
     def _do_dispatch_async(self) -> dict:
+        preview_trace_id = self.preview_trace_id if not self._parsed_ek.resume else ""
+        if preview_trace_id:
+            # 同一会话的多次预览执行可能复用调用方的轮次，保存用户消息前先分配独立轮次。
+            self._parsed_ek.turn_id = uuid.uuid4().hex
         session_code, turn_id, ek, _ = self._prepare_execution_context()
         payload = self._merge_execute_payload(ek, turn_id)
         # Only the trusted BPF adapter may opt into execution preview.
         payload.pop("_preview_trace_id", None)
-        if self.preview_trace_id and not ek.resume:
-            payload["_preview_trace_id"] = self.preview_trace_id
+        if preview_trace_id:
+            payload["_preview_trace_id"] = preview_trace_id
         storage = self._enqueue_background(session_code, turn_id, payload, chat_context=self._build_chat_context())
-        if payload.get("_preview_trace_id"):
+        if preview_trace_id:
             storage["output_stream_enabled"] = True
         return storage
 
