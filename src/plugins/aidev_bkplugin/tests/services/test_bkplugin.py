@@ -169,43 +169,105 @@ class TestBkpluginExecution:
             assert "_preview_trace_id" not in execute_payload
             assert "output_stream_enabled" not in storage
 
-    @pytest.mark.parametrize("input_text,turn_id", [("", ""), ("", "shared"), ("question", "shared")])
-    def test_preview_isolates_turns_in_same_session(self, mocker, monkeypatch, input_text, turn_id):
+    @staticmethod
+    def _chat_agent(event_handler, reply):
+        from ag_ui.core import CustomEvent, EventType
+        from aidev_agent.core.ag_ui.types import SessionPersistenceEventNames
+
+        def execute(ek):
+            event_handler(
+                CustomEvent(
+                    type=EventType.CUSTOM,
+                    name=SessionPersistenceEventNames.ChatModelEnd.value,
+                    value={
+                        "message_id": reply,
+                        "reasoning_content": reply,
+                        "content": reply,
+                        "tool_calls": [],
+                        "deferred_tool_calls": [],
+                    },
+                )
+            )
+            return iter(())
+
+        return MagicMock(event_handler=event_handler, execute=execute)
+
+    @pytest.fixture
+    def chat_history(self, mocker):
+        contents = []
+        client = MagicMock()
+
+        def create(*, json, headers):
+            contents.append(json)
+            return {"data": {"id": len(contents), **json}}
+
+        client.api.create_chat_session_content.side_effect = create
+        client.api.get_chat_session_contents.return_value = {"data": contents}
+        client.api.retrieve_chat_session.return_value = {"data": {"status": SessionsStatus.FINISHED.value}}
+        mocker.patch.object(SessionManager, "_client", return_value=client)
+        mocker.patch.object(SessionManager, "get_or_create_by_thread_id", return_value="session")
+        mocker.patch.object(agent_bkplugin.AgentHelper, "get_client", return_value=client)
+        mocker.patch.object(agent_bkplugin.AgentHelper, "get_checkpointer")
+        mocker.patch.object(agent_bkplugin.AgentConfigFetcher, "get_role_info", return_value=[])
+        replies = iter(("A", "B"))
+        mocker.patch.object(
+            agent_bkplugin.AgentInstanceFactory,
+            "build_agent",
+            side_effect=lambda **kw: self._chat_agent(kw["event_handler"], next(replies)),
+        )
+        task = agent_bkplugin.run_bkplugin_background_agent_task
+        mocker.patch.object(task, "delay", side_effect=task.run)
+        return contents
+
+    @pytest.mark.parametrize("explicit_turn", [False, True])
+    @pytest.mark.parametrize("second_trace", ["", "second"])
+    def test_preview_isolates_executions_in_same_turn(self, chat_history, explicit_turn, second_trace):
         from aidev_bkplugin.services.execution_preview import get_turn_reasoning_messages
 
-        contents = [{"role": "user", "property": {"turn_id": "shared"}}]
-        _patch_poll_client(monkeypatch, contents, SessionsStatus.FINISHED.value)
-        mocker.patch.object(SessionManager, "get_or_create_by_thread_id", return_value="session")
-        save = mocker.patch.object(SessionManager, "save_content", return_value={})
-        mocker.patch.object(agent_bkplugin.BkpluginChat, "_build_chat_context", return_value=[])
-        task = mocker.patch.object(agent_bkplugin, "run_bkplugin_background_agent_task")
-        records = {}
-        for trace_id in ("first", "second"):
-            runner = agent_bkplugin.BkpluginChat(
-                chat_history=[],
-                execute_kwargs={"session_code": "session", "turn_id": turn_id},
-                input_text=input_text,
-                preview_trace_id=trace_id,
-            )
-            records[trace_id] = runner.dispatch_async()
-            turn = records[trace_id]["turn_id"]
-            assert turn and turn != "shared"
-            assert task.delay.call_args.kwargs["execute_payload"]["turn_id"] == turn
-            if input_text:
-                assert save.call_args.kwargs["turn_id"] == turn
-            contents.append({"role": "reasoning", "property": {"turn_id": turn}, "content": [trace_id]})
-            contents.append(
-                {"role": "assistant", "property": {"turn_id": turn}, "content": trace_id, "status": "complete"}
-            )
+        first = agent_bkplugin.BkpluginChat(
+            chat_history=[],
+            execute_kwargs={"session_code": "session", "turn_id": "shared" if explicit_turn else ""},
+            input_text="question",
+            preview_trace_id="first",
+        ).dispatch_async()
+        turn = first["turn_id"]
+        assert turn and (not explicit_turn or turn == "shared")
+        second = agent_bkplugin.BkpluginChat(
+            chat_history=[{"role": "user", "content": "question"}],
+            execute_kwargs={"session_code": "session", "turn_id": turn if explicit_turn else ""},
+            preview_trace_id=second_trace,
+        ).dispatch_async()
 
-        for trace_id, storage in records.items():
-            messages = get_turn_reasoning_messages(contents, storage["turn_id"])
-            assert [message["content"] for message in messages] == [[trace_id]]
-            assert agent_bkplugin.poll_bkplugin_agent(storage) == (
-                PluginPollTaskState.SUCCESS,
-                trace_id,
-                AgentType.CHAT,
-            )
+        assert second["turn_id"] == turn
+        assert [row["role"] for row in chat_history] == ["user", "reasoning", "assistant", "reasoning", "assistant"]
+        assert all(row["property"]["turn_id"] == turn for row in chat_history)
+        assert "extra" not in chat_history[0]["property"]
+        assert chat_history[1]["property"]["extra"] == {"plugin_execution_id": "first"}
+        assert agent_bkplugin.poll_bkplugin_agent(first) == (PluginPollTaskState.SUCCESS, "A", AgentType.CHAT)
+        assert agent_bkplugin.poll_bkplugin_agent(second) == (PluginPollTaskState.SUCCESS, "B", AgentType.CHAT)
+        assert [m["content"] for m in get_turn_reasoning_messages(chat_history, turn, "first")] == [["A"]]
+        if second_trace:
+            assert [m["content"] for m in get_turn_reasoning_messages(chat_history, turn, second_trace)] == [["B"]]
+        else:
+            assert all("extra" not in row["property"] for row in chat_history[3:])
+
+    def test_preview_worker_failure_is_scoped_to_execution(self, mocker):
+        client = MagicMock()
+        session = client.api.retrieve_chat_session
+        session.return_value = {"data": {"status": SessionsStatus.RUNNING.value}}
+        mocker.patch.object(SessionManager, "_client", return_value=client)
+        runner = agent_bkplugin.BkpluginChat(chat_history=[], execute_kwargs={}, preview_trace_id="first")
+        mocker.patch.object(runner, "invoke_agent", side_effect=RuntimeError("failed A"))
+        runner.run_worker("session", {"turn_id": "shared"})
+
+        failure = client.api.create_chat_session_content.call_args.kwargs["json"]
+        session.return_value = {"data": {"status": SessionsStatus.FAILED.value}}
+        client.api.get_chat_session_contents.return_value = {
+            "data": [failure, {**failure, "content": "failed B", "property": {"turn_id": "shared"}}]
+        }
+        storage = {"session_code": "session", "turn_id": "shared", "preview_trace_id": "first"}
+        state, detail, _ = agent_bkplugin.poll_bkplugin_agent(storage)
+        assert state == PluginPollTaskState.FAILED and "failed A" in detail
 
     @pytest.mark.parametrize("trace_id,resume", [("", None), ("trace", [{"interruptId": "interrupt-1"}])])
     def test_chat_without_preview_keeps_turn(self, mocker, trace_id, resume):
@@ -367,7 +429,7 @@ class TestBkpluginExecution:
         monkeypatch.setattr(agent, "invoke_agent", MagicMock(side_effect=RuntimeError("生产者心跳超时")))
         mock_sm = MagicMock()
         mock_sm.retrieve_session.return_value = {"status": SessionsStatus.FINISHED.value}
-        monkeypatch.setattr("aidev_bkplugin.services.agent_bkplugin.SessionManager", lambda username: mock_sm)
+        monkeypatch.setattr(agent_bkplugin, "SessionManager", MagicMock(return_value=mock_sm))
 
         agent.run_worker("sess-1", {"turn_id": "t1"})
 
@@ -382,7 +444,7 @@ class TestBkpluginExecution:
         monkeypatch.setattr(agent, "invoke_agent", MagicMock(side_effect=RuntimeError("producer crashed")))
         mock_sm = MagicMock()
         mock_sm.retrieve_session.return_value = {"status": SessionsStatus.RUNNING.value}
-        monkeypatch.setattr("aidev_bkplugin.services.agent_bkplugin.SessionManager", lambda username: mock_sm)
+        monkeypatch.setattr(agent_bkplugin, "SessionManager", MagicMock(return_value=mock_sm))
 
         agent.run_worker("sess-1", {"turn_id": "t1"})
 

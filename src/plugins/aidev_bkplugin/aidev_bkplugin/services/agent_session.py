@@ -102,8 +102,11 @@ class SessionManager:
         username: str,
         agent_code: str | None = None,
         resource_manager: ResourceManagerProtocol | None = None,
+        *,
+        plugin_execution_id: str = "",
     ):
         self.username = username
+        self.plugin_execution_id = plugin_execution_id
         self.trace_id = get_current_trace_id() or ""
         self.agent_code = agent_code or settings.APP_CODE
         self.resource_manager = resource_manager or resource_manager_factory()
@@ -174,6 +177,8 @@ class SessionManager:
             data["property"] = {"turn_id": turn_id}
         if self.trace_id:
             data.setdefault("property", {})["trace_id"] = self.trace_id
+        if self.plugin_execution_id and role in (PromptRole.ASSISTANT.value, PromptRole.AI.value):
+            data.setdefault("property", {})["extra"] = {"plugin_execution_id": self.plugin_execution_id}
         client = self._client()
         result = client.api.create_chat_session_content(json=data, headers=self._user_headers())
         saved = result.get("data", {})
@@ -392,8 +397,8 @@ class SessionManager:
             )
         return PluginPollTaskState.RUNNING, ""
 
-    @staticmethod
     def _last_output(
+        self,
         items: list[dict],
         *,
         turn_id: str = "",
@@ -408,7 +413,13 @@ class SessionManager:
         for item in reversed(items):
             if item.get("role") not in assistant_roles:
                 continue
-            if turn_id and (item.get("property") or {}).get("turn_id") != turn_id:
+            prop = item.get("property") or {}
+            if turn_id and prop.get("turn_id") != turn_id:
+                continue
+            if (
+                self.plugin_execution_id
+                and (prop.get("extra") or {}).get("plugin_execution_id") != self.plugin_execution_id
+            ):
                 continue
             if item.get("status") not in statuses:
                 continue

@@ -165,7 +165,7 @@ class OpenapiPluginExecutionViewSet(PluginViewSet):
         if messages is None:
             resource_manager = PluginResourceManager(username="", tenant_id=tenant_id) if tenant_id else None
             contents = SessionManager(username, resource_manager=resource_manager).list_session_contents(session_code)
-            messages = get_turn_reasoning_messages(contents, turn_id)
+            messages = get_turn_reasoning_messages(contents, turn_id, trace_id)
             # A terminal execution can precede the final history write.
             if messages and sum(len(text) for m in messages for text in m["content"]) <= 65536:
                 with _reasoning_lock:

@@ -238,10 +238,8 @@ def test_reasoning_cache_is_scoped_by_tenant_and_excludes_empty_results(record, 
     manager = mocker.patch("aidev_bkplugin.services.agent_session.SessionManager")
     mocker.patch("aidev_bkplugin.openapi.views.PluginResourceManager")
     history = manager.return_value.list_session_contents
-    history.side_effect = [
-        [],
-        *[[{"property": {"turn_id": "cached"}, "role": "reasoning", "content": [text]}] for text in ["a", "b"]],
-    ]
+    prop = {"turn_id": "cached", "extra": {"plugin_execution_id": record.trace_id}}
+    history.side_effect = [[], *[[{"property": prop, "role": "reasoning", "content": [text]}] for text in ["a", "b"]]]
     for tenant, text in [("a", ""), ("a", "a"), ("a", "a"), ("b", "b")]:
         execution_sdk.get_execution.return_value = replace(
             record,

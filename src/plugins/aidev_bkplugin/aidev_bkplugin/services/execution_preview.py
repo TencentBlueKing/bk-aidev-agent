@@ -420,12 +420,15 @@ def iter_output_stream(
         _close_idle_connections()
 
 
-def get_turn_reasoning_messages(contents: list[dict], turn_id: str) -> list[dict]:
-    if not turn_id:
+def get_turn_reasoning_messages(contents: list[dict], turn_id: str, trace_id: str) -> list[dict]:
+    if not turn_id or not trace_id:
         return []
     messages = []
     for item in contents:
-        if item.get("role") != "reasoning" or (item.get("property") or {}).get("turn_id") != turn_id:
+        prop = item.get("property") or {}
+        if item.get("role") != "reasoning" or prop.get("turn_id") != turn_id:
+            continue
+        if (prop.get("extra") or {}).get("plugin_execution_id") != trace_id:
             continue
         content = item.get("content")
         if isinstance(content, str):

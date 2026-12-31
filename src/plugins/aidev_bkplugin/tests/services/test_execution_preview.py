@@ -275,13 +275,15 @@ def test_expired_preview_is_hidden_even_during_batched_cleanup(mocker):
     assert list(stream("fresh"))[-1] == ("end", {"reason": "completed"})
 
 
-def test_reasoning_is_limited_to_current_turn_and_display_fields():
+def test_reasoning_is_limited_to_current_execution_turn_and_display_fields():
+    prop = {"turn_id": "current", "extra": {"plugin_execution_id": "trace"}}
     items = [
-        {"role": "reasoning", "content": ["old"], "property": {"turn_id": "old"}},
-        {"role": "assistant", "content": "final", "property": {"turn_id": "current"}},
-        {"role": "reasoning", "content": '["thinking"]', "duration": 8, "property": {"turn_id": "current"}},
+        {"role": "reasoning", "content": ["old"], "property": {**prop, "turn_id": "old"}},
+        {"role": "reasoning", "content": ["unmarked"], "property": {"turn_id": "current", "extra": None}},
+        {"role": "assistant", "content": "final", "property": prop},
+        {"role": "reasoning", "content": '["thinking"]', "duration": 8, "property": prop},
     ]
-    assert get_turn_reasoning_messages(items, "current") == [
+    assert get_turn_reasoning_messages(items, "current", "trace") == [
         {"id": None, "role": "reasoning", "content": ["thinking"], "duration": 8, "status": "complete"}
     ]
 

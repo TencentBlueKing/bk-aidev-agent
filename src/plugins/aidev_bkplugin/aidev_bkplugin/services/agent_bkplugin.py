@@ -98,6 +98,19 @@ def prepend_role_prompts_to_chat_context(
     return role_context + list(chat_context)
 
 
+class _PluginSessionWriter(AGUISessionWriter):
+    """同一轮对话可由多次插件执行复用，标记本次预览的思考和回复。"""
+
+    def __init__(self, *, preview_trace_id: str, **kwargs):
+        super().__init__(**kwargs)
+        self.preview_trace_id = preview_trace_id
+
+    def _do_create_content(self, payload: dict[str, Any], headers: dict[str, str]) -> int | None:
+        if self.preview_trace_id and payload["role"] in (PromptRole.REASONING.value, PromptRole.ASSISTANT.value):
+            payload["property"].setdefault("extra", {})["plugin_execution_id"] = self.preview_trace_id
+        return super()._do_create_content(payload, headers)
+
+
 def build_chat_agent_for_session(
     *,
     session_code: str,
@@ -105,6 +118,7 @@ def build_chat_agent_for_session(
     username: str | None,
     version: str | None = None,
     turn_id: str = "",
+    preview_trace_id: str = "",
     channel_type: str | None = None,
     resource_manager: ResourceManagerProtocol | None = None,
     resume: bool = False,
@@ -118,7 +132,8 @@ def build_chat_agent_for_session(
         ``TokenUsageCallbackHandler`` metadata，便于 token usage 上报落表时区分渠道。
     """
     user = username or ""
-    event_handler = AGUISessionWriter(
+    event_handler = _PluginSessionWriter(
+        preview_trace_id=preview_trace_id,
         session_code=session_code,
         client=AgentHelper.get_client(),
         username=user,
@@ -158,6 +173,7 @@ class BkpluginAgentRunner(ABC):
     """
 
     agent_type: ClassVar[AgentType]
+    preview_trace_id: str = ""
 
     def __init__(
         self,
@@ -262,7 +278,7 @@ class BkpluginAgentRunner(ABC):
             )
         except Exception as e:
             logger.exception("[Bkplugin] worker error session_code=%s", session_code)
-            manager = SessionManager(self.username or "")
+            manager = SessionManager(self.username or "", plugin_execution_id=self.preview_trace_id)
             # 幂等保护：心跳超时误报时 producer 实际已完成（session=FINISHED），
             # 不应再覆盖为 FAILED。仅当 session 仍处于非终态时才写失败，
             # 避免覆盖已确定的终态（FINISHED/CANCELLED/FAILED）。
@@ -397,9 +413,6 @@ class BkpluginChat(BkpluginAgentRunner):
 
     def _do_dispatch_async(self) -> dict:
         preview_trace_id = self.preview_trace_id if not self._parsed_ek.resume else ""
-        if preview_trace_id:
-            # 同一会话的多次预览执行可能复用调用方的轮次，保存用户消息前先分配独立轮次。
-            self._parsed_ek.turn_id = uuid.uuid4().hex
         session_code, turn_id, ek, _ = self._prepare_execution_context()
         payload = self._merge_execute_payload(ek, turn_id)
         # Only the trusted BPF adapter may opt into execution preview.
@@ -409,6 +422,7 @@ class BkpluginChat(BkpluginAgentRunner):
         storage = self._enqueue_background(session_code, turn_id, payload, chat_context=self._build_chat_context())
         if preview_trace_id:
             storage["output_stream_enabled"] = True
+            storage["preview_trace_id"] = preview_trace_id
         return storage
 
     def invoke_agent(
@@ -419,7 +433,7 @@ class BkpluginChat(BkpluginAgentRunner):
         chat_context: list[dict] | None = None,
     ) -> None:
         turn_id = execute_payload.get("turn_id") or ""
-        manager = SessionManager(self.username or "")
+        manager = SessionManager(self.username or "", plugin_execution_id=self.preview_trace_id)
         ek = build_execute_kwargs(execute_payload, self.username)
         resources = None
         if self._worker_execution:
@@ -441,6 +455,7 @@ class BkpluginChat(BkpluginAgentRunner):
             version=ek.version,
             resume=bool(ek.resume),
             turn_id=turn_id,
+            preview_trace_id=self.preview_trace_id,
             channel_type=ChannelType.BKPLUGIN.value,
             resource_manager=resources,
             disabled_capabilities=(AgentCapability.ASK_USER_QUESTION,),
@@ -649,7 +664,8 @@ def poll_bkplugin_agent(storage: dict) -> tuple[PluginPollTaskState, str, AgentT
     except ValueError:
         agent_type = AgentType.CHAT
 
-    state, detail = SessionManager(username or "").poll_task_state(
+    manager = SessionManager(username or "", plugin_execution_id=storage.get("preview_trace_id", ""))
+    state, detail = manager.poll_task_state(
         session_code,
         turn_id=storage.get("turn_id") or "",
     )
@@ -661,7 +677,10 @@ def record_plugin_poll_failure(storage: dict, error_message: str) -> None:
     session_code = storage.get("session_code") or ""
     if not session_code:
         return
-    SessionManager(storage.get("plugin_username") or "").save_stream_failure(
+    manager = SessionManager(
+        storage.get("plugin_username") or "", plugin_execution_id=storage.get("preview_trace_id", "")
+    )
+    manager.save_stream_failure(
         session_code,
         error_message,
         turn_id=storage.get("turn_id") or "",
