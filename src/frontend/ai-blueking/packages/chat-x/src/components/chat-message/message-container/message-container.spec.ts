@@ -273,6 +273,7 @@ const buildGroups = (messages: Message[]): MessageGroup[] => {
     }
   }
 
+  // 模拟仍会在末条 User 后追加占位的旧版宿主。
   const lastMsg = messages[messages.length - 1];
   if (lastMsg?.role === MessageRole.User) {
     groups.push({
@@ -323,7 +324,7 @@ describe('MessageContainer', () => {
       expect(wrapper.findAll('.message-group').length).toBe(0);
     });
 
-    it('应该正确渲染单个用户消息（并追加 Loading 组）', async () => {
+    it('已结束时仅渲染单个用户消息，忽略宿主遗留的占位', async () => {
       const messages = [createUserMessage('1', 'Hello')];
 
       wrapper = mount(MessageContainer, {
@@ -333,7 +334,7 @@ describe('MessageContainer', () => {
       await nextTick();
 
       const messageGroups = wrapper.findAll('.message-group');
-      expect(messageGroups.length).toBe(2);
+      expect(messageGroups.length).toBe(1);
       expect(wrapper.find('.mock-message-render').exists()).toBe(true);
     });
 
@@ -686,7 +687,7 @@ describe('MessageContainer', () => {
       expect(wrapper.findAll('.mock-message-tools').length).toBe(1);
     });
 
-    it('应该将用户消息单独分组（末尾追加 Loading 组）', async () => {
+    it('已结束时保留连续的用户消息，不显示 Loading 组', async () => {
       const messages: Message[] = [createUserMessage('1', 'User 1', 1), createUserMessage('2', 'User 2', 2)];
 
       wrapper = mount(MessageContainer, {
@@ -696,7 +697,7 @@ describe('MessageContainer', () => {
       await nextTick();
 
       const messageGroups = wrapper.findAll('.message-group');
-      expect(messageGroups.length).toBe(3);
+      expect(messageGroups.length).toBe(2);
 
       expect(wrapper.findAll('.mock-message-tools').length).toBe(0);
     });
@@ -1279,7 +1280,7 @@ describe('MessageContainer', () => {
       });
 
       await nextTick();
-      expect(wrapper.findAll('.message-group').length).toBe(2);
+      expect(wrapper.findAll('.message-group').length).toBe(1);
 
       const updatedMessages: Message[] = [...messages, createAssistantMessage('2', 'Hi!', 2)];
       await wrapper.setProps({
@@ -1326,7 +1327,7 @@ describe('MessageContainer', () => {
       await nextTick();
 
       expect(wrapper.find('.ai-message-container').exists()).toBe(true);
-      expect(wrapper.findAll('.message-group').length).toBe(2);
+      expect(wrapper.findAll('.message-group').length).toBe(1);
     });
 
     it('应该处理大量消息', async () => {
@@ -1371,18 +1372,23 @@ describe('MessageContainer', () => {
       expect(getVisibleMessageGroups([failedGroup], RenderMode.Chat, MessageStatus.Complete)).toEqual([failedGroup]);
     });
 
-    it('最后一条消息是用户消息时应该追加 Loading 消息组', async () => {
+    it('未传状态时兼容宿主的占位，明确结束后即使分组不变也应隐藏占位和停止按钮', async () => {
       const messages: Message[] = [createUserMessage('1', 'Hello', 1)];
 
       wrapper = mount(MessageContainer, {
-        props: { ...defaultProps, messages, messageGroups: buildGroups(messages) },
+        props: { messages, messageGroups: buildGroups(messages) },
       });
 
-      await nextTick();
-
-      const messageRenders = wrapper.findAll('.mock-message-render');
-      const loadingRender = messageRenders.find(r => r.attributes('data-role') === MessageRole.Loading);
-      expect(loadingRender).toBeTruthy();
+      const loading = () => wrapper.find(`.mock-message-render[data-role="${MessageRole.Loading}"]`).exists();
+      const stopBtnDisplay = () =>
+        wrapper.findAll<HTMLElement>('.mock-scroll-btn').find(btn => btn.text().includes('停止生成'))?.element.style.display;
+      expect(loading()).toBe(true);
+      await wrapper.setProps({ messageStatus: MessageStatus.Fetching });
+      expect(loading()).toBe(true);
+      expect(stopBtnDisplay()).toBe('');
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      expect(loading()).toBe(false);
+      expect(stopBtnDisplay()).toBe('none');
     });
 
     it('renderMode 为 Share 时不应渲染 Loading 消息组', async () => {
@@ -1393,6 +1399,7 @@ describe('MessageContainer', () => {
           ...defaultProps,
           messages,
           messageGroups: buildGroups(messages),
+          messageStatus: MessageStatus.Fetching,
           renderMode: RenderMode.Share,
         },
       });
@@ -1413,6 +1420,7 @@ describe('MessageContainer', () => {
           ...defaultProps,
           messages,
           messageGroups,
+          messageStatus: MessageStatus.Fetching,
           renderMode: RenderMode.Share,
         },
       });
@@ -1465,7 +1473,7 @@ describe('MessageContainer', () => {
       const messages: Message[] = [createUserMessage('1', 'Hello', 1)];
 
       wrapper = mount(MessageContainer, {
-        props: { ...defaultProps, messages, messageGroups: buildGroups(messages), enableSelection: true },
+        props: { messages, messageGroups: buildGroups(messages), messageStatus: MessageStatus.Fetching, enableSelection: true },
       });
 
       await nextTick();

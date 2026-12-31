@@ -92,6 +92,8 @@ const countPendingApprovalInterrupts = (messages: Message[]): number =>
   }, 0);
 
 export const useMessageGroup = (options: {
+  /** 宿主正在发送或接管回复流。历史记录允许以一条或多条 User 结束。 */
+  generating?: MaybeRef<boolean>;
   messages: ComputedRef<Message[]>;
   renderMode?: MaybeRef<RenderMode>;
   selectedUserMessages: Ref<Message[] | undefined>;
@@ -101,6 +103,13 @@ export const useMessageGroup = (options: {
    * 是否为分享模式
    */
   const isShareMode = shallowRef(false);
+
+  const loadingCandidate = computed(() =>
+    toValue(options.renderMode) === RenderMode.Share ? undefined : options.messages.value.at(-1),
+  );
+  const isWaitingForResponse = computed(
+    () => loadingCandidate.value?.role === MessageRole.User && toValue(options.generating) === true,
+  );
 
   watchEffect(() => {
     let assistantMessages: Message[] = [];
@@ -163,10 +172,10 @@ export const useMessageGroup = (options: {
         pause: assistantMessages?.some(m => m.property?.extra?.pause) ?? false,
       });
     }
-    const last = options.messages.value.at(-1);
-    if (last && (last.role === MessageRole.User || isRunInitialization(last)) && toValue(options.renderMode) !== RenderMode.Share) {
+    const last = loadingCandidate.value;
+    if (last && (isWaitingForResponse.value || isRunInitialization(last))) {
       // 只有等待首条响应的占位才使用 LOADING_MESSAGE_ID。初始化事件沿用原对象，接收 helper 的原地更新。
-      const loadingMessage: Message = last.role === MessageRole.User
+      const loadingMessage: Message = isWaitingForResponse.value
         ? {
             role: MessageRole.Loading,
             content: '',
@@ -279,6 +288,7 @@ export const useMessageGroup = (options: {
 
   return {
     messageGroups,
+    isWaitingForResponse,
     sessionArtifacts,
     activeUserQuestionInterrupt,
     pendingApprovalCount,

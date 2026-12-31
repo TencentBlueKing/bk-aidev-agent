@@ -6,7 +6,7 @@ description: >-
   核心消息分组逻辑，将原始 `Message[]` 数组转换为结构化的 `MessageGroup[]`。处理 Tool 消息合并、Loading
   自动注入、会话产物收集和消息多选/分享等逻辑。
 aiSummary: >
-  useMessageGroup 接收 messages、selectedUserMessages，通过 watchEffect 产出 messageGroups（User/Assistant/Tool 合并、末尾 Loading 注入且占位 id 为 LOADING_MESSAGE_ID、pause 与分享勾选等）。
+  useMessageGroup 接收 messages、selectedUserMessages 和可选的 generating，生成期间才在末条 User 后追加 Loading 占位。
   并暴露 sessionArtifacts、isShareMode、全选与 onConfirmShare。
   ChatContainer 组装后传给 MessageContainer。
 relatedComponents:
@@ -27,11 +27,13 @@ sinceVersion: 1.0.0
 
 ```typescript
 function useMessageGroup(options: {
+  generating?: MaybeRef<boolean>;
   messages: ComputedRef<Message[]>;
   renderMode?: MaybeRef<RenderMode>;
   selectedUserMessages: Ref<Message[] | undefined>;
 }): {
   messageGroups: Ref<MessageGroup[]>;
+  isWaitingForResponse: ComputedRef<boolean>;
   activeUserQuestionInterrupt: ComputedRef<UserQuestionInterrupt | undefined>;
   sessionArtifacts: ComputedRef<SessionArtifact[]>;
   pendingApprovalCount: ComputedRef<number>;
@@ -66,12 +68,14 @@ role=user  role=tool     其他 role
  成组           后 continue
 
 ④ 遍历结束后将剩余 assistantMessages 推入 list
-⑤ 末尾为 user 消息 → 追加 Loading 消息组（`renderMode` 为 `Share` 时不追加）
+⑤ 非分享预览、generating 为 true 且末尾为 user → 追加一个 Loading 占位组
 ```
 
 **分支会话分叉点：** 带 `property.fork_info` 的 `info` 消息按 ① 处理——先把累积的 assistant 消息推入 list，再单独成组，组 `type` 为 `MessageRole.Info`。这样「从其他会话中继续」分隔线排在上一轮回复的工具栏之后，也不进入该轮的复制 / 删除 / 反馈范围。普通 `info` 消息仍按 ③ 并入 assistant 组。
 
-注入的占位 Loading 消息使用固定 id：`LOADING_MESSAGE_ID`（`'__loading__'`，定义于 `common/constants`）。`ChatContainer` 据此判断是否在「请求中」阶段，并向 `ChatInput` / `MessageContainer` 下传 `MessageStatus.Fetching`，与流式中的停止、防重复发送行为对齐。
+历史可以以一条或连续多条 `user` 结束，每条各自成组。单独使用时，将发送或恢复流的响应式状态（如 `agent.isChatting`）传给 `generating`；不传或为 `false` 时不补占位。生成结束时，即使消息列表没有变化，占位也会移除。
+
+`ChatContainer` 与分组共用 `isWaitingForResponse`，仅等待首包时向 `ChatInput` 和 `MessageContainer` 下传 `MessageStatus.Fetching`。`LOADING_MESSAGE_ID`（`'__loading__'`）只标识占位，不决定生成状态。
 
 ### 单轮初始化进度
 
@@ -185,6 +189,7 @@ const selectedUserMessages = deepRef<Message[]>([]);
 
 const {
   messageGroups,
+  isWaitingForResponse,
   pendingApprovalCount,
   pendingApprovalTipText,
   isShareMode,
@@ -193,6 +198,7 @@ const {
   onCancelShare,
   onConfirmShare,
 } = useMessageGroup({
+  generating: computed(() => props.generating),
   messages,
   selectedUserMessages,
 });
@@ -203,6 +209,7 @@ const {
 | 属性/方法名      | 类型                          | 说明                                                                        |
 | ---------------- | ----------------------------- | --------------------------------------------------------------------------- |
 | messageGroups    | `Ref<MessageGroup[]>`         | 完整消息分组列表                                                            |
+| isWaitingForResponse | `ComputedRef<boolean>`    | 是否正在等待首包并展示普通占位，不包含初始化进度 |
 | activeUserQuestionInterrupt | `ComputedRef<UserQuestionInterrupt \| undefined>` | 最新仍待回答的用户问题中断，供输入区问题卡片使用 |
 | sessionArtifacts | `ComputedRef<SessionArtifact[]>` | 收集助手产物与具有 `outputId` 的上传附件，按 `outputId` 去重（保留最后一次） |
 | pendingApprovalCount | `ComputedRef<number>`      | 当前消息中待审批 AI Dev 审批中断的数量                                      |

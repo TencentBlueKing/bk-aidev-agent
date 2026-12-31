@@ -78,7 +78,7 @@ enum MessageStatus {
 | 枚举值          | 说明 |
 | --------------- | ---- |
 | `Complete` / `Completed` | 已完成。`complete` 为库内常用值；`completed` 与之语义相同，用于兼容外部协议或后端返回。`ToolcallRender` 等将二者与 `success` 一并视为成功态。 |
-| `Fetching`      | 请求中：与 `useMessageGroup` 在末尾用户消息后注入的 Loading 占位（`LOADING_MESSAGE_ID`）配合时，`ChatContainer` 会将传入输入区与列表底部的状态推导为该值，便于展示「停止」与禁止重复发送。 |
+| `Fetching`      | 请求中：`ChatContainer` 在 `useMessageGroup` 的 `isWaitingForResponse` 为真时向输入区和消息列表传入该值。仅有历史用户消息不会触发此状态。 |
 
 ### InterruptReason
 

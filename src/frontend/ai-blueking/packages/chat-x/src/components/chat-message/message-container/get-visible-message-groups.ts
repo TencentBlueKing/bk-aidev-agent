@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 import { MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types';
-import { RenderMode } from '../../../common';
+import { LOADING_MESSAGE_ID, RenderMode } from '../../../common';
 import { isMessageGenerating } from '../message-process/message-process-status';
 
 import type { MessageGroup } from '../../../composables';
@@ -32,15 +32,16 @@ import type { MessageGroup } from '../../../composables';
 /** 消息列表和定位器共用同一套加载提示可见性规则。 */
 export const getVisibleMessageGroups = (groups: MessageGroup[], renderMode?: RenderMode, status?: MessageStatus) => {
   if (renderMode === RenderMode.Share) return groups.filter(group => group.type !== MessageRole.Loading);
+  if (status === undefined || isMessageGenerating(status)) return groups;
 
-  // 断线后宿主可能已确认本轮结束，但没有收到 RUN_FINISHED，末条进度仍是流式状态。
+  // 兼容外部传入的旧分组：宿主已确认结束时，不展示残留的首包占位或未结束的初始化进度。
   const last = groups.at(-1);
   const progress = last?.type === MessageRole.Loading ? last.messages[0] : undefined;
+  if (progress?.role === MessageRole.Loading && progress.id === LOADING_MESSAGE_ID) return groups.slice(0, -1);
   if (
     progress?.role === MessageRole.Activity &&
     progress.activityType === MessageContentType.RunInitialization &&
-    (progress.status === MessageStatus.Streaming || progress.status === MessageStatus.Pending) &&
-    status !== undefined && !isMessageGenerating(status)
+    (progress.status === MessageStatus.Streaming || progress.status === MessageStatus.Pending)
   ) {
     return groups.slice(0, -1);
   }

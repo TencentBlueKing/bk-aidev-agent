@@ -1129,7 +1129,7 @@ export const useAgent = (mediator: IMediatorModule, protocol: ISSEProtocol) => {
 
   /**
    * 恢复流式聊天
-   * 如果最后一条消息处于流式传输中或是用户消息，重新建立连接
+   * 仅接管 running 会话。历史末条为 User 不代表本轮仍在生成。
    * @param sessionCode - 会话代码
    * @param url - 请求 URL（可选）
    * @param config - 请求配置（可选）
