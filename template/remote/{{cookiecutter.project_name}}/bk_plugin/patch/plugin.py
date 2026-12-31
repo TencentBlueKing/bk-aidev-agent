@@ -54,6 +54,3 @@ if locals().get("LOGGING"):
     }
 
 ROOT_URLCONF = "bk_plugin.patch.urls"
-
-# Django 优先发现 remote 的网关同步命令。
-INSTALLED_APPS = ("bk_plugin.patch", *INSTALLED_APPS)  # noqa: F821

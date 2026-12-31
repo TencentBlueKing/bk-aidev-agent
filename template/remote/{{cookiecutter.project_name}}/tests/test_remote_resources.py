@@ -1,25 +1,20 @@
-"""验证 remote 的插件发现、调用及实际同步资源。"""
+"""验证 remote 的插件发现、调用及路由权限。"""
 
 import os
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 import pytest
 from aidev_bkplugin.private.views import PrivatePluginViewSet
 from aidev_bkplugin.services.llm import LLMService
 from aidev_bkplugin.utils import is_local_dev
 from aidev_bkplugin.views.llm import LLMViewSet
-from apigw_manager.apigw.helper import Definition
 from bk_plugin.openapi.urls import urlpatterns
 from bk_plugin_framework.hub import VersionHub
-from bk_plugin_framework.services.bpf_service.management.commands.sync_apigateway_if_changed import (
-    Command as FrameworkCommand,
-)
 from django.conf import settings
-from django.core.management import get_commands, load_command_class
 from django.test import override_settings
 from django.urls import Resolver404, resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -36,77 +31,6 @@ def test_removed_assistant_cannot_be_invoked():
     match = resolve(path, urlconf=URLCONF)
     request = APIRequestFactory().post(path, {"inputs": {}, "context": {}}, format="json")
     assert match.func.cls().post(request, **match.kwargs).status_code == 404
-
-
-@pytest.mark.parametrize("subpath", [False, True])
-def test_remote_gateway_resources(tmp_path, subpath, monkeypatch):
-    with override_settings(BASE_DIR=tmp_path, BK_PLUGIN_APIGW_BACKEND_SUB_PATH=subpath):
-        target = tmp_path / "resources.yaml"
-        name = "sync_apigateway_if_changed"
-        assert get_commands()[name] == "bk_plugin.patch"
-        command = load_command_class(get_commands()[name], name)
-        invoke = Mock()
-        save = Mock()
-        monkeypatch.setattr(f"{FrameworkCommand.__module__}.call_command", invoke)
-        monkeypatch.setattr(FrameworkCommand, "_get_last_sync_hash", lambda self: "")
-        monkeypatch.setattr(FrameworkCommand, "_save_sync_hash", save)
-        monkeypatch.setattr(FrameworkCommand, "_fetch_public_key", Mock())
-        (tmp_path / "definition.yaml").write_text("version: 1")
-
-        # 模拟从框架默认资源升级，沿用上次成功同步的组合哈希。
-        framework = FrameworkCommand()
-        framework.handle()
-        old_hash = framework._calculate_yaml_hash(target)
-        expected = Definition.load_from(target, {"settings": settings}).loaded
-        previous_hash = save.call_args.args[0]
-        monkeypatch.setattr(command, "_get_last_sync_hash", lambda: previous_hash)
-        invoke.reset_mock()
-        save.reset_mock()
-        command.handle()
-        assert invoke.call_args_list == [call("generate_definition_yaml", "--render"), call("sync_drf_apigateway")]
-        assert command._calculate_yaml_hash(target) != old_hash
-        saved_hash = save.call_args.args[0]
-        assert saved_hash != previous_hash
-        save.assert_called_once_with(saved_hash, success=True)
-        monkeypatch.setattr(command, "_get_last_sync_hash", lambda: saved_hash)
-        invoke.reset_mock()
-        command.handle()
-        invoke.assert_called_once_with("generate_definition_yaml", "--render")
-        actual = Definition.load_from(target, {"settings": settings}).loaded
-        expected["paths"].pop("/bk_plugin/openapi/")
-        for endpoint, methods in {
-            "chat_completion": {"post": "openapi_chat_completion"},
-            "llms": {"get": "openapi_llms"},
-            "session/{code}/pv_files/upload": {"post": "openapi_pv_upload"},
-            "session/{code}/pv_files": {"get": "openapi_pv_list", "delete": "openapi_pv_delete"},
-            "user_operation": {"post": "openapi_user_operation"},
-            "abilities": {"get": "openapi_abilities"},
-            "abilities/flush": {"get": "openapi_abilities_flush_get", "post": "openapi_abilities_flush_post"},
-        }.items():
-            path = f"/bk_plugin/openapi/agent/{endpoint}/"
-            match = resolve(path.removeprefix("/bk_plugin").format(code="abc"), urlconf=URLCONF)
-            operations = actual["paths"].pop(path)
-            assert set(operations) == set(methods) == set(match.func.actions) - {"head"}
-            for method, operation_id in methods.items():
-                assert operations[method]["operationId"] == operation_id
-                if "{code}" in endpoint:
-                    assert operations[method]["parameters"] == [
-                        {"in": "path", "name": "code", "required": True, "schema": {"type": "string"}}
-                    ]
-                if endpoint.endswith("/upload"):
-                    assert "multipart/form-data" in operations[method]["requestBody"]["content"]
-                config = operations[method]["x-bk-apigateway-resource"]
-                assert config["authConfig"]["userVerifiedRequired"] is False
-                assert config["authConfig"]["appVerifiedRequired"] is True
-                assert config["matchSubpath"] is False
-                assert config["backend"]["matchSubpath"] is False
-                assert config["backend"]["method"] == method
-                assert config["backend"]["path"] == ("/{env.api_sub_path}" if subpath else "") + path
-        private = actual["paths"]["/bk_plugin/private/"]["x-bk-apigateway-method-any"]["x-bk-apigateway-resource"]
-        assert private["matchSubpath"] is True
-        assert private["authConfig"]["appVerifiedRequired"] is True
-        assert private["authConfig"]["userVerifiedRequired"] is True
-        assert actual == expected
 
 
 @pytest.mark.parametrize("endpoint", ["chat_completion", "llms", "abilities", "abilities/flush"])
@@ -150,6 +74,18 @@ def test_plugin_api_routes_remain(suffix):
 
 def test_openapi_route_count():
     assert len(urlpatterns) == 7
+    expected = {
+        "chat_completion": {"post"},
+        "llms": {"get"},
+        "session/abc/pv_files/upload": {"post"},
+        "session/abc/pv_files": {"get", "delete"},
+        "user_operation": {"post"},
+        "abilities": {"get"},
+        "abilities/flush": {"get", "post"},
+    }
+    for endpoint, methods in expected.items():
+        match = resolve(f"/openapi/agent/{endpoint}/", urlconf=URLCONF)
+        assert set(match.func.actions) - {"head"} == methods
 
 
 @pytest.mark.parametrize("method", ["get", "post"])
@@ -260,7 +196,7 @@ def test_other_routes_keep_format_suffixes(path):
     assert resolve(path, urlconf=URLCONF).kwargs["format"] == "json"
 
 
-def test_runtime_command_discovery():
+def test_remote_startup():
     # 独立进程绕开 conftest 中的最小 Django 配置。
     env = {
         "PATH": os.environ["PATH"],
