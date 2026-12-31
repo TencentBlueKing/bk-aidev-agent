@@ -371,7 +371,7 @@ const handleHistoryClick = (event: Event) => {
 </template>
 
 <script setup lang="ts">
-  import { ref, computed, onMounted, onBeforeUnmount, shallowRef } from 'vue';
+  import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
   import {
     ChatInput,
     MessageContainer,
@@ -395,7 +395,6 @@ const handleHistoryClick = (event: Event) => {
   const citeContent = ref('');
   const selectedShortcut = ref<Shortcut | null>(null);
   const selectedUserMessages = ref<Message[]>([]);
-  const keyword = shallowRef('');
   const aiSelectionVisible = ref(false);
 
   // ==================== 初始化 ====================
@@ -430,7 +429,7 @@ const handleHistoryClick = (event: Event) => {
   // ==================== 计算属性 ====================
   const messages = computed(() => message.list.value as Message[]);
   const { messageGroups } = useMessageGroup({
-    keyword,
+    generating: agent.isChatting,
     messages,
     selectedUserMessages,
   });

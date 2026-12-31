@@ -9,7 +9,7 @@ aiSummary: >
   源码位置：src/components/chat-message/loading-message/loading-message.vue。
 relatedComponents:
   - slug: message-container
-    relation: 在消息列表末尾自动追加 Loading 消息组
+    relation: 等待首包或初始化时展示 Loading 消息组
   - slug: message-render
     relation: role 为 loading 时由 MessageRender 渲染
   - slug: ai-loading
@@ -104,11 +104,11 @@ exportStatus: internal
 
 ## 在 MessageContainer 中的自动注入
 
-`useMessageGroup` 根据最后一条消息决定加载行的内容。分享预览中隐藏加载行。
+`useMessageGroup` 根据生成状态和最后一条消息决定加载行的内容。分享预览中隐藏加载行。
 
 | 最后一条消息 | 展示效果 |
 | --- | --- |
-| `user` | 添加普通占位，显示「请求中...」并贴底 |
+| `user` | 仅 `generating` 为 `true` 时添加普通占位，显示「请求中...」并贴底 |
 | `activity` 且 `activityType` 为 `run.initialization` | [单轮初始化进度](./activity-message.md#单轮初始化进度)原地更新文案，保留用户的滚动位置 |
 | 其他消息 | 移除加载行 |
 
@@ -130,7 +130,7 @@ exportStatus: internal
 
   const messageStatus = ref(MessageStatus.Pending);
 
-  // 最后一条是 user 消息 → MessageContainer 自动追加 LoadingMessage
+  // 正在等待首包，且最后一条是 user 消息。
   const messages = ref<Message[]>([
     {
       id: '1',
@@ -142,6 +142,7 @@ exportStatus: internal
   ]);
 
   const { messageGroups } = useMessageGroup({
+    generating: computed(() => messageStatus.value === MessageStatus.Pending),
     messages: computed(() => messages.value),
     selectedUserMessages: ref([]),
   });
@@ -155,7 +156,7 @@ exportStatus: internal
 - **i18n 支持**：默认文案 "请求中..." 通过内置 `t()` 函数处理，英文环境自动显示 "Requesting..."
 - **选择模式**：`MessageContainer` 开启 `enableSelection` 时，Loading 消息组不显示复选框
 - **分享模式**：`renderMode === RenderMode.Share` 时不自动注入 Loading
-- **自动生命周期**：Loading 组随消息列表变化自动插入/移除，无需手动控制
+- **自动生命周期**：普通占位随 `generating` 和消息列表变化自动插入或移除
 
 ## API
 

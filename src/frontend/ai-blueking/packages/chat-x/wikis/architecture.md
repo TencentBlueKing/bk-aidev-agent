@@ -163,7 +163,7 @@ type Message = MessageMap[MessageType];
 | 遇到 User 消息 | 将之前累积的非 User 消息打包为一个 Assistant 组，User 消息单独成组                           |
 | 遇到 Tool 消息 | 匹配到 AssistantMessage.toolCalls 时注入 `toolCall.toolMessage`，不独立入组；未匹配时保留在 Assistant 组中 |
 | 遇到其他角色   | 累积到当前 Assistant 组缓冲区                                                                |
-| 末尾是 User    | 非 `RenderMode.Share` 时自动追加一个 Loading 组（显示等待动画） |
+| 末尾是 User    | 仅 `generating` 为 `true` 且非 `RenderMode.Share` 时追加一个 Loading 占位组 |
 
 ### ToolCall 关联
 

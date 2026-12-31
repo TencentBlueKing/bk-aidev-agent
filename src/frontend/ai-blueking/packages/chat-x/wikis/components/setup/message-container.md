@@ -17,7 +17,7 @@ relatedComponents:
   - slug: chat-input
     relation: 常与 ChatInput 组合构成完整对话界面
   - slug: loading-message
-    relation: 末尾为用户消息时自动追加 Loading 消息组
+    relation: 等待首包时展示 Loading 消息组
   - slug: interrupt-message
     relation: 透传 onInterruptResume；末条 interrupt 消息不触发组 hover
 sinceVersion: 1.0.0
@@ -28,9 +28,10 @@ sinceVersion: 1.0.0
   import MessageContainerComp from '../../../src/components/chat-message/message-container/message-container.vue'
   import { useMessageGroup } from '../../../src/composables/use-message-group'
 
-  const createGroups = (msgs) => {
+  const createGroups = (msgs, generating = false) => {
     const selected = ref([]);
     const { messageGroups } = useMessageGroup({
+      generating,
       messages: computed(() => msgs.value),
       selectedUserMessages: selected,
     });
@@ -284,7 +285,7 @@ sinceVersion: 1.0.0
   const groupsError = createGroups(messagesError);
   const groupsStreaming = createGroups(messagesStreaming);
   const groupsMultiRound = createGroups(messagesMultiRound);
-  const groupsLoading = createGroups(messagesLoading);
+  const groupsLoading = createGroups(messagesLoading, true);
 
   const handleAgentAction = async (tool, messages) => {
     console.log('AI 消息操作:', tool.id);
@@ -321,7 +322,7 @@ sinceVersion: 1.0.0
 
 - **消息分组**：将连续的非用户消息合并为一组，每组共享一个工具栏
 - **Tool 消息关联**：自动将 `role: 'tool'` 消息注入到对应 Assistant 消息的 toolCall 中
-- **Loading 自动注入**：末尾为用户消息时展示默认占位，收到 `run.initialization` 时改为展示单轮初始化进度
+- **Loading 自动注入**：生成中且末尾为用户消息时展示默认占位，收到 `run.initialization` 时改为展示单轮初始化进度
 - **过程状态栏**：有内容的助手组在消息上方展示状态。生成中（`streaming` / `stop-loading` / `fetching` / `pending`，且非分享态）最后一组显示「处理中」；终态按组内最后一条显示「失败 / 已停止 / 已禁用」，其余为「已完成」。终态默认保留本轮最后一条 `assistant` 或更早的 `flow_agent` / 第三方审批及后续全部消息，仅折叠展示起点之前的消息；没有 `assistant` 时全部展示
 - **滚动管理**：`messageStatus` 为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，离开底部时显示「返回底部」；`renderMode` 为 `Share` 时不显示「停止生成」，过程状态栏也按终态展示。挂载时通过 `jumpToBottom()` 瞬时贴底，避免切换会话时从顶部平滑滚到底部的动画
 - **多选模式**：支持按消息组勾选，用户消息与 AI 回复联动选中
@@ -422,7 +423,7 @@ sinceVersion: 1.0.0
     ④ 遍历结束后，将剩余 assistantMessages 推入 list
        每个 assistant 组计算 pause 字段：
        pause = assistantMessages.some(m => m.property?.extra?.pause)
-    ⑤ 如果最后一条消息 role === 'user' → 追加 Loading 消息组
+    ⑤ 非分享预览且 generating 为 true，最后一条消息 role === 'user' → 追加 Loading 消息组
 ```
 
 **关键细节**：
@@ -475,10 +476,10 @@ AI 回复超出一屏时，本轮的用户提问组吸附在消息区顶部（`.
 
 ## 等待响应（Loading 自动注入）
 
-当 `messages` 末尾为 `role: 'user'` 时，自动追加 Loading 消息组，展示 AI 正在处理的加载动画（`renderMode` 为 `Share` 时不追加，且 `MessageContainer` 会过滤 Loading 组）：
+`useMessageGroup` 仅在 `generating` 为 `true`、末条为 `user` 且非分享预览时追加普通占位。单独使用 `MessageContainer` 时，如果外部传入的分组仍有末尾占位，明确的非生成状态会将其隐藏。未传 `messageStatus` 时保留外部占位，分享预览仍过滤所有 Loading 组。
 
 <div class="demo">
-  <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">最后一条为 user 消息 → 自动显示 LoadingMessage</p>
+  <p style="margin: 0 0 4px; font-size: 12px; color: #979ba5;">生成中且最后一条为 user 消息 → 显示 LoadingMessage</p>
   <div style="height: 200px; border: 1px solid #eaebf0; border-radius: 8px; overflow: hidden;">
     <MessageContainerComp
       :messages="messagesLoading"
@@ -1205,7 +1206,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | messages                 | `Message[]`                                                                                  | —       | **必填**，消息列表                                                                                                                       |
 | messageGroups            | `MessageGroup[]`                                                                             | —       | **必填**。本组件不分组；由调用方用 `useMessageGroup` 算好后传入。`ChatContainer` 会代为计算。 |
 | features | `MessageContainerFeatures` | `{}` | [消息工具、过程折叠和历史编辑功能](./chat-container#features)。 |
-| messageStatus            | `MessageStatus`                                                                              | —       | 当前整体消息状态。为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，并让最后一组助手过程状态显示「处理中」。`ChatContainer` 会结合末尾 Loading 占位推导 `fetching` 等再传入 |
+| messageStatus            | `MessageStatus`                                                                              | —       | 当前整体消息状态。为 `streaming` / `stop-loading` / `fetching` / `pending` 时显示「停止生成」，并让最后一组助手过程状态显示「处理中」。`ChatContainer` 在等待首包时传入 `fetching` |
 | messageTools             | `IToolBtn[]`                                                                                 | —       | 助手侧主工具组。按 `id` 与 `CONST_MESSAGE_TOOLS` 合并后，由 `features` 控制内置项显隐，详见[自定义消息工具栏](#自定义消息工具栏) |
 | updateTools              | `MessageToolsConfig`                                                                         | —       | AI 消息右侧反馈工具。支持 `IToolBtn[]` 或 `MessageToolsResolver`，按 `id` 与内置 `CONST_UPDATE_TOOLS` 合并，规则同上 |
 | userMessageTools         | `IToolBtn[]`                                                                                 | —       | 自定义用户消息工具组，透传给 `MessageRender` → `UserMessage`；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，内置项显隐由 `features` 控制     |

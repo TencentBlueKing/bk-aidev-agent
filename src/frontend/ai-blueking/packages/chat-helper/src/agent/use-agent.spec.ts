@@ -142,6 +142,46 @@ it('AG-UI 文本分片与历史快照保留同一份 Markdown 原文', () => {
   expect(messages.list.value).toMatchObject([{ id: '42', role, messageId, status, content }]);
 });
 
+describe('useAgent 恢复以 User 结尾的会话', () => {
+  const restoreSession = (status: SessionStatus) => {
+    const harness = createHarness();
+    harness.mediator.session!.current.value!.status = status;
+    harness.mediator.message!.list.value.push({
+      id: '92074',
+      role: MessageRole.User,
+      content: '继续',
+      status: MessageStatus.Complete,
+      sessionCode: 's1',
+    });
+    harness.agent.resumeStreamingChat('s1');
+    return harness;
+  };
+
+  it('cancelled 不接管流，允许保留末条 User 并立即发送下一条', async () => {
+    const harness = restoreSession(SessionStatus.Cancelled);
+    expect(harness.agent.isChatting.value).toBe(false);
+    expect(harness.streamRequest).not.toHaveBeenCalled();
+
+    const sending = harness.agent.chat('下一条', 's1');
+    expect(harness.agent.isChatting.value).toBe(true);
+    await sending;
+    expect(harness.mediator.message!.list.value).toMatchObject([
+      { id: '92074', role: MessageRole.User, content: '继续' },
+      { role: MessageRole.User, content: '下一条' },
+    ]);
+    expect(harness.lastStreamCallbacks().data.execute_kwargs).toMatchObject({ stream_mode: 'start' });
+  });
+
+  it('running 接管已有流并进入生成态', () => {
+    const harness = restoreSession(SessionStatus.Running);
+    expect(harness.agent.isChatting.value).toBe(true);
+    expect(harness.lastStreamCallbacks().data.execute_kwargs).toMatchObject({
+      stream_mode: 'attach',
+      last_message_id: '92074',
+    });
+  });
+});
+
 describe('useAgent stop seal', () => {
   it('封口后同步停止，且后续事件与关流都不再进入协议层', async () => {
     const harness = createHarness();

@@ -32,9 +32,10 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { APPROVAL_STATUS, InterruptReason, MessageRole, MessageStatus } from '../../ag-ui/types';
-import { LOADING_MESSAGE_ID, RenderMode } from '../../common';
+import { RenderMode } from '../../common';
 import { useCustomTabProvider } from '../../composables/use-custom-tab';
 import { useGlobalConfig } from '../../composables/use-global-config';
+import { useMessageGroup } from '../../composables/use-message-group';
 import ChatContainer, { type ChatContainerProps } from './chat-container.vue';
 
 import type { AssistantMessage, Message, UserMessage, UserQuestionInterrupt } from '../../ag-ui/types';
@@ -67,7 +68,7 @@ const getChatContainerExposed = (w: VueWrapper): ChatContainerExposed => w.vm as
 
 const getMountProps = (w: VueWrapper): ChatContainerMountProps => w.props() as ChatContainerMountProps;
 
-/** 供 useMessageGroup mock 注入，用于验证 inputStatus 对 Loading 占位消息的推导 */
+/** 供 useMessageGroup mock 注入消息分组 */
 const mockMessageGroupsRef = vi.hoisted(() => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { ref: vueRef } = require('vue');
@@ -212,6 +213,7 @@ vi.mock('../../composables', () => ({
       const isAllSelected = computed(() => false);
       return {
         messageGroups,
+        isWaitingForResponse: shallowRef(false),
         sessionArtifacts: computed(() => mockSessionArtifactsRef.value),
         activeUserQuestionInterrupt,
         pendingApprovalCount,
@@ -1068,30 +1070,65 @@ describe('ChatContainer', () => {
       expect(wrapper.find('.mock-chat-input').exists()).toBe(true);
     });
 
-    it('当分组中存在 LOADING_MESSAGE_ID 占位消息时，MessageContainer 与 ChatInput 应收到 Fetching 状态', () => {
-      const messages = [createUserMessage('1', 'Hello'), createAssistantMessage('2', 'Hi')];
-      mockMessageGroupsRef.value = [{ messages: [{ id: LOADING_MESSAGE_ID }] }];
+    it('恢复已取消会话时末条 User 不锁住输入框，继续发送后才等待首包', async () => {
+      mockUseMessageGroup.mockImplementationOnce(useMessageGroup);
+      const messages = [
+        createUserMessage('1', '调用工具'),
+        { ...createAssistantMessage('2', 'Pi turn aborted'), status: MessageStatus.Error },
+        createUserMessage('3', '继续'),
+      ];
+      wrapper = mount(ChatContainer, { props: { ...defaultProps, messages } });
+      const mc = wrapper.getComponent({ name: 'MessageContainer' });
+      const ci = wrapper.getComponent({ name: 'ChatInput' });
+      const expectStatus = (status: MessageStatus, roles: MessageRole[]) => {
+        expect(mc.props('messageGroups').map((group: MockMessageGroup) => group.type)).toEqual(roles);
+        expect(mc.props('messageStatus')).toBe(status);
+        expect(ci.props('messageStatus')).toBe(status);
+      };
 
-      wrapper = mount(ChatContainer, {
-        props: { ...defaultProps, messages, messageStatus: MessageStatus.Complete },
+      const history = [MessageRole.User, MessageRole.Assistant, MessageRole.User];
+      expectStatus(MessageStatus.Complete, history);
+      await wrapper.setProps({
+        messages: [...messages, createUserMessage('4', '下一条')],
+        messageStatus: MessageStatus.Streaming,
       });
-
-      const mc = wrapper.findComponent({ name: 'MessageContainer' });
-      const ci = wrapper.findComponent({ name: 'ChatInput' });
-      expect(mc.props('messageStatus')).toBe(MessageStatus.Fetching);
-      expect(ci.props('messageStatus')).toBe(MessageStatus.Fetching);
+      expectStatus(MessageStatus.Fetching, [...history, MessageRole.User, MessageRole.Loading]);
+      await wrapper.setProps({ messageStatus: MessageStatus.Complete });
+      expectStatus(MessageStatus.Complete, [...history, MessageRole.User]);
     });
 
-    it('无 Loading 占位时 messageStatus 应透传为 props.messageStatus', () => {
-      const messages = [createUserMessage('1', 'Hello'), createAssistantMessage('2', 'Hi')];
-      mockMessageGroupsRef.value = [{ messages: [{ id: 'other-id' }] }];
+    it.each([
+      MessageStatus.Complete,
+      MessageStatus.Stop,
+      MessageStatus.Error,
+      MessageStatus.Disabled,
+      MessageStatus.StopLoading,
+    ])('等待首包时切到 %s 应移除占位并透传状态', async messageStatus => {
+      mockUseMessageGroup.mockImplementationOnce(useMessageGroup);
+      const messages = [createUserMessage('1', '继续')];
+      wrapper = mount(ChatContainer, { props: { ...defaultProps, messages, messageStatus: MessageStatus.Pending } });
+      const mc = wrapper.getComponent({ name: 'MessageContainer' });
+      expect(mc.props('messageStatus')).toBe(MessageStatus.Fetching);
+      expect(mc.props('messageGroups')).toHaveLength(2);
 
+      await wrapper.setProps({ messageStatus });
+      expect(mc.props('messageGroups')).toHaveLength(1);
+      expect(mc.props('messageStatus')).toBe(messageStatus);
+      expect(wrapper.getComponent({ name: 'ChatInput' }).props('messageStatus')).toBe(messageStatus);
+    });
+
+    it('首条回复到达时移除占位，消息区和输入框恢复流式状态', async () => {
+      mockUseMessageGroup.mockImplementationOnce(useMessageGroup);
+      const messages = [createUserMessage('1', 'Hello')];
       wrapper = mount(ChatContainer, {
         props: { ...defaultProps, messages, messageStatus: MessageStatus.Streaming },
       });
 
       const mc = wrapper.findComponent({ name: 'MessageContainer' });
       const ci = wrapper.findComponent({ name: 'ChatInput' });
+      expect(ci.props('messageStatus')).toBe(MessageStatus.Fetching);
+      await wrapper.setProps({ messages: [...messages, createAssistantMessage('2', 'Hi')] });
+      expect(mc.props('messageGroups').at(-1).type).toBe(MessageRole.Assistant);
       expect(mc.props('messageStatus')).toBe(MessageStatus.Streaming);
       expect(ci.props('messageStatus')).toBe(MessageStatus.Streaming);
     });

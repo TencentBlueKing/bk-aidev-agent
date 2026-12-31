@@ -24,7 +24,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, ref as deepRef, nextTick, shallowRef } from 'vue';
+import { type MaybeRef, computed, ref as deepRef, nextTick, shallowRef } from 'vue';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -112,12 +112,13 @@ const createApprovalInterruptMessage = (id: string, status: APPROVAL_STATUS): Me
     },
   }) as Message;
 
-const setupMessageGroup = (messages: Message[], renderMode?: RenderMode) => {
+const setupMessageGroup = (messages: Message[], renderMode?: RenderMode, generating?: MaybeRef<boolean>) => {
   const messagesRef = computed(() => messages);
   const selectedUserMessages = deepRef<Message[] | undefined>([]);
   const renderModeRef = shallowRef(renderMode);
 
   const result = useMessageGroup({
+    generating,
     messages: messagesRef,
     renderMode: renderModeRef,
     selectedUserMessages,
@@ -150,21 +151,29 @@ describe('useMessageGroup', () => {
       expect(messageGroups.value[0]?.messages[0]?.uid).toBe(userMsg.uid);
     });
 
-    it('单条用户消息应该创建 User 组 + Loading 组', async () => {
+    it('未提供生成状态时，单条用户消息不代表正在等待回复', async () => {
       const { messageGroups } = setupMessageGroup([createUserMessage('1')]);
       await nextTick();
 
-      expect(messageGroups.value.length).toBe(2);
-      expect(messageGroups.value[0]?.type).toBe(MessageRole.User);
-      expect(messageGroups.value[1]?.type).toBe(MessageRole.Loading);
+      expect(messageGroups.value.map(group => group.type)).toEqual([MessageRole.User]);
     });
 
-    it('Loading 组占位消息 id 应为 LOADING_MESSAGE_ID', async () => {
-      const { messageGroups } = setupMessageGroup([createUserMessage('1')]);
-      await nextTick();
+    it('连续用户消息各自成组，仅生成期间在末尾展示一个占位', async () => {
+      const messages = [createUserMessage('1'), createUserMessage('2', '继续')];
+      const generating = shallowRef(false);
+      const { messageGroups } = setupMessageGroup(messages, RenderMode.Chat, generating);
+      const roles = () => messageGroups.value.map(group => group.type);
+      expect(roles()).toEqual([MessageRole.User, MessageRole.User]);
 
-      const loadingMsg = messageGroups.value[1]?.messages[0];
-      expect(loadingMsg?.id).toBe(LOADING_MESSAGE_ID);
+      generating.value = true;
+      await nextTick();
+      expect(roles()).toEqual([MessageRole.User, MessageRole.User, MessageRole.Loading]);
+      expect(messageGroups.value.at(-1)?.messages[0].id).toBe(LOADING_MESSAGE_ID);
+
+      generating.value = false;
+      await nextTick();
+      expect(roles()).toEqual([MessageRole.User, MessageRole.User]);
+      expect(messageGroups.value.flatMap(group => group.messages)).toEqual(messages);
     });
 
     it('单条助手消息应该创建 Assistant 组', async () => {
@@ -201,9 +210,9 @@ describe('useMessageGroup', () => {
       expect(messageGroups.value[0]?.messages.length).toBe(2);
     });
 
-    it('末尾为用户消息时应追加 Loading 组', async () => {
+    it('生成中末尾为用户消息时应追加 Loading 组', async () => {
       const messages = [createUserMessage('1'), createAssistantMessage('2'), createUserMessage('3')];
-      const { messageGroups } = setupMessageGroup(messages);
+      const { messageGroups } = setupMessageGroup(messages, RenderMode.Chat, true);
       await nextTick();
 
       const lastGroup = messageGroups.value.at(-1);
@@ -221,11 +230,12 @@ describe('useMessageGroup', () => {
         content: { threadId: 's1', runId: 'r1', operation: 'cold_start', status: 'started', message: '正在启动沙箱…' },
       };
       const messages = deepRef<Message[]>([user, initialization]);
-      const { messageGroups, renderModeRef } = setupMessageGroup(messages.value);
+      const { messageGroups, renderModeRef, isWaitingForResponse } = setupMessageGroup(messages.value, RenderMode.Chat, true);
 
       expect(messageGroups.value.map(group => group.type)).toEqual([MessageRole.User, MessageRole.Loading]);
-      // 保留原始 activity 供自定义消息插槽使用，避免占位 ID 强制输入框进入 Fetching。
+      // 保留原始 activity 供自定义消息插槽使用，初始化不应让输入框进入 Fetching。
       expect(messageGroups.value[1].messages).toEqual([initialization]);
+      expect(isWaitingForResponse.value).toBe(false);
 
       renderModeRef.value = RenderMode.Share;
       await nextTick();
@@ -241,7 +251,7 @@ describe('useMessageGroup', () => {
 
     it('末尾为助手消息时不应追加 Loading 组', async () => {
       const messages = [createUserMessage('1'), createAssistantMessage('2')];
-      const { messageGroups } = setupMessageGroup(messages);
+      const { messageGroups } = setupMessageGroup(messages, RenderMode.Chat, true);
       await nextTick();
 
       const lastGroup = messageGroups.value.at(-1);
@@ -249,9 +259,10 @@ describe('useMessageGroup', () => {
     });
 
     it('renderMode 为 Share 时末尾为用户消息不应追加 Loading 组', async () => {
-      const { messageGroups } = setupMessageGroup([createUserMessage('1')], RenderMode.Share);
+      const { messageGroups, isWaitingForResponse } = setupMessageGroup([createUserMessage('1')], RenderMode.Share, true);
       await nextTick();
 
+      expect(isWaitingForResponse.value).toBe(false);
       expect(messageGroups.value.length).toBe(1);
       expect(messageGroups.value[0]?.type).toBe(MessageRole.User);
     });
@@ -266,7 +277,7 @@ describe('useMessageGroup', () => {
         property: { fork_info: { source_session_code: 'source', source_content_id: '2' } },
       };
       const messages = [createUserMessage('1'), createAssistantMessage('2'), forkInfoMessage, createUserMessage('4')];
-      const { messageGroups } = setupMessageGroup(messages);
+      const { messageGroups } = setupMessageGroup(messages, RenderMode.Chat, true);
       await nextTick();
 
       expect(messageGroups.value.map(group => group.type)).toEqual([

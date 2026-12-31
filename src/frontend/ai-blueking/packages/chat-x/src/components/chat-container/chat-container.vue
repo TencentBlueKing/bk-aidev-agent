@@ -336,7 +336,7 @@
   import { Button, ResizeLayout, Tab } from 'bkui-vue';
 
   import { type Message, type UserMessage, MessageRole, MessageStatus } from '../../ag-ui/types';
-  import { LOADING_MESSAGE_ID, RenderMode } from '../../common';
+  import { RenderMode } from '../../common';
   import { type MessageGroup, useMessageGroup } from '../../composables';
   import { FILE_ARTIFACT_TAB_NAME, useArtifactPreviewProvider } from '../../composables/use-artifact-preview';
   import { useCommonTippyProvider, useRenderModeProvider } from '../../composables/use-common';
@@ -370,6 +370,7 @@
     type MessageContainerProps,
   } from '../chat-message/message-container/message-container.vue';
   import MessageMinimap from '../chat-message/message-minimap/message-minimap.vue';
+  import { isMessageGenerating } from '../chat-message/message-process/message-process-status';
   import MessageLoading from '../message-loading/message-loading.vue';
   import SelectionFooter from '../selection-footer/selection-footer.vue';
   import { scrollLocateTarget } from './locate-message-scroll';
@@ -646,6 +647,7 @@
 
   const {
     messageGroups,
+    isWaitingForResponse,
     sessionArtifacts: messageArtifacts,
     isShareMode,
     isAllSelected,
@@ -655,6 +657,7 @@
     pendingApprovalTipText,
     activeUserQuestionInterrupt,
   } = useMessageGroup({
+    generating: computed(() => props.messageStatus !== MessageStatus.StopLoading && isMessageGenerating(props.messageStatus)),
     messages: computed(() => props.messages),
     renderMode: computed(() => renderMode.value),
     selectedUserMessages,
@@ -722,16 +725,7 @@
     }
     emits('collapseChange', newVal, resizeAsideWidth.value);
   });
-  const inputStatus = computed(() => {
-    // StopLoading 优先级最高，确保停止接口调用期间 UI 立即响应
-    if (props.messageStatus === MessageStatus.StopLoading) {
-      return MessageStatus.StopLoading;
-    }
-    if (messageGroups.value?.some(group => group.messages.some(message => message.id === LOADING_MESSAGE_ID))) {
-      return MessageStatus.Fetching;
-    }
-    return props.messageStatus;
-  });
+  const inputStatus = computed(() => (isWaitingForResponse.value ? MessageStatus.Fetching : props.messageStatus));
   const steerRetryDisabled = computed(
     () =>
       Boolean(pendingApprovalTipText.value || activeUserQuestionInterrupt.value) ||

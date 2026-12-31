@@ -321,6 +321,7 @@ onSendMessage?: (
 
 ```typescript
 useMessageGroup(options: {
+  generating?: MaybeRef<boolean>;         // 等待首包需要真实生成信号，缺省不根据 User 追加占位
   messages: ComputedRef<Message[]>;         // 原始消息列表
   renderMode?: MaybeRef<RenderMode>;        // 可选，share 态下不自动追加 Loading 组
   selectedUserMessages: Ref<Message[] | undefined>;
@@ -334,6 +335,7 @@ useMessageGroup(options: {
 ```typescript
 const {
   messageGroups,               // 分组后的 MessageGroup[]
+  isWaitingForResponse,        // 非分享态、正在生成且末条为 User；ChatContainer 此时下传 Fetching
   sessionArtifacts,            // 会话文件产物（按 outputId 去重）
   activeUserQuestionInterrupt, // 最近一条待响应的 UserQuestion 中断（供 chat-input 上方浮层渲染）
   pendingApprovalCount,        // 待审批（AIDev 第三方）中断数量
@@ -344,6 +346,7 @@ const {
   onCancelShare,               // 取消分享
   onConfirmShare,              // 确认分享
 } = useMessageGroup({
+  generating: agent.isChatting,
   messages,
   renderMode,
   selectedUserMessages,

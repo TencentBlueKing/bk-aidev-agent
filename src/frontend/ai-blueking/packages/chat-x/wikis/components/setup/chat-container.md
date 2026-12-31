@@ -352,7 +352,7 @@ node node_modules/@blueking/chat-x/scripts/check-features-migration.mjs src
 - **分栏布局**：基于 `ResizeLayout`，侧栏固定从右侧展开且无内置折叠按钮；未传 `asideCollapsed` 时内部管理展开态，传入后严格受控，通过 `v-model:asideCollapsed` 回写。无文件时也可展开，由面板展示空态
 - **顶部分割线**：容器自身不再绘制 `border-top`。侧栏展开时的顶栏分割线由业务 Header（如 AI 小鲸 `ai-header`）在 `asideCollapsed === false` 时绘制，以保证贯穿全宽
 - **消息分组**：内置 `useMessageGroup`，自动分组、Tool 合并、Loading 注入
-- **输入区状态推导**：对内 `messageStatus` 取 `inputStatus`——分组中存在 `LOADING_MESSAGE_ID`（`'__loading__'`）时用 `MessageStatus.Fetching`，否则用外部 `messageStatus`，保证「已发未流式」阶段也能停止、并避免重复发送
+- **输入区状态推导**：仅当外部 `messageStatus` 为 `Pending`、`Fetching` 或 `Streaming`，且非分享预览、末条为 User 时，输入框和消息列表使用 `Fetching`。其余情况透传原状态，包括 `StopLoading`。历史末条 User 不会单独触发等待
 - **待审批发送阻塞**：存在 `AIDevToolApproval` 且为 `pending` / `draft` 时，输入区上方提示，并通过 `ChatInput.sendDisabledTip` 禁止发送
 - **Agent Steering**：`pendingSteers` 非空时在输入框 `#interrupt` 槽挂载 [SteerPendingList](/components/input/steer-pending-list)；`features.sessionSteer` 透传给 `ChatInput`，生成中有输入内容时可继续发送（由业务侧提交改道）。失败条目的「重试」与输入框发送共用 `isComposerSendBlocked` 门控：待审批、活跃 UserQuestion、`Disabled` / `StopLoading`，以及生成中但未开 `features.sessionSteer` 时禁用重试，解除后恢复
 - **附件草稿同步**：内部 `ChatInput` 的 `@upload-files-change` 原样转发为 `uploadFilesChange`，业务可跟踪待发送附件列表（加入、删除都会发出快照）
