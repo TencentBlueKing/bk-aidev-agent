@@ -418,3 +418,161 @@ test('changed snapshots and post-write drift never overwrite external values', a
   assert.equal(c.tags[helper].beta, '9.0.0');
   assert(c.logs.some(line => line.startsWith('UNRESOLVED') && line.includes(helper)));
 });
+
+function assertConflicts(logs, expected) {
+  const events = label =>
+    logs.filter(line => line.startsWith(label + ' ')).map(line => JSON.parse(line.slice(label.length + 1)));
+  const pending = events('UNRESOLVED');
+  assert.deepEqual(
+    pending.map(op => [op.name, op.tag, op.conflict]),
+    expected,
+  );
+  for (const [name, tag] of expected) {
+    assert(!events('RESTORED').some(op => op.name === name && op.tag === tag));
+  }
+  assert(!logs.at(-1).includes('0 unresolved'));
+}
+
+const foreign = '3.2.0-beta.9';
+
+for (const lag of [false, true]) {
+  test('add sees a foreign stage before stale clean reads, target visibility lag=' + lag, async () => {
+    const { io, tags, initial, writes, logs, run } = rehearsal();
+    const { read, change } = io;
+    let seen = false;
+    io.change = (...args) => {
+      change(...args);
+      if (writes.length === 1) tags[helper][stage] = foreign;
+    };
+    io.read = name => {
+      if (name !== helper || !writes.length) return read(name);
+      if (seen) return { ...read(name), [stage]: initial[name][stage] };
+      seen = true;
+      return lag ? { ...initial[name], [stage]: foreign } : read(name);
+    };
+    await assert.rejects(run(), /Stage drift/);
+    assert.deepEqual(writes, [
+      [helper, 'beta', initial[helper][stage]],
+      [helper, 'beta', null],
+    ]);
+    assert.deepEqual(tags, { ...initial, [helper]: { ...initial[helper], [stage]: foreign } });
+    assertConflicts(logs, [[helper, stage, foreign]]);
+  });
+}
+
+for (const tag of ['beta', stage]) {
+  test('skipped docs ' + tag + ' drift survives stale final audit', async () => {
+    const { io, tags, initial, writes, logs, run } = rehearsal();
+    tags[docs].beta = initial[docs].beta = initial[docs][stage];
+    const { read, change } = io;
+    io.change = (...args) => {
+      change(...args);
+      if (writes.length === 2) tags[docs][tag] = '3.2.1-beta.4';
+    };
+    io.read = name => (name === docs && writes.length > 3 ? initial[name] : read(name));
+    await assert.rejects(run(), /drift/);
+    assert(!writes.some(([name, key]) => name === docs || key === stage));
+    assert.deepEqual(tags, { ...initial, [docs]: { ...initial[docs], [tag]: '3.2.1-beta.4' } });
+    assertConflicts(logs, [[docs, tag, '3.2.1-beta.4']]);
+  });
+}
+
+test('rm awaiting visibility stops on the first target conflict and only restores owned tags', async () => {
+  const { io, tags, initial, writes, logs, run } = rehearsal();
+  const { read, change } = io;
+  let seen = false;
+  io.change = (...args) => {
+    change(...args);
+    if (writes.length === 5) tags[helper].beta = foreign;
+  };
+  io.read = name => {
+    if (name !== helper || writes.length < 5) return read(name);
+    if (seen) return { ...read(name), beta: initial[name][stage] };
+    seen = true;
+    return { ...read(name), [stage]: initial[name][stage] };
+  };
+  await assert.rejects(run(), /Target drift during cleanup/);
+  assert.deepEqual(
+    writes.filter(([, key]) => key === stage),
+    [
+      [helper, stage, null],
+      [helper, stage, initial[helper][stage]],
+    ],
+  );
+  assert.deepEqual(tags, { ...initial, [helper]: { ...initial[helper], beta: foreign } });
+  assertConflicts(logs, [[helper, 'beta', foreign]]);
+});
+
+test('a missing unissued stage seen only during compensation stays unresolved', async () => {
+  const { io, tags, initial, writes, logs, run } = rehearsal();
+  const { read } = io;
+  let stopped = false;
+  io.read = name => {
+    if (writes.length === 1 && name === chat) {
+      stopped = true;
+      delete tags[helper][stage];
+      throw new Error('Stop before chat');
+    }
+    if (stopped && name === helper && writes.length > 1) return initial[name];
+    return read(name);
+  };
+  await assert.rejects(run(), /Stop before chat/);
+  assert.deepEqual(writes, [
+    [helper, 'beta', initial[helper][stage]],
+    [helper, 'beta', null],
+  ]);
+  const expected = structuredClone(initial);
+  delete expected[helper][stage];
+  assert.deepEqual(tags, expected);
+  assertConflicts(logs, [[helper, stage, null]]);
+});
+
+for (const phase of ['preflight', 'final verification']) {
+  test(phase + ' records both conflicts even with no target add', async () => {
+    const { io, tags, initial, writes, logs, run } = rehearsal();
+    for (const name of names) tags[name].beta = initial[name].beta = initial[name][stage];
+    const { read } = io;
+    let seen = false;
+    io.read = name => {
+      if (name !== helper || (phase === 'final verification' && writes.length < 4)) return read(name);
+      if (seen) return { beta: initial[name].beta };
+      seen = true;
+      tags[name].beta = foreign;
+      tags[name][stage] = old;
+      return read(name);
+    };
+    await assert.rejects(run());
+    assert.equal(writes.length, phase === 'preflight' ? 0 : 7);
+    assert.deepEqual(tags, { ...initial, [helper]: { ...initial[helper], beta: foreign, [stage]: old } });
+    assertConflicts(logs, [
+      [helper, 'beta', foreign],
+      [helper, stage, old],
+    ]);
+  });
+}
+
+test('old values of the in-flight tag alone do not block normal add or cleanup', async () => {
+  const { io, tags, initial, writes, logs, run, plan } = rehearsal();
+  const { read, change } = io;
+  let prior;
+  io.change = (...args) => {
+    prior = read(args[0]);
+    change(...args);
+  };
+  io.read = name => {
+    const snapshot = prior ?? read(name);
+    prior = undefined;
+    return snapshot;
+  };
+  await run();
+  assert.deepEqual(
+    writes,
+    operations(plan).map(op => [op.name, op.tag, op.to]),
+  );
+  assert(!logs.some(line => line.startsWith('UNRESOLVED')));
+  for (const name of names) {
+    const expected = { ...initial[name], beta: initial[name][stage] };
+    delete expected[stage];
+    assert.deepEqual(tags[name], expected);
+  }
+});
