@@ -237,7 +237,7 @@ async function ghJson(url, token, fetchImpl) {
   return res.json();
 }
 
-const buildNames = new Map([
+export const buildNames = new Map([
   ['@blueking/chat-helper', 'chat-helper-release-build'],
   ['@blueking/chat-x', 'chat-x-release-build'],
   ['@blueking/ai-blueking', 'ai-blueking-release-build'],
@@ -271,6 +271,10 @@ async function artifactFile({ repo, token, fetchImpl, artifact, filename }) {
   const res = await fetchWithTimeout(url, { headers: ghHeaders(token) }, fetchImpl);
   if (!res.ok) throw new Error('Artifact download HTTP ' + res.status);
   const bytes = Buffer.from(await res.arrayBuffer());
+  return unpackArtifact(artifact, filename, bytes);
+}
+
+export function unpackArtifact(artifact, filename, bytes) {
   if (artifact.digest && artifact.digest !== 'sha256:' + createHash('sha256').update(bytes).digest('hex')) {
     throw new Error('Artifact archive digest mismatch');
   }
@@ -308,6 +312,22 @@ export async function verifyDependencyEvidence({
   if (String(run.id) !== String(runId)) throw new Error(`GitHub API 返回 run id=${run.id}，预期 ${runId}`);
 
   const allArtifacts = await listRunArtifacts(repo, runId, token, fetchImpl);
+  const evidence = await verifyArtifactSet({
+    run, allArtifacts, packageName, version, tag, expectedSourceSha, workflowPath, runId,
+    read: (artifact, filename) => readArtifact({ repo, token, fetchImpl, artifact, filename }),
+  });
+  const remote = await fetchRegistryRelease({ registry, packageName, version, tag, fetchImpl });
+  if (remote.integrity !== evidence.integrity) {
+    throw new Error(
+      `${packageName}@${version} registry 实物 integrity ${remote.integrity} 与证据 ${evidence.integrity} 不一致`,
+    );
+  }
+  return evidence;
+}
+
+export async function verifyArtifactSet({
+  run, allArtifacts, packageName, version, tag, expectedSourceSha, workflowPath, runId, read,
+}) {
   function unique(name) {
     const matches = allArtifacts.filter(item => item.name === name);
     if (!matches.length) throw new Error('缺少 ' + name + ' artifact（旧 attempt 证据不采信）');
@@ -328,7 +348,6 @@ export async function verifyDependencyEvidence({
     }
     return item;
   }
-  const read = (artifact, filename) => readArtifact({ repo, token, fetchImpl, artifact, filename });
   const proof = unique(evidenceArtifactName(packageName, run.run_attempt));
   const evidence = JSON.parse(await read(proof, 'release-evidence.json'));
   const evidenceErrors = validateEvidence(evidence, {
@@ -363,12 +382,6 @@ export async function verifyDependencyEvidence({
   }
   const tgz = await read(build, slug(packageName) + '-' + version + '.tgz');
   if (computeIntegrity(tgz) !== evidence.integrity) throw new Error('Build tarball integrity mismatch');
-  const remote = await fetchRegistryRelease({ registry, packageName, version, tag, fetchImpl });
-  if (remote.integrity !== evidence.integrity) {
-    throw new Error(
-      `${packageName}@${version} registry 实物 integrity ${remote.integrity} 与证据 ${evidence.integrity} 不一致`,
-    );
-  }
   return evidence;
 }
 

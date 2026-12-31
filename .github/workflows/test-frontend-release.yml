@@ -23,7 +23,9 @@ jobs:
           node-version: 24
       - name: Validate release workflows
         run: |
+          # v1.7.12 predates concurrency.queue. frontend-batch.test.mjs checks every queue value.
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck="" \
+            -ignore '^unexpected key "queue" for "concurrency" section\.' \
             .github/workflows/*frontend-release.yml .github/workflows/publish-*.yml \
             .github/workflows/promote-npm-dist-tag.yml
       - name: Rehearse with simulated services

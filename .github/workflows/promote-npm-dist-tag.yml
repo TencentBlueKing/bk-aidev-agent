@@ -1,52 +1,35 @@
-name: Plan npm dist-tag promotion
-
-# 过渡期：仅提供只读计划与脚本测试；正式写 job / OIDC / npm dist-tag 绑定在后续 PR
-#（统一发布编排 + 可信来源证明）完成并验收后再恢复，详见 docs/frontend-release.md。
+name: Promote npm dist-tags
+run-name: ${{ inputs.mode }} frontend batch ${{ inputs.batch_id }} to ${{ inputs.target_tag }}
 on:
   workflow_dispatch:
     inputs:
+      batch_id:
+        description: Successful Release frontend candidates run ID
+        required: true
+        type: string
       target_tag:
-        description: "要提升到的 dist-tag"
+        description: Target for all four packages
         required: true
         type: choice
-        options:
-          - beta
-          - latest
-          - rc
-        default: "beta"
-      stage_tag:
-        description: "提升完成后清理的临时 dist-tag（如 rel-<batch>-stage）"
-        required: false
+        options: [beta, rc, latest]
+        default: beta
+      mode:
+        description: Plan only or request an approved write
+        type: choice
+        options: [plan, write]
+        required: true
+        default: plan
+      confirm:
+        description: "Leave blank for plan. For write type PROMOTE <batch_id> TO <target_tag>"
         type: string
-        default: ""
-      chat_helper_version:
-        description: "@blueking/chat-helper 要提升的版本（留空则跳过）"
         required: false
-        type: string
-        default: ""
-      chat_x_version:
-        description: "@blueking/chat-x 要提升的版本（留空则跳过）"
-        required: false
-        type: string
-        default: ""
-      ai_blueking_version:
-        description: "@blueking/ai-blueking 要提升的版本（留空则跳过）"
-        required: false
-        type: string
-        default: ""
-      docs_version:
-        description: "ai-blueking-docs 要提升的版本（留空则跳过）"
-        required: false
-        type: string
-        default: ""
-      version_wait_seconds:
-        description: "等待目标版本在 npm 可见的最长秒数（处理发布后 validating 延迟）"
-        required: false
-        type: string
-        default: "900"
 
-permissions:
-  contents: read
+permissions: {}
+env:
+  BATCH_ID: ${{ inputs.batch_id }}
+  TARGET_TAG: ${{ inputs.target_tag }}
+  MODE: ${{ inputs.mode }}
+  CONFIRM: ${{ inputs.confirm }}
 
 jobs:
   plan:
@@ -54,28 +37,52 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
+    outputs:
+      digest: ${{ steps.plan.outputs.digest }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
-
-      - name: Run promote script tests
-        run: node --test scripts/promote_npm_dist_tags.test.mjs
-
-      - name: Plan dist-tag promotion (read-only)
+      - id: plan
         env:
-          TARGET_TAG: ${{ inputs.target_tag }}
-          STAGE_TAG: ${{ inputs.stage_tag }}
-          VERSION_WAIT_SECONDS: ${{ inputs.version_wait_seconds }}
-          DRY_RUN: "true"
-          INPUT_CHAT_HELPER_VERSION: ${{ inputs.chat_helper_version }}
-          INPUT_CHAT_X_VERSION: ${{ inputs.chat_x_version }}
-          INPUT_AI_BLUEKING_VERSION: ${{ inputs.ai_blueking_version }}
-          INPUT_DOCS_VERSION: ${{ inputs.docs_version }}
-        run: node scripts/promote_npm_dist_tags.mjs
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/promote_npm_dist_tags.mjs plan
+
+  write:
+    needs: plan
+    if: >-
+      github.repository == 'TencentBlueKing/bk-aidev-agent' && github.ref == 'refs/heads/develop' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'write' &&
+      inputs.confirm == format('PROMOTE {0} TO {1}', inputs.batch_id, inputs.target_tag) && needs.plan.outputs.digest != ''
+    runs-on: ubuntu-latest
+    environment: npm-release
+    concurrency:
+      group: npm-release-write
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare isolated npm CLI for OIDC
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir promotion
+          npm install -g npm@11.21.3 --ignore-scripts --registry=https://registry.npmjs.org/
+      - name: Recheck approved evidence and promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED: ${{ needs.plan.outputs.digest }}
+        run: node scripts/promote_npm_dist_tags.mjs write

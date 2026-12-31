@@ -488,7 +488,7 @@ test('beta.9 rehearsal with isolated git, Actions, npm and evidence, failed smok
   assert.equal(dispatches.length, 4);
 });
 
-test('workflow contracts isolate OIDC, candidate smoke, PyPI and read-only promotion', () => {
+test('workflow contracts isolate OIDC, candidate smoke, PyPI and approved promotion', () => {
   const form = read(file());
   assert.deepEqual(
     [...form.matchAll(/^      (\w+):\n        description:/gm)].map((m) => m[1]),
@@ -513,8 +513,20 @@ test('workflow contracts isolate OIDC, candidate smoke, PyPI and read-only promo
   assert.match(ai, /publish-pypi:\n    needs: \[plan, build, publish, smoke-registry, build-pypi\]/);
   assert.equal(ai.match(/ai-blueking-consumer-smoke.mjs/g)?.length, 2);
   const promote = read('.github/workflows/promote-npm-dist-tag.yml');
-  assert.match(promote, /DRY_RUN: "true"/);
-  assert.doesNotMatch(promote, /id-token: write|contents: write|NPM_TOKEN/);
+  const [plan, write] = promote.split('\n  write:\n');
+  assert.match(plan, /default: plan/);
+  assert.match(plan, /promote_npm_dist_tags.mjs plan/);
+  assert.doesNotMatch(plan, /id-token|environment:|stage_tag|_version/);
+  assert.match(write, /needs: plan[\s\S]+inputs.mode == 'write'[\s\S]+inputs.confirm == format/);
+  assert.match(write, /environment: npm-release[\s\S]+id-token: write/);
+  assert.match(write, /npm@11\.21\.3[\s\S]+needs.plan.outputs.digest[\s\S]+promote_npm_dist_tags.mjs write/);
+  assert.doesNotMatch(promote, /contents: write|actions: write|NPM_TOKEN|NODE_AUTH_TOKEN|workflow_call|download-artifact/);
+  for (const yml of [form, promote, ...stages.map(stage => read(file(stage)))]) {
+    const queues = yml.match(/^ *queue:.*$/gm) ?? [];
+    assert.equal(queues.length, yml.match(/group: npm-release-write/g)?.length ?? 0);
+    for (const queue of queues) assert.equal(queue, '      queue: max');
+    assert.doesNotMatch(yml, /cancel-in-progress: true|group: npm-release-write\n(?!      queue: max\n)/);
+  }
 });
 
 test('CLI smoke install fails closed without touching npm or credentials', (t) => {
