@@ -148,13 +148,17 @@ jobs:
           TARBALL_NAME="blueking-ai-blueking-${VERSION}.tgz"
           TARBALL_PATH="$RUNNER_TEMP/$TARBALL_NAME"
           test -f "$TARBALL_PATH"
+          PEER_ARGS=()
+          if node -e "const p=require('./package.json');process.exit(Object.hasOwn(p.peerDependencies||{},'@blueking/chat-x')?0:1)"; then
+            PEER_ARGS=(--expected-peer "@blueking/chat-x=$VERSION")
+          fi
           node "$GITHUB_WORKSPACE/scripts/validate-release-tarball.mjs" \
             --package @blueking/ai-blueking \
             --version "$VERSION" \
             --tarball "$TARBALL_PATH" \
             --expected-dep "@blueking/chat-helper=$VERSION" \
             --expected-dep "@blueking/chat-x=$VERSION" \
-            --expected-peer "@blueking/chat-x=$VERSION"
+            "${PEER_ARGS[@]}"
           echo "tarball_name=$TARBALL_NAME" >> "$GITHUB_OUTPUT"
           INTEGRITY="$(node -e 'const fs=require("fs"),c=require("crypto");process.stdout.write("sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$TARBALL_PATH")"
           echo "tarball_integrity=$INTEGRITY" >> "$GITHUB_OUTPUT"

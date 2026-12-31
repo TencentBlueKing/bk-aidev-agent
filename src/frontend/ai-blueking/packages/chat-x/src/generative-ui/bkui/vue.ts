@@ -134,7 +134,14 @@ const UploadWithEvents = defineComponent({
             else input.context.emit('error'); // 原生文件校验在 beforeUpload 之前同步失败。
           },
           onDone: (files: { raw?: File }[]) => {
-            const file = files.findLast(item => item.raw && uploads.has(item.raw))?.raw;
+            let file: File | undefined;
+            for (let i = files.length - 1; i >= 0; i -= 1) {
+              const raw = files[i]?.raw;
+              if (raw && uploads.has(raw)) {
+                file = raw;
+                break;
+              }
+            }
             if (file) uploads.get(file)?.('done');
           },
         },
