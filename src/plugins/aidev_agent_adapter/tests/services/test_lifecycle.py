@@ -44,6 +44,7 @@ def test_decision(tmp_path, monkeypatch):
     control.pending = dict(version="9.9.9", sha256="a" * 64)
     monkeypatch.setattr(lc.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0)))
     assert control.accept(permit)
+    assert lc.subprocess.run.call_args.args[0] == [str(tmp_path / "start.sh"), "--verify"]
     assert path.exists()
     assert not control.accept(permit)
 

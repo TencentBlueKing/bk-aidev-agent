@@ -225,7 +225,7 @@ class Lifecycle:
         ):
             return False
         verify = subprocess.run(
-            [str(ROOT / ".venv/bin/python"), "-I", str(ROOT / "start.py"), "--verify"],
+            [str(ROOT / "start.sh"), "--verify"],
             input=json.dumps(permit).encode(),
             stderr=subprocess.DEVNULL,
             timeout=5,
