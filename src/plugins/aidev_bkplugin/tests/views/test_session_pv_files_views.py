@@ -783,7 +783,7 @@ class TestThirdPartyPvRouting:
     @pytest.mark.parametrize("bad_session_code", ["   ", "sess-pi/sub", "."])
     def test_content_history_skips_signing_for_blank_or_invalid_session_code(self, bad_session_code):
         content_view = session_mod.ChatSessionContentViewSet()
-        content_view.client = SimpleNamespace(
+        client = SimpleNamespace(
             api=SimpleNamespace(
                 get_chat_session_contents=MagicMock(
                     return_value={
@@ -792,6 +792,7 @@ class TestThirdPartyPvRouting:
                 )
             )
         )
+        content_view.request = SimpleNamespace(_plugin_client=client)
         rm = MagicMock()
         rm.app_code = "ai-pi-01"
         rm.app_secret = "sec"
