@@ -16,7 +16,7 @@
   "bkpaas_engine_region": "open",
   "bkpaas_login_url": "https://bkpaas.com/login/",
   "bkpaas_url": "https://bkpaas.bkpaas.com",
-  "bkpaas_grant_apps": "bk-aidev",
+  "bkpaas_grant_apps": "",
   "model_management_ns_host": "",
   "model_management_ns_port": "",
   "similarity_model_service_name": "",

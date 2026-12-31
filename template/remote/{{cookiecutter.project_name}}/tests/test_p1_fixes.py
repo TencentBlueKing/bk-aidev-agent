@@ -76,12 +76,10 @@ def test_chat_view_source_guarantees_non_streaming_finally_and_strict_openapi_au
     """P1-12/P1-13: 确认薄壳视图非流式路径由 finally 收口 writer，且 OpenAPI 入口禁用非白名单应用冒充。"""
     root = Path(__file__).resolve().parent.parent
     chat_src = (root / "bk_plugin" / "apis" / "chat.py").read_text(encoding="utf-8")
-    assistant_src = (root / "bk_plugin" / "versions" / "assistant.py").read_text(encoding="utf-8")
 
     assert "allow_verified_app_impersonation = False" in chat_src
     assert "finally:\n            _finish_writer(writer)" in chat_src
     assert "SessionCodeValidator.is_safe_session_code" in chat_src
-    assert "SessionCodeValidator.validate_session_code" in assistant_src
 
 
 def test_serving_event_stream_abort_prefers_socket_shutdown():

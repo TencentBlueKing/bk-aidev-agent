@@ -6,8 +6,7 @@ from __future__ import annotations
 import logging
 import os
 
-from aidev_bkplugin.packages.drf.authentication import custom_authentication_classes
-from aidev_bkplugin.packages.drf.decorators import login_exempt
+from blueapps.account.decorators import login_exempt
 from django.conf import settings
 from django.core.cache import cache
 from django.utils.decorators import method_decorator
@@ -34,14 +33,16 @@ class GrantedApigwAppPermission(BasePermission):
     """仅允许经 APIGW 验签通过且属于 BK_APIGW_GRANTED_APPS 白名单的应用调用。"""
 
     def has_permission(self, request, view) -> bool:
-        if getattr(settings, "ENVIRONMENT", "") == "dev" and getattr(settings, "DEBUG", False):
-            return True
-        if not CrawRequestAuthorizer.is_verified_apigw_app(request):
-            logger.warning("Rejected abilities request: caller app is not verified by APIGW")
+        app = getattr(request, "app", None)
+        app_code = getattr(app, "bk_app_code", None)
+        if getattr(app, "verified", None) is not True or not isinstance(app_code, str):
+            logger.warning("Rejected OpenAPI request: caller app is not verified by APIGW")
+            return False
+        app_code = app_code.strip()
+        if app_code in {getattr(settings, key, None) for key in ("APP_CODE", "BK_APP_CODE", "BKPAAS_APP_CODE")}:
             return False
         if not CrawRequestAuthorizer.is_granted_apigw_app(request):
-            app_code = (getattr(request.app, "bk_app_code", "") or "").strip()
-            logger.warning("Rejected abilities request from non-granted app: %s", app_code)
+            logger.warning("Rejected OpenAPI request from non-granted app: %s", app_code)
             return False
         return True
 
@@ -50,7 +51,9 @@ class GrantedApigwAppPermission(BasePermission):
 class OpenapiCrawAbilitiesViewSet(ViewSetMixin, APIView):
     """应用态版本探测与缓存刷新入口，仅对平台授权应用开放，供发布短路与配置刷新使用。"""
 
-    authentication_classes = custom_authentication_classes
+    # DRF 默认将 HEAD 映射到 GET，不能让探测请求触发 flush。
+    http_method_names = ["get", "post"]
+    authentication_classes = []
     permission_classes = [GrantedApigwAppPermission]
 
     def list(self, request, *args, **kwargs):

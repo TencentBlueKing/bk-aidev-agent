@@ -18,7 +18,6 @@ from aidev_agent.services.sandbox_pv_files import (
     SandboxFileInvalidArgumentError,
     normalize_session_pv_path,
 )
-from aidev_bkplugin.openapi.views import OpenapiPluginViewSet
 from aidev_bkplugin.packages.apigw.permissions import ApigwPermission
 from aidev_bkplugin.packages.drf.exception import (
     record_client_error_on_span,
@@ -302,6 +301,15 @@ class CrawChatCompletionViewSet(PluginViewSet):
     allow_header_access_token = False
     allow_verified_app_impersonation = False
 
+    def _get_access_token(self, request, username):
+        return _resolve_user_access_token(
+            request,
+            username,
+            oauth_client=oauth_client,
+            allow_header_token=self.allow_header_access_token,
+            allow_verified_app_impersonation=self.allow_verified_app_impersonation,
+        )
+
     def _build_session_writer(self, rm: Any, session_code: str, username: str, run_id: str) -> Any:
         if not session_code or rm is None:
             return None
@@ -387,13 +395,7 @@ class CrawChatCompletionViewSet(PluginViewSet):
         stream = True if raw_stream is None else bool(raw_stream)
         tenant_id = resolve_tenant_id(request) or getattr(request, "TENANT_ID", "")
 
-        access_token = _resolve_user_access_token(
-            request,
-            username,
-            oauth_client=oauth_client,
-            allow_header_token=self.allow_header_access_token,
-            allow_verified_app_impersonation=self.allow_verified_app_impersonation,
-        )
+        access_token = self._get_access_token(request, username)
         if not access_token:
             return _error_response("用户凭据不可用，请重新登录", status_code=403, error_type="PermissionDenied")
 
@@ -510,12 +512,6 @@ class CrawChatCompletionViewSet(PluginViewSet):
                 "run_id": run_id,
             }
         )
-
-
-class OpenapiCrawChatCompletionViewSet(OpenapiPluginViewSet, CrawChatCompletionViewSet):
-    """应用态 OpenAPI 薄壳对话入口：经 APIGW 验签并要求已验证用户身份。"""
-
-    allow_header_access_token = True
 
 
 class PrivateCrawChatCompletionViewSet(PrivatePluginViewSet, CrawChatCompletionViewSet):

@@ -24,6 +24,9 @@ os.environ.setdefault("BKPAAS_APP_SECRET", "demo-secret")
 
 if not settings.configured:
     settings.configure(
+        RUN_VER="open",
+        BK_LOGIN_URL="https://login.example.com",
+        BK_LOGIN_INNER_URL="https://login.example.com",
         APP_CODE="demo-craw-agent",
         SECRET_KEY="demo-secret",
         BK_APP_CODE="demo-craw-agent",
@@ -31,14 +34,19 @@ if not settings.configured:
         USER_TOKEN_KEY_NAME="access_token",
         AIDEV_GATEWAY_NAME="bkaidev",
         BK_APIGW_STAGE="stag",
+        BK_API_URL_TMPL="https://{api_name}.apigw.example.com",
+        BK_APIGW_NAME="demo-craw-agent",
         BK_APIGW_MANAGER_URL_TMPL="https://{api_name}.apigw.example.com",
         CHANNEL_GATEWAY_SERVING_TIMEOUT=180,
         USE_I18N=False,
+        TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates"}],
         INSTALLED_APPS=[
+            "apigw_manager.apigw",
             "django.contrib.contenttypes",
             "django.contrib.auth",
             "bk_plugin_framework.runtime.loghub",
             "bk_plugin_framework.runtime.schedule",
+            "bk_plugin.patch",
             "bk_plugin_framework.services.bpf_service",
             "tests.conftest.AidevBkpluginTestConfig",
         ],
