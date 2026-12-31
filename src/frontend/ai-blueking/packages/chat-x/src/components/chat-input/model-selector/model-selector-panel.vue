@@ -20,6 +20,7 @@
       </BkInput>
     </div>
     <div
+      ref="listRef"
       class="ai-model-selector-panel-list"
       @scroll.passive="hideDescriptionTip"
     >
@@ -153,6 +154,7 @@
   const keyword = defineModel<string>('keyword', { default: '' });
 
   const panelRef = useTemplateRef<HTMLElement>('panelRef');
+  const listRef = useTemplateRef<HTMLElement>('listRef');
   const searchInputRef = useTemplateRef<HTMLInputElement>('searchInputRef');
   const tipContentRef = useTemplateRef<HTMLElement>('tipContentRef');
 
@@ -367,8 +369,7 @@
   const isTipTarget = (target: EventTarget | null) =>
     target instanceof Node && [tipContentRef.value, descriptionTip?.popper].some(element => element?.contains(target));
 
-  // 键盘导航复用通用 composable，items 需为 shallowRef，故本地同步一份并在列表变化时重置高亮
-  const navItems = shallowRef<IModelOption[]>(props.models);
+  const navItems = computed(() => props.models);
   // scrollIntoView 的 scroll 事件先于本帧 rAF。打开卡片必须等滚动处理完，否则会被 hideDescriptionTip 立刻关掉
   let keyboardTipFrame = 0;
   const { activeIndex } = useMenuKeydown<IModelOption>({
@@ -396,15 +397,29 @@
     hideDescriptionTip();
   });
 
+  const resetNavigation = () => {
+    // 展开或清空搜索时从已选模型开始，输入关键字后仍可直接回车选择首条结果。
+    const index = keyword.value.trim() ? 0 : navItems.value.findIndex(model => model.llm_name === props.selectedName);
+    activeIndex.value = Math.max(0, index);
+    nextTick(() => {
+      const list = listRef.value;
+      const option = list?.querySelector<HTMLElement>('.ai-model-selector-panel-option.is-active');
+      if (list && option) {
+        // 只滚动模型列表，避免浮层定位期间带动宿主页面。
+        list.scrollTop = option.offsetTop - (list.clientHeight - option.offsetHeight) / 2;
+      }
+    });
+  };
+
   watch(
-    () => props.models,
-    models => {
+    navItems,
+    () => {
       cancelAnimationFrame(keyboardTipFrame);
       keyboardTipFrame = 0;
-      navItems.value = models;
-      activeIndex.value = 0;
+      resetNavigation();
       hideDescriptionTip();
     },
+    { immediate: true },
   );
 
   const handleSelect = (model: IModelOption) => {
@@ -414,17 +429,18 @@
     emit('select', model);
   };
 
-  /** 聚焦搜索框（容器在下拉展开时调用） */
-  const focusSearch = () => {
+  /** 面板收起后仍保持挂载，每次展开都要丢弃上次的键盘导航位置。 */
+  const prepareForOpen = () => {
+    resetNavigation();
     nextTick(() => {
       searchInputRef.value?.focus();
     });
   };
 
   defineExpose({
-    focusSearch,
     hideDescriptionTip,
     isTipTarget,
+    prepareForOpen,
   });
 </script>
 
@@ -480,6 +496,7 @@
     }
 
     &-list {
+      position: relative;
       display: flex;
       flex-direction: column;
       max-height: 300px;

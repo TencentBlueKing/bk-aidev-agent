@@ -121,8 +121,7 @@
     isExpanded.value = true;
     resetKeyword();
     emit('show');
-    // 展开后自动聚焦搜索框（设计稿 annotation）
-    panelRef.value?.focusSearch();
+    panelRef.value?.prepareForOpen();
   };
   const handleHidden = () => {
     isExpanded.value = false;

@@ -96,7 +96,10 @@ scrollToActive()：nextTick → menuRef.querySelector('.is-active')?.scrollIntoV
 
 ## 库内部的实际用法
 
-`useMenuKeydown` 被 [InputMenuPanel](/components/input/input-menu-panel)（输入框统一菜单）与 [ModelSelector](/components/input/model-selector) 的下拉面板内部使用：
+菜单组件根据使用场景设置 `activeIndex`。
+
+- [ModelSelector](/components/input/model-selector#搜索与键盘操作) 展开或清空搜索时，从当前模型开始导航。找不到当前模型时从首项开始。输入关键词后，从第一条匹配结果开始。
+- [InputMenuPanel](/components/input/input-menu-panel) 在候选列表变化时回到首项，示例如下。
 
 ```typescript
 // InputMenuPanel 中：items 为跨分组扁平化后的可选条目
@@ -155,7 +158,7 @@ useMenuKeydown<T>(props: {
 
 1. **`handleKeydown` 内部自动注册**：在 `window` 捕获阶段（第三参数 `true`）绑定，优先于页面其他元素；调用方**无需**手动绑定 `@keydown`
 2. **`.is-active` 类名约定**：`scrollToActive` 通过 `menuRef.querySelector('.is-active')` 定位元素，项目模板必须在 `activeIndex === i` 时添加此类
-3. **`activeIndex` 不自动重置**：列表内容（`items`）变化时，`activeIndex` 保持不变。如需重置（如过滤后），需在外部 `watch` items 并手动将 `activeIndex.value = 0`
+3. `items` 变化时，`useMenuKeydown` **保留原索引**。调用方可监听列表变化，按当前选中值或过滤结果重新设置 `activeIndex.value`。
 4. **可见性检测依赖 `offsetParent`**：元素通过 `display:none` 隐藏时 `offsetParent === null`，按键会被忽略；`visibility:hidden` 或 `opacity:0` 不会被忽略
 5. **捕获阶段拦截**：`ArrowUp`/`ArrowDown`/`Enter` 均调用 `e.preventDefault()` 和 `e.stopPropagation()`，防止方向键滚动页面或 Enter 提交表单
 
