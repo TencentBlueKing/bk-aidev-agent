@@ -134,7 +134,8 @@ def test_registration_boundary(identity, key, tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["digest", "invalid", "valid", "network"])
-async def test_prefetch_cache(case, tmp_path, monkeypatch):
+@pytest.mark.parametrize("scheme", ["http", "https"])
+async def test_prefetch_cache(case, tmp_path, monkeypatch, scheme):
     monkeypatch.setattr(lc, "ROOT", tmp_path)
     (tmp_path / "bundle").mkdir()
     path = tmp_path / "bundle/9.9.9.zip"
@@ -150,10 +151,15 @@ async def test_prefetch_cache(case, tmp_path, monkeypatch):
     response = conn.return_value.getresponse.return_value.__enter__.return_value
     response.status = 500 if case == "network" else 200
     response.read.side_effect = [data, b""]
-    monkeypatch.setattr(lc, "HTTPSConnection", conn)
+    monkeypatch.setattr(lc, "HTTPSConnection" if scheme == "https" else "HTTPConnection", conn)
     control = lc.Lifecycle(1, None)
     await control.prepare(
-        dict(version="9.9.9", sha256=hashlib.sha256(data).hexdigest(), url="https://example.com/pkg", immediate=True)
+        dict(
+            version="9.9.9",
+            sha256=hashlib.sha256(data).hexdigest(),
+            url=f"{scheme}://example.com/generic/temporary/pkg",
+            immediate=True,
+        )
     )
     assert conn.call_count == int(case != "valid")
     assert not path.with_suffix(".part").exists()
@@ -234,3 +240,17 @@ async def test_runner_rejects_trial_via_rollback_frame(tmp_path, monkeypatch, se
             runner.serve_runner(SimpleNamespace(settings=settings), "wss://channel.example/", ticket, "1"), 2
         )
     reject.assert_called_once_with(dict(type="adapter.rollback", operation="op"))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://example.com/generic/temporary/pkg",
+        "http://user@example.com/generic/temporary/pkg",
+        "http://example.com/generic/temporary/pkg#fragment",
+        "http://example.com/other/pkg",
+    ],
+)
+def test_download_rejects_invalid_url(url):
+    with pytest.raises(ValueError, match="invalid URL"):
+        lc.download({"version": "9.9.9", "url": url})
