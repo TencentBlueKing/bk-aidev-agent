@@ -1152,6 +1152,33 @@ describe('MessageContainer', () => {
   });
 
   describe('Actions 测试', () => {
+    it('引用只剥离助手正文的生成式 UI 围栏，其他操作仍能读取完整原文', () => {
+      const block = '```generative_ui\n{}\n```';
+      const content = ['结论', block, '说明'].join('\n');
+      const messages = [
+        createAssistantMessage('1', content, 1),
+        createAssistantMessage('2', block, 2),
+        createAssistantMessage('3', '```json\n{}\n```', 3),
+      ];
+      const cite = { id: 'cite', name: '引用' };
+      const pending = Promise.resolve();
+      const onAgentAction = vi.fn(() => pending);
+      wrapper = mount(MessageContainer, {
+        props: { ...defaultProps, messages, messageGroups: buildGroups(messages), messageTools: [cite], onAgentAction },
+      });
+      const action = wrapper.getComponent({ name: 'MessageTools' }).props('onAction') as (tool: { id: string }) => unknown;
+      expect(action(cite)).toBe(pending);
+      expect(onAgentAction).toHaveBeenCalledWith(cite, [
+        { ...messages[0], content: '结论\n说明' },
+        { ...messages[1], content: '' },
+        messages[2],
+      ]);
+      expect(messages[0].content).toBe(content);
+      expect(messages[1].content).toBe(block);
+      action({ id: 'fork' });
+      expect(onAgentAction).toHaveBeenLastCalledWith({ id: 'fork' }, messages);
+    });
+
     it('onAgentAction 应该被正确调用', async () => {
       const onAgentAction = vi.fn();
       const messages: Message[] = [createAssistantMessage('1', 'Hello', 1)];

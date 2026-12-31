@@ -1,7 +1,7 @@
 <template>
   <div class="ai-markdown-content">
     <template v-if="status === MessageStatus.Error">
-      <CommonErrorContent :content="content" />
+      <CommonErrorContent :content="errorContent" />
     </template>
     <template v-else>
       <div
@@ -9,10 +9,14 @@
         :data-theme="'light'"
       >
         <template
-          v-for="(groupedToken, index) in groupedTokens"
+          v-for="({ tokens: groupedToken, fence }, index) in groupedTokens"
           :key="index"
         >
-          <template v-if="hasMermaidToken(groupedToken)">
+          <template v-if="fence">
+            <GenerativeUIRenderer v-if="fence.closed" :spec="fence.spec" @vue:mounted="handleTokenMounted" />
+            <span v-else>{{ t(status === MessageStatus.Streaming || status === MessageStatus.Pending ? '正在生成界面' : '界面内容不完整') }}</span>
+          </template>
+          <template v-else-if="hasMermaidToken(groupedToken)">
             <MermaidContent
               :key="index"
               :token="groupedToken"
@@ -54,7 +58,7 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { type VNode, shallowRef, watch } from 'vue';
+  import { type VNode, computed, shallowRef, watch } from 'vue';
 
   import dompurify, { type Config as DOMPurifyConfig } from 'dompurify';
   import throttle from 'lodash/throttle';
@@ -65,8 +69,12 @@
   import markdownItSup from 'markdown-it-sup';
   import markdownItTaskCheckbox from 'markdown-it-task-checkbox';
 
-  import { MessageStatus } from '../../../ag-ui/types/constants';
+  import { MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
   import { useContainerScrollConsumer } from '../../../composables';
+  import { getGenerativeMessageText, isGenerativeFence, readGenerativeFence } from '../../../generative-ui/message';
+  import { GENERATIVE_UI_FENCE } from '../../../generative-ui/protocol';
+  import { GenerativeUIRenderer } from '../../../generative-ui/context';
+  import { t } from '../../../lang/lang';
   import MarkdownIt from '../../../markdown-it/index';
   import { markdownItBkInlineStyle, markdownItLatex, markdownItMermaid } from '../../../plugins';
   import { markdownItContainer } from '../../../plugins/markdown-container';
@@ -93,13 +101,17 @@
   }>();
 
   const props = defineProps<{
+    assistantContent?: boolean;
     content?: string;
     status?: MessageStatus;
   }>();
 
   const containerScrollConsumer = useContainerScrollConsumer();
 
-  const groupedTokens = shallowRef<Token[][]>([]);
+  const errorContent = computed(() => (props.assistantContent
+    ? getGenerativeMessageText({ role: MessageRole.Assistant, content: props.content }) ?? props.content
+    : props.content));
+  const groupedTokens = shallowRef<{ tokens: Token[]; fence?: ReturnType<typeof readGenerativeFence> }[]>([]);
   const md = new MarkdownIt()
     // .use(markdownAnimationAttrs)
     .use(markdownItBkInlineStyle)
@@ -281,17 +293,23 @@
       }
       const tokens = md.parse(completedContent, {});
 
-      const list = groupTokens(tokens);
-      for (const group of list) {
+      const sourceLines = props.assistantContent && content.includes(GENERATIVE_UI_FENCE) ? content.split(/\r\n?|\n/) : undefined;
+      groupedTokens.value = groupTokens(tokens).map((group, index) => {
         const firstToken = group.at(0);
         if (firstToken) {
           if (!firstToken.attrs) {
             firstToken.attrs = [];
           }
           firstToken.attrs.push(['class', 'ai-blueking-markdown-fade-in']);
+          if (sourceLines && isGenerativeFence(firstToken)) {
+            // 后续正文仍在流入时保持已挂载界面的输入状态。
+            const previous = groupedTokens.value[index];
+            const cached = previous?.tokens[0]?.content === firstToken.content ? previous.fence : undefined;
+            return { tokens: group, fence: readGenerativeFence(firstToken, sourceLines, cached) };
+          }
         }
-      }
-      groupedTokens.value = list;
+        return { tokens: group };
+      });
     },
     5,
     {
@@ -300,7 +318,7 @@
     },
   );
 
-  watch(() => props.content, parseMarkdownContent, {
+  watch(() => [props.content, props.assistantContent] as const, ([content]) => parseMarkdownContent(content), {
     immediate: true,
   });
   /**

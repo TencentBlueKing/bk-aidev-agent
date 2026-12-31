@@ -150,7 +150,7 @@
             messageToolsStatus,
             isShareMode,
             commonTippyOptions,
-            handleAgentAction,
+            handleAgentAction: handleSlotAgentAction,
             onAgentFeedback: onAgentFeedback && messageActions.onAgentFeedback,
             onForkSourceClick,
             onInterruptResume,
@@ -346,6 +346,8 @@
   import { useInputMentionProvider } from '../../composables/use-input-mention';
   import { useToastContainerInject, useToastContainerProvider } from '../../composables/use-toast';
   import { OverflowTips as vOverflowTips } from '../../directives';
+  import { provideGenerativeUI } from '../../generative-ui/context';
+  import type { GenerativeUI } from '../../generative-ui/runtime';
   import { FullScreenIcon, UnFullScreenIcon } from '../../icons';
   import { CloseIcon, NodeTabIcon } from '../../icons';
   import { AIBluekingBannerIcon, ArtifactTabIcon } from '../../icons';
@@ -362,7 +364,7 @@
   import FileArtifactPanel from '../chat-message/assistant-message/message-artifacts/file-artifact-panel.vue';
   import { buildSkipResumePayload, UserQuestionCard } from '../chat-message/interrupt-message/user-question';
   import { getVisibleMessageGroups } from '../chat-message/message-container/get-visible-message-groups';
-  import { guardMessageActions } from '../chat-message/message-container/message-actions';
+  import { getAgentActionMessages, guardMessageActions } from '../chat-message/message-container/message-actions';
   import MessageContainer, {
     type MessageContainerEmits,
     type MessageContainerProps,
@@ -398,6 +400,8 @@
     commonTippyOptions?: AITippyProps;
     /** 当前聊天实例的常驻功能。未指定的键使用组件默认值。 */
     features?: ChatFeatures;
+    /** 当前会话可渲染的组件和可执行的动作。 */
+    generativeUi?: GenerativeUI;
     // 用于获取侧边栏组件的渲染
     getSideRenderComponent?: (createElement: typeof h, props?: Record<string, unknown>) => undefined | VNode;
     // 用于获取侧边栏 tab 的渲染
@@ -655,6 +659,7 @@
     renderMode: computed(() => renderMode.value),
     selectedUserMessages,
   });
+  provideGenerativeUI(() => props.generativeUi, () => renderMode.value === RenderMode.Share || isShareMode.value);
 
   const messageContainerRef = useTemplateRef<InstanceType<typeof MessageContainer>>('messageContainerRef');
   const messageScrollElement = shallowRef<HTMLElement | null>(null);
@@ -844,6 +849,9 @@
     }
     return props.onAgentAction?.(tool, messages);
   };
+  // 自定义消息槽可以跳过 MessageContainer，默认消息列表已在工具入口处理引用。
+  const handleSlotAgentAction = (tool: IToolBtn, messages: Message[]) =>
+    handleAgentAction(tool, getAgentActionMessages(tool, messages));
   /**
    * 点击确认分享
    */

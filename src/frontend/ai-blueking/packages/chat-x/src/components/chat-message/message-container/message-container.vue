@@ -156,7 +156,9 @@
   import { CONST_MESSAGE_TOOLS, CONST_UPDATE_TOOLS, RenderMode } from '../../../common';
   import { type MessageGroup, useClipboard, useContainerScrollProvider } from '../../../composables';
   import { findMessageGroupElement } from '../../../composables/use-message-minimap';
+  import { provideGenerativeUI } from '../../../generative-ui/context';
   import { ArrowDownIcon, CloseCircleIcon } from '../../../icons';
+  import { getMessageGroupText } from '../../../generative-ui/message';
   import { t } from '../../../lang/lang';
   import { type Token } from '../../../markdown-it';
   import { type MessageToolsConfig, type MessageToolsResolver, MessageToolsStatus } from '../../../types/tool';
@@ -169,7 +171,7 @@
   import { isMessageGenerating, shouldShowMessageProcess } from '../message-process/message-process-status';
   import MessageRender from '../message-render/message-render.vue';
   import { getVisibleMessageGroups } from './get-visible-message-groups';
-  import { guardMessageActions } from './message-actions';
+  import { getAgentActionMessages, guardMessageActions } from './message-actions';
 
   import type { OnInterruptResume } from '../../../ag-ui/types/interrupt';
   import type { IToolBtn, MessageContainerFeatures, MessageSlotProps, TagSchema } from '../../../types';
@@ -232,6 +234,8 @@
   const props = withDefaults(defineProps<MessageContainerProps>(), {
     enableSelection: false,
   });
+  // 组合接入时沿用宿主目录，独立限制分享和多选期间的交互。
+  provideGenerativeUI(() => undefined, () => props.renderMode === RenderMode.Share || props.enableSelection);
   const resolvedFeatures = computed(() => resolveChatFeatures(props.features, props.renderMode));
   const messageActions = guardMessageActions(props, resolvedFeatures);
   // 选中的消息
@@ -460,15 +464,10 @@
   const handleAgentAction = (tool: IToolBtn, messages: Message[]) => {
     if (!allowAgentTool(tool)) return;
     if (tool.id === 'copy') {
-      const markdownContent = messages
-        .filter(message => message.role !== MessageRole.Reasoning)
-        .map(message => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '')))
-        .join('\n');
-      copy(markdownContent);
+      copy(getMessageGroupText(messages));
     }
-    // 传递 messages 给外部回调，支持 cite 等需要消息内容的操作
     // 需要 return 以便 like/unlike 等操作能获取返回的原因列表，以及让 MessageTools 追踪异步 loading
-    return props.onAgentAction?.(tool, messages);
+    return props.onAgentAction?.(tool, getAgentActionMessages(tool, messages));
   };
   /** 默认插槽与内部 MessageRender 共用同一份作用域，回调已绑定当前 message */
   const resolveMessageSlotProps = (message: Message): MessageSlotProps => ({

@@ -17,14 +17,7 @@ npm install @blueking/chat-x
 yarn add @blueking/chat-x
 ```
 
-### 前置依赖
-
-`@blueking/chat-x` 依赖以下库，请确保项目中已安装：
-
-| 依赖       | 最低版本 | 说明                  |
-| ---------- | -------- | --------------------- |
-| `vue`      | 3.5+     | Vue 3 Composition API |
-| `bkui-vue` | 2.x      | 蓝鲸 UI 基础组件库    |
+在 Vue 3.5 应用中安装 chat-x 即可使用内置基础组件。
 
 ## 引入方式
 
@@ -38,7 +31,11 @@ import { ChatInput, MessageContainer } from '@blueking/chat-x';
 
 ### 引入样式
 
-组件库全局样式会在导入时自动加载，无需额外配置。
+在应用入口加载 chat-x 的样式。ChatContainer 和内置基础组件共用这份 CSS。
+
+```ts
+import '@blueking/chat-x/dist/index.css';
+```
 
 ## 核心概念
 

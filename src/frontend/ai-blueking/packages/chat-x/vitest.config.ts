@@ -41,9 +41,9 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, 'src'),
-      'bkui-vue': path.resolve(__dirname, './node_modules/bkui-vue/lib/index.js'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, 'src') },
+      { find: /^bkui-vue$/, replacement: path.resolve(__dirname, './node_modules/bkui-vue/lib/index.js') },
+    ],
   },
 });

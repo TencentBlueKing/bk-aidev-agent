@@ -1176,11 +1176,13 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 </script>
 ```
 
-## copy 操作内置处理
+## 复制与引用 {#copy-操作内置处理}
 
-`MessageContainer` 内部对 `copy` 工具操作进行了特殊处理：当 `tool.id === 'copy'` 时，自动将当前消息组中所有**非 reasoning 消息**的内容拼接后复制到剪贴板，**无需在 `onAgentAction` 中自行实现**。
+点击 `copy` 时，`MessageContainer` 自动将当前消息组的正文复制到剪贴板，跳过 `reasoning` 消息和助手正文中顶层的 `generative_ui` 围栏。
 
-其他工具操作（`like`、`unlike`、`share` 等）仍正常转发给 `onAgentAction` 回调。
+通过 `messageTools` 添加 `{ id: 'cite', name: '引用' }` 后，`onAgentAction` 收到的助手消息会保留围栏外的正文。仅含界面的消息，其 `content` 为空字符串。原始消息和其他工具的回调参数保持不变。
+
+接入方可从 `@blueking/chat-x` 导入 `getMessageGroupText`，在 `cite` 回调中调用 `getMessageGroupText(messages)`，得到与复制一致的文本。
 
 ## 滚动控制
 
@@ -1209,7 +1211,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | userMessageTools         | `IToolBtn[]`                                                                                 | —       | 自定义用户消息工具组，透传给 `MessageRender` → `UserMessage`；按 id 与 `CONST_USER_MESSAGE_TOOLS` 合并，内置项显隐由 `features` 控制     |
 | messageToolsStatus       | `MessageToolsStatus`                                                                         | —       | 工具栏状态，透传给 `MessageTools` 和 `MessageRender`                                                                                     |
 | messageToolsTippyOptions | `AITippyProps`                                                                               | —       | 透传给 `MessageTools` 和 `MessageRender`（进而透传给 `UserMessage` 的工具栏）的 Tippy 配置，用于自定义 tooltip 挂载点、位置等（如 `appendTo`、`placement`、`zIndex`） |
-| enableSelection          | `boolean`                                                                                    | `false` | 是否启用多选模式                                                                                                                         |
+| enableSelection          | `boolean`                                                                                    | `false` | 是否启用多选模式。多选时助手消息中的生成式界面只读 |
 | onAgentAction            | `(tool: IToolBtn, messages: Message[]) => Promise<string[] \| void> \| string[] \| void`     | —       | AI 消息工具操作回调；`copy` 操作由内部处理，`like/unlike` 应返回反馈原因字符串数组；非本地按钮返回未决 Promise 时自动展示 loading 并保持该组工具栏可见 |
 | onAgentFeedback          | `(tool: IToolBtn, messages: Message[], reasonList: string[], otherReason: string) => void`   | —       | AI 消息反馈提交回调（点赞/踩选完原因后触发）                                                                                             |
 | onUserAction             | `(tool: IToolBtn, message: Message) => Promise<string[] \| void> \| string[] \| void`        | —       | 用户消息工具操作回调；返回未决 Promise 时对应按钮自动展示 loading                                                                        |
@@ -1217,7 +1219,7 @@ AI 回复状态为 `error` 时，消息以错误样式展示。助手组过程�
 | onUserShortcutConfirm    | `(message: Message, formModel: Record<string, unknown>) => Promise<void>`                    | —       | 用户快捷指令表单提交回调                                                                                                                 |
 | onInterruptResume        | `OnInterruptResume`                                                                          | —       | AG-UI human-in-the-loop 中断响应回调，透传给 `MessageRender` → `InterruptMessageRender`                                                  |
 | onForkSourceClick        | `(forkInfo: MessageForkInfo, message: Message) => Promise<void> \| void`                     | —       | 点击分支会话「从其他会话中继续」分隔线的回调，经 `MessageRender` → `InfoMessage` 触发；`message` 为该条分叉点提示消息，返回未决 Promise 期间分隔线展示 loading 并防连点。业务方据 `forkInfo.source_session_code` 切回来源会话。分享态不向消息透传，未传入时分隔线不可点击 |
-| renderMode               | `RenderMode`                                                                                 | —       | 渲染模式。`Share` 模式下启用多选样式，隐藏工具栏与「停止生成」，过程状态栏按终态展示；`Test` 模式下过滤掉「分享」按钮；不传或 `Chat` 为默认行为 |
+| renderMode               | `RenderMode`                                                                                 | —       | `Share` 模式下生成式界面只读，启用多选样式，隐藏工具栏与「停止生成」，过程状态栏按终态展示。`Test` 模式下过滤掉「分享」按钮。不传或 `Chat` 为默认行为 |
 
 ### v-model
 

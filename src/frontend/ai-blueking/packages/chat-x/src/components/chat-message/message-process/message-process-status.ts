@@ -26,6 +26,7 @@
 import type { InjectionKey, Ref } from 'vue';
 
 import { InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
+import { getGenerativeFences } from '../../../generative-ui/message';
 
 import type { Message } from '../../../ag-ui/types';
 
@@ -89,6 +90,11 @@ export const resolveProcessCollapseIndex = (messages: readonly Message[], genera
   // 前序出现流程或审批时，从首次出现的位置起全部保留，包括审批处理后的回显。
   for (let index = 0; index < collapseIndex; index++) {
     const message = messages[index];
+    if (message.role === MessageRole.Assistant && getGenerativeFences(message.content).length > 0) {
+      // 同一轮中，紧邻生成界面的助手说明也属于结果正文。
+      const introduction = messages[index - 1];
+      return introduction?.role === MessageRole.Assistant && introduction.content ? index - 1 : index;
+    }
     if (message.role === MessageRole.Activity && message.activityType === MessageContentType.FlowAgent) {
       return index;
     }

@@ -22,6 +22,7 @@
   }>();
   const slots = useSlots();
   const props = defineProps<{
+    assistantContent?: boolean;
     content: ContentMap[T];
     status?: MessageStatus;
     type?: T;
@@ -31,7 +32,7 @@
     if (typeof props.content === 'string' || props.type === MessageContentType.Text) {
       return h(
         MarkdownContent,
-        { content: props.content as string, status: props.status },
+        { assistantContent: props.assistantContent, content: props.content as string, status: props.status },
         {
           codeHeader: (slotProps: { language: string; token: Token[] }) => {
             return slots.codeHeader?.(slotProps) ?? undefined;

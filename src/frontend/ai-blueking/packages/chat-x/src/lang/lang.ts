@@ -154,6 +154,10 @@ export const lang = {
   '当前会话有 {count} 个待审批单，如需继续，请先取消审批':
     'There are {count} pending approval tickets in the current conversation. To continue, cancel approval first.',
   暂不支持的中断消息: 'Unsupported interrupt message',
+  界面暂时无法显示: 'This interface is unavailable',
+  '操作失败，请重试': 'Action failed. Please try again.',
+  界面内容不完整: 'This interface is incomplete',
+  正在生成界面: 'Generating interface',
   检索中: 'Searching',
   检索完成: 'Search Completed',
   上传文件: 'Upload File',

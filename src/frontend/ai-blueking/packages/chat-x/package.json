@@ -4,7 +4,9 @@
   "description": "蓝鲸智云 AI Chat 组件库 —— 遵循 AG-UI，为 AI Agent 和人类开发者共同设计的对话 UI 组件库。",
   "main": "dist/index.js",
   "scripts": {
-    "prepublishOnly": "vite --config vite.config.ts build && pnpm dts && pnpm mcp:build",
+    "prepublishOnly": "node --test scripts/component-contract.test.mjs && vite --config vite.config.ts build && node --input-type=module -e \"await import('@blueking/chat-x/generative-ui/catalog')\" && pnpm dts && pnpm mcp:build",
+    "generative-ui:generate": "node scripts/generate-component-contract.mjs",
+    "generative-ui:check": "node --test scripts/component-contract.test.mjs",
     "dev": "vite --config vite.config.ts",
     "dts": "vue-tsc --project tsconfig.dts.json",
     "build": "vitest && vite --config vite.config.ts build && pnpm dts",
@@ -33,13 +35,29 @@
     ".": "./dist/index.js",
     "./dist/index.js": "./dist/index.js",
     "./dist/index.d.ts": "./dist/index.d.ts",
-    "./dist/*": "./dist/*"
+    "./dist/*": "./dist/*",
+    "./generative-ui/spec.schema.json": "./docs/generative-ui/spec.schema.json",
+    "./generative-ui/catalog.schema.json": "./docs/generative-ui/catalog.schema.json",
+    "./generative-ui/catalog.json": "./generative-ui/catalog.json",
+    "./generative-ui/components.schema.json": "./generative-ui/components.schema.json",
+    "./generative-ui/catalog": {
+      "types": "./dist/generative-ui/agent.d.ts",
+      "import": "./dist/generative-ui/catalog.mjs"
+    },
+    "./generative-ui/vue": {
+      "types": "./dist/generative-ui/runtime.d.ts",
+      "default": "./dist/generative-ui/vue.mjs"
+    }
   },
   "types": "dist/index.d.ts",
   "files": [
     "dist",
     "README.md",
     "scripts/check-features-migration.mjs",
+    "docs/generative-ui.md",
+    "docs/generative-ui",
+    "generative-ui",
+    "playground/generative-ui",
     "skills"
   ],
   "keywords": [],
@@ -51,6 +69,8 @@
     "directory": "src/frontend/ai-blueking/packages/chat-x"
   },
   "dependencies": {
+    "@json-render/core": "0.23.2",
+    "@json-render/vue": "0.23.2",
     "@modelcontextprotocol/sdk": "^1.27.1",
     "bkui-vue": "2.0.2-beta.81",
     "dompurify": "^3.3.1",
@@ -78,7 +98,6 @@
     "@vitest/coverage-v8": "^4.0.18",
     "@vue/test-utils": "^2.4.6",
     "@vue/tsconfig": "^0.9.0",
-    "bkui-vue": "latest",
     "echarts": "^6.0.0",
     "entities": "^8.0.0",
     "glob": "^13.0.6",

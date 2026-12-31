@@ -18,10 +18,12 @@
     >
       初始化进度
     </button>
+    <button :class="{ active: page === 'generative-ui' }" @click="page = 'generative-ui'">Generative UI</button>
   </div>
   <!-- <ChatBot v-if="page === 'chat'" /> -->
   <chatBotNew v-if="page === 'chat'" />
   <ImageDemo v-else-if="page === 'image'" />
+  <GenerativeUIDemo v-else-if="page === 'generative-ui'" />
   <RunInitializationDemo v-else />
 </template>
 
@@ -33,12 +35,15 @@
   import ImageDemo from './image-play/index.vue';
 
   const RunInitializationDemo = defineAsyncComponent(() => import('./run-initialization.vue'));
+  const GenerativeUIDemo = defineAsyncComponent(() => import('./generative-ui/index.vue'));
   const url = new URL(window.location.href);
-  const demo = url.searchParams.get('demo');
-  const page = ref<'chat' | 'image' | 'run-initialization'>(
-    demo === 'image' || demo === 'run-initialization' ? demo : 'chat',
+  const demo = url.searchParams.get('demo') ?? (url.hash === '#generative-ui' ? 'generative-ui' : null);
+  const page = ref<'chat' | 'image' | 'run-initialization' | 'generative-ui'>(
+    demo === 'image' || demo === 'run-initialization' || demo === 'generative-ui' ? demo : 'chat',
   );
   watch(page, value => {
+    // 切换页面后统一由 demo 参数记录当前页，避免刷新时被原来的锚点带回生成式界面。
+    if (url.hash === '#generative-ui') url.hash = '';
     if (value === 'chat') url.searchParams.delete('demo');
     else url.searchParams.set('demo', value);
     history.replaceState(history.state, '', url);

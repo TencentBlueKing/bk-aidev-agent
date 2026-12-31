@@ -166,7 +166,6 @@ const handleUserAction = async (tool) => {
 | 依赖 | 版本 | 说明 |
 |------|------|------|
 | vue | ^3.5.24 | Vue 3 核心库 |
-| bkui-vue | 2.0.2-beta.81 | 蓝鲸 UI 组件库（当前运行时依赖） |
 | highlight.js | ^11.11.1 | 代码高亮 |
 | katex | ^0.16.27 | LaTeX 公式渲染 |
 | mermaid | ^11.12.2 | 图表渲染 |

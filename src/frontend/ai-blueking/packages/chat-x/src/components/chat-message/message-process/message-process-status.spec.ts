@@ -23,6 +23,8 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+import { describe, expect, it } from 'vitest';
+
 import { APPROVAL_STATUS, InterruptReason, MessageContentType, MessageRole, MessageStatus } from '../../../ag-ui/types/constants';
 import {
   isMessageGenerating,
@@ -113,6 +115,13 @@ describe('message-process-status', () => {
     const emptyInterrupt = { ...approval, content: undefined } as unknown as InterruptMessage;
 
     expect(resolveProcessCollapseIndex([reasoning, emptyInterrupt, tool, assistant], false)).toBe(3);
+  });
+
+  it('折叠工具过程后保留卡片所在的助手正文和后续总结', () => {
+    const markdownCard = { ...assistant, content: '说明\n\n```generative_ui\n{}\n```' };
+    expect(resolveProcessCollapseIndex([markdownCard], false)).toBe(0);
+    expect(resolveProcessCollapseIndex([reasoning, markdownCard, assistant], false)).toBe(1);
+    expect(resolveProcessCollapseIndex([reasoning, assistant, markdownCard, assistant], false)).toBe(1);
   });
 
   it('空组、没有 assistant 或最后一条 assistant 位于首位时不应折叠', () => {
