@@ -89,7 +89,7 @@ class LocalBackend:
             raise ValueError(_ERR_EMPTY_RESOURCE_MANAGER)
 
         # 3. 从 config 获取 execute_kwargs 和 executor，构造子 Agent execute_kwargs
-        # executor 从构造好的 ExecuteKwargs 取（与 BkAiBackend 一致；由 model_copy() 继承自父 ek）
+        # executor 与 BkAiBackend 一致，通过白名单继承父 Agent 的调用身份。
         # invoke_timeout 由 spec.timeout_seconds 注入（BkAiBackend 不传，超时由 HTTP 层控制）
         # caller_bk_app_code 从 spec.params 取（与 BkAiBackend 一致；provider 不通过 kwargs 传该字段）
         caller_bk_app_code = spec.params.get("caller_bk_app_code", "")
