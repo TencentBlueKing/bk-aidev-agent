@@ -452,7 +452,7 @@ async def test_progress_reporter_blocks_ws_scheme_or_port_mismatch(monkeypatch, 
         assert progress._active.get() is None
 
 
-async def test_progress_reporter_allows_explicit_trusted_http_without_app_secret(monkeypatch):
+async def test_progress_reporter_denies_http_even_for_same_host(monkeypatch):
     captured = []
 
     async def post(client, url, *, json, headers):
@@ -472,14 +472,8 @@ async def test_progress_reporter_allows_explicit_trusted_http_without_app_secret
     )
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     async with progress.reporting():
-        assert progress._active.get() is not None
-    assert captured
-    assert all(item["url"] == "http://channel.example/progress" for item in captured)
-    assert all("must-not-leak-over-http" not in str(item["headers"]) for item in captured)
-    assert all(
-        json.loads(item["headers"]["x-bkapi-authorization"]) == {"bk_app_code": "demo", "access_token": "tok-http"}
-        for item in captured
-    )
+        assert progress._active.get() is None
+    assert captured == []
 
 
 async def test_progress_reporter_allows_platform_endpoint_origin_when_runner_is_ws(monkeypatch):

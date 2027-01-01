@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from aidev_agent_adapter.packages import runtime_log
 from aidev_agent_adapter.protocols.models import load_settings
+from aidev_agent_adapter.runtimes import runner_base
 from aidev_agent_adapter.runtimes.openclaw import runner
 from aidev_agent_adapter.runtimes.runner_base import BaseRuntimeRunner
 from aidev_agent_adapter.services import lifecycle
 from aidev_agent_adapter.services.proxies.credentials import CredentialStore
+from pydantic import SecretStr
 
 
 def test_restart_version_and_rejected_refresh(tmp_path, monkeypatch):
@@ -99,3 +101,48 @@ async def test_gateway_pipe_closed_even_when_termination_fails(monkeypatch):
     assert create.await_args.kwargs["stderr"] == asyncio.subprocess.PIPE
     collector.assert_called_once_with(process.stderr)
     collector.return_value.close.assert_awaited_once()
+
+
+async def test_unsupervised_bootstrap_keeps_version_and_retries_expired_token(settings, tmp_path, monkeypatch):
+    for key in ("AIDEV_ACCESS_TOKEN", "AIDEV_ADAPTER_SUPERVISED", "AIDEV_RELOAD_PROOF"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://trusted/runner")
+    monkeypatch.setenv("SANDBOX_ID", "7")
+    monkeypatch.setattr(runner_base, "harden_process", Mock())
+    monkeypatch.setattr(runner_base, "load_runner_ticket", lambda: SecretStr("fixture"))
+    monkeypatch.setattr(runner_base, "resident_mcp_listener", AsyncExitStack)
+    monkeypatch.setattr(runner_base, "extra_otel_export", lambda *a, **kw: AsyncExitStack())
+    saved = []
+
+    async def bootstrap(url, ticket, sandbox_id, store, *, after_version=1):
+        saved.append((after_version, store))
+        assert store.update("fresh" if after_version == 7 else "expired", version=8 if after_version == 7 else 7)
+
+    monkeypatch.setattr(runner_base, "bootstrap_credential", bootstrap)
+    profile = tmp_path / "profile"
+    profile.write_text(settings.model_dump_json(exclude={"access_token", "app_secret"}))
+    launcher = Mock(
+        engine=settings.engine,
+        forward_tls_env=False,
+        configure_telemetry=Mock(return_value=None),
+        setup_model_proxy=AsyncMock(return_value=None),
+        setup_runtime_services=AsyncMock(),
+    )
+    attempts = []
+
+    async def generation(current, *args, credential_store, **kwargs):
+        assert credential_store is saved[0][1]
+        attempts.append((current._credential_version, current.access_token.get_secret_value()))
+        if len(attempts) == 1:
+            error = RuntimeError("expired")
+            error.status_code = 401
+            raise error
+        return None, None
+
+    async def supervise(*args, **kwargs):
+        await BaseRuntimeRunner.supervise_with_checkpoints(launcher, *args, **kwargs, generation_fn=generation)
+
+    launcher.run_supervisor = supervise
+    await BaseRuntimeRunner.run(launcher, profile, None)
+    assert attempts == [(7, "expired"), (8, "fresh")]
+    assert [v for v, _ in saved] == [1, 7]

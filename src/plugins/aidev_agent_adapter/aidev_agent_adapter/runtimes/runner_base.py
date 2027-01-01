@@ -29,7 +29,7 @@ from ..services.config_sync import ConfigSynchronizer, Snapshot
 from ..services.managed import enter_generation
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.proxies.mcp_proxy import resident_mcp_listener
-from ..services.runner import serve_runner
+from ..services.runner import bootstrap_credential, serve_runner
 from ..services.upgrade import RestartAdapter
 from ..telemetry import progress
 from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export, platform_engine_export
@@ -443,6 +443,25 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         )
                     raise
                 except Exception as exc:
+                    # 首次同步遇到过期业务凭据，重新进入等待态，仅接受用户会话提供的更高版本。
+                    if (
+                        prompt is None
+                        and previous is None
+                        and applied is None
+                        and not receipt
+                        and (_error_http_status(exc) == 401 or getattr(exc, "api_code", None) == "UNAUTHENTICATED")
+                        and store.version > 1
+                        and (ticket := load_runner_ticket())
+                    ):
+                        await bootstrap_credential(
+                            os.environ["CHANNEL_RUNNER_URL"],
+                            ticket.get_secret_value(),
+                            os.environ["SANDBOX_ID"],
+                            store,
+                            after_version=store.version,
+                        )
+                        settings = settings.model_copy(update={"access_token": SecretStr(store.token)})
+                        continue
                     if (
                         isinstance(exc, AccessRevoked)
                         or _error_http_status(exc) in (401, 403)
@@ -497,7 +516,24 @@ class BaseRuntimeRunner(RuntimeLauncher):
     async def run(self, config: Path, prompt: str | None) -> None:
         harden_process()
         self.validate_runtime_environment()
-        settings = load_settings(config)
+        ticket = load_runner_ticket()
+        store = None
+        if (
+            prompt is None
+            and ticket
+            and (os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1" or not os.environ.get("AIDEV_ACCESS_TOKEN"))
+        ):
+            store = CredentialStore()
+            await bootstrap_credential(
+                os.environ["CHANNEL_RUNNER_URL"],
+                ticket.get_secret_value(),
+                os.environ["SANDBOX_ID"],
+                store,
+            )
+            settings = load_settings(config, session_token=store.token)
+            settings._credential_version = store.version
+        else:
+            settings = load_settings(config)
         if os.environ.pop("AIDEV_UNLINK_PROFILE", None) == "1":
             config.unlink(missing_ok=True)
         if settings.engine != self.engine or (prompt is not None and not prompt.strip()):
@@ -540,7 +576,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
             await stack.enter_async_context(resident_mcp_listener())
             proxy = await self.setup_model_proxy(stack, settings)
             await self.setup_runtime_services(stack, settings, prompt)
-            credential_store = CredentialStore(settings.access_token.get_secret_value())
+            credential_store = store or CredentialStore(settings.access_token.get_secret_value())
             await self.run_supervisor(
                 settings,
                 preview,

@@ -64,6 +64,43 @@ class DirectConnection(connect):
         return exc
 
 
+def control_connection(url, ticket):
+    origin(url)
+    if not ticket or not ticket.isascii() or not ticket.isprintable() or any(c.isspace() for c in ticket):
+        raise ValueError("invalid runner identity")
+    # websockets DEBUG logs include handshake headers and payloads.
+    wire_log = logging.Logger("runner.transport")
+    wire_log.disabled = True
+    return DirectConnection(
+        url, max_size=2**21, additional_headers={"X-Runner-Ticket": ticket}, proxy=None, logger=wire_log
+    )
+
+
+async def bootstrap_credential(url, ticket, sandbox_id, store, *, after_version=1):
+    async with control_connection(url, ticket) as socket:
+        await send_frame(
+            socket,
+            "runner.register",
+            sandbox_id=sandbox_id,
+            awaiting_credentials=True,
+            **lifecycle.waiting_trial(),
+            **({"after_version": after_version} if after_version > 1 else {}),
+        )
+        while True:
+            frame = json.loads(await asyncio.wait_for(socket.recv(), FIRST_REGISTRATION_TIMEOUT))
+            if frame.get("type") == "runner.waiting":
+                continue
+            version = frame.get("version")
+            if (
+                frame.get("type") != "credential.refresh"
+                or type(version) is not int
+                or version <= after_version
+                or not await asyncio.to_thread(store.update, frame.get("access_token"), version=version)
+            ):
+                raise PermissionError("invalid business credential")
+            return
+
+
 async def send_frame(socket, kind: str, **fields: Any) -> None:
     await socket.send(json.dumps({"type": kind, **fields}, ensure_ascii=False))
 
@@ -167,7 +204,8 @@ def origin(url: str) -> tuple[str, int]:
     except ValueError as exc:
         raise ValueError("expected a WebSocket Channel URL") from exc
     if (
-        target.scheme not in _WS_DEFAULT_PORTS
+        target.scheme != "wss"
+        or "?" in url
         or not target.hostname
         or "@" in target.netloc
         or target.username is not None
@@ -404,9 +442,10 @@ async def _serve_multiplexed_runner(
                 token = frame.get("access_token")
                 version = frame.get("version")
                 if isinstance(token, str) and token.strip() and type(version) is int and version > 0:
-                    await asyncio.to_thread(on_credential_refresh, token, version)
+                    if not await asyncio.to_thread(on_credential_refresh, token, version):
+                        raise PermissionError("credential refresh rejected")
                 else:
-                    logger.warning("Ignoring invalid credential refresh frame")
+                    raise PermissionError("invalid credential refresh frame")
                 continue
             if frame.get("epoch") != epoch or kind is None:
                 continue
@@ -540,8 +579,6 @@ async def serve_runner(
     receipt_attempts = 0
     deliveries = 0
     origin(url)
-    if urlsplit(url).scheme == "ws":
-        logger.warning("Runner configured with plaintext ws://; use only on trusted networks")
     ticket_value: str | None = (
         ticket_file.get_secret_value().strip()
         if isinstance(ticket_file, SecretStr)
@@ -569,22 +606,15 @@ async def serve_runner(
                             include_runtime_identity=False,
                             attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
                         ):
-                            socket = await stack.enter_async_context(
-                                DirectConnection(
-                                    url,
-                                    max_size=2**21,
-                                    additional_headers=selected.gateway_headers(),
-                                    proxy=None,
-                                )
-                            )
+                            if ticket_value is None and isinstance(ticket_file, Path):
+                                ticket_value = ticket_file.read_text(encoding="utf-8").strip()
+                            socket = await stack.enter_async_context(control_connection(url, ticket_value))
                             grant = receipt if send_receipt else {}
                             if receipt:
                                 deliveries += 1
                                 send_receipt = not send_receipt
                             carrier = {}
                             _PROPAGATOR.inject(carrier)
-                            if ticket_value is None and isinstance(ticket_file, Path):
-                                ticket_value = ticket_file.read_text(encoding="utf-8").strip()
                             reconnect_ms = (
                                 max(0, int(round((time.monotonic() - disconnected_at) * 1000)))
                                 if disconnected_at is not None
@@ -601,7 +631,6 @@ async def serve_runner(
                                 agent_version=selected.version,
                                 **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                                 **({"persistent_sessions": True} if selected.persistent_sessions else {}),
-                                ticket=ticket_value,
                                 **(
                                     {
                                         "applied_revision": selected.source_revision,

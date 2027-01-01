@@ -68,6 +68,25 @@ def registration():
     return result
 
 
+def waiting_trial():
+    """只报告当前进程实际运行的候选版本，正式注册后再清除本地回执。"""
+    if not registration().get("operation"):
+        return {}
+    data = json.loads((ROOT / ".upgrade.json").read_bytes())
+    claims = data["claims"]
+    if (
+        data["phase"] != "attempted"
+        or claims["target"] != CURRENT_VERSION
+        or claims["sandbox"] != os.environ["SANDBOX_ID"]
+        or any(json.loads((ROOT / subdir / ".digest").read_bytes()) != claims["sha256"] for subdir in ("run", ".venv"))
+    ):
+        raise ValueError("installed trial mismatch")
+    trial = {k: claims[k] for k in ("operation", "sandbox", "epoch", "target", "sha256", "launcher_contract_version")}
+    if claims.get("publication"):
+        trial["publication"] = {k: claims["publication"][k] for k in ("agent_version", "generation", "revision")}
+    return {"trial": trial}
+
+
 def confirm(ready, selected):
     receipt = ROOT / ".upgrade.json"
     if not registration():

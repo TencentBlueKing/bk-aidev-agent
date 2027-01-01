@@ -19,13 +19,9 @@ async def test_bootstrap_failure_report_is_redacted_and_preserves_exception(monk
     events = []
 
     async def post(client, url, *, json, headers):
-        assert json_module.loads(client.headers["X-Bkapi-Authorization"]) == {
-            "bk_app_code": "test-app",
-            "bk_app_secret": "fixture",
-            "access_token": "test-auth",
-        }
-        assert client.headers["X-Bk-Tenant-Id"] == "test-tenant"
-        assert headers == {"X-Startup-Ticket": "grant"}
+        assert "X-Bkapi-Authorization" not in client.headers
+        assert "X-Bk-Tenant-Id" not in client.headers
+        assert headers == {"X-Runner-Ticket": "grant"}
         events.append(json)
         if not online:
             raise httpx.ConnectError("connection refused")
@@ -36,6 +32,7 @@ async def test_bootstrap_failure_report_is_redacted_and_preserves_exception(monk
     monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "test-auth")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_APP_CODE", "test-app")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TENANT_ID", "test-tenant")
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
@@ -56,6 +53,7 @@ async def test_registration_finishes_bootstrap_before_reconnect_errors(monkeypat
         events.append(event)
 
     monkeypatch.setattr(progress.StartupReporter, "send", send)
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
     with pytest.raises(OSError):
@@ -105,6 +103,7 @@ async def test_relayed_stage_spans_follow_progress_events(monkeypatch):
     monkeypatch.setattr(otel, "_relay", relay)
     monkeypatch.setattr(progress.StartupReporter, "send", send)
     monkeypatch.setattr(progress.StartupReporter, "send_spans", send_spans)
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
     parent = TraceContextTextMapPropagator().extract({"traceparent": "00-" + "5" * 32 + "-" + "6" * 16 + "-01"})
@@ -125,21 +124,7 @@ async def test_relayed_stage_spans_follow_progress_events(monkeypatch):
     assert not relay.drain(16)
 
 
-async def test_reporting_reuses_runner_ticket_and_adapter_config_without_popping(monkeypatch):
-    captured = []
-
-    async def post(client, url, *, json, headers):
-        captured.append(
-            {
-                "url": url,
-                "ticket": headers["X-Startup-Ticket"],
-                "auth": json_module.loads(client.headers["X-Bkapi-Authorization"]),
-                "tenant": client.headers["X-Bk-Tenant-Id"],
-                "event": json,
-            }
-        )
-        return httpx.Response(204)
-
+async def test_reporting_never_reuses_runner_ticket(monkeypatch):
     profile = json_module.dumps({"agent_app_code": "agent-app", "tenant_id": "tenant-a"})
     monkeypatch.delenv("AIDEV_STARTUP_PROGRESS_TICKET", raising=False)
     monkeypatch.delenv("AIDEV_STARTUP_PROGRESS_APP_CODE", raising=False)
@@ -148,19 +133,12 @@ async def test_reporting_reuses_runner_ticket_and_adapter_config_without_popping
     monkeypatch.setenv("CHANNEL_RUNNER_TICKET", "runner-ticket")
     monkeypatch.setenv("AIDEV_ADAPTER_CONFIG", profile)
     monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "tok-1")
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
-
     async with progress.reporting():
+        assert progress._active.get() is None
         assert os.environ["CHANNEL_RUNNER_TICKET"] == "runner-ticket"
         assert os.environ["AIDEV_ADAPTER_CONFIG"] == profile
-        with progress.phase("adapter.config.sync"):
-            pass
-
-    assert captured
-    assert all(item["ticket"] == "runner-ticket" for item in captured)
-    assert all(item["auth"] == {"bk_app_code": "agent-app", "access_token": "tok-1"} for item in captured)
-    assert all(item["tenant"] == "tenant-a" for item in captured)
 
 
 @pytest.mark.parametrize(
@@ -226,6 +204,7 @@ async def test_builtin_mcp_discovery_failure_emits_structured_diagnostic_and_tra
     monkeypatch.setattr(otel, "_relay", relay)
     monkeypatch.setattr(progress.StartupReporter, "send", send)
     monkeypatch.setattr(progress.StartupReporter, "send_spans", send_spans)
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
     diag = BuiltinMCPDiscoveryDiagnostic(
@@ -272,6 +251,7 @@ async def test_builtin_mcp_discovery_failure_falls_back_once_on_legacy_channel_4
             return httpx.Response(first_status)
         return httpx.Response(204)
 
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
@@ -316,6 +296,7 @@ async def test_engine_exit_progress_legacy_fallback_and_no_duplicate_on_204(
             return httpx.Response(first_status)
         return httpx.Response(204)
 
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "grant")
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
@@ -336,6 +317,7 @@ async def test_startup_progress_delivery_failure_redacts_secrets_and_bodies(monk
     async def post(client, url, *, json, headers):
         return httpx.Response(500, text="secret-upstream-body-leak")
 
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "secret-ticket-value")
     monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "secret-access-token")

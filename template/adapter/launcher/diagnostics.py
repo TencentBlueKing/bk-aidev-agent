@@ -208,11 +208,9 @@ def safe_line(raw):
 
 def online():
     url = urlsplit(os.environ["CHANNEL_ADAPTER_URL"])
-    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
+    if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
         raise ValueError("invalid endpoint")
-    conn = (http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection)(
-        url.hostname, url.port, timeout=3
-    )
+    conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=3)
     try:
         conn.request("HEAD", url.path)
         return conn.getresponse().status

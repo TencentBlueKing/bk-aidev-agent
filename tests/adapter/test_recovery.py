@@ -164,3 +164,32 @@ def test_diagnostics_truncated_and_lock_timeout(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(diagnostics.fcntl, "flock", Mock(side_effect=BlockingIOError))
     with pytest.raises(TimeoutError):
         diagnostics.write_line("errors.jsonl", "ignored")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://trusted/authorize",
+        "https://other/authorize",
+        "https://trusted/authorize?leak",
+        "https://user@trusted/authorize",
+    ],
+)
+def test_decision_rejects_untrusted_endpoint(monkeypatch, url):
+    monkeypatch.setenv("CHANNEL_ADAPTER_URL", url)
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://trusted/runner")
+    monkeypatch.setenv("AIDEV_ADAPTER_CONFIG", "{}")
+    monkeypatch.setenv("CHANNEL_RUNNER_TICKET", "fixture")
+    monkeypatch.setattr(recovery, "HTTPSConnection", lambda *a, **kw: pytest.fail("untrusted endpoint"))
+    with pytest.raises(ValueError):
+        recovery.request_decision({})
+
+
+def test_online_diagnostics_reject_http_before_network(monkeypatch):
+    monkeypatch.setenv("CHANNEL_ADAPTER_URL", "http://trusted/authorize/")
+    connect = Mock(side_effect=AssertionError("network attempted"))
+    monkeypatch.setattr(diagnostics.http.client, "HTTPConnection", connect)
+    monkeypatch.setattr(diagnostics.http.client, "HTTPSConnection", connect)
+    with pytest.raises(ValueError):
+        diagnostics.online()
+    connect.assert_not_called()

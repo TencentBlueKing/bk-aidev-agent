@@ -168,10 +168,10 @@ class Bundle(BaseModel):
     skills: list[dict[str, Any]] = Field(default_factory=list, repr=False)
 
 
-def load_settings(path: Path) -> Settings:
+def load_settings(path: Path, *, session_token: str | None = None) -> Settings:
     """从本地 JSON 配置文件加载 Settings，并从环境变量注入平台凭据。"""
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["access_token"] = os.environ["AIDEV_ACCESS_TOKEN"]
+    data["access_token"] = os.environ["AIDEV_ACCESS_TOKEN"] if session_token is None else session_token
     data["app_secret"] = os.environ.get("AIDEV_APP_SECRET", "")
     settings = Settings.model_validate(data)
     if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1" and os.environ.get("AIDEV_HANDOFF_ID"):

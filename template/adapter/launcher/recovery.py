@@ -8,7 +8,7 @@ import re
 import shutil
 import stat
 import time
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,7 +30,7 @@ def private_record(path):
 
 
 def handoff(root, identity, update=None):
-    """只有非秘密的分配指纹和版本留在运行目录，令牌仅在独占 tmpfs 内。"""
+    """只有非秘密的分配指纹和版本留在运行目录，独占 tmpfs 只存业务凭据摘要。"""
     base = Path("/dev/shm")
     if os.geteuid() or base.resolve() != base or not re.fullmatch("[0-9a-f]{64}", identity):
         raise PermissionError("invalid credential context")
@@ -60,41 +60,29 @@ def handoff(root, identity, update=None):
         owner, version = private_record(marker)
         if owner != identity or type(version) is not int or version < 1:
             raise ValueError("credential binding mismatch")
+        checksum = ""
         if version > 1:
             record = private_record(state)
             if (
                 type(record["version"]) is not int
                 or record["identity"] != identity
                 or record["version"] != version
-                or record["checksum"] != hashlib.sha256(record["token"].encode()).hexdigest()
+                or not re.fullmatch("[0-9a-f]{64}", record["checksum"])
             ):
                 raise ValueError("credential mismatch")
-            token = record["token"]
-        else:
-            if os.path.lexists(state):
-                raise ValueError("unexpected credential")
-            token = os.environ.get("AIDEV_ACCESS_TOKEN")
-        if update is not None:
-            newer, token = update
-            if type(newer) is not int or newer <= version:
-                raise ValueError("stale credential")
-            version = newer
-        if (
-            not isinstance(token, str)
-            or not token.strip()
-            or len(token.encode()) > 8192
-            or any(ch in token for ch in "\r\n\x00")
-        ):
-            raise ValueError("invalid credential")
-        if update is not None:
-            atomic(marker, [identity, version])
-            atomic(
-                state,
-                dict(
-                    identity=identity, version=version, token=token, checksum=hashlib.sha256(token.encode()).hexdigest()
-                ),
-            )
-        return version, token
+            checksum = record["checksum"]
+        elif os.path.lexists(state):
+            raise ValueError("unexpected credential")
+        if update is None:
+            return version, checksum
+        newer, checksum = update
+        if type(newer) is not int or newer <= version:
+            raise ValueError("stale credential")
+        if not isinstance(checksum, str) or not re.fullmatch("[0-9a-f]{64}", checksum):
+            raise ValueError("invalid credential checksum")
+        atomic(marker, [identity, newer])
+        atomic(state, dict(identity=identity, version=newer, checksum=checksum))
+        return newer, checksum
     finally:
         os.close(fd)
 
@@ -108,39 +96,43 @@ def restore_credential(root):
     if not all(scope):
         raise ValueError("missing allocation")
     identity = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
-    version, token = handoff(root, identity)
-    os.environ.update(AIDEV_ACCESS_TOKEN=token, AIDEV_HANDOFF_ID=identity, AIDEV_CREDENTIAL_VERSION=str(version))
+    version, checksum = handoff(root, identity)
+    os.environ.pop("AIDEV_ACCESS_TOKEN", None)
+    os.environ.pop("AIDEV_APP_SECRET", None)
+    os.environ.update(
+        AIDEV_CREDENTIAL_CHECKSUM=checksum, AIDEV_HANDOFF_ID=identity, AIDEV_CREDENTIAL_VERSION=str(version)
+    )
 
 
 def request_decision(packet):
     endpoint = urlsplit(os.environ["CHANNEL_ADAPTER_URL"])
     if (
-        endpoint.scheme not in ("https", "http")
+        endpoint.scheme != "https"
         or not endpoint.hostname
         or endpoint.username is not None
         or endpoint.query
         or endpoint.fragment
     ):
         raise ValueError("invalid authorization endpoint")
-    profile = json.loads(os.environ["AIDEV_ADAPTER_CONFIG"])
-    token = os.environ["AIDEV_ACCESS_TOKEN"]
+    runner = urlsplit(os.environ["CHANNEL_RUNNER_URL"])
+    platform = urlsplit(json.loads(os.environ["AIDEV_ADAPTER_CONFIG"]).get("endpoint", ""))
+    if not any(
+        source.scheme == scheme
+        and source.hostname == endpoint.hostname
+        and (source.port or 443) == (endpoint.port or 443)
+        for source, scheme in ((runner, "wss"), (platform, "https"))
+    ):
+        raise ValueError("untrusted authorization origin")
     ticket = os.environ["CHANNEL_RUNNER_TICKET"]
-    if not token.strip() or not ticket.strip():
+    if not ticket.strip():
         raise ValueError("missing identity")
-    headers = {
-        "Content-Type": "application/json",
-        "Cache-Control": "no-store",
-        "X-Runner-Ticket": ticket,
-        "X-Bk-Tenant-Id": profile["tenant_id"],
-        "X-Bkapi-Authorization": json.dumps({"bk_app_code": profile["agent_app_code"], "access_token": token}),
-    }
-    transport = HTTPSConnection if endpoint.scheme == "https" else HTTPConnection
-    conn = transport(endpoint.hostname, endpoint.port, timeout=5)
+    headers = {"Content-Type": "application/json", "Cache-Control": "no-store", "X-Runner-Ticket": ticket}
+    conn = HTTPSConnection(endpoint.hostname, endpoint.port, timeout=5)
     try:
         conn.request(
             "POST",
             endpoint.path,
-            json.dumps(dict(packet, credential_version=int(os.environ["AIDEV_CREDENTIAL_VERSION"]))),
+            json.dumps(packet),
             headers,
         )
         with conn.getresponse() as response:

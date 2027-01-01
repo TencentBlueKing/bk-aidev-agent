@@ -388,8 +388,8 @@ async def test_pi_startup_404_preserves_discovery_root_cause_over_eof_and_report
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     monkeypatch.setattr(httpx.AsyncClient, "post", report_post)
-    monkeypatch.setenv("CHANNEL_RUNNER_URL", "ws://channel.example/ws")
-    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "http://channel.example/progress")
+    monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/ws")
+    monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TICKET", "ticket-1")
 
     with pytest.raises(BuiltinMCPDiscoveryError) as exc_info:

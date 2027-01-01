@@ -2,6 +2,7 @@
 
 import json
 import os
+import ssl
 import subprocess
 import sys
 import time
@@ -40,12 +41,12 @@ class HandoffTest(unittest.TestCase):
         class Gateway(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                auth = json.loads(self.headers["X-Bkapi-Authorization"])
+                auth = self.headers.get("X-Bkapi-Authorization")
                 received.append(
                     (
                         self.path,
-                        body["credential_version"],
-                        auth["access_token"] == "fictional-2",
+                        "credential_version" not in body,
+                        auth is None and "X-Bk-Tenant-Id" not in self.headers,
                         self.headers["X-Runner-Ticket"] == "allocation-one",
                     )
                 )
@@ -54,6 +55,33 @@ class HandoffTest(unittest.TestCase):
                 self.wfile.write(json.dumps(dict(claims, phase="attempted", action="keep")).encode())
 
         server = HTTPServer(("127.0.0.1", 0), Gateway)
+        cert = ROOT / "test.pem"
+        key = ROOT / "test.key"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-keyout",
+                key,
+                "-out",
+                cert,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         Thread(target=server.serve_forever, daemon=True).start()
@@ -63,14 +91,16 @@ class HandoffTest(unittest.TestCase):
 import os,time
 from pathlib import Path
 from credentials import CredentialStore
-store=CredentialStore(os.environ["AIDEV_ACCESS_TOKEN"])
-assert store.token=="fictional-"+str(store.version)
+store=CredentialStore()
+assert "AIDEV_ACCESS_TOKEN" not in os.environ and not store.token
 if store.version==1:
     assert store.update("fictional-2",version=2)
     assert not store.update("fictional-1",version=1)
     Path("/app/adapter/candidate").rename("/app/adapter/.upgrade.json")
     raise SystemExit(1)
 assert store.version==2
+assert not store.update("other", version=2)
+assert store.update("fictional-2",version=2)
 assert store.apply_reload_token("fictional-3",version=3)=="fictional-3"
 Path("/app/adapter/ready").touch()
 time.sleep(30)
@@ -78,7 +108,9 @@ time.sleep(30)
         cli.chmod(0o700)
         settings = dict(
             os.environ,
-            CHANNEL_ADAPTER_URL=f"http://127.0.0.1:{server.server_port}/prefix/authorize",
+            SSL_CERT_FILE=str(cert),
+            CHANNEL_RUNNER_URL=f"wss://127.0.0.1:{server.server_port}/runner",
+            CHANNEL_ADAPTER_URL=f"https://127.0.0.1:{server.server_port}/prefix/authorize",
             SANDBOX_ID="7",
             CHANNEL_RUNNER_TICKET="allocation-one",
             AIDEV_ADAPTER_CONFIG=json.dumps(dict(tenant_id="t", agent_app_code="app")),
@@ -100,10 +132,11 @@ time.sleep(30)
                 output = supervisor.communicate(timeout=10)[0]
         self.assertNotIn(b"fictional-", output)
         self.assertTrue((ROOT / "ready").exists())
-        self.assertEqual(received, [("/prefix/authorize", 2, True, True)])
+        self.assertEqual(received, [("/prefix/authorize", True, True, True)])
         identity, version = json.loads((ROOT / ".credential-version").read_text())
         self.assertEqual(version, 3)
         state = Path("/dev/shm") / ("aidev-" + identity) / "credential"
+        self.assertNotIn(b"fictional-", state.read_bytes())
         before = (ROOT / ".credential-version").read_bytes(), state.read_bytes()
         for bad in ("x" * 8193, "bad\nvalue", ""):
             result = subprocess.run(
@@ -121,7 +154,7 @@ time.sleep(30)
         check = [
             sys.executable,
             "-c",
-            "from recovery import restore_credential;from installer import ROOT;import os;restore_credential(ROOT);assert os.environ['AIDEV_ACCESS_TOKEN']=='fictional-3'",
+            "from recovery import restore_credential;from installer import ROOT;import os;restore_credential(ROOT);assert 'AIDEV_ACCESS_TOKEN' not in os.environ and os.environ['AIDEV_CREDENTIAL_VERSION']=='3'",
         ]
 
         def restore(**kw):

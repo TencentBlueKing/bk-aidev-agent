@@ -1,5 +1,7 @@
 """沙箱进程内共享的可热刷新凭据容器（纯内存，不落盘、不进引擎子进程）。"""
 
+import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -36,7 +38,7 @@ class CredentialStore:
             subprocess.run(
                 ["/opt/supervisor/bin/python", "-I", "-B", "/app/adapter/launcher", "--refresh-stdin"],
                 env={"AIDEV_HANDOFF_ID": self._handoff},
-                input=json.dumps([version, token], ensure_ascii=False).encode(),
+                input=json.dumps([version, hashlib.sha256(token.encode()).hexdigest()]).encode(),
                 timeout=5,
                 check=True,
             )
@@ -64,6 +66,18 @@ class CredentialStore:
             return False
         with self._lock:
             if version is not None:
+                if (
+                    self._handoff
+                    and not self._token
+                    and type(version) is int
+                    and version == self._version
+                    and version > 1
+                    and hmac.compare_digest(
+                        hashlib.sha256(cleaned.encode()).hexdigest(), os.environ.get("AIDEV_CREDENTIAL_CHECKSUM", "")
+                    )
+                ):
+                    self._token = cleaned
+                    return True
                 if type(version) is not int or version <= self._version:
                     return False
                 self._persist_version(cleaned, version)

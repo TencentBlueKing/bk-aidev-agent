@@ -257,3 +257,33 @@ async def test_runner_rejects_trial_via_rollback_frame(tmp_path, monkeypatch, se
 def test_download_rejects_invalid_url(url):
     with pytest.raises(ValueError, match="invalid URL"):
         lc.download({"version": "9.9.9", "url": url})
+
+
+@pytest.mark.parametrize("bad", [None, "run", ".venv", "target", "sandbox", "phase"])
+def test_waiting_trial_proves_installed_adapter_and_keeps_receipt(tmp_path, monkeypatch, bad):
+    monkeypatch.setattr(lc, "ROOT", tmp_path)
+    monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
+    monkeypatch.setenv("SANDBOX_ID", "7")
+    monkeypatch.setattr(lc, "engine_identity", lambda: True)
+    claims = dict(
+        sandbox="7",
+        operation="op",
+        epoch=2,
+        target=lc.CURRENT_VERSION,
+        sha256="a" * 64,
+        launcher_contract_version=1,
+        publication=dict(agent_version="v3", generation=3, revision="r"),
+    )
+    for sub in ("run", ".venv"):
+        (tmp_path / sub).mkdir()
+        lc.atomic(tmp_path / sub / ".digest", "b" * 64 if sub == bad else claims["sha256"])
+    if bad in ("target", "sandbox"):
+        claims[bad] = "wrong"
+    receipt = tmp_path / ".upgrade.json"
+    lc.atomic(receipt, dict(phase="preparing" if bad == "phase" else "attempted", claims=dict(claims, extra="private")))
+    if bad:
+        with pytest.raises(ValueError):
+            lc.waiting_trial()
+    else:
+        assert lc.waiting_trial() == {"trial": claims}
+    assert receipt.exists()
