@@ -24,32 +24,39 @@ def test_window(elapsed, immediate, busy, expected):
     assert control.due(control.idle + elapsed) == expected
 
 
-def test_decision(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["busy", "lost", "installed", "race"])
+async def test_local_switch_only_after_drain(tmp_path, monkeypatch, outcome):
+    monkeypatch.setenv("SANDBOX_ID", "7")
     monkeypatch.setattr(lc, "ROOT", tmp_path)
-    monkeypatch.setenv("SANDBOX_ID", "1")
-    (tmp_path / "bundle").mkdir()
-    control = lc.Lifecycle(1, SimpleNamespace(can_reuse_configuration=lambda: True))
+    monkeypatch.setattr(lc, "download", Mock())
+    adapter = Mock()
+    adapter.last_finished_at = 0
+    writer = AsyncMock()
+    control = lc.Lifecycle(5, adapter)
+    await control.prepare(dict(version="2.0.0", sha256="a" * 64, immediate=True))
+    await control.tick(writer)
     path = tmp_path / ".upgrade.json"
-    assert not control.accept(None)
     assert not path.exists()
-    permit = {
-        "claims": dict(
-            sandbox="1",
-            operation="op",
-            launcher_contract_version=1,
-            epoch=1,
-            source=lc.CURRENT_VERSION,
-            target="9.9.9",
-            sha256="a" * 64,
-            expires=lc.time.time() + 60,
-        )
-    }
-    control.pending = dict(version="9.9.9", sha256="a" * 64)
-    permit["claims"]["access_token"] = "fictional"
-    assert control.accept(permit)
-    assert b"fictional" not in path.read_bytes()
-    assert json.loads(path.read_bytes())["phase"] == "preparing"
-    assert not control.accept(permit)
+    assert writer.send_control.await_args.args == ("adapter.updating",)
+    op = writer.send_control.await_args.kwargs["operation"]
+    assert not control.drained(dict(operation="other", drained=True))
+    if outcome == "race":
+        adapter.can_reuse_configuration.return_value = False
+        assert not control.drained(dict(operation=op, drained=True))
+        control.sent_at -= 31
+        assert not await control.tick(writer)
+        adapter.can_reuse_configuration.return_value = True
+        with pytest.raises(ConnectionError):
+            await control.tick(writer)
+    elif outcome == "installed":
+        assert control.drained(dict(operation=op, drained=True))
+        receipt = json.loads(path.read_bytes())
+        assert receipt["phase"] == "preparing" and receipt["claims"]["operation"] == op
+        return
+    elif outcome == "busy":
+        assert not control.drained(dict(operation=op, drained=False))
+    assert not path.exists()
 
 
 def test_lost_confirmation_retains_receipt(tmp_path, monkeypatch):
@@ -73,7 +80,8 @@ def test_confirm_cleans_receipt(tmp_path, monkeypatch):
     receipt = tmp_path / ".upgrade.json"
     lc.atomic(receipt, dict(phase="attempted", claims=dict(operation="op", source="1.0.0", target="1.1.0")))
     lc.confirm({"epoch": 3, "confirmed": "op"}, SimpleNamespace(source_revision=""))
-    assert lc.registration()["no_permit_epoch"] == 3
+    assert lc.registration()["running_epoch"] == 3
+    assert lc.waiting_trial() == {"running": {"epoch": 3, "version": lc.CURRENT_VERSION}}
 
 
 def test_trial_revision_only_applies_to_candidate(tmp_path, monkeypatch):
@@ -89,7 +97,7 @@ def test_trial_revision_only_applies_to_candidate(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_refresh_survives_lost_decision(monkeypatch):
+async def test_refresh_survives_lost_drain_ack(monkeypatch):
     now = [0.0]
     monkeypatch.setattr(lc, "time", SimpleNamespace(monotonic=lambda: now[0]))
     writer = SimpleNamespace(send_control=AsyncMock())
@@ -99,11 +107,9 @@ async def test_refresh_survives_lost_decision(monkeypatch):
     now[0] = 1
     assert not await control.tick(writer)
     now[0] = 61
-    assert await control.tick(writer)
-    assert writer.send_control.await_count == 2
-    assert not control.accept(None)
-    assert await control.tick(writer)
-    assert writer.send_control.await_count == 2
+    with pytest.raises(ConnectionError):
+        await control.tick(writer)
+    assert writer.send_control.await_count == 1
 
 
 def test_revision_saved_before_receipt_cleanup(tmp_path, monkeypatch):
@@ -186,16 +192,18 @@ async def test_finished_turn_resets_idle(tmp_path):
 @pytest.mark.asyncio
 async def test_runner_control_frames(monkeypatch):
     control = Mock(enabled=True, pending=None, candidate=None, tick=AsyncMock(return_value=False), prepare=AsyncMock())
-    control.accept.return_value = False
+    control.drained.return_value = False
     monkeypatch.setattr(lc, "Lifecycle", lambda *_: control)
     adapter = Mock()
     adapter.settings = SimpleNamespace(
         source_revision="old", version="draft", generation=1, access_token=Mock(get_secret_value=lambda: "test")
     )
+    monkeypatch.setattr(runner.upgrade, "should_upgrade", Mock(side_effect=AssertionError("unexpected direct upgrade")))
     frames = [
+        {"type": "adapter.upgrade", "version": "1.0.1"},
         {"type": "adapter.check"},
         {"type": "adapter.offer"},
-        {"type": "adapter.decision", "permit": {"claims": {"operation": "op"}}},
+        {"type": "adapter.drain_status", "operation": "op", "drained": False},
         {
             "type": "config.reload",
             "generation": 2,
@@ -209,7 +217,7 @@ async def test_runner_control_frames(monkeypatch):
     change = await runner._serve_multiplexed_runner(adapter, socket, 1, relay=False)
     assert change["access_token"] == "test"
     control.prepare.assert_awaited_once()
-    assert any(json.loads(c.args[0])["type"] == "adapter.abort" for c in socket.send.await_args_list)
+    control.drained.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -287,3 +295,18 @@ def test_waiting_trial_proves_installed_adapter_and_keeps_receipt(tmp_path, monk
     else:
         assert lc.waiting_trial() == {"trial": claims}
     assert receipt.exists()
+
+
+@pytest.mark.asyncio
+async def test_install_notice_sent_after_local_decision_without_reply(monkeypatch):
+    control = Mock(enabled=True, tick=AsyncMock(return_value=False))
+    control.drained.return_value = True
+    monkeypatch.setattr(lc, "Lifecycle", lambda *_: control)
+    socket = AsyncMock()
+    socket.recv.return_value = json.dumps(dict(type="adapter.drain_status", operation="op", epoch=4, drained=True))
+    with pytest.raises(SystemExit):
+        await runner._serve_multiplexed_runner(Mock(), socket, 4, relay=False)
+    assert socket.recv.await_count == 1
+    assert json.loads(socket.send.await_args.args[0]) == dict(
+        type="adapter.updating", operation="op", epoch=4, installing=True
+    )

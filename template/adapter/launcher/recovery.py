@@ -1,4 +1,4 @@
-"""有未决回执时才联系 Channel。没有得到授权时保留现场。"""
+"""仅根据本地原子回执恢复安装，预下载缓存不触发切换。"""
 
 import fcntl
 import hashlib
@@ -7,10 +7,7 @@ import os
 import re
 import shutil
 import stat
-import time
-from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from diagnostics import event
 from installer import atomic, ensure_environment, install, installed_version, probe, unique
@@ -104,48 +101,6 @@ def restore_credential(root):
     )
 
 
-def request_decision(packet):
-    endpoint = urlsplit(os.environ["CHANNEL_ADAPTER_URL"])
-    if (
-        endpoint.scheme != "https"
-        or not endpoint.hostname
-        or endpoint.username is not None
-        or endpoint.query
-        or endpoint.fragment
-    ):
-        raise ValueError("invalid authorization endpoint")
-    runner = urlsplit(os.environ["CHANNEL_RUNNER_URL"])
-    platform = urlsplit(json.loads(os.environ["AIDEV_ADAPTER_CONFIG"]).get("endpoint", ""))
-    if not any(
-        source.scheme == scheme
-        and source.hostname == endpoint.hostname
-        and (source.port or 443) == (endpoint.port or 443)
-        for source, scheme in ((runner, "wss"), (platform, "https"))
-    ):
-        raise ValueError("untrusted authorization origin")
-    ticket = os.environ["CHANNEL_RUNNER_TICKET"]
-    if not ticket.strip():
-        raise ValueError("missing identity")
-    headers = {"Content-Type": "application/json", "Cache-Control": "no-store", "X-Runner-Ticket": ticket}
-    conn = HTTPSConnection(endpoint.hostname, endpoint.port, timeout=5)
-    try:
-        conn.request(
-            "POST",
-            endpoint.path,
-            json.dumps(packet),
-            headers,
-        )
-        with conn.getresponse() as response:
-            if response.status != 200:
-                raise ValueError("authorization rejected")
-            body = response.read(8193)
-            if len(body) > 8192:
-                raise ValueError("oversize decision")
-            return json.loads(body, object_pairs_hook=unique)
-    finally:
-        conn.close()
-
-
 def recover(root):
     receipt = root / ".upgrade.json"
     if receipt.is_symlink():
@@ -173,50 +128,30 @@ def recover(root):
         or claims["launcher_contract_version"] != 1
     ):
         raise ValueError("invalid receipt")
-    expected = dict(packet, target=version, sha256=digest, launcher_contract_version=1)
     started = data.get("started_installs", 0)
     if type(started) is not int or not 0 <= started <= 2:
         raise ValueError("invalid installation sequence")
-    if packet["phase"] == "preparing":
-        packet["started_installs"] = started
-    for delay in (0, 1, 2):
-        time.sleep(delay)
-        try:
-            result = request_decision(packet)
-        except (OSError, HTTPException):
-            continue
-        if not isinstance(result, dict) or any(
-            type(result.get(k)) is not type(v) or result[k] != v for k, v in expected.items()
-        ):
-            raise ValueError("decision mismatch")
-        action = result["action"]
-        if action not in ("wait", "stop", "keep", "install"):
-            raise ValueError("invalid action")
-        event(action)
-        if action == "wait":
-            continue
-        if action == "keep" and data["phase"] == "attempted":
-            ensure_environment(root)
-            if installed_version(root / "run") != version or json.loads((root / "run/.digest").read_bytes()) != digest:
-                raise ValueError("installation mismatch")
-            return
-        if action != "install" or data["phase"] != "preparing":
+    run = root / "run"
+    archive = root / "bundle" / (version + ".zip")
+    # 切换已完成但回执更新前断电时，检查实际安装，不能重复执行安装。
+    if (run / ".digest").is_file() and json.loads((run / ".digest").read_bytes()) == digest:
+        ensure_environment(root)
+        if installed_version(run) != version:
+            raise ValueError("installation mismatch")
+    else:
+        if data["phase"] == "attempted" or started >= 2:
             raise RuntimeError("trial stopped")
-        number = result.get("install_number")
-        if type(number) is not int or number != started + 1 or number > 2:
-            raise ValueError("unexpected installation sequence")
-        data["started_installs"] = number
+        data["started_installs"] = started + 1
         atomic(receipt, data)
-        archive = root / "bundle" / (version + ".zip")
         stage = root / "run.next"
         if stage.exists():
             shutil.rmtree(stage)
+        event("install")
         install(root, archive, digest, version)
         probe(root, version)
-        if (root / "run").exists():
-            shutil.rmtree(root / "run")
-        stage.rename(root / "run")
+        if run.exists():
+            shutil.rmtree(run)
+        stage.rename(run)
+    if data["phase"] == "preparing":
         atomic(receipt, dict(data, phase="attempted"))
-        archive.unlink(missing_ok=True)
-        return
-    raise TimeoutError("coordination unavailable")
+    archive.unlink(missing_ok=True)

@@ -1,4 +1,4 @@
-"""守护模式仅缓存 Channel 指定的 ZIP，收到本次申请的许可后才退出。"""
+"""沙箱验证制品并自主决定升级，切换前与派单端同步排空。"""
 
 import asyncio
 import hashlib
@@ -11,6 +11,7 @@ import time
 from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from .adapter_archive import validate_archive
@@ -64,13 +65,16 @@ def registration():
             raise ValueError("candidate not ready")
         result.update(operation=data["claims"]["operation"])
     elif (ROOT / ".epoch").is_file():
-        result["no_permit_epoch"] = json.loads((ROOT / ".epoch").read_bytes())
+        result["running_epoch"] = json.loads((ROOT / ".epoch").read_bytes())
     return result
 
 
 def waiting_trial():
     """只报告当前进程实际运行的候选版本，正式注册后再清除本地回执。"""
-    if not registration().get("operation"):
+    current = registration()
+    if not current.get("operation"):
+        if "running_epoch" in current:
+            return {"running": {"epoch": current["running_epoch"], "version": CURRENT_VERSION}}
         return {}
     data = json.loads((ROOT / ".upgrade.json").read_bytes())
     claims = data["claims"]
@@ -183,51 +187,57 @@ class Lifecycle:
             logger.warning("Adapter prefetch failed: %s", type(exc).__name__)
             return
         self.candidate = {k: frame[k] for k in ("version", "sha256", "immediate")}
+        if frame.get("publication"):
+            self.candidate["publication"] = {
+                k: frame["publication"][k] for k in ("agent_version", "generation", "revision")
+            }
 
     async def tick(self, writer):
         now = time.monotonic()
-        if self.pending and now - self.sent_at >= 30:
-            self.pending = None
+        if self.pending:
+            if now - self.sent_at >= 30 and not self.busy():
+                raise ConnectionError("drain acknowledgement lost")
+            return False
         check = now >= self.next_check
         if check:
             self.next_check = now + 60 + random.uniform(-3, 0)
         if self.due(now):
             self.sent_at = now
-            self.pending = self.candidate
+            self.pending = dict(self.candidate, operation=uuid4().hex)
             await writer.send_control(
-                "adapter.request", epoch=self.epoch, version=self.pending["version"], sha256=self.pending["sha256"]
+                "adapter.updating",
+                epoch=self.epoch,
+                operation=self.pending["operation"],
+                version=self.pending["version"],
+                sha256=self.pending["sha256"],
+                publication=self.pending.get("publication"),
             )
         return check
 
-    def accept(self, permit):
-        pending, self.pending = self.pending, None
-        if pending and not permit:
-            # 旧候选被替换或被拒时，下一次心跳重新核对目标，不能一直重发旧版本。
-            self.next_check = 0
+    def drained(self, frame):
+        pending = self.pending
+        if not pending or frame.get("operation") != pending["operation"]:
+            return False
+        self.pending = None
+        if frame.get("drained") is not True:
             self.candidate = None
-        if not pending or not permit or self.busy():
+            self.next_check = 0
+            self.idle = time.monotonic()
             return False
-        claims = permit["claims"]
-        if (
-            claims["epoch"] != self.epoch
-            or claims["sandbox"] != os.environ["SANDBOX_ID"]
-            or claims["source"] != CURRENT_VERSION
-            or claims["target"] != pending["version"]
-            or claims["sha256"] != pending["sha256"]
-            or claims["expires"] <= time.time()
-        ):
+        if not self.due(time.monotonic()):
+            # 不拆掉在途任务的连接。待任务结束后由心跳触发原版本重连，重新计时。
+            self.pending = pending
             return False
-        if (
-            not claims.get("operation")
-            or type(claims.get("launcher_contract_version")) is not int
-            or claims["launcher_contract_version"] != 1
-        ):
-            return False
-        saved = {
-            k: claims[k] for k in ("operation", "sandbox", "epoch", "target", "sha256", "launcher_contract_version")
-        }
-        if claims.get("publication"):
-            saved["publication"] = {k: claims["publication"][k] for k in ("agent_version", "revision", "generation")}
+        saved = dict(
+            operation=pending["operation"],
+            sandbox=os.environ["SANDBOX_ID"],
+            epoch=self.epoch,
+            target=pending["version"],
+            sha256=pending["sha256"],
+            launcher_contract_version=1,
+        )
+        if pending.get("publication"):
+            saved["publication"] = pending["publication"]
         atomic(ROOT / ".upgrade.json", dict(phase="preparing", claims=saved))
         return True
 

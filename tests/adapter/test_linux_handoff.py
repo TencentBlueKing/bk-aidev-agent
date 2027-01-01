@@ -2,14 +2,11 @@
 
 import json
 import os
-import ssl
 import subprocess
 import sys
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Thread
 
 ROOT = Path("/app/adapter")
 
@@ -36,55 +33,6 @@ class HandoffTest(unittest.TestCase):
         claims = dict(
             sandbox="7", epoch=1, operation="one", launcher_contract_version=1, target="1.2.3", sha256="a" * 64
         )
-        received = []
-
-        class Gateway(BaseHTTPRequestHandler):
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                auth = self.headers.get("X-Bkapi-Authorization")
-                received.append(
-                    (
-                        self.path,
-                        "credential_version" not in body,
-                        auth is None and "X-Bk-Tenant-Id" not in self.headers,
-                        self.headers["X-Runner-Ticket"] == "allocation-one",
-                    )
-                )
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps(dict(claims, phase="attempted", action="keep")).encode())
-
-        server = HTTPServer(("127.0.0.1", 0), Gateway)
-        cert = ROOT / "test.pem"
-        key = ROOT / "test.key"
-        subprocess.run(
-            [
-                "openssl",
-                "req",
-                "-x509",
-                "-newkey",
-                "rsa:2048",
-                "-nodes",
-                "-days",
-                "1",
-                "-subj",
-                "/CN=localhost",
-                "-addext",
-                "subjectAltName=IP:127.0.0.1",
-                "-keyout",
-                key,
-                "-out",
-                cert,
-            ],
-            check=True,
-            capture_output=True,
-        )
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(cert, key)
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        Thread(target=server.serve_forever, daemon=True).start()
         (ROOT / "candidate").write_text(json.dumps(dict(claims=claims, phase="attempted")))
         cli = env / "bin/aidev-agent-adapter"
         cli.write_text("""#!/usr/local/bin/python
@@ -108,9 +56,6 @@ time.sleep(30)
         cli.chmod(0o700)
         settings = dict(
             os.environ,
-            SSL_CERT_FILE=str(cert),
-            CHANNEL_RUNNER_URL=f"wss://127.0.0.1:{server.server_port}/runner",
-            CHANNEL_ADAPTER_URL=f"https://127.0.0.1:{server.server_port}/prefix/authorize",
             SANDBOX_ID="7",
             CHANNEL_RUNNER_TICKET="allocation-one",
             AIDEV_ADAPTER_CONFIG=json.dumps(dict(tenant_id="t", agent_app_code="app")),
@@ -132,7 +77,7 @@ time.sleep(30)
                 output = supervisor.communicate(timeout=10)[0]
         self.assertNotIn(b"fictional-", output)
         self.assertTrue((ROOT / "ready").exists())
-        self.assertEqual(received, [("/prefix/authorize", True, True, True)])
+        self.assertTrue((ROOT / ".upgrade.json").exists())
         identity, version = json.loads((ROOT / ".credential-version").read_text())
         self.assertEqual(version, 3)
         state = Path("/dev/shm") / ("aidev-" + identity) / "credential"

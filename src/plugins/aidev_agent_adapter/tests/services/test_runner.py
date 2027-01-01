@@ -3,6 +3,7 @@ import json
 import ssl
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aidev_agent_adapter.services import runner as runner_module
@@ -785,3 +786,19 @@ async def test_bootstrap_presents_trial_before_credentials(tmp_path, monkeypatch
         )
     assert captured == [dict(type="runner.register", sandbox_id="7", awaiting_credentials=True, trial=trial)]
     assert store.version == 4
+
+
+@pytest.mark.parametrize("code", [1008, 1013])
+async def test_bootstrap_retries_only_temporary_lease(monkeypatch, code):
+    attempt = AsyncMock(side_effect=[ConnectionClosedError(Close(code, ""), None)] * 7 + [None])
+    sleep = AsyncMock()
+    monkeypatch.setattr(runner_module, "_bootstrap_once", attempt)
+    monkeypatch.setattr(runner_module.asyncio, "sleep", sleep)
+    if code == 1008:
+        with pytest.raises(ConnectionClosedError):
+            await runner_module.bootstrap_credential("url", "test", "7", None)
+        sleep.assert_not_called()
+    else:
+        await runner_module.bootstrap_credential("url", "test", "7", None)
+        assert sum(call.args[0] for call in sleep.await_args_list) >= 60
+        assert attempt.await_count == 8

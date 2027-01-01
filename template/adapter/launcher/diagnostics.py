@@ -2,7 +2,6 @@
 
 import argparse
 import fcntl
-import http.client
 import json
 import os
 import re
@@ -12,7 +11,6 @@ import sys
 import time
 from collections import deque
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from installer import ensure_environment, installed_version
 
@@ -206,18 +204,6 @@ def safe_line(raw):
     return line
 
 
-def online():
-    url = urlsplit(os.environ["CHANNEL_ADAPTER_URL"])
-    if url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment:
-        raise ValueError("invalid endpoint")
-    conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=3)
-    try:
-        conn.request("HEAD", url.path)
-        return conn.getresponse().status
-    finally:
-        conn.close()
-
-
 def event_state(event, current):
     if event["component"] != "adapter" or event["stage"] != "disconnected":
         return "historical"
@@ -232,7 +218,7 @@ def main(root, args):
     parser = argparse.ArgumentParser(prog="launcher")
     subs = parser.add_subparsers(dest="command", required=True)
     subs.add_parser("status")
-    subs.add_parser("doctor").add_argument("--online", action="store_true")
+    subs.add_parser("doctor")
     subs.add_parser("errors").add_argument("--limit", type=int, default=20)
     logs = subs.add_parser("logs")
     logs.add_argument("--component", choices=COMPONENTS, default="adapter")
@@ -247,10 +233,6 @@ def main(root, args):
             if last:
                 value["recent_event"] = last
                 value["event_state"] = event_state(last, value)
-            if getattr(opts, "online", False):
-                value["http_status"] = online()
-                if value["http_status"] >= 500:
-                    code = 1
             emit(value, as_json)
             return code
         count = opts.limit if opts.command == "errors" else opts.tail
@@ -270,6 +252,6 @@ def main(root, args):
             for line in log_rows(opts.component + ".log", count, opts.f):
                 emit({"line": safe_line(line)}, as_json)
         return 0
-    except (ValueError, OSError, TypeError, KeyError, http.client.HTTPException):
+    except (ValueError, OSError, TypeError, KeyError):
         emit({"state": "unknown"}, as_json)
         return 2

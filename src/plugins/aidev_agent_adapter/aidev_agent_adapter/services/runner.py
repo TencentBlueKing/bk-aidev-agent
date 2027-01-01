@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import random
-import subprocess
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
@@ -77,6 +76,16 @@ def control_connection(url, ticket):
 
 
 async def bootstrap_credential(url, ticket, sandbox_id, store, *, after_version=1):
+    for attempt in range(9):
+        try:
+            return await _bootstrap_once(url, ticket, sandbox_id, store, after_version)
+        except ConnectionClosed as exc:
+            if not exc.rcvd or exc.rcvd.code != 1013 or attempt == 8:
+                raise
+            await asyncio.sleep(min(2**attempt, 15))
+
+
+async def _bootstrap_once(url, ticket, sandbox_id, store, after_version):
     async with control_connection(url, ticket) as socket:
         await send_frame(
             socket,
@@ -139,9 +148,9 @@ class _MultiplexWriter:
         self._control.put_nowait((kind, fields))
         self._wakeup.set()
 
-    async def report_prepared(self, **fields: Any) -> None:
+    async def report_prepared(self, kind="adapter.prepared", **fields: Any) -> None:
         # 交由唯一写协程发送。断连、背压或写协程已退出时，仍须执行已准备好的升级。
-        await self.send_control("adapter.prepared", **fields)
+        await self.send_control(kind, **fields)
         try:
             await asyncio.wait_for(self._prepared_sent.wait(), timeout=1)
         except TimeoutError:
@@ -169,7 +178,9 @@ class _MultiplexWriter:
                 while not self._control.empty():
                     current_control = self._control.get_nowait()
                     await send_frame(self._socket, current_control[0], **current_control[1])
-                    if current_control[0] == "adapter.prepared":
+                    if current_control[0] == "adapter.prepared" or (
+                        current_control[0] == "adapter.updating" and current_control[1].get("installing")
+                    ):
                         self._prepared_sent.set()
                     current_control = None
                 if not self._events.empty():
@@ -231,7 +242,6 @@ async def _serve_multiplexed_runner(
 ) -> dict[str, Any] | None:
     control = lifecycle.Lifecycle(epoch, adapter)
     preparing = None
-    verifying = False
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
     status = lifecycle.RuntimeStatus(adapter, epoch)
@@ -327,7 +337,7 @@ async def _serve_multiplexed_runner(
             await writer.send_control("runner.heartbeat", epoch=epoch, check_adapter=await control.tick(writer))
         while True:
             await asyncio.sleep(HEARTBEAT_INTERVAL)
-            check = control.enabled and not verifying and await control.tick(writer)
+            check = control.enabled and await control.tick(writer)
             await writer.send_control("runner.heartbeat", epoch=epoch, **({"check_adapter": True} if check else {}))
             if relay:
                 await _send_relay_spans_multiplex(writer, epoch)
@@ -369,23 +379,16 @@ async def _serve_multiplexed_runner(
                     if not control.pending and (preparing is None or preparing.done()):
                         preparing = asyncio.create_task(prepare_candidate(frame))
                     continue
-                if kind == "adapter.decision":
-                    verifying = True
-                    try:
-                        if await asyncio.to_thread(control.accept, frame.get("permit")):
-                            raise SystemExit(0)
-                    except (OSError, TimeoutError, subprocess.SubprocessError):
-                        logger.warning("Adapter permit persistence failed")
-                    finally:
-                        verifying = False
-                    if frame.get("permit"):
-                        await writer.send_control(
-                            "adapter.abort", epoch=epoch, operation=frame["permit"]["claims"]["operation"]
+                if kind == "adapter.drain_status":
+                    if control.drained(frame):
+                        await writer.report_prepared(
+                            "adapter.updating", epoch=epoch, operation=frame["operation"], installing=True
                         )
+                        raise SystemExit(0)
                     continue
                 if kind in {"chat.submit", "chat.resume"}:
                     control.idle = time.monotonic()
-            if kind == "adapter.upgrade" and frame.get("epoch") == epoch:
+            if not control.enabled and kind == "adapter.upgrade" and frame.get("epoch") == epoch:
                 target = frame.get("version")
                 if not upgrade.should_upgrade(target):
                     logger.info(
