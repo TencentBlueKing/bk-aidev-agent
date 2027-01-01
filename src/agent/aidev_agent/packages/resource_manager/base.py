@@ -628,6 +628,7 @@ class BaseResourceManager(abc.ABC):
                 "agent_name": agent.get("agent_name", ""),
                 "description": agent.get("description", ""),
                 "api_url": agent.get("api_url", ""),
+                "is_third_party_agent": bool(agent.get("is_third_party_agent", False)),
             }
             for agent in related_agents_raw
             if agent.get("agent_code")

@@ -1279,7 +1279,10 @@ class AgentConfig(BaseModel):
     reasoning_effort: str | None = Field(None, description="智能体默认思考深度，只对平台下发的默认模型生效")
     related_agents: list[dict] = Field(
         default_factory=list,
-        description="关联子智能体列表，从 API 响应顶层 related_agents 读取，每条含 agent_code/agent_name/description/api_url",
+        description=(
+            "关联子智能体列表，从 API 响应顶层 related_agents 读取，"
+            "每条含 agent_code/agent_name/description/api_url/is_third_party_agent"
+        ),
     )
     max_spawn_depth: int = Field(default=1, description="最大 Agent 嵌套深度")
     # 原始配置信息（来自 retrieve_agent_config 的完整字典，含 otel_info 等平台透传字段）

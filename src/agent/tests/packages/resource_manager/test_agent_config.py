@@ -251,6 +251,21 @@ def test_related_agents_description_and_api_url_mapped():
     assert cfg.related_agents[1]["api_url"] == ""
 
 
+@pytest.mark.parametrize(
+    "platform_fields, expected",
+    [
+        ({"engine_code": "pi", "is_third_party_agent": True}, True),
+        ({"is_third_party_agent": False}, False),
+        ({}, False),
+    ],
+)
+def test_related_agents_third_party_flag_mapped(platform_fields, expected):
+    """保留平台下发的第三方标识；旧平台未下发时按原生智能体处理。"""
+    raw = _build_raw(related_agents=[{"agent_code": "child", **platform_fields}])
+    cfg = _StubResourceManager(raw_factory=lambda *_: raw).get_agent_config("a")
+    assert cfg.related_agents[0]["is_third_party_agent"] is expected
+
+
 def test_command_agent_mapping_from_conversation_settings_commands():
     """command_agent_mapping 仍从 conversation_settings.commands 读取。"""
     rm = _StubResourceManager()
