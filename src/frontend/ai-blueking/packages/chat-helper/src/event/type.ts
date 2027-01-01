@@ -28,6 +28,7 @@ import {
   type IMessageApi,
   type IMessageArtifact,
   type IMessageProperty,
+  type IReferenceDocumentApi,
   type IUserMessage,
   type MessageRole,
   type MessageStatus,
@@ -346,11 +347,7 @@ export interface IRawEvent extends IBaseEvent {
   type: EventType.Raw;
 }
 
-export type IReferenceDocumentCustomValue = {
-  name: string;
-  originFileUrl?: string;
-  url: string;
-}[];
+export type IReferenceDocumentCustomValue = IReferenceDocumentApi;
 
 export interface IRunErrorEvent extends IBaseEvent {
   code?: string;

@@ -62,7 +62,11 @@ export type InputContent = BinaryInputContent | TextInputContent;
 
 export type ReferenceDocumentContent = {
   name: string;
-  originFile: string;
+  /** 兼容早期实时事件中的原文地址。 */
+  originFile?: string;
+  /** 有独立原文时，标题优先打开此地址。 */
+  originFileUrl?: string;
+  /** 预览地址，单链接文档也可直接传原文地址。 */
   url: string;
 };
 

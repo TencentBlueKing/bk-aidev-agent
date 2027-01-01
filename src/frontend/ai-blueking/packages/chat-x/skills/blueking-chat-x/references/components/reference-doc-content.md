@@ -93,15 +93,16 @@
 
 ```typescript
 export type ReferenceDocumentContent = {
-  name: string;       // 文档标题
-  originFile: string; // 原始文件链接，存在时 ReferenceContent 显示跳转操作
-  url: string;        // 预览链接或标题点击链接
+  name: string; // 文档标题
+  url: string; // 预览地址，缺少原文时作为标题链接
+  originFileUrl?: string; // 原文地址
+  originFile?: string; // 兼容旧字段，优先使用 originFileUrl
 };
 ```
 
 ## 使用建议
 
-- 只负责引用文档活动外壳；如果只需要纯引用列表，请直接使用 [ReferenceContent](../rendering/reference-content.md)。
+- 只需展示引用列表时，可向 [ContentRender](/components/rendering/content-render) 传入文档数组。
 - 文档条目的过滤与操作图标规则以 `ReferenceContent` 为准，`ReferenceDocContent` 不重复处理。
 
 ## 关联组件

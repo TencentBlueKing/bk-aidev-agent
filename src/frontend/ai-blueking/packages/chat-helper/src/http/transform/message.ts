@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { normalizeReferenceDocuments } from '../../message/reference-document';
 import { ActivityType, MessageRole, MessageType, resolveMessageCreatedAt } from '../../message/type';
 
 import type {
@@ -105,23 +106,18 @@ export const transferMessageApi2Message = (data: IMessageApi): IMessage => {
   switch (data.role) {
     case MessageRole.Activity: {
       const activityData = data as IActivityMessageApi;
-      const transferReferenceDocumentApi2ReferenceDocument = (doc: IReferenceDocumentApi): IReferenceDocument =>
-        doc.map(item => ({
-          name: item.name,
-          originFileUrl: item.origin_file_url,
-          url: item.url,
-        }));
-
       let content: IActivityMessage['content'];
       switch (activityData.activity_type) {
         case ActivityType.ReferenceDocument:
-          content = transferReferenceDocumentApi2ReferenceDocument(activityData.content as IReferenceDocumentApi);
+          content = normalizeReferenceDocuments(activityData.content as IReferenceDocumentApi);
           break;
         case ActivityType.KnowledgeRag: {
-          const ragContent = activityData.content as IKnowledgeRagApi;
+          const ragContent = activityData.content as IKnowledgeRagApi | IKnowledgeRag;
           content = {
             content: ragContent.content,
-            referenceDocument: transferReferenceDocumentApi2ReferenceDocument(ragContent.reference_document),
+            referenceDocument: normalizeReferenceDocuments(
+              'reference_document' in ragContent ? ragContent.reference_document : ragContent.referenceDocument,
+            ),
           };
           break;
         }
@@ -415,7 +411,7 @@ export const transferMessage2MessageApi = (data: IMessage): IMessageApi => {
       const transferReferenceDocument2ReferenceDocumentApi = (doc: IReferenceDocument): IReferenceDocumentApi =>
         doc.map(item => ({
           name: item.name,
-          origin_file_url: item.originFileUrl,
+          origin_file_url: item.originFileUrl || item.originFile,
           url: item.url,
         }));
 

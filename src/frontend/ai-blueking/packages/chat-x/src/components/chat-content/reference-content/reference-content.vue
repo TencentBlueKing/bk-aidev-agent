@@ -12,20 +12,20 @@
       <DocLinkIcon color="#D66F6B" />
       <span
         class="ai-reference-item-title"
-        @click="event => item.url && gotoLink(item.url, event)"
+        @click="event => gotoLink(item.titleUrl, event)"
       >
         {{ item.title }}
       </span>
-      <PreviewIcon
-        v-if="item.url && item.originFileUrl"
-        v-tippy="{ content: t('预览内容'), theme: 'ai-chat-box' }"
-        @click="(event: MouseEvent) => item.url && gotoLink(item.url, event)"
-      />
-      <TargetIcon
-        v-if="item.url && item.originFileUrl"
-        v-tippy="{ content: t('跳转详情'), theme: 'ai-chat-box' }"
-        @click="(event: MouseEvent) => item.originFileUrl && gotoLink(item.originFileUrl, event)"
-      />
+      <template v-if="item.previewUrl">
+        <PreviewIcon
+          v-tippy="{ content: t('预览内容'), theme: 'ai-chat-box' }"
+          @click="(event: MouseEvent) => gotoLink(item.previewUrl, event)"
+        />
+        <TargetIcon
+          v-tippy="{ content: t('跳转详情'), theme: 'ai-chat-box' }"
+          @click="(event: MouseEvent) => gotoLink(item.titleUrl, event)"
+        />
+      </template>
     </div>
   </template>
 </template>
@@ -36,6 +36,7 @@
 
   import { DocLinkIcon, PreviewIcon, TargetIcon } from '../../../icons';
   import { t } from '../../../lang/lang';
+  import { resolveWebUrl } from '../../../utils/resolve-web-url';
 
   import type { ReferenceDocumentContent } from '../../../ag-ui/types/contents';
 
@@ -44,7 +45,7 @@
   const props = defineProps<{
     content: ReferenceDocumentContent[];
   }>();
-  const gotoLink = (url: string, event: MouseEvent) => {
+  const gotoLink = (url: string | undefined, event: MouseEvent) => {
     if (!url) return;
     event.stopPropagation();
     event.preventDefault();
@@ -54,10 +55,13 @@
     return props.content
       .filter(item => item.name)
       .map(item => {
+        // 旧消息的 originFile 也可能只是文件名，先校验再选择标题的跳转目标。
+        const source = resolveWebUrl(item.originFileUrl) ?? resolveWebUrl(item.originFile);
+        const preview = resolveWebUrl(item.url);
         return {
           title: item.name,
-          url: item.url,
-          originFileUrl: item.originFile,
+          titleUrl: source ?? preview,
+          previewUrl: source && source !== preview ? preview : undefined,
         };
       });
   });

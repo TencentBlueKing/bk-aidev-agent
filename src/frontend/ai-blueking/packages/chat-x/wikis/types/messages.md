@@ -312,7 +312,8 @@ const toolMessage: ToolMessage = {
 // 引用文档内容类型
 type ReferenceDocumentContent = {
   name: string;
-  originFile: string;
+  originFile?: string;
+  originFileUrl?: string;
   url: string;
 };
 
@@ -340,11 +341,11 @@ const referenceMessage: ActivityMessage = {
   messageId: 5,
   role: MessageRole.Activity,
   content: [
-    { name: '参考文档 1', url: 'https://example.com/1', originFile: 'https://example.com/origin/1' },
-    { name: '参考文档 2', url: 'https://example.com/2', originFile: 'https://example.com/origin/2' },
+    { name: '参考文档 1', url: 'https://example.com/1', originFileUrl: 'https://example.com/origin/1' },
+    { name: '参考文档 2', url: 'https://example.com/2', originFileUrl: 'https://example.com/origin/2' },
   ],
   status: MessageStatus.Complete,
-  activityType: 'reference',
+  activityType: 'reference_document',
 };
 
 // 示例 2：知识检索（knowledge_rag）
@@ -355,8 +356,8 @@ const knowledgeRagMessage: ActivityMessage = {
   content: {
     content: '开始召回知识\n重排召回结果中\n完成召回并分类\n',
     referenceDocument: [
-      { name: '知识文档 1', url: 'https://example.com/doc1', originFile: 'https://example.com/origin/doc1' },
-      { name: '知识文档 2', url: 'https://example.com/doc2', originFile: 'https://example.com/origin/doc2' },
+      { name: '知识文档 1', url: 'https://example.com/doc1', originFileUrl: 'https://example.com/origin/doc1' },
+      { name: '知识文档 2', url: 'https://example.com/doc2', originFileUrl: 'https://example.com/origin/doc2' },
     ],
   },
   status: MessageStatus.Complete,
@@ -368,7 +369,7 @@ const knowledgeRagMessage: ActivityMessage = {
 
 | activityType      | content 类型                 | 说明                                     |
 | ----------------- | ---------------------------- | ---------------------------------------- |
-| `'reference'`     | `ReferenceDocumentContent[]` | 引用文档列表                             |
+| `'reference_document'` | `ReferenceDocumentContent[]` | 引用文档列表                             |
 | `'knowledge_rag'` | `KnowledgeRagContent`        | 知识检索结果，包含检索过程内容和引用文档 |
 | `'run.initialization'` | `RunInitializationMessageContent` | [单轮初始化进度](../components/message/activity-message.md#单轮初始化进度)，加载行展示 `message` |
 
@@ -377,8 +378,9 @@ const knowledgeRagMessage: ActivityMessage = {
 | 字段         | 类型     | 说明             |
 | ------------ | -------- | ---------------- |
 | `name`       | `string` | 文档名称         |
-| `url`        | `string` | 文档预览链接     |
-| `originFile` | `string` | 文档原始文件链接 |
+| `url`        | `string` | 预览地址。缺少原文时，点击标题打开该地址 |
+| `originFileUrl` | `string` | 可选，标题和“跳转详情”优先打开的原文地址 |
+| `originFile` | `string` | 可选，兼容旧版原文地址 |
 
 ### InterruptMessage
 

@@ -20,39 +20,40 @@ exportStatus: internal
   import ReferenceContent from '../../../src/components/chat-content/reference-content/reference-content.vue'
 
   const basicRefs = [
-    { name: '蓝鲸 PaaS 平台文档', url: 'https://bk.tencent.com', originFile: '' },
-    { name: '组件库使用指南', url: 'https://bk.tencent.com/docs', originFile: '' },
+    { name: '蓝鲸 PaaS 平台文档', url: 'https://bk.tencent.com' },
+    { name: '组件库使用指南', url: 'https://bk.tencent.com/docs' },
   ];
 
   const fullRefs = [
     {
       name: '知识库文章：如何配置告警策略',
       url: 'https://bk.tencent.com/preview/article-001',
-      originFile: 'https://bk.tencent.com/docs/article-001',
+      originFileUrl: 'https://bk.tencent.com/docs/article-001',
     },
     {
       name: '最佳实践：蓝鲸运维自动化',
       url: 'https://bk.tencent.com/preview/article-002',
-      originFile: 'https://bk.tencent.com/docs/article-002',
+      originFileUrl: 'https://bk.tencent.com/docs/article-002',
     },
     {
       name: '常见问题：Agent 部署失败排查',
       url: 'https://bk.tencent.com/preview/article-003',
-      originFile: 'https://bk.tencent.com/docs/article-003',
+      originFileUrl: 'https://bk.tencent.com/docs/article-003',
     },
   ];
 
   const mixedRefs = [
-    { name: '有预览和跳转', url: 'https://example.com/preview', originFile: 'https://example.com/origin' },
-    { name: '仅有 url（无跳转图标）', url: 'https://example.com/only-url', originFile: '' },
-    { name: '', url: 'https://example.com/filtered', originFile: '' },
+    { name: '兼容旧字段', url: 'https://example.com/preview', originFile: 'https://example.com/origin' },
+    { name: '只有一个地址', url: 'https://example.com/only' },
+    { name: '地址相同', url: 'https://example.com/doc', originFileUrl: 'https://example.com/doc' },
+    { name: '', url: 'https://example.com/filtered' },
   ];
 </script>
 
 # ReferenceContent 引用文档内容
 
 > **导出状态**：内部实现，未从 `@blueking/chat-x` 包入口导出。
-> 业务请通过 [ContentRender](/components/rendering/content-render) / [ActivityMessage](/components/message/activity-message) 使用。
+> 业务可通过 [ContentRender](/components/rendering/content-render) 展示列表，或通过 [MessageRender](/components/message/message-render) 展示活动消息。
 > 文档站 demo 使用相对路径引入源码；不要写 `import { ReferenceContent } from '@blueking/chat-x'`。
 
 ## 源码事实
@@ -69,57 +70,29 @@ exportStatus: internal
 
 主要由 `ActivityMessage`（知识库问答场景）和 `ContentRender`（`reference_document` 类型内容）内部使用。
 
-## 组件结构
+## 标题与操作图标
 
-```
-<template>（无根元素，Fragment 模式）
-  v-for item in links（过滤 name 为空 → 映射为 { title, url, originFileUrl }）
-    │
-    div.ai-reference-item（flex，height: 28px，padding: 0 12px，color: #3a84ff）
-      ├── DocLinkIcon（color="#D66F6B"，.ai-doc-link-icon，始终可见）
-      ├── span.ai-reference-item-title（flex: 1，ellipsis，font-size: 12px）
-      │     @click → url && gotoLink(url, event)
-      │     （XSS 安全：{{ item.title }} 文本插值）
-      ├── [v-if url && originFileUrl] PreviewIcon（.ai-common-icon）
-      │     v-tippy: "预览内容"
-      │     @click → gotoLink(url, event)
-      │     默认 display: none，hover 父容器后 display: flex
-      └── [v-if url && originFileUrl] TargetIcon（.ai-common-icon）
-            v-tippy: "跳转详情"
-            @click → gotoLink(originFileUrl, event)
-            默认 display: none，hover 父容器后 display: flex
+点击文档标题时，按 `originFileUrl`、旧字段 `originFile`、`url` 的顺序打开第一个可用地址。请使用 HTTP(S) 地址或以 `/` 开头的站内路径。单独的文件名不能用作链接。
 
-gotoLink(url, event):
-  event.stopPropagation() + event.preventDefault()
-  window.open(url, '_blank', 'noopener,noreferrer')
-```
-
-> **`v-for` key**：使用 `item.title`（即 `name`）作为 `:key`，同一组 `content` 中 `name` 须唯一，否则触发 Vue 重复 key 警告。
-
-## 图标可见性规则
-
-| 图标                      | 始终显示 | 显示条件（数据层）                | 显示条件（交互层） |
-| ------------------------- | -------- | --------------------------------- | ------------------ |
-| `DocLinkIcon`（红色书签） | ✓        | 无条件                            | 无条件             |
-| `PreviewIcon`（预览）     | —        | `url` 与 `originFileUrl` 均为真值 | 仅在 hover 时出现  |
-| `TargetIcon`（跳转）      | —        | `url` 与 `originFileUrl` 均为真值 | 仅在 hover 时出现  |
-
-即：只有 `url` 没有 `originFileUrl`（或反之），两个操作图标均不渲染。
+| 可用地址 | 点击标题 | 悬停时的操作 |
+| --- | --- | --- |
+| 原文和预览地址不同 | 打开原文 | “预览内容”打开 `url`，“跳转详情”打开原文 |
+| 只有一个地址，或两个地址相同 | 打开该地址 | 隐藏两个操作图标 |
+| 没有可用地址 | 不跳转 | 隐藏两个操作图标 |
 
 ## 基础用法
 
 ```vue
 <template>
-  <ReferenceContent :content="references" />
+  <ContentRender :content="references" />
 </template>
 
 <script setup lang="ts">
-  import type { ReferenceDocumentContent } from '@blueking/chat-x';
-  // ReferenceContent 未从包入口导出；文档站 demo 使用页面顶部相对路径
+  import { ContentRender, type ReferenceDocumentContent } from '@blueking/chat-x';
 
   const references: ReferenceDocumentContent[] = [
-    { name: '蓝鲸 PaaS 平台文档', url: 'https://bk.tencent.com', originFile: '' },
-    { name: '组件库使用指南', url: 'https://bk.tencent.com/docs', originFile: '' },
+    { name: '蓝鲸 PaaS 平台文档', url: 'https://bk.tencent.com' },
+    { name: '组件库使用指南', url: 'https://bk.tencent.com/docs' },
   ];
 </script>
 ```
@@ -128,25 +101,31 @@ gotoLink(url, event):
   <ReferenceContent :content="basicRefs" />
 </div>
 
-## 含预览与跳转（url + originFile）
+## 同时提供原文和预览
 
-同时提供 `url` 和 `originFile` 时，hover 后出现预览图标和跳转图标：
+将知识库预览地址填入 `url`，将文档原文地址填入 `originFileUrl`。
+
+```typescript
+const references = [
+  { name: '接入指南', url: 'https://example.com/preview/guide', originFileUrl: 'https://example.com/docs/guide' },
+];
+```
 
 <div class="demo">
   <ReferenceContent :content="fullRefs" />
 </div>
 
-## 混合场景：过滤与图标差异
+## 混合场景
 
-`name` 为空的项被过滤不渲染；`originFile` 为空时不显示 `PreviewIcon` / `TargetIcon`：
+`name` 为空的条目会被过滤。下例中只有第一项在悬停时显示操作图标。
 
 ```typescript
 const refs = [
-  { name: '有预览和跳转', url: 'https://…/preview', originFile: 'https://…/origin' }, // 两图标
-  { name: '仅有 url', url: 'https://…/only', originFile: '' }, // 无图标
-  { name: '', url: 'https://…/filtered', originFile: '' }, // 被过滤
+  { name: '兼容旧字段', url: 'https://example.com/preview', originFile: 'https://example.com/origin' },
+  { name: '只有一个地址', url: 'https://example.com/only' },
+  { name: '地址相同', url: 'https://example.com/doc', originFileUrl: 'https://example.com/doc' },
+  { name: '', url: 'https://example.com/filtered' },
 ];
-// 实际渲染 2 条，第 3 条因 name='' 被过滤
 ```
 
 <div class="demo">
@@ -165,29 +144,17 @@ const refs = [
 
 ```typescript
 export type ReferenceDocumentContent = {
-  name: string; // 文档标题（用作列表展示文本，也作为 v-for :key）
-  url: string; // 预览链接：标题点击、PreviewIcon 点击时打开
-  originFile: string; // 原始文件链接：TargetIcon 点击时打开；为空则不渲染两个操作图标
+  name: string; // 文档标题，同一列表内用作 key
+  url: string; // 预览地址，缺少原文时作为标题链接
+  originFileUrl?: string; // 原文地址
+  originFile?: string; // 兼容旧字段，优先使用 originFileUrl
 };
 ```
 
 ## 使用场景
 
-`ReferenceContent` 在两处被内部使用：
-
-**1. `ActivityMessage`（知识库问答）**
-
-```typescript
-// content 为 ReferenceDocumentContent[] 数组时直接传入
-<ReferenceContent :content="Array.isArray(content) ? content : content?.referenceDocument || []" />
-```
-
-**2. `ContentRender`（content 类型路由）**
-
-```typescript
-// type === MessageContentType.ReferenceDocument 且 content 为数组时
-h(ReferenceContent, { content: props.content as ReferenceDocumentContent[] });
-```
+- `ContentRender` 接收引用文档数组时展示列表。
+- `ActivityMessage` 的 `reference_document` 活动使用 `content` 数组，`knowledge_rag` 活动使用 `content.referenceDocument`。两种活动共用相同的跳转规则。
 
 ## 关联组件
 

@@ -29,7 +29,7 @@ import {
   type IKnowledgeRag,
   type IMessage,
   type IMessageModule,
-  type IReferenceDocument,
+  type IReferenceDocumentApi,
   ActivityType,
   MessageRole,
   MessageStatus,
@@ -46,7 +46,6 @@ import {
   type IFlowAgentResultCustomValue,
   type IFlowAgentStartCustomValue,
   type IInfoCustomValue,
-  type IKnowledgeRagResultCustomValue,
   type IKnowledgeRagTextContentCustomValue,
   type IMessagesSnapshotEvent,
   type IRawEvent,
@@ -85,6 +84,7 @@ import {
 import {
   transferMessageApi2Message
 } from '../http/transform'
+import { normalizeReferenceDocuments } from '../message/reference-document';
 import { stampTraceIdIfEmpty } from '../message/trace-id';
 import { getActiveStreamTicket, lookupTranscriptController } from '../message/transcript-internal';
 
@@ -317,7 +317,7 @@ export class AGUIProtocol implements ISSEProtocol {
   handleKnowledgeRagResultCustomEvent(event: ICustomEvent) {
     const message = this.messageModule.getCurrentLoadingMessage();
     if (message && message.role === MessageRole.Activity && message.activityType === ActivityType.KnowledgeRag) {
-      (message.content as IKnowledgeRag).referenceDocument = event.value as IKnowledgeRagResultCustomValue;
+      (message.content as IKnowledgeRag).referenceDocument = normalizeReferenceDocuments(event.value as IReferenceDocumentApi);
     }
   }
 
@@ -386,7 +386,7 @@ export class AGUIProtocol implements ISSEProtocol {
     this.messageModule.plusMessage({
       role: MessageRole.Activity,
       activityType: ActivityType.ReferenceDocument,
-      content: event.value as IReferenceDocument,
+      content: normalizeReferenceDocuments(event.value as IReferenceDocumentApi),
       status: MessageStatus.Complete,
     });
   }

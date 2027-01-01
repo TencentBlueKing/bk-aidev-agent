@@ -41,7 +41,7 @@
 
 `activityType` 必须为 `MessageContentType.ReferenceDocument`（`'reference_document'`），`content` 传入文档对象数组。
 
-标题自动显示文档数量，始终展示文档图标，`status` 不影响标题和图标。
+面板标题显示文档数量和文档图标，不随 `status` 变化。点击列表中的文档标题优先打开原文，缺少原文时打开 `url`。
 
 ```vue
 <!-- 消费方：经 MessageRender 渲染 -->
@@ -62,10 +62,10 @@
     content: [
       {
         name: 'Vue 3 组合式 API 指南',
-        url: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html',
-        originFile: 'composition-api.md',
+        url: 'https://example.com/preview/vue3-composition',
+        originFileUrl: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html',
       },
-      { name: 'TypeScript 高级类型手册', url: 'https://www.typescriptlang.org/docs/', originFile: 'ts-advanced.pdf' },
+      { name: 'TypeScript 高级类型手册', url: 'https://www.typescriptlang.org/docs/' },
     ],
   };
 </script>
@@ -102,7 +102,7 @@
     content: {
       content: '根据知识库检索，Vue 3 引入了 Composition API...',
       referenceDocument: [
-        { name: '知识库文档：Composition API 详解', url: 'https://example.com/kb1', originFile: 'kb1.md' },
+        { name: '知识库文档：Composition API 详解', url: 'https://example.com/kb1', originFileUrl: 'https://cn.vuejs.org/guide/extras/composition-api-faq.html' },
       ],
     },
   };
@@ -454,9 +454,10 @@ import { MessageContentType } from '@blueking/chat-x';
 
 // 引用文档条目
 type ReferenceDocumentContent = {
-  name: string; // 文档名称（显示文本）
-  url: string; // 文档访问链接
-  originFile: string; // 原始文件名
+  name: string; // 文档标题
+  url: string; // 预览地址，缺少原文时作为标题链接
+  originFileUrl?: string; // 原文地址
+  originFile?: string; // 兼容旧字段，优先使用 originFileUrl
 };
 
 // 知识检索内容（knowledge_rag 模式）
