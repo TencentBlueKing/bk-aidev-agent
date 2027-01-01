@@ -2,6 +2,8 @@
 """标准运维插件核心契约：Session 轮询 + Chat / Flow 编排。"""
 
 import sys
+from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -31,11 +33,15 @@ from aidev_agent.enums import (  # noqa: E402
     PromptRole,
     SessionsStatus,
 )
-from aidev_agent.services.messages_handler import RetryableHeartbeatTimeoutError  # noqa: E402
+from aidev_agent.services.messages_handler import (  # noqa: E402
+    GeneratorStreamingHelper,
+    InMemoryQueueMessageHandler,
+    RetryableHeartbeatTimeoutError,
+)
 from aidev_agent.services.messages_handler.producer import run_producer_inline  # noqa: E402
 from aidev_bkplugin import tasks as background_tasks  # noqa: E402
 from aidev_bkplugin.enums import PluginPollTaskState  # noqa: E402
-from aidev_bkplugin.services import agent_bkplugin  # noqa: E402
+from aidev_bkplugin.services import agent_bkplugin, plugin_execution  # noqa: E402
 from aidev_bkplugin.services.agent_session import SessionManager  # noqa: E402
 from opentelemetry import context  # noqa: E402
 
@@ -128,8 +134,10 @@ def test_prepare_session_turn_uses_user_content_turn_id(monkeypatch):
 
 @pytest.mark.skipif(not _has_django, reason="Django and plugin env required")
 class TestBkpluginExecution:
+    @pytest.mark.django_db
     @pytest.mark.parametrize("agent_type", [AgentType.FLOW, AgentType.CHAT])
-    def test_dispatch_async_returns_storage(self, agent_type):
+    @pytest.mark.parametrize("preview_trace_id", ["", "trace-1"])
+    def test_dispatch_async_returns_storage(self, agent_type, preview_trace_id):
         from aidev_bkplugin.services.agent_bkplugin import build_bkplugin_runner
 
         with (
@@ -145,6 +153,7 @@ class TestBkpluginExecution:
                 execute_kwargs={"session_code": "thread-1"},
                 input_text="hi",
                 username="alice",
+                preview_trace_id=preview_trace_id,
             )
             with patch("aidev_bkplugin.services.agent_bkplugin.run_bkplugin_background_agent_task", task):
                 storage = agent.dispatch_async()
@@ -157,8 +166,284 @@ class TestBkpluginExecution:
         )
         assert storage["turn_id"] and storage["agent_type"] == agent_type.value
         task.delay.assert_called_once()
-        assert task.delay.call_args.kwargs["execute_payload"]["turn_id"] == "turn-1"
-        assert task.delay.call_args.kwargs["execute_payload"]["stream"] is True
+        execute_payload = task.delay.call_args.kwargs["execute_payload"]
+        assert execute_payload["turn_id"] == "turn-1"
+        assert execute_payload["stream"] is True
+        if agent_type is AgentType.CHAT:
+            assert storage["plugin_execution_id"] == (preview_trace_id or execute_payload["_plugin_execution_id"])
+        else:
+            assert "plugin_execution_id" not in storage
+        if preview_trace_id and agent_type is AgentType.CHAT:
+            assert execute_payload["_preview_trace_id"] == preview_trace_id
+            assert storage["output_stream_enabled"] is True
+        else:
+            assert "_preview_trace_id" not in execute_payload
+            assert "output_stream_enabled" not in storage
+
+    @staticmethod
+    def _chat_agent(event_handler, resources, reply):
+        from ag_ui.core import CustomEvent, EventType
+        from aidev_agent.core.ag_ui.types import SessionPersistenceEventNames
+
+        def generate():
+            event_handler(
+                CustomEvent(
+                    type=EventType.CUSTOM,
+                    name=SessionPersistenceEventNames.ChatModelEnd.value,
+                    value={
+                        "message_id": reply,
+                        "reasoning_content": reply,
+                        "content": reply,
+                        "tool_calls": [],
+                        "deferred_tool_calls": [],
+                    },
+                )
+            )
+            yield 'data: {"type":"RUN_FINISHED"}'
+
+        def execute(ek):
+            handler = agent_bkplugin.message_handler_factory.get()
+            helper = GeneratorStreamingHelper(handler, thread_id=ek.session_code, resource_manager=resources)
+            return helper.stream(generate(), on_complete=event_handler.set_streaming_finished, expected_run_id=reply)
+
+        return MagicMock(event_handler=event_handler, execute=execute)
+
+    @pytest.fixture
+    def chat_history(self, mocker):
+        mocker.patch.object(agent_bkplugin.OutputStreamObserver, "_enqueue")
+        factory = mocker.patch.object(agent_bkplugin, "message_handler_factory", MagicMock())
+        factory.get.return_value = InMemoryQueueMessageHandler()
+        contents = []
+        client = MagicMock()
+
+        def create(*, json, headers):
+            contents.append(json)
+            return {"data": {"id": len(contents), **json}}
+
+        client.api.create_chat_session_content.side_effect = create
+        client.api.get_chat_session_contents.return_value = {"data": contents}
+        client.api.retrieve_chat_session.side_effect = AssertionError("execution must not read the session status")
+        mocker.patch.object(SessionManager, "_client", return_value=client)
+        mocker.patch.object(SessionManager, "get_or_create_by_thread_id", return_value="session")
+        mocker.patch.object(agent_bkplugin.AgentHelper, "get_client", return_value=client)
+        mocker.patch.object(agent_bkplugin.AgentHelper, "get_checkpointer")
+        mocker.patch.object(agent_bkplugin.AgentConfigFetcher, "get_role_info", return_value=[])
+        replies = iter(("A", "B"))
+        mocker.patch.object(
+            agent_bkplugin.AgentInstanceFactory,
+            "build_agent",
+            side_effect=lambda **kw: self._chat_agent(kw["event_handler"], kw["resource_manager"], next(replies)),
+        )
+        task = agent_bkplugin.run_bkplugin_background_agent_task
+        mocker.patch.object(task, "delay", side_effect=lambda **kw: task.run(**deepcopy(kw)))
+        return contents
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("explicit_turn", [False, True])
+    @pytest.mark.parametrize("first_trace,second_trace", [("first", ""), ("", "second"), ("first", "second")])
+    def test_chat_isolates_same_turn(self, chat_history, explicit_turn, first_trace, second_trace):
+        from aidev_bkplugin.services.execution_preview import get_turn_reasoning_messages
+
+        first = agent_bkplugin.BkpluginChat(
+            chat_history=[],
+            execute_kwargs={"session_code": "session", "turn_id": "shared" if explicit_turn else ""},
+            input_text="question",
+            preview_trace_id=first_trace,
+        ).dispatch_async()
+        turn = first["turn_id"]
+        assert turn and (not explicit_turn or turn == "shared")
+        second = agent_bkplugin.BkpluginChat(
+            chat_history=[{"role": "user", "content": "question"}],
+            execute_kwargs={"session_code": "session", "turn_id": turn if explicit_turn else ""},
+            preview_trace_id=second_trace,
+        ).dispatch_async()
+
+        assert second["turn_id"] == turn
+        assert [row["role"] for row in chat_history] == ["user", "reasoning", "assistant", "reasoning", "assistant"]
+        assert all(row["property"]["turn_id"] == turn for row in chat_history)
+        assert "extra" not in chat_history[0]["property"]
+        for record, preview, text in [(first, first_trace, "A"), (second, second_trace, "B")]:
+            assert bool(record.get("output_stream_enabled")) == bool(preview)
+            assert agent_bkplugin.poll_bkplugin_agent(record) == (PluginPollTaskState.SUCCESS, text, AgentType.CHAT)
+            if preview:
+                assert [m["content"] for m in get_turn_reasoning_messages(chat_history, turn, preview)] == [[text]]
+
+    @staticmethod
+    def _dispatch(trace_id, preview=True, **kwargs):
+        return agent_bkplugin.build_bkplugin_runner_from_plugin(
+            SimpleNamespace(input="question", execute_kwargs={"turn_id": "shared", **kwargs}),
+            SimpleNamespace(trace_id=trace_id, data=SimpleNamespace(executor="alice")),
+            preview_trace_id=trace_id if preview else "",
+        ).dispatch_async()
+
+    @pytest.fixture
+    def dispatch(self, mocker, chat_history):
+        mocker.patch.object(agent_bkplugin, "resolve_executor_username", return_value="alice")
+        mocker.patch.object(agent_bkplugin.AgentConfigFetcher, "get_info", return_value={"agent_type": "chat"})
+        return self._dispatch
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("turn_id", ["shared", "other"])
+    @pytest.mark.parametrize("failed_first", [True, False])
+    def test_worker_failure_does_not_override_other_execution(self, dispatch, failed_first, turn_id):
+        def fail():
+            with patch.object(agent_bkplugin.BkpluginChat, "invoke_agent", side_effect=RuntimeError("worker error")):
+                return dispatch("failed", turn_id=turn_id)
+
+        if failed_first:
+            failed = fail()
+        completed = dispatch("completed", preview=False)
+        if not failed_first:
+            failed = fail()
+        assert completed["plugin_execution_id"] == "completed"
+        state, detail, _ = agent_bkplugin.poll_bkplugin_agent(failed)
+        assert state == PluginPollTaskState.FAILED and "worker error" in detail
+        assert agent_bkplugin.poll_bkplugin_agent(completed)[:2] == (PluginPollTaskState.SUCCESS, "A")
+        assert SessionManager._client().api.update_chat_session.call_count == 2
+
+    @pytest.mark.django_db
+    def test_legacy_stream_and_preview_keep_their_own_output(self, dispatch):
+        preview = dispatch("preview")
+        build = agent_bkplugin.AgentInstanceFactory.build_agent
+
+        def legacy(event_handler, **kwargs):
+            return MagicMock(
+                event_handler=event_handler, execute=lambda _: iter(['data: {"event":"text","content":"legacy"}'])
+            )
+
+        build.side_effect = legacy
+        ordinary = dispatch("ordinary", preview=False, legacy_streaming=True)
+        assert agent_bkplugin.poll_bkplugin_agent(ordinary)[:2] == (PluginPollTaskState.SUCCESS, "legacy")
+        assert agent_bkplugin.poll_bkplugin_agent(preview)[:2] == (PluginPollTaskState.SUCCESS, "A")
+
+    @pytest.mark.django_db
+    def test_queued_and_running_do_not_inherit_previous_result(self, dispatch):
+        done = dispatch("previous")
+        client = SessionManager._client().api
+        client.get_chat_session_contents.reset_mock()
+        with patch.object(agent_bkplugin.run_bkplugin_background_agent_task, "delay"):
+            current = dispatch("current")
+        assert agent_bkplugin.poll_bkplugin_agent(current)[:2] == (PluginPollTaskState.RUNNING, "")
+        assert plugin_execution.start_execution("current")
+        assert agent_bkplugin.poll_bkplugin_agent(current)[:2] == (PluginPollTaskState.RUNNING, "")
+        client.get_chat_session_contents.assert_not_called()
+        assert agent_bkplugin.poll_bkplugin_agent(done)[:2] == (PluginPollTaskState.SUCCESS, "A")
+        agent_bkplugin.record_plugin_poll_failure(done, "poll timeout")
+        assert client.update_chat_session.call_count == 2
+        assert agent_bkplugin.poll_bkplugin_agent(current)[0] == PluginPollTaskState.RUNNING
+
+    @pytest.mark.django_db(transaction=True)
+    def test_competing_worker_fails_before_agent_setup(self, dispatch):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        from django.db import connections
+
+        entered, release = Event(), Event()
+        build = agent_bkplugin.AgentInstanceFactory.build_agent
+        original = build.side_effect
+
+        def blocked_build(**kwargs):
+            entered.set()
+            assert release.wait(10)
+            return original(**kwargs)
+
+        def run():
+            try:
+                return dispatch("first")
+            finally:
+                connections.close_all()
+
+        build.side_effect = blocked_build
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(run)
+            try:
+                assert entered.wait(10)
+                blocked = dispatch("blocked", preview=False)
+                assert agent_bkplugin.poll_bkplugin_agent(blocked)[0] == PluginPollTaskState.FAILED
+                build.assert_called_once()
+                SessionManager._client().api.update_chat_session.assert_not_called()
+            finally:
+                release.set()
+        assert agent_bkplugin.poll_bkplugin_agent(first.result())[:2] == (PluginPollTaskState.SUCCESS, "A")
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("cancel", [True, False])
+    def test_sdk_error_is_not_overwritten_by_next_success(self, dispatch, cancel):
+        from ag_ui.core import EventType, RunErrorEvent
+        from aidev_agent.utils.event import RunId
+
+        message = RunId.CANCELLED_MESSAGE if cancel else "model failed"
+        build = agent_bkplugin.AgentInstanceFactory.build_agent
+        original = build.side_effect
+
+        def fail(event_handler, **kwargs):
+            def execute(ek):
+                event_handler(RunErrorEvent(type=EventType.RUN_ERROR, message=message))
+                event_handler.set_streaming_finished()
+                return iter(())
+
+            return MagicMock(event_handler=event_handler, execute=execute)
+
+        build.side_effect = fail
+        failed = dispatch("error")
+        build.side_effect = original
+        success = dispatch("success", preview=False)
+        expected = SessionsStatus.CANCELLED if cancel else SessionsStatus.FAILED
+        assert plugin_execution.execution_status("error")[0] == expected.value
+        assert agent_bkplugin.poll_bkplugin_agent(failed)[0] == PluginPollTaskState.FAILED
+        assert agent_bkplugin.poll_bkplugin_agent(success)[:2] == (PluginPollTaskState.SUCCESS, "A")
+
+    @pytest.mark.django_db
+    def test_dispatch_error_does_not_change_session(self, dispatch):
+        task = agent_bkplugin.run_bkplugin_background_agent_task
+        with patch.object(task, "delay", side_effect=RuntimeError("queue")), pytest.raises(RuntimeError, match="queue"):
+            dispatch("failed")
+        assert plugin_execution.execution_status("failed") == (SessionsStatus.FAILED.value, "queue")
+        SessionManager._client().api.update_chat_session.assert_not_called()
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("running", [True, False])
+    def test_expired_execution_cannot_restart_or_override_timeout(self, dispatch, running, settings):
+        with patch.object(agent_bkplugin.run_bkplugin_background_agent_task, "delay"):
+            record = dispatch("delayed")
+        if running:
+            assert plugin_execution.start_execution("delayed")
+        settings.BKAI_CHAT_WAIT_TIMEOUT = settings.BKAI_CHAT_QUEUE_TIMEOUT = 0
+        assert not plugin_execution.start_execution("delayed")
+        state, detail, _ = agent_bkplugin.poll_bkplugin_agent(record)
+        assert state == PluginPollTaskState.FAILED and "超时" in detail
+        plugin_execution.finish_execution("delayed", SessionsStatus.FINISHED.value)
+        assert agent_bkplugin.poll_bkplugin_agent(record)[0] == PluginPollTaskState.FAILED
+
+    @pytest.mark.django_db
+    def test_duplicate_delivery_cannot_run_twice(self, dispatch):
+        first = dispatch("first")
+        task = agent_bkplugin.run_bkplugin_background_agent_task
+        task.run(**task.delay.call_args.kwargs)
+        agent_bkplugin.AgentInstanceFactory.build_agent.assert_called_once()
+        assert agent_bkplugin.poll_bkplugin_agent(first)[:2] == (PluginPollTaskState.SUCCESS, "A")
+
+    @pytest.mark.django_db(transaction=True)
+    def test_duplicate_dispatch_does_not_create_another_turn(self, dispatch, chat_history):
+        first = dispatch("first")
+        with pytest.raises(RuntimeError, match="重复投递"):
+            dispatch("first")
+        assert [row["role"] for row in chat_history] == ["user", "reasoning", "assistant"]
+        assert agent_bkplugin.poll_bkplugin_agent(first)[:2] == (PluginPollTaskState.SUCCESS, "A")
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("trace_id,resume", [("", None), ("trace", [{"interruptId": "interrupt-1"}])])
+    def test_chat_without_preview_keeps_turn(self, mocker, trace_id, resume):
+        mocker.patch.object(SessionManager, "get_or_create_by_thread_id", return_value="session")
+        mocker.patch.object(agent_bkplugin.BkpluginChat, "_build_chat_context", return_value=[])
+        mocker.patch.object(agent_bkplugin, "run_bkplugin_background_agent_task")
+        runner = agent_bkplugin.BkpluginChat(
+            chat_history=[], execute_kwargs={"turn_id": "existing", "resume": resume}, preview_trace_id=trace_id
+        )
+        storage = runner.dispatch_async()
+        assert storage["turn_id"] == "existing"
+        assert "output_stream_enabled" not in storage
 
     def test_enqueue_background_uses_delay(self):
         from aidev_bkplugin.services.agent_bkplugin import BkpluginChat
@@ -308,7 +593,7 @@ class TestBkpluginExecution:
         monkeypatch.setattr(agent, "invoke_agent", MagicMock(side_effect=RuntimeError("生产者心跳超时")))
         mock_sm = MagicMock()
         mock_sm.retrieve_session.return_value = {"status": SessionsStatus.FINISHED.value}
-        monkeypatch.setattr("aidev_bkplugin.services.agent_bkplugin.SessionManager", lambda username: mock_sm)
+        monkeypatch.setattr(agent_bkplugin, "SessionManager", MagicMock(return_value=mock_sm))
 
         agent.run_worker("sess-1", {"turn_id": "t1"})
 
@@ -323,7 +608,7 @@ class TestBkpluginExecution:
         monkeypatch.setattr(agent, "invoke_agent", MagicMock(side_effect=RuntimeError("producer crashed")))
         mock_sm = MagicMock()
         mock_sm.retrieve_session.return_value = {"status": SessionsStatus.RUNNING.value}
-        monkeypatch.setattr("aidev_bkplugin.services.agent_bkplugin.SessionManager", lambda username: mock_sm)
+        monkeypatch.setattr(agent_bkplugin, "SessionManager", MagicMock(return_value=mock_sm))
 
         agent.run_worker("sess-1", {"turn_id": "t1"})
 

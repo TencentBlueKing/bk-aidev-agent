@@ -10,12 +10,19 @@ from typing_extensions import Protocol, runtime_checkable
 from .base import BaseMessageQueueHandler
 
 
+class ProducerObserver(Protocol):
+    def on_chunk(self, chunk: object) -> None: ...
+
+    def on_complete(self, error: Exception | None) -> None: ...
+
+
 @dataclass
 class ProducerOnlyRunner:
     """Run production in a worker without registering a competing consumer."""
 
     on_started: Callable[[str, str], None] | None = None
     publish_to_queue: bool = True
+    observer: ProducerObserver | None = None
 
     locked_session: str | None = field(default=None, init=False)
 

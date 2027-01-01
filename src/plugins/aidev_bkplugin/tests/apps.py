@@ -14,3 +14,7 @@ class AidevBkpluginTestConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "aidev_bkplugin"
     label = "aidev_bkplugin"
+
+
+class PluginScheduleTestConfig(AppConfig):
+    name = "bk_plugin_framework.runtime.schedule"
