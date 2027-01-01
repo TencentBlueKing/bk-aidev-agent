@@ -329,7 +329,7 @@ def read_adapter_version(repo_root: Path) -> str:
 
 def adapter_manifest(version: str) -> dict[str, object]:
     # adapter 是发行元数据目录，不参与 Cookiecutter 模板选择。
-    return {"schema_version": 1, "version": version, "default_impl": "python"}
+    return {"schema_version": 1, "version": version, "default_impl": "python", "launcher_contract_version": 1}
 
 
 def _unique_manifest_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -348,7 +348,9 @@ def check_adapter_version_consistency(repo_root: Path) -> str:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_manifest_fields)
     except ValueError as err:
         raise ValueError(f"Invalid {ADAPTER_MANIFEST_REL_PATH}: {err}") from err
-    if manifest != adapter_manifest(source_version) or type(manifest["schema_version"]) is not int:
+    if manifest != adapter_manifest(source_version) or any(
+        type(manifest[field]) is not int for field in ("schema_version", "launcher_contract_version")
+    ):
         raise ValueError(f"Invalid {ADAPTER_MANIFEST_REL_PATH}: expected Python adapter {source_version}")
     return source_version
 
