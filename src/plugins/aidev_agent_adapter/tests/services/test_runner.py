@@ -802,3 +802,33 @@ async def test_bootstrap_retries_only_temporary_lease(monkeypatch, code):
         await runner_module.bootstrap_credential("url", "test", "7", None)
         assert sum(call.args[0] for call in sleep.await_args_list) >= 60
         assert attempt.await_count == 8
+
+
+@pytest.mark.parametrize("next_version", [2, 3])
+async def test_reconnect_after_rejection_waits_for_newer_business_credential(tmp_path, monkeypatch, next_version):
+    store = CredentialStore()
+    assert store.update("rejected", version=2)
+    trial = dict(operation="same-install", epoch=4, target="1.1.0")
+    monkeypatch.setattr(runner_module.lifecycle, "waiting_trial", lambda: {"trial": trial})
+    registrations = []
+
+    async def accept(ws):
+        registrations.append(json.loads(await ws.recv()))
+        for _ in range(3):
+            await send_frame(ws, "runner.waiting")
+        await send_frame(ws, "credential.refresh", version=next_version, access_token="renewed")
+        await ws.wait_closed()
+
+    async with serve(accept, "127.0.0.1", 0, ssl=_tls(tmp_path, monkeypatch)) as server:
+        url = f"wss://localhost:{server.sockets[0].getsockname()[1]}/runner"
+        attempt = runner_module.bootstrap_credential(url, "fixture", "7", store, after_version=2)
+        if next_version == 2:
+            with pytest.raises(PermissionError):
+                await attempt
+            assert store.is_current("rejected", 2)
+        else:
+            await attempt
+            assert store.is_current("renewed", 3)
+    assert registrations == [
+        dict(type="runner.register", sandbox_id="7", awaiting_credentials=True, trial=trial, after_version=2)
+    ]
