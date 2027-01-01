@@ -23,35 +23,7 @@ from aidev_bkplugin.packages.drf.renderers import get_response_trace_id
 from aidev_bkplugin.permissions import AgentPluginPermission
 from aidev_bkplugin.services.agent_builder import LLMOverrideResourceManager
 from aidev_bkplugin.services.agent_helpers import AgentHelper
-
-
-def resolve_tenant_id(request) -> str:
-    """用框架（apigw-manager / blueapps）注入的身份解析租户 ID，供出站请求透传 ``X-Bk-Tenant-Id``。
-
-    优先级：``request.user.tenant_id`` → ``request.app.tenant_id``（应用态）
-    → ``request.jwt.payload[user/app].tenant_id``。解析不到返回空串，下游按「空则不带头」处理。
-    """
-    try:
-        user = getattr(request, "user", None)
-        tenant_id = getattr(user, "tenant_id", "") if user is not None else ""
-        if tenant_id:
-            return tenant_id
-
-        app = getattr(request, "app", None)
-        tenant_id = getattr(app, "tenant_id", "") if app is not None else ""
-        if tenant_id:
-            return tenant_id
-
-        jwt_obj = getattr(request, "jwt", None)
-        payload = getattr(jwt_obj, "payload", None) if jwt_obj is not None else None
-        if isinstance(payload, dict):
-            for key in ("user", "app"):
-                section = payload.get(key) or {}
-                if isinstance(section, dict) and section.get("tenant_id"):
-                    return section["tenant_id"]
-    except Exception:  # pragma: no cover - 防御：任何异常都退化为不带租户头
-        return ""
-    return ""
+from aidev_bkplugin.services.tenant import resolve_tenant_id
 
 
 class PluginResourceManager(LLMOverrideResourceManager):

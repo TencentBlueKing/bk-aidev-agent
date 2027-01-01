@@ -43,6 +43,12 @@ class OpenapiPluginViewSet(PluginViewSet):
         if not username:
             return None
         user, _ = USER_MODEL.objects.get_or_create(username=username)
+        # 本地用户表可能残留其它租户；本次请求的租户只采信已验签 JWT，不写回库
+        payload = getattr(getattr(self.request, "jwt", None), "payload", None)
+        jwt_user = payload.get("user") if isinstance(payload, dict) else None
+        user.tenant_id = ""
+        if isinstance(jwt_user, dict) and jwt_user.get("verified") is True:
+            user.tenant_id = jwt_user.get("tenant_id") or ""
         return user
 
 
