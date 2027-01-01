@@ -39,11 +39,10 @@ from ...packages.isolation import (
     store_runner_ticket,
     wrap_engine_command,
 )
-from ...packages.process import run_until_terminated, terminate_process_group
+from ...packages.process import BoundedStderrCollector, run_until_terminated, terminate_process_group
 from ...packages.storage import (
     atomic_write_private,
     engine_writable_directory,
-    open_private_log,
     private_directory,
     resolve_writable_directory,
     write_private,
@@ -363,10 +362,14 @@ async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
         stderr=stderr_stream,
         start_new_session=True,
     )
+    collector = BoundedStderrCollector(gateway.stderr)
     try:
         yield gateway
     finally:
-        await terminate_process_group(gateway, term_timeout=10.0, isolated=True)
+        try:
+            await terminate_process_group(gateway, term_timeout=10.0, isolated=True)
+        finally:
+            await collector.close()
 
 
 def _gateway_token() -> str:
@@ -387,7 +390,11 @@ class OpenClawLauncher(BaseRuntimeRunner):
         return tracer
 
     def validate_runtime_environment(self) -> None:
-        if sys.platform != "linux" or Path.cwd().resolve() not in {Path("/opt/adapter"), Path("/app/workspace")}:
+        if sys.platform != "linux" or Path.cwd().resolve() not in {
+            Path("/opt/adapter"),
+            Path("/app/workspace"),
+            Path("/app/adapter/run"),
+        }:
             raise RuntimeError("use the OpenClaw sandbox image entrypoint")
 
     def resolve_binary(self) -> str:
@@ -667,9 +674,7 @@ async def _start_gateway(stack, settings, binary, env):
                 outcome = await recover_stale_gateway_lock(binary, env)
             lock_span.set_attribute("aidev.lock_recover.outcome", outcome)
     with progress.phase("openclaw.gateway.start"), startup_span(tracer, "openclaw.gateway.start"):
-        gateway_log = stack.enter_context(
-            open_private_log(private_directory(settings.root / "logs") / "gateway.stderr.log")
-        )
+        gateway_log = asyncio.subprocess.PIPE
         started = asyncio.get_running_loop().time()
         gateway = await stack.enter_async_context(_managed_gateway(binary, env, gateway_log))
     return gateway, started

@@ -462,3 +462,36 @@ def test_mounted_dual_uid_session_directory_authorizes_files_skips_symlinks_and_
         # 恢复权限确保 tmp_path 正常清理
         nested_dir.chmod(0o755)
         regular_file.chmod(0o644)
+
+
+async def test_default_vision_transport_ignores_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:8888")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "absent.pem"))
+    original = httpx.AsyncClient
+    clients = []
+
+    def create_client(**options):
+        # 保留默认 TLS 上下文的构建，仅替换发包动作。
+        client = original(**options)
+        clients.append(client)
+        assert not client.trust_env
+        assert not client.follow_redirects
+        return client
+
+    async def send(self, request, **kwargs):
+        assert str(request.url) == "https://llm.example/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer tok-123"
+        return httpx.Response(
+            200,
+            request=request,
+            json={"choices": [{"message": {"content": json.dumps({"summary": "ok", "text": "example"})}}]},
+        )
+
+    monkeypatch.setattr(original, "send", send)
+    monkeypatch.setattr(vision_mod.httpx, "AsyncClient", create_client)
+    image = vision_mod.LoadedImage("a.png", "/a.png", "a.png", "image/png", _TINY_PNG, "YWJj")
+    result = await vision_mod.transcribe_images_with_vision_model(
+        _settings(tmp_path), "vision", [image], "", client=None
+    )
+    assert "example" in result
+    assert len(clients) == 1 and clients[0].is_closed

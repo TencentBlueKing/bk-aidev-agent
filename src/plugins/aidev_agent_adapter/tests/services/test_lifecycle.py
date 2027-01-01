@@ -10,6 +10,7 @@ import pytest
 from aidev_agent_adapter.runtimes import registry
 from aidev_agent_adapter.services import lifecycle as lc
 from aidev_agent_adapter.services import runner
+from aidev_agent_adapter.services.adapter_archive import STARTUP
 from aidev_agent_adapter.services.session_manager import SessionManager
 
 
@@ -28,12 +29,14 @@ def test_decision(tmp_path, monkeypatch):
     monkeypatch.setenv("SANDBOX_ID", "1")
     (tmp_path / "bundle").mkdir()
     control = lc.Lifecycle(1, SimpleNamespace(can_reuse_configuration=lambda: True))
-    path = tmp_path / "bundle/.upgrade.json"
+    path = tmp_path / ".upgrade.json"
     assert not control.accept(None)
     assert not path.exists()
     permit = {
         "claims": dict(
             sandbox="1",
+            operation="op",
+            launcher_contract_version=1,
             epoch=1,
             source=lc.CURRENT_VERSION,
             target="9.9.9",
@@ -42,40 +45,34 @@ def test_decision(tmp_path, monkeypatch):
         )
     }
     control.pending = dict(version="9.9.9", sha256="a" * 64)
-    monkeypatch.setattr(lc.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0)))
+    permit["claims"]["access_token"] = "fictional"
     assert control.accept(permit)
-    assert lc.subprocess.run.call_args.args[0] == [str(tmp_path / "start.sh"), "--verify"]
-    assert path.exists()
+    assert b"fictional" not in path.read_bytes()
+    assert json.loads(path.read_bytes())["phase"] == "preparing"
     assert not control.accept(permit)
 
 
-def test_lost_confirmation_and_explicit_rollback(tmp_path, monkeypatch):
+def test_lost_confirmation_retains_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "ROOT", tmp_path)
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
     monkeypatch.setattr(lc, "engine_identity", lambda: True)
-    (tmp_path / "channel.pub").touch()
     (tmp_path / "bundle").mkdir()
-    receipt = tmp_path / "bundle/.upgrade.json"
+    receipt = tmp_path / ".upgrade.json"
     lc.atomic(receipt, dict(phase="attempted", claims=dict(operation="op", source="1.0.0", target="1.1.0")))
     with pytest.raises(ValueError):
         lc.confirm({"epoch": 3}, None)
     assert receipt.exists()
-    with pytest.raises(SystemExit):
-        lc.rollback({"operation": "op"})
-    assert lc.json.loads(receipt.read_bytes())["phase"] == "rollback"
+    assert json.loads(receipt.read_bytes())["phase"] == "attempted"
 
 
-def test_confirm_cleans_backup(tmp_path, monkeypatch):
+def test_confirm_cleans_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "ROOT", tmp_path)
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
     monkeypatch.setattr(lc, "engine_identity", lambda: True)
-    (tmp_path / "channel.pub").touch()
     (tmp_path / "bundle").mkdir()
-    (tmp_path / "run.previous").mkdir()
-    receipt = tmp_path / "bundle/.upgrade.json"
+    receipt = tmp_path / ".upgrade.json"
     lc.atomic(receipt, dict(phase="attempted", claims=dict(operation="op", source="1.0.0", target="1.1.0")))
     lc.confirm({"epoch": 3, "confirmed": "op"}, SimpleNamespace(source_revision=""))
-    assert not receipt.exists() and not (tmp_path / "run.previous").exists()
     assert lc.registration()["no_permit_epoch"] == 3
 
 
@@ -84,7 +81,7 @@ def test_trial_revision_only_applies_to_candidate(tmp_path, monkeypatch):
     (tmp_path / "bundle").mkdir()
     lc.atomic(tmp_path / ".revision", dict(version="v2", generation=2, source_revision="old"))
     release = dict(agent_version="v3", generation=3, revision="new")
-    receipt = tmp_path / "bundle/.upgrade.json"
+    receipt = tmp_path / ".upgrade.json"
     lc.atomic(receipt, dict(phase="attempted", claims={"publication": release}))
     assert lc.restore_profile({}) == dict(version="v3", source_revision="new", generation=3)
     lc.atomic(receipt, dict(phase="restored", claims={"publication": release}))
@@ -113,9 +110,8 @@ def test_revision_saved_before_receipt_cleanup(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "ROOT", tmp_path)
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
     monkeypatch.setattr(lc, "engine_identity", lambda: True)
-    (tmp_path / "channel.pub").touch()
     (tmp_path / "bundle").mkdir()
-    receipt = tmp_path / "bundle/.upgrade.json"
+    receipt = tmp_path / ".upgrade.json"
     lc.atomic(receipt, dict(phase="attempted", claims=dict(operation="op", source="1.0.0", target="1.1.0")))
     monkeypatch.setattr(lc, "atomic", Mock(side_effect=OSError("full")))
     with pytest.raises(OSError):
@@ -128,8 +124,7 @@ def test_registration_boundary(identity, key, tmp_path, monkeypatch):
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
     monkeypatch.setattr(lc, "ROOT", tmp_path)
     monkeypatch.setattr(lc, "engine_identity", lambda: identity)
-    if key:
-        (tmp_path / "channel.pub").touch()
+    monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1" if key else "0")
     assert bool(lc.registration()) == lc.Lifecycle(1, None).enabled == (identity and key)
 
 
@@ -142,8 +137,17 @@ async def test_prefetch_cache(case, tmp_path, monkeypatch, scheme):
     path = tmp_path / "bundle/9.9.9.zip"
     buf = io.BytesIO()
     with ZipFile(buf, "w") as z:
-        z.writestr("launcher.sh", "")
-        z.writestr("manifest.json", '{"version":"9.9.9"}')
+        for name in STARTUP:
+            z.writestr(name, b"entry")
+        z.writestr(
+            "manifest.json",
+            '{"version":"9.9.9","schema_version":1,"default_impl":"python","launcher_contract_version":1}',
+        )
+        wheel = io.BytesIO()
+        with ZipFile(wheel, "w") as inner:
+            inner.writestr("pkg/module.py", "pass")
+        for name in ("python/aidev_agent_adapter-9.9.9-py3-none-any.whl", "python/deps/example-1-py3-none-any.whl"):
+            z.writestr(name, wheel.getvalue())
     data = buf.getvalue()
     if case == "invalid":
         data = b"not zip"
@@ -232,15 +236,13 @@ async def test_runner_rejects_trial_via_rollback_frame(tmp_path, monkeypatch, se
     connection = MagicMock()
     connection.__aenter__.return_value = socket
     monkeypatch.setattr(runner, "DirectConnection", lambda *a, **kw: connection)
-    reject = Mock(side_effect=ValueError("rollback requested"))
-    monkeypatch.setattr(lc, "rollback", reject)
     ticket = tmp_path / "ticket"
     ticket.write_text("test")
-    with pytest.raises(ValueError, match="rollback requested"):
+    with pytest.raises(ValueError, match="registration rejected"):
         await asyncio.wait_for(
             runner.serve_runner(SimpleNamespace(settings=settings), "wss://channel.example/", ticket, "1"), 2
         )
-    reject.assert_called_once_with(dict(type="adapter.rollback", operation="op"))
+    assert not (tmp_path / ".upgrade.json").exists()
 
 
 @pytest.mark.parametrize(

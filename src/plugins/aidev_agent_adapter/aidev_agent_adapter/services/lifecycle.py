@@ -6,8 +6,6 @@ import json
 import logging
 import os
 import random
-import shutil
-import subprocess
 import tempfile
 import time
 from http.client import HTTPConnection, HTTPSConnection
@@ -15,8 +13,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
+from .adapter_archive import validate_archive
 from .upgrade import CURRENT_VERSION, parse_version
 from ..packages.isolation import engine_identity
+from ..packages.runtime_log import record
 
 ROOT = Path("/app/adapter")
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ def restore_profile(profile):
                 if k in ("version", "source_revision", "generation")
             }
         )
-    receipt = ROOT / "bundle/.upgrade.json"
+    receipt = ROOT / ".upgrade.json"
     if receipt.is_file():
         data = json.loads(receipt.read_bytes())
         publication = data["claims"].get("publication")
@@ -54,53 +54,36 @@ def restore_profile(profile):
 
 
 def registration():
-    if (
-        os.environ.get("AIDEV_ADAPTER_SUPERVISED") != "1"
-        or not engine_identity()
-        or not (ROOT / "channel.pub").is_file()
-    ):
+    if os.environ.get("AIDEV_ADAPTER_SUPERVISED") != "1" or not engine_identity():
         return {}
     result = {"lifecycle": 1}
-    receipt = ROOT / "bundle/.upgrade.json"
+    receipt = ROOT / ".upgrade.json"
     if receipt.exists():
         data = json.loads(receipt.read_bytes())
-        result.update(operation=data["claims"]["operation"], restored=data["phase"] == "restored")
+        if data["phase"] != "attempted":
+            raise ValueError("candidate not ready")
+        result.update(operation=data["claims"]["operation"])
     elif (ROOT / ".epoch").is_file():
         result["no_permit_epoch"] = json.loads((ROOT / ".epoch").read_bytes())
     return result
 
 
-def rollback(message):
-    current = registration()
-    if not current.get("operation") or message.get("operation") != current["operation"] or current.get("restored"):
-        raise ValueError("unexpected rollback")
-    receipt = ROOT / "bundle/.upgrade.json"
-    data = json.loads(receipt.read_bytes())
-    atomic(receipt, dict(data, phase="rollback"))
-    raise SystemExit(0)
-
-
 def confirm(ready, selected):
-    receipt = ROOT / "bundle/.upgrade.json"
+    receipt = ROOT / ".upgrade.json"
     if not registration():
         return
     if receipt.exists() and ready.get("confirmed") != registration()["operation"]:
         raise ValueError("unconfirmed registration")
+    if type(ready.get("epoch")) is not int or ready["epoch"] <= 0:
+        raise ValueError("invalid registration epoch")
     if selected.source_revision:
         atomic(
             ROOT / ".revision",
             dict(version=selected.version, source_revision=selected.source_revision, generation=selected.generation),
         )
-    if receipt.exists():
-        data = json.loads(receipt.read_bytes())
-        if data["phase"] == "attempted":
-            atomic(ROOT / ".last-success", data["claims"]["source"])
-        else:
-            (ROOT / "bundle" / (data["claims"]["target"] + ".zip")).unlink(missing_ok=True)
-        receipt.unlink()
-        if (ROOT / "run.previous").exists():
-            shutil.rmtree(ROOT / "run.previous")
     atomic(ROOT / ".epoch", ready["epoch"])
+    if receipt.exists():
+        receipt.unlink()
 
 
 def check_zip(path, digest, version):
@@ -110,14 +93,7 @@ def check_zip(path, digest, version):
         if hashlib.file_digest(f, "sha256").hexdigest() != digest:
             raise ValueError("invalid digest")
         with ZipFile(f) as z:
-            if (
-                len(set(z.namelist())) != len(z.namelist())
-                or z.getinfo("manifest.json").file_size > 4096
-                or sum(i.file_size for i in z.infolist()) > 256 * 1024**2
-                or "launcher.sh" not in z.namelist()
-                or json.loads(z.read("manifest.json"))["version"] != version
-            ):
-                raise ValueError("invalid bundle")
+            validate_archive(z, version)
 
 
 def download(offer):
@@ -134,10 +110,8 @@ def download(offer):
             return
         except (ValueError, BadZipFile, KeyError, TypeError):
             path.unlink()
-    previous = ROOT / ".last-success"
-    keep = {CURRENT_VERSION, json.loads(previous.read_bytes()) if previous.exists() else None}
     for other in path.parent.glob("*.zip"):
-        if parse_version(other.stem) and other.stem not in keep:
+        if parse_version(other.stem):
             other.unlink()
     part = path.with_suffix(".part")
     try:
@@ -224,13 +198,59 @@ class Lifecycle:
             or claims["expires"] <= time.time()
         ):
             return False
-        verify = subprocess.run(
-            [str(ROOT / "start.sh"), "--verify"],
-            input=json.dumps(permit).encode(),
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-        if verify.returncode:
+        if (
+            not claims.get("operation")
+            or type(claims.get("launcher_contract_version")) is not int
+            or claims["launcher_contract_version"] != 1
+        ):
             return False
-        atomic(ROOT / "bundle/.upgrade.json", permit)
+        saved = {
+            k: claims[k] for k in ("operation", "sandbox", "epoch", "target", "sha256", "launcher_contract_version")
+        }
+        if claims.get("publication"):
+            saved["publication"] = {k: claims["publication"][k] for k in ("agent_version", "revision", "generation")}
+        atomic(ROOT / ".upgrade.json", dict(phase="preparing", claims=saved))
         return True
+
+
+class RuntimeStatus:
+    """只保存当前进程的非敏感运行状态。"""
+
+    def __init__(self, adapter, epoch):
+        self.enabled = os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1"
+        self.data = {}
+        if not self.enabled:
+            return
+        try:
+            ticks = int(Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19])
+        except (OSError, ValueError, IndexError):
+            ticks = None
+        self.data = dict(
+            pid=os.getpid(),
+            start_ticks=ticks,
+            epoch=epoch,
+            version=CURRENT_VERSION,
+            framework=str(adapter.settings.engine),
+            connection="connected",
+            tasks=0,
+            last_ack=time.time(),
+            activity=time.time(),
+        )
+        self.update("registered")
+
+    def update(self, stage, tasks=None):
+        if not self.enabled:
+            return
+        now = time.time()
+        self.data["updated_at"] = now
+        if stage == "disconnected":
+            self.data["connection"] = "disconnected"
+        if stage == "heartbeat":
+            self.data["last_ack"] = now
+        if tasks is not None:
+            self.data.update(tasks=tasks, activity=now)
+        try:
+            atomic(ROOT / "status.json", self.data)
+        except OSError:
+            record("snapshot", error="write_failed")
+        record(stage, error="connection_lost" if stage == "disconnected" else None)

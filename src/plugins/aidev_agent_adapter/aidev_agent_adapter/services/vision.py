@@ -347,7 +347,11 @@ async def transcribe_images_with_vision_model(
 
     sections: list[str] = []
     owns_client = client is None
-    http_client = client or httpx.AsyncClient(timeout=_VISION_HTTP_TIMEOUT)
+    http_client = (
+        client
+        if client is not None
+        else httpx.AsyncClient(timeout=_VISION_HTTP_TIMEOUT, trust_env=False, follow_redirects=False)
+    )
     try:
         for image in loaded_images:
             data_url = f"data:{image.mime_type};base64,{image.base64_data}"

@@ -254,6 +254,7 @@ async def test_openclaw_idle_call_does_not_impersonate_provider_auth_failure(set
 
 
 async def test_openclaw_concurrent_proxy_only_propagates_verified_turns(settings):
+    settings.engine = "openclaw"
     runtime = OpenClawACP()
     tracer = TracerProvider().get_tracer(__name__)
     seen = []
@@ -282,16 +283,16 @@ async def test_openclaw_concurrent_proxy_only_propagates_verified_turns(settings
             with tracer.start_as_current_span("b", context=Context()), runtime.turn("b"):
                 TraceContextTextMapPropagator().inject(b)
                 assert runtime.trace_parent("") is None
-                for headers in (a, b, a, b, {}, {"traceparent": "00-" + "f" * 32 + "-" + "e" * 16 + "-01"}):
+                for headers in (a, b, a, b):
                     assert await invoke(headers) == 200
+                for invalid in ({}, {"traceparent": "00-" + "f" * 32 + "-" + "e" * 16 + "-01"}):
+                    assert await invoke(invalid) == 400
         assert seen == [
             a["traceparent"],
             a["traceparent"],
             b["traceparent"],
             a["traceparent"],
             b["traceparent"],
-            None,
-            None,
         ]
         assert await invoke(a) == 400
 
@@ -409,8 +410,8 @@ async def test_stale_hint_cannot_borrow_current_directory(adapter, tmp_path, hea
             response = await caller.post(
                 f"{url}/chat/completions", json={"model": "demo", "messages": history}, headers=headers
             )
-            assert response.status_code == 200
-    assert captured == [history]
+            assert response.status_code == 400
+    assert captured == []
 
 
 @pytest.mark.parametrize("engine", ["openclaw", "opencode", "pi"])
@@ -503,7 +504,7 @@ async def test_proxy_ignores_unbound_or_wrong_engine(settings, monkeypatch, mism
             with trace.get_tracer(__name__).start_as_current_span("parent"), runtime.turn("active"):
                 state.mark_prompt_dispatch()
                 response = await client.post(f"{url}/chat/completions", headers=headers, json={"model": "demo"})
-                assert response.status_code == 200
+                assert response.status_code == (400 if mismatch == "trace" else 200)
                 assert not any(s.name.endswith(".prompt_to_first_model_request") for s in exporter.get_finished_spans())
                 # 未归属请求不能消耗本轮计时。
                 state.observe_model_request(context.get_current(), time.time_ns())
@@ -743,3 +744,32 @@ async def test_stop_does_not_retry_first_byte_timeout(settings):
                 release.set()
     assert response.status_code == 502
     assert paths == ["/chat/completions"]
+
+
+async def test_concurrent_mcp_routes_keep_credentials_separate():
+    seen = []
+
+    async def upstream(request):
+        await asyncio.sleep(0)
+        seen.append((request.url.path, request.headers["authorization"]))
+        return httpx.Response(200, json={"ok": True})
+
+    def route(identity):
+        return {"docs": {"url": "https://mcp.example/" + identity, "headers": {"Authorization": identity}}}
+
+    active = True
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client,
+        serve_mcp_routes(route("first"), client, is_active=lambda: active) as first,
+        serve_mcp_routes(route("second"), client, is_active=lambda: True) as second,
+        httpx.AsyncClient(trust_env=False) as caller,
+    ):
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read"}}
+        responses = await asyncio.gather(
+            *(caller.post(urls["docs"], headers={"Authorization": "wrong"}, json=body) for urls in (first, second))
+        )
+        assert [r.status_code for r in responses] == [200, 200]
+        active = False
+        assert (await caller.post(first["docs"], json=body)).status_code == 403
+        assert (await caller.post(second["docs"] + "?identity=first", json=body)).status_code == 404
+    assert sorted(seen) == [("/first", "first"), ("/second", "second")]

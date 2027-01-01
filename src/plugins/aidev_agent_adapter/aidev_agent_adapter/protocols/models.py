@@ -173,4 +173,9 @@ def load_settings(path: Path) -> Settings:
     data = json.loads(path.read_text(encoding="utf-8"))
     data["access_token"] = os.environ["AIDEV_ACCESS_TOKEN"]
     data["app_secret"] = os.environ.get("AIDEV_APP_SECRET", "")
-    return Settings.model_validate(data)
+    settings = Settings.model_validate(data)
+    if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1" and os.environ.get("AIDEV_HANDOFF_ID"):
+        settings._credential_version = int(os.environ["AIDEV_CREDENTIAL_VERSION"])
+        if settings._credential_version < 1:
+            raise ValueError("invalid credential version")
+    return settings

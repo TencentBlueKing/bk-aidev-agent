@@ -233,6 +233,10 @@ class PlatformModelProxy:
                         and trace.get_current_span(parent).get_span_context().trace_id == hint_id
                     )
                 )
+            if settings.engine == EngineType.OPENCLAW and (
+                not prompt_bound or parent is None or not trace.get_current_span(parent).get_span_context().is_valid
+            ):
+                raise web.HTTPBadRequest(text="No matching active turn")
             if parent is None:
                 # OpenClaw 会把 403 记为供应商鉴权失败，连带冷却下一轮。
                 # 本地缺少可绑定的轮次时仍拒绝请求，不读取凭据或访问上游。

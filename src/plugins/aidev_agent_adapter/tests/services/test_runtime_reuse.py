@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
@@ -535,3 +536,17 @@ async def test_advanced_draft_only_permitted_for_rollback(published):
             await client.fetch_agent_info()
     finally:
         await client.close()
+
+
+async def test_reconnect_uses_latest_in_memory_credential(published, monkeypatch):
+    adapter, _, refresh, store, _ = published
+    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "initial")
+    assert refresh("current", 4)
+    assert not refresh("stale", 3)
+    assert not refresh("collision", 4)
+    assert not refresh("invalid\n", 5)
+    assert not refresh("current\r", 4)
+    selected = runner._registration_settings(adapter.settings, None)
+    assert json.loads(selected.gateway_headers()["X-Bkapi-Authorization"])["access_token"] == "current"
+    assert store.version == 4
+    assert os.environ["AIDEV_ACCESS_TOKEN"] == "initial"

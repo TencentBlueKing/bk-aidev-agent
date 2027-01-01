@@ -196,6 +196,7 @@ async def _serve_multiplexed_runner(
     verifying = False
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
+    status = lifecycle.RuntimeStatus(adapter, epoch)
     senders: dict[str, asyncio.Task] = {}
     cancellations: set[asyncio.Task] = set()
 
@@ -223,6 +224,7 @@ async def _serve_multiplexed_runner(
     def finish_sender(session: str, done: asyncio.Task) -> None:
         if senders.get(session) is done:
             senders.pop(session)
+            status.update("finished", len(senders))
 
     async def confirm_binding(session: str, run_id: str, known_id: str | None) -> None:
         key = (session, run_id)
@@ -319,6 +321,9 @@ async def _serve_multiplexed_runner(
                 continue
             kind = frame.get("type")
             if control.enabled and frame.get("epoch") == epoch:
+                if kind == "runner.heartbeat_ack":
+                    status.update("heartbeat")
+                    continue
                 if kind == "adapter.check":
                     await writer.send_control("runner.heartbeat", epoch=epoch, check_adapter=True)
                     continue
@@ -399,7 +404,7 @@ async def _serve_multiplexed_runner(
                 token = frame.get("access_token")
                 version = frame.get("version")
                 if isinstance(token, str) and token.strip() and type(version) is int and version > 0:
-                    on_credential_refresh(token, version)
+                    await asyncio.to_thread(on_credential_refresh, token, version)
                 else:
                     logger.warning("Ignoring invalid credential refresh frame")
                 continue
@@ -486,8 +491,10 @@ async def _serve_multiplexed_runner(
                 continue
             task = asyncio.create_task(stream_session(session, run_id, after, frame.get("remote_session_id")))
             senders[session] = task
+            status.update("started", len(senders))
             task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
     finally:
+        status.update("disconnected")
         if preparing:
             preparing.cancel()
             await asyncio.gather(preparing, return_exceptions=True)
@@ -610,8 +617,6 @@ async def serve_runner(
                                 **carrier,
                             )
                             ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
-                            if ready.get("type") == "adapter.rollback":
-                                lifecycle.rollback(ready)
                             if ready.get("type") != "runner.ready":
                                 raise ValueError("runner registration rejected")
                         lifecycle.confirm(ready, selected)

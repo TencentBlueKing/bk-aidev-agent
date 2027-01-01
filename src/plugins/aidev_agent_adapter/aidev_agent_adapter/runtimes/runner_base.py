@@ -216,7 +216,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
     def make_credential_refresher(store: CredentialStore, adapter: Any):
         def refresh_credential(token: str, version: int) -> bool:
             updated = store.update(token, version=version)
-            if updated:
+            if updated or store.is_current(token, version):
                 adapter.settings.access_token = SecretStr(store.token)
                 adapter.settings._credential_version = store.version
             return updated or store.is_current(token, version)
