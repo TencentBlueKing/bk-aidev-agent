@@ -15,7 +15,8 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 
 @pytest.mark.parametrize("online", [True, False])
-async def test_bootstrap_failure_report_is_redacted_and_preserves_exception(monkeypatch, online):
+@pytest.mark.parametrize("source", ["legacy", "new", "both"])
+async def test_bootstrap_failure_report_is_redacted_and_preserves_exception(monkeypatch, online, source):
     events = []
 
     async def post(client, url, *, json, headers):
@@ -33,7 +34,12 @@ async def test_bootstrap_failure_report_is_redacted_and_preserves_exception(monk
 
     monkeypatch.setenv("AIDEV_APP_SECRET", "fixture")
     monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://channel.example/runner/")
-    monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "test-auth")
+    for name in ("ACCESS_TOKEN", "AIDEV_ACCESS_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    if source != "new":
+        monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "test-auth" if source == "legacy" else "stale")
+    if source != "legacy":
+        monkeypatch.setenv("ACCESS_TOKEN", "test-auth")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_APP_CODE", "test-app")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_TENANT_ID", "test-tenant")
     monkeypatch.setenv("AIDEV_STARTUP_PROGRESS_URL", "https://channel.example/progress/")

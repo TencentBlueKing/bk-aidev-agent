@@ -30,7 +30,7 @@ def _configure_proxy_profile(settings: Settings, address: str) -> None:
             "session_affinity_header": SESSION_HEADER,
         },
     }
-    # No secret token or env substitution for platform credentials reaches the Hermes child.
+    # 模型凭据由本地代理管理，Skill 的执行凭据在创建子进程时单独注入。
     settings.engine_env.pop("AIDEV_HERMES_MODEL_TOKEN", None)
     settings.engine_env.pop("AIDEV_HERMES_APP_AUTH", None)
 

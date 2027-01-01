@@ -46,6 +46,12 @@ class SessionManager:
 
         task.add_done_callback(finished)
 
+    async def drain_turns(self) -> None:
+        """轮换前等待本地执行收尾，包括上次连接断开后仍在写 Journal 的任务。"""
+        pending = set(self._tasks.values()) | self._stop_requests
+        if pending:
+            await asyncio.wait(pending)
+
     async def _stop_turns(self) -> None:
         # 接管待结束轮次的兜底收口，避免完成回调将已派发的轮次误记为派发前取消。
         pending, self._tasks = self._tasks, {}

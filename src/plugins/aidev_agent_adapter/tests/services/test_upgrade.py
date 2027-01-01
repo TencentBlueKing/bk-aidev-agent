@@ -148,7 +148,7 @@ async def test_warm_restart_preserves_profile_and_latest_credentials(monkeypatch
     directory, env = restart.call_args.args
     assert directory == tmp_path
     assert env["CHANNEL_RUNNER_TICKET"] == "ticket"
-    assert env["AIDEV_ACCESS_TOKEN"] == settings.access_token.get_secret_value()
+    assert env["ACCESS_TOKEN"] == settings.access_token.get_secret_value()
     assert json.loads(env["AIDEV_ADAPTER_CONFIG"]) == dict(
         profile, version=settings.version, generation=2, source_revision="b" * 64
     )
@@ -192,7 +192,7 @@ async def test_joint_upgrade_restarts_directly_into_requested_generation(engine,
     await registry._run_from_env()
     env = restart.call_args.args[1]
     assert json.loads(env["AIDEV_ADAPTER_CONFIG"])["generation"] == 2
-    assert env["AIDEV_ACCESS_TOKEN"] == "fresh"
+    assert env["ACCESS_TOKEN"] == "fresh"
     monkeypatch.setenv("AIDEV_RELOAD_PROOF", env["AIDEV_RELOAD_PROOF"])
     generation = AsyncMock(return_value=(None, None))
     await launcher.supervise_with_checkpoints(caught.value.settings, None, "binary", None, generation_fn=generation)

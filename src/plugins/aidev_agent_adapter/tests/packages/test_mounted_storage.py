@@ -30,6 +30,8 @@ def sandbox_layout(settings, tmp_path, monkeypatch):
     skill_dir = agent_volume / "skills" / "sample"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("---\nname: sample\ndescription: test\n---\nInstruction", encoding="utf-8")
+    (agent_volume / ".skill-versions").mkdir()
+    (agent_volume / ".skill-versions/sample").write_text("2.0")
     monkeypatch.setattr(config_sync, "AGENT_VOLUME", agent_volume)
     return app
 

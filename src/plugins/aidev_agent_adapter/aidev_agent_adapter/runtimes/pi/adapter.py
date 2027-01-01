@@ -47,7 +47,7 @@ from ...packages.storage import (
 )
 from ...protocols.models import Settings
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute, knowledge_prompt
-from ...services.config_sync import Snapshot
+from ...services.config_sync import Snapshot, runtime_environment
 from ...services.journal import Journal
 from ...services.managed import ManagedAdapter
 from ...services.proxies import runtime_mcp_config
@@ -790,7 +790,7 @@ class PiAdapter(ManagedAdapter):
             )
             environment = {
                 "HOME": str(engine_home),
-                **self.settings.engine_env,
+                **runtime_environment(self.settings, self.snapshot),
                 "TMPDIR": str(tmp_dir),
                 "XDG_CACHE_HOME": str(cache_dir),
                 "PI_CODING_AGENT_DIR": str(pi_home),

@@ -491,6 +491,10 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 prev_settings, prev_preview, settings, preview = self.apply_reload_change(
                     settings, preview, change, store, model_proxy
                 )
+                if change.get("rotate_engine"):
+                    previous = None
+                    receipt = {}
+                    continue
                 previous = prev_settings, prev_preview
                 receipt = {"reload_proof": change["proof"]}
 
@@ -517,6 +521,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
             preview = (
                 json.loads(raw_preview) if raw_preview is not None and settings.config_source != "agent_info" else None
             )
+            os.environ.pop("ACCESS_TOKEN", None)
             os.environ.pop("AIDEV_ACCESS_TOKEN", None)
             os.environ.pop("AIDEV_APP_SECRET", None)
             settings.engine_env.update(

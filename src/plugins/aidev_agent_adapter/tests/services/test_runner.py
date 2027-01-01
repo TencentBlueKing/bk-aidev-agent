@@ -408,7 +408,11 @@ async def test_failed_span_batch_retried_before_new_spans(monkeypatch):
     assert delivered[0]["span_id"] == format(first.get_span_context().span_id, "016x")
 
 
-async def test_runner_declares_credential_refresh_and_applies_before_submit(settings, tmp_path, monkeypatch):
+@pytest.mark.parametrize("started", [False, True])
+async def test_runner_declares_credential_refresh_and_applies_before_submit(settings, tmp_path, monkeypatch, started):
+    settings._engine_has_token = started
+    draining = asyncio.Event()
+    drained = asyncio.Event()
     order: list[tuple[str, object]] = []
     sent: list[dict] = []
     submitted = asyncio.Event()
@@ -418,7 +422,14 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
             self.incoming = asyncio.Queue()
             self.incoming.put_nowait(json.dumps({"type": "runner.ready", "epoch": 3, "session_multiplex": True}))
             self.incoming.put_nowait(
-                json.dumps({"type": "credential.refresh", "epoch": 3, "version": 2, "access_token": "tok-fresh"})
+                json.dumps(
+                    {
+                        "type": "credential.rotate" if started else "credential.refresh",
+                        "epoch": 3,
+                        "version": 2,
+                        "access_token": "tok-fresh",
+                    }
+                )
             )
             self.incoming.put_nowait(
                 json.dumps(
@@ -451,6 +462,10 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
             self.settings = settings
             self.journal = SimpleNamespace(belongs_to=lambda _run, _session: True)
 
+        async def drain_turns(self):
+            draining.set()
+            await drained.wait()
+
         async def submit(self, run_id, session, text, **_kwargs):
             assert _kwargs["session_model"] == "fast"
             order.append(("submit", (run_id, session, text)))
@@ -476,13 +491,21 @@ async def test_runner_declares_credential_refresh_and_applies_before_submit(sett
         )
     )
     try:
+        if started:
+            await asyncio.wait_for(draining.wait(), 1)
+            assert not order and not task.done()
+            drained.set()
+            change = await asyncio.wait_for(task, 1)
+            assert change["rotate_engine"] and change["credential_version"] == 2
+            assert not submitted.is_set()
+            return
         await asyncio.wait_for(submitted.wait(), 1)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
     assert sent[0]["type"] == "runner.register"
-    assert sent[0]["credential_refresh"] is True
+    assert sent[0]["credential_rotation"] is True and "credential_refresh" not in sent[0]
     assert order == [("refresh", ("tok-fresh", 2)), ("submit", ("r1", "s1", "hello"))]
 
 

@@ -408,9 +408,13 @@ class PlatformConfigService:
             raise PlatformError("invalid Skill configuration")
         bound_by_id: dict[int, dict] = {}
         skills: list[dict] = []
+        selected_items = []
         for item in related:
             if not isinstance(item, dict):
                 raise PlatformError("invalid Skill configuration")
+            if item.get("enabled") is False or item.get("is_enabled") is False:
+                continue
+            selected_items.append(item)
             skill_code = item.get("skill_code")
             if not isinstance(skill_code, str) or not skill_code.strip():
                 raise PlatformError("Skill code must be explicit")
@@ -426,7 +430,6 @@ class PlatformConfigService:
         else:
             if not settings.skill_versions.keys() <= bound_by_id.keys():
                 raise PlatformError("Skill version pins must refer to selected bound Skills")
-            selected_items = list(related)
         for item in selected_items:
             skill_id = int(item["id"]) if item.get("id") is not None else None
             raw_version = settings.skill_versions.get(skill_id, "") if skill_id is not None else ""
@@ -600,7 +603,7 @@ class PlatformConfigService:
             headers["X-Bk-Tenant-Id"] = self.settings.tenant_id
             headers["X-Bkapi-Authorization"] = json.dumps(
                 {
-                    "access_token": "${AIDEV_ACCESS_TOKEN}"
+                    "access_token": "${ACCESS_TOKEN}"
                     if self.settings.engine == "hermes"
                     else self.settings.access_token.get_secret_value()
                 }
