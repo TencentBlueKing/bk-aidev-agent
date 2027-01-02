@@ -579,9 +579,13 @@ def fill_markdown_pv_image_urls(
     return _MARKDOWN_PV_IMAGE_RE.sub(_sign, text)
 
 
-def third_party_session_volume_name(tenant_id: str, app_code: str, agent_code: str, username: str) -> str:
+def third_party_session_volume_name(
+    tenant_id: str, app_code: str, agent_code: str, username: str, *, purpose: str = "serving"
+) -> str:
     """与 Channel Gateway 一致的第三方框架用户级 session PV 确定性卷名。"""
     scope = [tenant_id, app_code, agent_code, username]
+    if purpose == "debug":
+        scope.append(purpose)
     return f"session-{hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:40]}"
 
 

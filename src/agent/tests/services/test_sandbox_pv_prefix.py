@@ -1,6 +1,4 @@
 # -*- coding: utf-8 -*-
-import hashlib
-import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -23,11 +21,6 @@ def _resp(payload=None, *, ok=True, status_code=200, content=b"", headers=None):
     r.content = content
     r.headers = headers or {}
     return r
-
-
-def test_third_party_session_volume_name_matches_gateway_formula():
-    expected = f"session-{hashlib.sha256(json.dumps(['t1', 'app1', 'agent1', 'alice']).encode()).hexdigest()[:40]}"
-    assert third_party_session_volume_name("t1", "app1", "agent1", "alice") == expected
 
 
 def test_prefixed_service_scopes_list_stat_preview_download_delete_and_rejects_traversal():
@@ -98,14 +91,25 @@ def test_prefixed_service_scopes_list_stat_preview_download_delete_and_rejects_t
     client.list_files.request.assert_not_called()
 
 
-def test_prefixed_upload_writes_under_session_dir_and_returns_relative_path():
+@pytest.mark.parametrize(
+    ("purpose", "expected"),
+    [
+        ("serving", "session-3cf31506247aa94f6da4ca2856fe3645b18dcb9b"),
+        ("debug", "session-eb278dfa9bae97f5f55112bfa03494fd6b1a139a"),
+    ],
+)
+def test_upload_and_download_use_session_volume_and_relative_path(purpose, expected):
+    volume_id = f"vol-{purpose}"
+    args = ("tenant", "demo-app", "demo", "alice")
+    volume_name = third_party_session_volume_name(*args, purpose=purpose)
+    assert volume_name == expected
+    if purpose == "serving":
+        assert third_party_session_volume_name(*args) == expected
     rm = MagicMock()
     rm.retrieve_chat_session.return_value = {"session_property": {"sandbox_pv_id": "vol-old-standalone"}}
     rm.update_chat_session_sandbox_pv_id.return_value = {"session_property": {"sandbox_pv_id": "vol-old-standalone"}}
     client = MagicMock()
-    client.list_agent_sandbox_volumes.request.return_value = _resp(
-        {"results": [{"name": "session-det", "uuid": "vol-user-shared"}]}
-    )
+    client.list_agent_sandbox_volumes.request.return_value = _resp({"results": [{"name": expected, "uuid": volume_id}]})
     rm.get_paas_sbx_client.return_value = client
 
     backend = MagicMock()
@@ -114,14 +118,17 @@ def test_prefixed_upload_writes_under_session_dir_and_returns_relative_path():
 
     svc = SandboxPvFileService(
         resource_manager=rm,
-        executor_info={"app_code": "app1", "executor": "alice", "snapshot": "file-kit:latest"},
+        executor_info={"app_code": "demo-app", "executor": "alice", "snapshot": "file-kit:latest"},
         path_prefix="sess-up",
-        volume_name="session-det",
+        volume_name=volume_name,
     )
     with patch("aidev_agent.services.sandbox_pv_files.PaasSandboxBackend", return_value=backend):
         result = svc.upload_files("sess-up", [{"name": "doc.txt", "content": b"abc", "mime_type": "text/plain"}])
 
-    assert backend.create_sandbox.call_args.kwargs["volume_mounts"][0]["volume_id"] == "vol-user-shared"
+    assert backend.create_sandbox.call_args.kwargs["volume_mounts"][0]["volume_id"] == volume_id
+    client.get_download_url.request.return_value = _resp({"download_url": "https://dl/doc"})
+    svc.get_download_url("sess-up", "files/doc.txt")
+    assert client.get_download_url.request.call_args.kwargs["path_params"]["volume_id"] == volume_id
     backend.exec_command.assert_called_once_with("sbx-1", ["mkdir", "-p", "/app/.storage/session/sess-up/files"])
     backend.upload_file.assert_called_once_with("sbx-1", "/app/.storage/session/sess-up/files/doc.txt", b"abc")
     assert result["succeeded"] == 1
