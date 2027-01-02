@@ -1,6 +1,5 @@
 """Run OpenClaw inside one user's sandbox. Read the prompt from stdin or run as a Channel runner."""
 
-import argparse
 import asyncio
 import json
 import logging
@@ -28,27 +27,22 @@ from .spec import OpenClawSpec
 from ..runner_base import BaseRuntimeRunner, Prepared
 from ...api.bk_aidev import PlatformClient
 from ...enums import EngineType
-from ...packages import handoff_v1
 from ...packages.isolation import (
-    clear_runner_ticket,
     engine_identity,
     grant_engine_access,
     grant_engine_readonly_access,
-    harden_process,
     load_runner_ticket,
-    store_runner_ticket,
     wrap_engine_command,
 )
-from ...packages.process import BoundedStderrCollector, run_until_terminated, terminate_process_group
+from ...packages.process import BoundedStderrCollector, terminate_process_group
 from ...packages.storage import (
     atomic_write_private,
     engine_writable_directory,
     private_directory,
     resolve_writable_directory,
-    write_private,
 )
 from ...protocols.models import Settings
-from ...services import lifecycle
+from ...runtimes import resources
 from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
 from ...services.managed import enter_generation
@@ -374,7 +368,7 @@ async def _managed_gateway(binary: str, env: dict[str, str], stderr_stream):
 
 
 def _gateway_token() -> str:
-    state = handoff_v1.current()
+    state = resources.current()
     if state and state.gateway:
         return state.gateway.token
     return secrets.token_urlsafe(32)
@@ -385,7 +379,6 @@ class OpenClawLauncher(BaseRuntimeRunner):
     binary_name = "openclaw"
     display_name = "OpenClaw"
     ready_timeout = GATEWAY_READY_TIMEOUT
-    require_agent_info_for_proxy = False
 
     def get_tracer(self):
         return tracer
@@ -490,11 +483,10 @@ class OpenClawLauncher(BaseRuntimeRunner):
     def apply_reload_change(
         self,
         settings: Settings,
-        preview: dict | None,
         change: dict,
         store: CredentialStore | None,
         model_proxy: PlatformModelProxy | None,
-    ) -> tuple[Settings, dict | None, Settings, dict | None]:
+    ) -> tuple[Settings, Settings]:
         token = change["access_token"]
         if store is not None:
             token = store.apply_reload_token(token, version=change.get("credential_version"))
@@ -518,8 +510,7 @@ class OpenClawLauncher(BaseRuntimeRunner):
             for key, value in next_settings.engine_env.items()
             if not key.startswith("AIDEV_MCP_") and key != "AIDEV_ACCESS_TOKEN"
         }
-        next_preview = None if next_settings.config_source == "agent_info" else {"mcp_server_config": change["mcp"]}
-        return updated, preview, next_settings, next_preview
+        return updated, next_settings
 
     async def serve_resident(
         self,
@@ -545,7 +536,6 @@ class OpenClawLauncher(BaseRuntimeRunner):
     async def run_supervisor(
         self,
         settings: Settings,
-        preview: dict | None,
         binary: str,
         prompt: str | None,
         *,
@@ -554,7 +544,6 @@ class OpenClawLauncher(BaseRuntimeRunner):
     ) -> None:
         await supervise(
             settings,
-            preview,
             binary,
             prompt,
             model_proxy=model_proxy,
@@ -568,7 +557,6 @@ _LAUNCHER = OpenClawLauncher()
 async def prepare_generation(
     stack,
     settings,
-    preview,
     binary,
     *,
     resident: ResidentGateway | None = None,
@@ -583,7 +571,7 @@ async def prepare_generation(
     # 配置预检时旧 Gateway 仍在运行。失败只需重新绑定旧代理和凭据，不强制重启。
     if resident is not None and restore is None:
         resident.switch_started = False
-    applied = await _LAUNCHER.sync_snapshot(settings, preview, checkpoint=checkpoint, restore=restore)
+    applied = await _LAUNCHER.sync_snapshot(settings, checkpoint=checkpoint, restore=restore)
     snapshot = applied.snapshot
     await stack.enter_async_context(platform_engine_export(applied.effective_trace_targets))
     active_adapter: list[Adapter | None] = [None]
@@ -633,9 +621,8 @@ async def prepare_generation(
         reused = await resident.prepare(snapshot, env, rollback=rollback)
     if reused:
         gateway = resident.process
-        mode = "gateway_adopt" if resident.adopted else "hot_reload"
+        mode = "hot_reload"
         trace.get_current_span().set_attribute("aidev.config.mode", mode)
-        resident.adopted = False
     else:
         gateway_stack = resident.stack if resident is not None else stack
         gateway, gateway_started = await _start_gateway(gateway_stack, settings, binary, env)
@@ -683,7 +670,6 @@ async def _start_gateway(stack, settings, binary, env):
 
 async def run_generation(
     settings,
-    preview,
     binary,
     prompt,
     receipt,
@@ -708,7 +694,6 @@ async def run_generation(
             adapter, gateway, gateway_ready_ms, applied = await prepare_generation(
                 stack,
                 settings,
-                preview,
                 binary,
                 resident=resident,
                 checkpoint=checkpoint,
@@ -749,7 +734,6 @@ async def run_generation(
 
 async def supervise(
     settings,
-    preview,
     binary,
     prompt,
     *,
@@ -770,11 +754,11 @@ async def supervise(
             # 双 UID 下替换目录会短暂收紧读权限。Native fs.watch 在这段窗口可能因 EACCES 退出。
             # 改由提交后显式调用 skills.status(refresh=true) 刷新会话快照。
             settings.native_config.setdefault("skills", {}).setdefault("load", {})["watch"] = False
-            state = handoff_v1.current()
+            state = resources.current()
             if state and state.gateway:
                 resident = state.gateway
                 if resident.root != settings.root or resident.port != GATEWAY_PORT:
-                    raise ValueError("inconsistent OpenClaw handoff")
+                    raise ValueError("inconsistent OpenClaw runtime")
             else:
                 resident = ResidentGateway(settings.root, GATEWAY_PORT)
                 if state:
@@ -783,12 +767,11 @@ async def supervise(
                 else:
                     stack.push_async_callback(resident.close)
             generation_fn = partial(run_generation, resident=resident)
-        elif (state := handoff_v1.current()) and state.gateway:
+        elif (state := resources.current()) and state.gateway:
             await state.gateway.close()
             state.gateway = None
         await _LAUNCHER.supervise_with_checkpoints(
             settings,
-            preview,
             binary,
             prompt,
             model_proxy=model_proxy,
@@ -799,41 +782,3 @@ async def supervise(
 
 async def run(config: Path | dict, prompt: str | None) -> None:
     await _LAUNCHER.run(config, prompt)
-
-
-async def run_bootstrap():
-    harden_process()
-    async with progress.reporting():
-        # PaaS supplies bootstrap data as environment variables. Keep credentials off the user PV.
-        store_runner_ticket(os.environ.pop("CHANNEL_RUNNER_TICKET"))
-        os.environ.pop("CHANNEL_RUNNER_TICKET_FILE", None)
-        try:
-            if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1":
-                profile = json.loads(os.environ.pop("AIDEV_ADAPTER_CONFIG"))
-                await run(lifecycle.restore_profile(profile), None)
-                return
-            with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
-                profile = Path(directory) / "profile.json"
-                write_private(profile, os.environ.pop("AIDEV_ADAPTER_CONFIG"))
-                os.environ["AIDEV_UNLINK_PROFILE"] = "1"
-                await run(profile, None)
-        finally:
-            os.environ.pop("AIDEV_UNLINK_PROFILE", None)
-            clear_runner_ticket()
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config", type=Path)
-    parser.add_argument("--runner", action="store_true")
-    args = parser.parse_args()
-    try:
-        if args.config:
-            asyncio.run(run_until_terminated(run(args.config, None if args.runner else sys.stdin.read())))
-        elif args.runner:
-            asyncio.run(run_until_terminated(run_bootstrap()))
-        else:
-            parser.error("--config is required for a single prompt")
-    except Exception as exc:
-        logger.error("OpenClaw adapter exited with error: %s", type(exc).__name__)
-        raise SystemExit(1) from None

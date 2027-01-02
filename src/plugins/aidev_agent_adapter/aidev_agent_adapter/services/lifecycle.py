@@ -14,7 +14,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from .adapter_archive import validate_archive
-from .upgrade import CURRENT_VERSION, parse_version
+from .versions import CURRENT_VERSION, parse_version
 from ..packages.isolation import engine_identity
 from ..packages.runtime_log import record
 
@@ -118,7 +118,8 @@ def check_zip(path, version):
 
 def download(offer):
     version = offer["version"]
-    if not parse_version(version) or parse_version(version) <= parse_version(CURRENT_VERSION):
+    target = parse_version(version)
+    if not target or target <= parse_version(CURRENT_VERSION):
         raise ValueError("not an upgrade")
     url = urlsplit(offer["url"])
     if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.fragment:

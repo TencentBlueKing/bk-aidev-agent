@@ -14,8 +14,8 @@ from pathlib import Path
 
 from opentelemetry import context, trace
 
-from ..packages import handoff_v1
 from ..packages.isolation import engine_identity
+from ..runtimes import resources
 
 _MAX_PACKET = 4096
 _DRAIN_BUDGET = 64
@@ -87,12 +87,12 @@ class HermesModelReceiver:
 
 @contextmanager
 def _observer_directory():
-    state = handoff_v1.current()
+    state = resources.current()
     if state is None:
         with tempfile.TemporaryDirectory(prefix="aidev-hm-", dir="/tmp") as directory:
             yield Path(directory)
         return
-    # 子进程只持有地址。每代重新创建接收器，exec 后由继承的随机值还原同一路径。
+    # 同一进程重载配置时复用监听地址，常驻网关无需重新配置。
     suffix = hashlib.sha256(state.trace_token.encode()).hexdigest()[:32]
     directory = Path("/tmp") / f"aidev-hm-{suffix}"
     directory.mkdir(mode=0o700)

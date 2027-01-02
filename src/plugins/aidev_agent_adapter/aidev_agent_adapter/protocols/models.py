@@ -23,7 +23,6 @@ class ReloadConfiguration(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     generation: int = Field(gt=0, strict=True)
     agent_version: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[^\s/\\]+$")
-    mcp: dict = Field(default_factory=dict)
     access_token: str = Field(min_length=1, repr=False)
     proof: str = Field(min_length=1, repr=False)
 
@@ -84,18 +83,12 @@ class Settings(BaseModel):
     # Enable platform model selection for a deployment-owned OpenClaw provider.
     openclaw_model_provider: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]+$")
     platform_model: bool = False
-    hermes_platform_model: bool = False
     hermes_gateway_command: list[str] | None = Field(default=None, min_length=1)
     native_config: dict[str, Any] = Field(default_factory=dict, repr=False)
 
     @property
     def persistent_sessions(self) -> bool:
-        return (
-            self.mounted_storage
-            and self.config_source == "agent_info"
-            and not self.ephemeral_state
-            and self.version != "draft"
-        )
+        return self.mounted_storage and not self.ephemeral_state and self.version != "draft"
 
     @property
     def state_root(self) -> Path:

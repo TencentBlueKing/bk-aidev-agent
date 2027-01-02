@@ -85,8 +85,7 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
                     "type": "runner.register",
                     "sandbox_id": "instance",
                     "session_multiplex": True,
-                    "adapter_version": runner_module.upgrade.CURRENT_VERSION,
-                    "combined_update": True,
+                    "adapter_version": runner_module.versions.CURRENT_VERSION,
                     "agent_version": "1.0.0",
                     "gateway_ready_ms": 1234,
                 }

@@ -30,7 +30,6 @@ from ..services.managed import enter_generation
 from ..services.proxies import CredentialStore, ModelRoute, PlatformModelProxy, serve_model_proxy, upstream_chat_url
 from ..services.proxies.mcp_proxy import resident_mcp_listener
 from ..services.runner import bootstrap_credential, serve_runner
-from ..services.upgrade import RestartAdapter
 from ..telemetry import progress
 from ..telemetry.otel import configure_adapter_otel, configure_relay_otel, extra_otel_export, platform_engine_export
 from ..telemetry.platform_otlp import PlatformTraceTarget, parse_extra_trace_targets
@@ -86,7 +85,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
     ready_timeout: float = 30.0
     prewarm_sessions: bool = False
     forward_tls_env: bool = True
-    require_agent_info_for_proxy: bool = True
 
     def get_tracer(self):
         return tracer
@@ -104,7 +102,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         """子类可覆写静态配置收口。"""
 
     def uses_platform_model(self, settings: Settings) -> bool:
-        return bool(settings.platform_model or settings.hermes_platform_model)
+        return bool(settings.platform_model)
 
     def configure_telemetry(self, settings: Settings, prompt: str | None):
         if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
@@ -122,8 +120,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
     async def setup_model_proxy(self, stack: AsyncExitStack, settings: Settings) -> PlatformModelProxy | None:
         if not self.uses_platform_model(settings):
             return None
-        if self.require_agent_info_for_proxy and settings.config_source != "agent_info":
-            raise ValueError(f"{self.display_name} platform model requires Agent Info")
         proxy, address = await stack.enter_async_context(
             serve_model_proxy(upstream_chat_url(settings), session_header=None)
         )
@@ -148,7 +144,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
     async def sync_snapshot(
         self,
         settings: Settings,
-        preview: dict | None,
         *,
         checkpoint: Path | None = None,
         restore: Prepared | None = None,
@@ -157,7 +152,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
         with progress.phase("adapter.config.sync"), startup_span(self.get_tracer(), "adapter.config.sync") as span:
             self.before_config_sync(settings, span)
             client = self.create_platform_client(settings)
-            client.preview_config = preview
             try:
                 synchronizer = self.create_synchronizer(settings, client)
                 if restore is None:
@@ -321,12 +315,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
     def apply_reload_change(
         self,
         settings: Settings,
-        preview: dict | None,
         change: dict,
         store: CredentialStore | None,
         model_proxy: PlatformModelProxy | None,
-    ) -> tuple[Settings, dict | None, Settings, dict | None]:
-        """应用热重载帧并返回 (rolled_back_settings, rolled_back_preview, next_settings, next_preview)。"""
+    ) -> tuple[Settings, Settings]:
+        """应用热重载帧并返回 (rolled_back_settings, next_settings)。"""
         token = change["access_token"]
         if store is not None:
             token = store.apply_reload_token(token, version=change.get("credential_version"))
@@ -339,12 +332,11 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 "generation": change["generation"],
             },
         )
-        return updated, preview, next_settings, preview
+        return updated, next_settings
 
     async def supervise_standard(
         self,
         settings: Settings,
-        preview: dict | None,
         proxy: PlatformModelProxy | None,
         prompt: str | None,
         *,
@@ -355,7 +347,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         generation_cb = generation_fn or self.run_generation_with_prepared
 
         async def generation(
-            selected, cfg, _binary, prompt, receipt, carrier, *, checkpoint, restore, model_proxy=None, **kwargs
+            selected, _binary, prompt, receipt, carrier, *, checkpoint, restore, model_proxy=None, **kwargs
         ):
             registration_trace: dict[str, str] = {}
             mode = "rollback" if restore else "reload" if receipt else "startup"
@@ -366,16 +358,15 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 attributes={"aidev.config.mode": mode, "aidev.config.generation": selected.generation},
             ):
                 if prepare_fn is not None and not selected.mounted_storage and restore is None:
-                    prepared = await prepare_fn(selected, cfg)
+                    prepared = await prepare_fn(selected)
                 else:
-                    prepared = await self.sync_snapshot(selected, cfg, checkpoint=checkpoint, restore=restore)
+                    prepared = await self.sync_snapshot(selected, checkpoint=checkpoint, restore=restore)
                 _PROPAGATOR.inject(registration_trace)
             change = await generation_cb(selected, prepared, model_proxy, registration_trace, receipt, prompt, **kwargs)
             return change, prepared
 
         await self.supervise_with_checkpoints(
             settings,
-            preview,
             self.binary_name,
             prompt,
             model_proxy=proxy,
@@ -386,7 +377,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
     async def supervise_with_checkpoints(
         self,
         settings: Settings,
-        preview: dict | None,
         binary: str,
         prompt: str | None,
         *,
@@ -395,9 +385,8 @@ class BaseRuntimeRunner(RuntimeLauncher):
         generation_fn=None,
     ) -> None:
         store = credential_store or CredentialStore(settings.access_token.get_secret_value())
-        proof = os.environ.pop("AIDEV_RELOAD_PROOF", None)
-        receipt: dict = {"reload_proof": proof} if proof else {}
-        previous: tuple[Settings, dict | None] | None = None
+        receipt: dict = {}
+        previous: Settings | None = None
         applied: Prepared | None = None
         failed_requested_generation: int | None = None
         carrier = {
@@ -427,7 +416,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 try:
                     change, applied = await generation_fn(
                         settings,
-                        preview,
                         binary,
                         prompt,
                         receipt,
@@ -436,12 +424,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         restore=applied if receipt.get("reload_failed") else None,
                         **extra_kwargs,
                     )
-                except RestartAdapter as restart:
-                    if restart.reload:
-                        _, _, restart.settings, _ = self.apply_reload_change(
-                            settings, preview, restart.reload, store, model_proxy
-                        )
-                    raise
                 except Exception as exc:
                     # 首次同步遇到过期业务凭据，重新进入等待态，仅接受用户会话提供的更高版本。
                     if (
@@ -493,9 +475,9 @@ class BaseRuntimeRunner(RuntimeLauncher):
                         _error_http_status(exc),
                         getattr(exc, "api_code", None),
                         settings.generation,
-                        previous[0].generation,
+                        previous.generation,
                     )
-                    settings, preview = previous
+                    settings = previous
                     if store.token:
                         settings = settings.model_copy(update={"access_token": SecretStr(store.token)})
                     previous = None
@@ -507,10 +489,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 if change is None:
                     return
                 carrier = {field: change[field] for field in ("traceparent", "tracestate") if field in change}
-                prev_settings, prev_preview, settings, preview = self.apply_reload_change(
-                    settings, preview, change, store, model_proxy
-                )
-                previous = prev_settings, prev_preview
+                previous, settings = self.apply_reload_change(settings, change, store, model_proxy)
                 receipt = {"reload_proof": change["proof"]}
 
     async def run(self, config: Path | dict, prompt: str | None) -> None:
@@ -520,11 +499,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
         if isinstance(config, dict) and not ticket:
             raise PermissionError("missing Runner Ticket")
         store = None
-        if (
-            prompt is None
-            and ticket
-            and (os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1" or not os.environ.get("AIDEV_ACCESS_TOKEN"))
-        ):
+        if prompt is None and ticket:
             store = CredentialStore()
             await bootstrap_credential(
                 os.environ["CHANNEL_RUNNER_URL"],
@@ -536,8 +511,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
             settings._credential_version = store.version
         else:
             settings = load_settings(config)
-        if isinstance(config, Path) and os.environ.pop("AIDEV_UNLINK_PROFILE", None) == "1":
-            config.unlink(missing_ok=True)
         if settings.engine != self.engine or (prompt is not None and not prompt.strip()):
             raise ValueError(f"expected a {self.display_name} profile and a nonempty prompt")
         binary = self.resolve_binary()
@@ -551,10 +524,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
             None,
         )
         with progress.phase("adapter.init"):
-            raw_preview = os.environ.pop("AIDEV_PREVIEW_CONFIG", None) if prompt is None else None
-            preview = (
-                json.loads(raw_preview) if raw_preview is not None and settings.config_source != "agent_info" else None
-            )
             os.environ.pop("AIDEV_ACCESS_TOKEN", None)
             os.environ.pop("AIDEV_APP_SECRET", None)
             settings.engine_env.update(
@@ -581,7 +550,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
             credential_store = store or CredentialStore(settings.access_token.get_secret_value())
             await self.run_supervisor(
                 settings,
-                preview,
                 binary,
                 prompt,
                 model_proxy=proxy,
@@ -591,7 +559,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
     async def run_supervisor(
         self,
         settings: Settings,
-        preview: dict | None,
         binary: str,
         prompt: str | None,
         *,
@@ -600,7 +567,6 @@ class BaseRuntimeRunner(RuntimeLauncher):
     ) -> None:
         await self.supervise_standard(
             settings,
-            preview,
             model_proxy,
             prompt,
             credential_store=credential_store,

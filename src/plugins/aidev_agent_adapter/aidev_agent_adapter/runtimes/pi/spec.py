@@ -75,7 +75,7 @@ class PiSpec(RuntimeSpec):
             settings_doc = config["settings"]
         settings_doc.setdefault("enableInstallTelemetry", False)
 
-        if settings.platform_model or settings.hermes_platform_model:
+        if settings.platform_model:
             if not bundle.model_code:
                 raise ValueError("Pi requires a bound platform model")
             providers = models_doc.get("providers")

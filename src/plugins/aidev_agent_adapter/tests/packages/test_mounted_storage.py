@@ -34,25 +34,17 @@ def sandbox_layout(settings, tmp_path, monkeypatch):
     return app
 
 
-async def test_config_switch_preserves_workspace_identity(settings, platform, sandbox_layout, monkeypatch):
+async def test_config_switch_preserves_workspace_identity(settings, platform, api_data, sandbox_layout, monkeypatch):
     agent = sandbox_layout / "agent"
     agent.unlink()
-    revisions = agent / ".revisions"
-    revisions.mkdir(parents=True)
-    for name in (*OpenClawSpec.mounted_resources, "openclaw.json", "mcp.json", "manifest.json", "AGENTS.md"):
-        (agent / name).symlink_to(f".revisions/current/{name}")
     settings.ephemeral_state = True
-    platform.preview_config = {
-        "agent_code": settings.agent_app_code,
-        "allowed_access": True,
-        "prompt_setting": {"content": "first", "llm_code": "demo"},
-    }
+    api_data["agent"]["prompt"]["content"] = "first"
     configure_gateway(settings)
     synchronizer = ConfigSynchronizer(settings, platform)
     first = await synchronizer.sync()
     identity = agent.stat().st_ino, agent.resolve()
     (agent / "unmanaged").write_text("keep")
-    platform.preview_config["prompt_setting"]["content"] = "second"
+    api_data["agent"]["prompt"]["content"] = "second"
     rename = Path.rename
 
     def fail_install(path, target):

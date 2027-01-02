@@ -13,11 +13,10 @@ COPY pyproject.toml readme.md ./
 COPY aidev_agent_adapter/ ./aidev_agent_adapter/
 RUN python -m venv /app/.venv && /app/.venv/bin/pip install --no-cache-dir . \
     && /app/.venv/bin/python -m aidev_agent_adapter.runtimes.openclaw.trace_bridge /app/runtime/node_modules/openclaw
-COPY examples/openclaw/demo.py /opt/adapter/demo.py
 RUN useradd --create-home adapter && install -d -o adapter -g adapter -m 700 /var/lib/aidev-adapter /app/workspace /app/agent \
     && install -d /app/.storage/agent /app/.storage/user /app/.storage/session
 USER adapter
 WORKDIR /app/workspace
 ENV OPENCLAW_STATE_DIR=/app/.storage/user/state
-ENTRYPOINT ["/app/.venv/bin/aidev-openclaw-adapter"]
-CMD ["--config","/run/aidev/config.json"]
+ENTRYPOINT ["/app/.venv/bin/aidev-agent-adapter"]
+CMD ["--config","/run/aidev/config.json","serve"]

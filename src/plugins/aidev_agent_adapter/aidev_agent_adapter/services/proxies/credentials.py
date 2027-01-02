@@ -34,21 +34,15 @@ class CredentialStore:
         with self._lock:
             return self._version
 
-    def update(self, access_token: str, *, version: int | None = None, bump_version: bool = True) -> bool:
-        """原子更新内存凭据；传入 version 时仅接受严格递增版本，防乱序旧帧覆盖新 token。"""
+    def update(self, access_token: str, *, version: int) -> bool:
+        """仅接受显式递增的业务凭据版本。"""
         cleaned = _clean_token(access_token)
-        if not cleaned:
+        if not cleaned or type(version) is not int:
             return False
         with self._lock:
-            if version is not None:
-                if type(version) is not int or version <= self._version:
-                    return False
-                self._version = version
-            else:
-                if cleaned == self._token:
-                    return False
-                if bump_version:
-                    self._version += 1
+            if version <= self._version:
+                return False
+            self._version = version
             self._token = cleaned
             return True
 
@@ -63,17 +57,9 @@ class CredentialStore:
             )
 
     def apply_reload_token(self, access_token: str, *, version: int | None = None) -> str:
-        """热重载场景下单调合并凭据：若已存在带版本的更新凭据，拒绝被无版本旧帧覆盖，始终返回最新有效凭据。"""
-        cleaned = _clean_token(access_token)
-        if cleaned:
-            with self._lock:
-                if version is not None:
-                    if type(version) is int and version > self._version:
-                        self._version = version
-                        self._token = cleaned
-                elif self._version == 0 or not self._token:
-                    self._token = cleaned
-                return self._token
+        """发布通知复用现有凭据，只有携带更高版本时才替换。"""
+        if version is not None:
+            self.update(access_token, version=version)
         return self.token
 
     def __repr__(self) -> str:

@@ -209,7 +209,6 @@ class PlatformConfigService:
     def __init__(self, api: PlatformAPI):
         self.api = api
         self.settings = api.settings
-        self.preview_config: dict | None = None
         self.trace_target: PlatformTraceTarget | None = None
         self.trace_targets: tuple[PlatformTraceTarget, ...] = ()
 
@@ -443,17 +442,13 @@ class PlatformConfigService:
         options = GenerationOptions()
         model_data = data.get("model") if isinstance(data.get("model"), dict) else {}
         support_vision, fallback_vision_model = self._vision_capabilities(model_data, data.get("prompt_setting"))
-        uses_standard_platform_model = settings.platform_model or settings.hermes_platform_model
+        uses_standard_platform_model = settings.platform_model
         if settings.openclaw_model_provider or uses_standard_platform_model:
             model_code = model_data.get("llm_code") if isinstance(model_data, dict) else None
             valid_engine = (
                 (settings.engine == EngineType.OPENCLAW and not uses_standard_platform_model)
                 if settings.openclaw_model_provider
-                else (
-                    settings.engine == EngineType.HERMES
-                    if settings.hermes_platform_model and not settings.platform_model
-                    else settings.engine in _STANDARD_PLATFORM_MODEL_ENGINES
-                )
+                else settings.engine in _STANDARD_PLATFORM_MODEL_ENGINES
             )
             if not valid_engine or not isinstance(model_code, str) or not model_code.strip():
                 raise PlatformError("platform model selection requires a bound model")
@@ -514,66 +509,7 @@ class PlatformConfigService:
         )
 
     async def fetch(self) -> Bundle:
-        settings = self.settings
-        if self.preview_config is None:
-            return await self.fetch_agent_info()
-        self.trace_target = None
-        self.trace_targets = ()
-        data = self.preview_config
-        if data.get("allowed_access") is not True:
-            raise AccessRevoked("agent access is not authorized")
-        if data.get("agent_code") != settings.agent_app_code:
-            raise PlatformError("agent identity mismatch")
-        prompt = self._parse_prompt(data.get("prompt_setting")) if settings.include_prompt else None
-        servers = (data.get("mcp_server_config") or {}).get("mcpServers", {})
-        if not isinstance(servers, dict):
-            raise PlatformError("invalid MCP configuration")
-        names = list(servers) if settings.mcp_names is None else settings.mcp_names
-        if not set(names) <= servers.keys():
-            raise PlatformError("selected MCP is not bound to this agent")
-        related = data.get("related_skills") or []
-        if isinstance(related, dict):
-            related = related.get("skills", [])
-        bound = {int(item["id"]): item for item in related}
-        ids = list(bound) if settings.skill_ids is None else settings.skill_ids
-        if not set(ids) <= bound.keys():
-            raise PlatformError("selected Skill is not bound to this agent")
-        if not settings.skill_versions.keys() <= set(ids):
-            raise PlatformError("Skill version pins must refer to selected bound Skills")
-        skills = []
-        for skill_id in ids:
-            expected = settings.skill_versions.get(skill_id, bound[skill_id].get("version"))
-            if not expected:
-                raise PlatformError("Skill version must be explicit")
-            skill = await self.api.skill_detail(skill_id, expected, settings.version)
-            if skill.get("id") != skill_id or skill.get("version") != expected:
-                raise PlatformError("Skill identity/version mismatch")
-            skills.append(skill)
-        model_code = None
-        if settings.openclaw_model_provider:
-            model_code = (data.get("prompt_setting") or {}).get("llm_code")
-            expected_engine = "hermes" if settings.hermes_platform_model else "openclaw"
-            if (
-                settings.engine != expected_engine
-                or (settings.hermes_platform_model and settings.openclaw_model_provider)
-                or not isinstance(model_code, str)
-                or not model_code.strip()
-            ):
-                raise PlatformError("platform model selection requires a bound model")
-            if not SAFE_MODEL_CODE.fullmatch(model_code):
-                raise PlatformError("invalid platform model code")
-        prompt_setting = data.get("prompt_setting") if isinstance(data.get("prompt_setting"), dict) else {}
-        support_vision, fallback_vision_model = self._vision_capabilities(data.get("model"), prompt_setting)
-        return Bundle(
-            model_code=model_code,
-            support_vision=support_vision,
-            fallback_vision_model=fallback_vision_model,
-            agent_code=settings.agent_code,
-            version=settings.version,
-            prompt=prompt if settings.include_prompt else None,
-            mcp_servers={name: self.prepare_mcp(servers[name]) for name in names},
-            skills=skills,
-        )
+        return await self.fetch_agent_info()
 
     def prepare_mcp(self, server: dict) -> dict:
         server = dict(server)

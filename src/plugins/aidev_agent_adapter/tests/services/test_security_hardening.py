@@ -654,7 +654,7 @@ def test_opencode_acp_trace_parent_supports_concurrent_turns():
 
 def test_credential_store_reload_does_not_desync_refresh_version():
     store = CredentialStore("tok-1", version=5)
-    assert store.update("tok-reload", bump_version=False) is True
+    assert store.apply_reload_token("tok-reload") == "tok-1"
     assert store.version == 5
     assert store.update("tok-6", version=6) is True
     assert store.token == "tok-6"

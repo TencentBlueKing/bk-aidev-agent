@@ -10,7 +10,6 @@ from opentelemetry import trace
 
 from .gateway import _wait_ready, managed_gateway, refresh_prompts
 from .spec import observer_revision
-from ...packages.inherited_gateway import InheritedGateway
 from ...telemetry.startup import startup_span
 
 tracer = trace.get_tracer(__name__)
@@ -27,33 +26,17 @@ def _identity(command, home, cwd, env, snapshot):
 class HermesGateway:
     def __init__(self):
         self.stack = AsyncExitStack()
-        self.process: asyncio.subprocess.Process | InheritedGateway | None = None
+        self.process: asyncio.subprocess.Process | None = None
         self.identity = ""
         self.prompt = ""
-        self.adopted = False
 
     @property
     def live(self):
         return self.process is not None and self.process.returncode is None
 
-    def export(self):
-        return dict(engine="hermes", pid=self.process.pid, identity=self.identity, prompt=self.prompt)
-
-    @classmethod
-    def adopt(cls, data):
-        if data.get("engine") != "hermes":
-            raise ValueError("unexpected Hermes handoff")
-        gateway = cls()
-        gateway.identity, gateway.prompt = data["identity"], data["prompt"]
-        gateway.process = InheritedGateway(data["pid"])
-        gateway.stack.push_async_callback(gateway.process.close)
-        gateway.adopted = True
-        return gateway
-
     async def close(self):
         await self.stack.aclose()
         self.process = None
-        self.adopted = False
         self.identity = self.prompt = ""
 
     async def prepare(self, command, home: Path, cwd, env, snapshot):
@@ -76,7 +59,7 @@ class HermesGateway:
                         # 只关闭本进程拥有的子进程。不可根据卷上的 PID 杀进程。
                         await self.close()
                 if self.live:
-                    mode = "gateway_adopt" if self.adopted else "hot_reload"
+                    mode = "hot_reload"
                 else:
                     mode = "startup"
                     self.process = await self.stack.enter_async_context(
@@ -84,7 +67,6 @@ class HermesGateway:
                     )
                 span.set_attribute("aidev.config.mode", mode)
             self.identity, self.prompt = identity, prompt
-            self.adopted = False
             return self.process
         except BaseException:
             # 刷新结果未知时禁止把旧进程交给回滚代次。

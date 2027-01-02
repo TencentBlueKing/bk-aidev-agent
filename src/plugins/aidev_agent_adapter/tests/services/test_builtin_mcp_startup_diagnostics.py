@@ -539,7 +539,7 @@ async def test_openclaw_wait_for_gateway_preserves_discovery_root_cause(tmp_path
 
     async with AsyncExitStack() as stack:
         with pytest.raises(BuiltinMCPDiscoveryError) as exc_info:
-            await openclaw_runner.prepare_generation(stack, settings, None, "openclaw")
+            await openclaw_runner.prepare_generation(stack, settings, "openclaw")
     assert exc_info.value.diagnostic.reason == "route_not_found"
     assert exc_info.value.diagnostic.http_status == 404
     assert exc_info.value.diagnostic.error_code == "1640401"

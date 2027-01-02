@@ -13,8 +13,8 @@ from .mcp_proxy import runtime_mcp_config
 from .otel_plugin import SOCKET_ENV
 from .resident import HermesGateway
 from ..acp import ACPRuntime
-from ...packages import handoff_v1
 from ...packages.storage import engine_writable_directory
+from ...runtimes import resources
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute
 from ...services.tool_runtime import DiscoveryTracker
 from ...telemetry.acp_tools import ToolExecutionSpans
@@ -86,14 +86,14 @@ class HermesACP(ACPRuntime):
             try:
                 if settings.hermes_gateway_command:
                     env.pop("HERMES_TUI_GATEWAY_URL", None)
-                    state = handoff_v1.current()
-                    if state is not None and settings.config_source == "agent_info":
+                    state = resources.current()
+                    if state is not None:
                         if state.gateway is None:
                             state.gateway = HermesGateway()
                             state.stack.push_async_callback(state.gateway.close)
                         gateway = await state.gateway.prepare(settings.hermes_gateway_command, home, cwd, env, snapshot)
                     else:
-                        if settings.config_source == "agent_info" and (home / "state.db").is_file():
+                        if (home / "state.db").is_file():
                             await refresh_prompts(settings.hermes_gateway_command[0], cwd, env)
                         gateway = await stack.enter_async_context(
                             managed_gateway(settings.hermes_gateway_command, home=home, cwd=cwd, environment=env)
@@ -123,7 +123,7 @@ class HermesACP(ACPRuntime):
         )
 
     async def after_session_load(self, connection, session_id, response, settings, snapshot) -> None:
-        if not (settings.platform_model or settings.hermes_platform_model) or not snapshot.model_code:
+        if not (settings.platform_model) or not snapshot.model_code:
             return
         # Hermes 的 session/load 恢复持久化模型，可能覆盖新 config.yaml 的默认值。
         # 保持回环代理的模型白名单不变，只请求平台指定的 provider 和模型。

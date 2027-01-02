@@ -1,18 +1,11 @@
 """托管 Gateway 必须跨代复用，并在无法证明所有权或配置兼容时停止。"""
 
-import asyncio
-import os
-import subprocess
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
-from aidev_agent_adapter.packages import handoff_v1
 from aidev_agent_adapter.runtimes.hermes import resident
-from aidev_agent_adapter.telemetry.hermes_model import hermes_model_receiver
 
 
 @pytest.fixture
@@ -87,31 +80,3 @@ async def test_failed_refresh_cannot_reuse_uncertain_process(runtime):
         await obj.prepare(*args)
     assert not obj.live
     assert history[-1] == ("close", 100)
-
-
-async def _exec_test():
-    async with handoff_v1.lifetime() as (state, incoming):
-        with hermes_model_receiver(Mock()) as receiver:
-            address = str(receiver.pathname)
-        if incoming:
-            assert address == os.environ["OBSERVER"]
-            gateway = resident.HermesGateway.adopt(incoming)
-            assert gateway.live and gateway.adopted
-            assert gateway.process.pid == int(os.environ["CHILD"])
-            await gateway.close()
-            assert not gateway.live
-            return
-        child = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time;time.sleep(10)")
-        state.gateway = resident.HermesGateway()
-        state.gateway.process = child
-        with state.transfer(dict(os.environ, CHILD=str(child.pid), OBSERVER=address)) as env:
-            os.execve(sys.executable, [sys.executable, __file__], env)
-
-
-def test_exec_preserves_child_and_observer_address():
-    env = dict(os.environ, SANDBOX_ID="test", PYTHONPATH=str(Path(__file__).resolve().parents[3]))
-    subprocess.run([sys.executable, __file__], env=env, check=True, timeout=15)
-
-
-if __name__ == "__main__":
-    asyncio.run(_exec_test())

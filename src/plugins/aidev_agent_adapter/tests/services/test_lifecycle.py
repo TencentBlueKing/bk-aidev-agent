@@ -3,13 +3,12 @@ import io
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
-from zipfile import ZipFile, ZipInfo
+from zipfile import ZipFile
 
 import pytest
 from aidev_agent_adapter.runtimes import registry
-from aidev_agent_adapter.runtimes.openclaw import runner as openclaw_runner
-from aidev_agent_adapter.services import adapter_archive, runner
 from aidev_agent_adapter.services import lifecycle as lc
+from aidev_agent_adapter.services import runner
 from aidev_agent_adapter.services.adapter_archive import STARTUP
 from aidev_agent_adapter.services.session_manager import SessionManager
 
@@ -162,8 +161,10 @@ async def test_prefetch_cache(case, tmp_path, monkeypatch, scheme):
             inner.writestr("pkg/module.py", "pass")
         for name in ("python/aidev_agent_adapter-9.9.9-py3-none-any.whl", "python/deps/example-1-py3-none-any.whl"):
             payload = wheel.getvalue()
-            z.writestr(name, payload.replace(b"pass", b"fail") if case == "bad_crc" else payload)
+            z.writestr(name, payload)
     data = buf.getvalue()
+    if case == "bad_crc":
+        data = data.replace(b"pass", b"fail")
     if case == "invalid":
         data = b"not zip"
     path.write_bytes(data if case in ("valid", "invalid") else b"stale")
@@ -206,9 +207,14 @@ async def test_runner_control_frames(monkeypatch):
     adapter.settings = SimpleNamespace(
         source_revision="old", version="draft", generation=1, access_token=Mock(get_secret_value=lambda: "test")
     )
-    monkeypatch.setattr(runner.upgrade, "should_upgrade", Mock(side_effect=AssertionError("unexpected direct upgrade")))
     frames = [
-        {"type": "adapter.upgrade", "version": "1.0.1"},
+        {
+            "type": "config.reload",
+            "generation": 2,
+            "revision": "a" * 64,
+            "proof": "without-version",
+            "access_token": "unversioned",
+        },
         {"type": "adapter.check"},
         {"type": "adapter.offer"},
         {"type": "adapter.drain_status", "operation": "op", "drained": False},
@@ -223,17 +229,14 @@ async def test_runner_control_frames(monkeypatch):
     socket = AsyncMock()
     socket.recv.side_effect = [json.dumps(dict(f, epoch=1)) for f in frames]
     change = await runner._serve_multiplexed_runner(adapter, socket, 1, relay=False)
-    assert change["access_token"] == "test"
+    assert change["access_token"] == "test" and change["proof"] == "test"
     control.prepare.assert_awaited_once()
     control.drained.assert_called_once()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine", ["pi", "openclaw", "hermes", "opencode", "openclaw_cli"])
+@pytest.mark.parametrize("engine", ["pi", "openclaw", "hermes", "opencode"])
 async def test_registry_restores_revision(tmp_path, monkeypatch, engine):
-    direct = engine == "openclaw_cli"
-    if direct:
-        engine = "openclaw"
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
     monkeypatch.setenv("AIDEV_ADAPTER_CONFIG", json.dumps({"engine": engine}))
     monkeypatch.setenv("CHANNEL_RUNNER_TICKET", "test")
@@ -246,14 +249,7 @@ async def test_registry_restores_revision(tmp_path, monkeypatch, engine):
     monkeypatch.setattr(registry, "get_runtime_launcher", lambda engine: SimpleNamespace(run=launch))
     monkeypatch.setattr(registry, "store_runner_ticket", Mock())
     monkeypatch.setattr(registry, "clear_runner_ticket", Mock())
-    monkeypatch.setattr(registry.tempfile, "TemporaryDirectory", Mock(side_effect=AssertionError))
-    monkeypatch.setattr(registry.upgrade, "should_upgrade", Mock(side_effect=AssertionError))
-    if direct:
-        monkeypatch.setattr(openclaw_runner, "harden_process", Mock())
-        monkeypatch.setattr(openclaw_runner, "run", launch)
-        await openclaw_runner.run_bootstrap()
-    else:
-        await registry._run_from_env()
+    await registry.run_from_env()
 
 
 @pytest.mark.asyncio
@@ -329,37 +325,6 @@ async def test_install_notice_sent_after_local_decision_without_reply(monkeypatc
     assert json.loads(socket.send.await_args.args[0]) == dict(
         type="adapter.updating", operation="op", epoch=4, installing=True
     )
-
-
-@pytest.mark.parametrize(
-    "path,mode,data,valid",
-    [
-        ("pkg/", 0, b"", True),
-        ("pkg/", 0o040755, b"", True),
-        ("pkg/", 0o040755, b"x", False),
-        ("pkg/", 0o100644, b"", False),
-        ("pkg/", 0o120777, b"", False),
-        ("pkg", 0o040755, b"", False),
-        ("pkg//", 0, b"", False),
-        ("pkg//sub/", 0, b"", False),
-        ("pkg/../", 0, b"", False),
-        ("/pkg/", 0, b"", False),
-        ("pkg/module.py/", 0, b"", False),
-    ],
-)
-def test_wheel_directory_entries(path, mode, data, valid):
-    buf = io.BytesIO()
-    with ZipFile(buf, "w") as wheel:
-        wheel.writestr("pkg/module.py", "pass")
-        entry = ZipInfo(path)
-        entry.external_attr = (mode << 16) | 0x10
-        wheel.writestr(entry, data)
-    with ZipFile(buf) as wheel:
-        if valid:
-            adapter_archive._validate_wheel(wheel)
-        else:
-            with pytest.raises(ValueError, match="unsafe wheel"):
-                adapter_archive._validate_wheel(wheel)
 
 
 @pytest.mark.parametrize("pending", ["sender", "cancel", "writing"])

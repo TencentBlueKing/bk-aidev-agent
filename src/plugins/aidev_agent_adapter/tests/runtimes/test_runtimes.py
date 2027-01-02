@@ -14,15 +14,12 @@ from aidev_agent_adapter.runtimes.hermes.runner import HermesLauncher
 from aidev_agent_adapter.runtimes.hermes.spec import HermesSpec
 from aidev_agent_adapter.runtimes.openclaw.runner import OpenClawLauncher
 from aidev_agent_adapter.runtimes.openclaw.spec import OpenClawSpec
-from aidev_agent_adapter.runtimes.openclaw.trace_bridge import install as runtime_trace_bridge_install
 from aidev_agent_adapter.runtimes.opencode.runner import OpenCodeLauncher
 from aidev_agent_adapter.runtimes.opencode.spec import OpenCodeSpec
 from aidev_agent_adapter.runtimes.pi.runner import PiLauncher
 from aidev_agent_adapter.runtimes.pi.spec import PiSpec
 from aidev_agent_adapter.runtimes.runner_base import BaseRuntimeRunner
 from aidev_agent_adapter.runtimes.specs import get_runtime_spec
-from aidev_agent_adapter.services import openclaw as compat_openclaw
-from aidev_agent_adapter.telemetry import trace_bridge as compat_trace_bridge
 
 
 def test_runtime_spec_and_launcher_registry():
@@ -34,7 +31,7 @@ def test_runtime_spec_and_launcher_registry():
     assert isinstance(registry.get_runtime_launcher(EngineType.HERMES), HermesLauncher)
     assert isinstance(registry.get_runtime_launcher(EngineType.OPENCODE), OpenCodeLauncher)
     assert isinstance(registry.get_runtime_launcher(EngineType.PI), PiLauncher)
-    assert OpenClawLauncher.ready_timeout == compat_openclaw.GATEWAY_READY_TIMEOUT == 120
+    assert OpenClawLauncher.ready_timeout == 120
     assert HermesLauncher.ready_timeout == 60.0
     assert HermesLauncher.prewarm_sessions is True
     assert OpenCodeLauncher.prewarm_sessions is True
@@ -114,24 +111,24 @@ async def test_run_runtime_routes_by_engine(tmp_path, monkeypatch):
     assert called == [(profile, "hello")]
 
 
-async def test_run_from_env_writes_private_bootstrap_files_and_routes(tmp_path, monkeypatch):
+async def test_run_from_env_uses_in_memory_profile_and_routes(tmp_path, monkeypatch):
     monkeypatch.setenv("AIDEV_ADAPTER_CONFIG", json.dumps({"engine": "openclaw", "root": str(tmp_path)}))
     monkeypatch.setenv("CHANNEL_RUNNER_TICKET", "signed-ticket")
 
-    observed: list[tuple[str, str, str | None]] = []
+    observed: list[tuple[dict, str, str | None]] = []
 
     class _FakeLauncher:
         async def run(self, config: Path, prompt: str | None) -> None:
             assert "CHANNEL_RUNNER_TICKET_FILE" not in os.environ
             ticket = load_runner_ticket()
             assert ticket is not None
-            observed.append((config.read_text(encoding="utf-8"), ticket.get_secret_value(), prompt))
+            observed.append((config, ticket.get_secret_value(), prompt))
 
     monkeypatch.setitem(registry._LAUNCHERS, EngineType.OPENCLAW, _FakeLauncher())
     await registry.run_from_env()
     assert load_runner_ticket() is None
     assert len(observed) == 1
-    assert json.loads(observed[0][0])["engine"] == "openclaw"
+    assert observed[0][0]["engine"] == "openclaw"
     assert observed[0][1] == "signed-ticket"
     assert observed[0][2] is None
     assert "AIDEV_ADAPTER_CONFIG" not in os.environ
@@ -154,8 +151,3 @@ async def test_cli_serve_dispatches_to_runtime_registry(monkeypatch, tmp_path):
     cfg = tmp_path / "profile.json"
     await cli.run(SimpleNamespace(action="serve", config=cfg, runner=True))
     assert called == [("env", None), ("config", (cfg, None))]
-
-
-def test_backward_compatible_shims_expose_runtime_symbols():
-    assert compat_openclaw.OpenClawLauncher is OpenClawLauncher
-    assert compat_trace_bridge.install is runtime_trace_bridge_install

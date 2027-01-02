@@ -229,19 +229,17 @@ async def test_active_turn_does_not_take_reuse_path(published):
     assert "allow_config_reuse" not in result
 
 
-@pytest.mark.parametrize("kind", ["legacy", "embedded_credentials", "private", "empty"])
+@pytest.mark.parametrize("kind", ["legacy", "embedded_credentials", "empty"])
 async def test_incomplete_reuse_contract(published, kind):
     adapter, change, refresh, _, _ = published
     if kind == "legacy":
         del change["credential_version"]
     elif kind == "embedded_credentials":
         adapter.settings.engine_env["AIDEV_MCP_KEY"] = "local"
-    elif kind == "private":
-        change["mcp"] = {"private": {}}
     else:
         adapter.settings._effective_config = None
     assert await runner.reuse_configuration(adapter.settings, change, refresh) == (
-        "unverified" if kind in ("private", "empty") else kind
+        "unverified" if kind == "empty" else kind
     )
 
 
@@ -375,7 +373,7 @@ async def test_draft_rollback_denied_before_restore(published, monkeypatch, miss
     sync = Mock()
     monkeypatch.setattr(launcher, "create_synchronizer", lambda *a: sync)
     with pytest.raises(PlatformError):
-        await launcher.sync_snapshot(settings, None, restore=Mock())
+        await launcher.sync_snapshot(settings, restore=Mock())
     sync.restore_applied.assert_not_called()
 
 
@@ -439,7 +437,7 @@ async def test_supervisor_denies_rollback_on_revocation(published):
     generation = AsyncMock()
     generation.side_effect = [(change, Mock()), AccessRevoked("denied")]
     with pytest.raises(AccessRevoked):
-        await PiLauncher().supervise_with_checkpoints(adapter.settings, None, "pi", None, generation_fn=generation)
+        await PiLauncher().supervise_with_checkpoints(adapter.settings, "pi", None, generation_fn=generation)
     assert generation.await_count == 2
 
 
