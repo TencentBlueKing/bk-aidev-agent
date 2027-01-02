@@ -56,13 +56,12 @@ _LAUNCHER = PiLauncher()
 
 async def supervise(
     settings: Settings,
-    preview: dict | None,
     proxy: PlatformModelProxy | None,
     prompt: str | None,
     *,
     credential_store: CredentialStore | None = None,
 ) -> None:
-    await _LAUNCHER.supervise_standard(settings, preview, proxy, prompt, credential_store=credential_store)
+    await _LAUNCHER.supervise_standard(settings, proxy, prompt, credential_store=credential_store)
 
 
 async def run(config: Path, prompt: str | None) -> None:

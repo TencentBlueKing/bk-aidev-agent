@@ -6,7 +6,6 @@ import asyncio
 import logging
 import math
 import os
-import shutil
 import tempfile
 import time
 from contextlib import AsyncExitStack
@@ -16,7 +15,6 @@ from typing import TYPE_CHECKING
 from opentelemetry import trace
 
 from .gateway_client import open_gateway_connection
-from ...packages.inherited_gateway import InheritedGateway
 from ...packages.isolation import grant_engine_readonly_access
 from ...packages.storage import atomic_write_private
 from ...telemetry.startup import startup_span
@@ -80,8 +78,7 @@ class ResidentGateway:
         self.root = root
         self.port = port
         self.stack = AsyncExitStack()
-        self.process: asyncio.subprocess.Process | InheritedGateway | None = None
-        self.adopted = False
+        self.process: asyncio.subprocess.Process | None = None
         self._environment: dict[str, str] = {}
         self._skills = ()
         self.switch_started = False
@@ -95,39 +92,7 @@ class ResidentGateway:
     def token(self) -> str:
         return self._environment["OPENCLAW_GATEWAY_TOKEN"]
 
-    def export(self):
-        return dict(
-            pid=self.process.pid,
-            root=str(self.root),
-            port=self.port,
-            path=str(self._path),
-            environment=self._environment,
-            skills=self._skills,
-        )
-
-    @classmethod
-    def adopt(cls, data):
-        resident = cls(Path(data["root"]), data["port"])
-        path = Path(data["path"])
-        if (
-            path.parent.parent != resident.root
-            or not path.parent.name.startswith("gateway-")
-            or path.name != "openclaw.json"
-            or path.parent.is_symlink()
-            or path.is_symlink()
-        ):
-            raise ValueError("invalid resident configuration")
-        resident._path = path
-        resident._environment = data["environment"]
-        resident._skills = tuple(tuple(item) for item in data["skills"])
-        resident.process = InheritedGateway(data["pid"])
-        resident.stack.callback(shutil.rmtree, path.parent, ignore_errors=True)
-        resident.stack.push_async_callback(resident.process.close)
-        resident.adopted = True
-        return resident
-
     async def close(self) -> None:
-        self.adopted = False
         self.process = None
         self._path = None
         self._environment.clear()

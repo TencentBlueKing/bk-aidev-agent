@@ -376,7 +376,14 @@ def _set_adapter_fixture(
     else:
         write_file(
             adapter_version_file,
-            json.dumps({"schema_version": 1, "version": template_version, "default_impl": "python"}),
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "version": template_version,
+                    "default_impl": "python",
+                    "launcher_contract_version": 1,
+                }
+            ),
         )
 
 
@@ -495,6 +502,7 @@ def test_sync_and_check_adapter_version_accepts_prerelease_suffixes(tmp_path, mo
     assert module.main() == 0
     assert json.loads((repo_root / "template/adapter/manifest.json").read_text()) == {
         "schema_version": 1,
+        "launcher_contract_version": 1,
         "default_impl": "python",
         "version": prerelease_version,
     }
@@ -542,10 +550,14 @@ def test_main_rejects_invalid_bulk_version_without_modifying_files(tmp_path, mon
         "{",
         "[]",
         "{}",
-        '{"schema_version":1,"default_impl":"python","version":"0.2.88","version":"0.2.89"}',
-        '{"schema_version":true,"default_impl":"python","version":"0.2.89"}',
-        '{"schema_version":1,"default_impl":"python","python":{"version":"0.2.90"}}',
-        '{"schema_version":1,"default_impl":"python","version":"0.2.89","extra":{}}',
+        '{"schema_version":1,"default_impl":"python","version":"0.2.89"}',
+        '{"schema_version":1,"default_impl":"python","version":"0.2.89","launcher_contract_version":true}',
+        '{"schema_version":1,"default_impl":"python","version":"0.2.89","launcher_contract_version":1.0}',
+        '{"schema_version":1,"default_impl":"python","version":"0.2.89","launcher_contract_version":2}',
+        '{"schema_version":1,"launcher_contract_version":1,"default_impl":"python","version":"0.2.88","version":"0.2.89"}',
+        '{"schema_version":true,"launcher_contract_version":1,"default_impl":"python","version":"0.2.89"}',
+        '{"schema_version":1,"launcher_contract_version":1,"default_impl":"python","python":{"version":"0.2.90"}}',
+        '{"schema_version":1,"launcher_contract_version":1,"default_impl":"python","version":"0.2.89","extra":{}}',
     ],
 )
 def test_manifest_check_is_read_only_and_sync_repairs(tmp_path, monkeypatch, capsys, invalid):

@@ -58,7 +58,7 @@ async def enter_generation(stack: AsyncExitStack, settings: Settings, snapshot, 
 
 async def reuse_configuration(settings: Settings, change: dict, refresh) -> str:
     """在已排空的轮次之间重新鉴权。候选校验完成前不改动当前代次。"""
-    if not change.get("allow_config_reuse") or not settings._effective_config or change.get("mcp"):
+    if not change.get("allow_config_reuse") or not settings._effective_config:
         return "unverified"
     version = change.get("credential_version")
     if refresh is None or version is None or not change.get("agent_version"):

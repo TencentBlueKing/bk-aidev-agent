@@ -17,7 +17,7 @@ from aidev_agent_adapter.runtimes.opencode.spec import OpenCodeSpec
 from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import CredentialStore, ModelRoute, serve_model_proxy
 from aidev_agent_adapter.services.proxies import model_proxy as proxy_mod
-from aidev_agent_adapter.telemetry import hermes_tools as tool_spans_mod
+from aidev_agent_adapter.telemetry import acp_tools as tool_spans_mod
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor

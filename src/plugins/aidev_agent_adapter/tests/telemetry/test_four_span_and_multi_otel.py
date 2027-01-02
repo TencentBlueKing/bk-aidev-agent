@@ -18,8 +18,8 @@ from aidev_agent_adapter.services.config_sync import Snapshot
 from aidev_agent_adapter.services.proxies import ModelRoute, model_proxy, serve_model_proxy
 from aidev_agent_adapter.services.proxies.chat_telemetry import _MAX_CHOICE_INDEX_TRACKING, ChatResponseObserver
 from aidev_agent_adapter.telemetry import otel
+from aidev_agent_adapter.telemetry.acp_tools import ToolExecutionSpans
 from aidev_agent_adapter.telemetry.genai_contract import DEFAULT_MAX_OUTPUT_LENGTH, MODEL_PROXY_SCOPE_NAME
-from aidev_agent_adapter.telemetry.hermes_tools import HermesToolSpans
 from aidev_agent_adapter.telemetry.platform_otlp import (
     PlatformTraceTarget,
     parse_platform_trace_targets,
@@ -123,7 +123,7 @@ async def test_four_core_spans_alignment_and_sse_downstream_close_recovery(tmp_p
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer(__name__)
     monkeypatch.setattr(model_proxy, "_TRACER", provider.get_tracer(MODEL_PROXY_SCOPE_NAME))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
 
     settings = _make_settings(tmp_path)
     snapshot = _make_snapshot(tmp_path)
@@ -183,7 +183,7 @@ async def test_four_core_spans_alignment_and_sse_downstream_close_recovery(tmp_p
             )
             assert resp.status_code == 200
 
-            tools = HermesToolSpans(parent_ctx, turn_state=turn_handle.turn_telemetry)
+            tools = ToolExecutionSpans(parent_ctx, engine="hermes", turn_state=turn_handle.turn_telemetry)
             tools.observe(
                 ToolCallStart(
                     session_update="tool_call",
@@ -820,7 +820,7 @@ async def test_failed_partial_tool_call_stream_does_not_pollute_same_turn_retry(
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer(__name__)
     monkeypatch.setattr(model_proxy, "_TRACER", provider.get_tracer(MODEL_PROXY_SCOPE_NAME))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
 
     settings = _make_settings(tmp_path)
     snapshot = _make_snapshot(tmp_path)
@@ -898,7 +898,7 @@ async def test_failed_partial_tool_call_stream_does_not_pollute_same_turn_retry(
                 json={"model": "deepseek-v3", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
             )
             assert resp2.status_code == 200
-            tools = HermesToolSpans(parent_ctx, turn_state=turn_handle.turn_telemetry)
+            tools = ToolExecutionSpans(parent_ctx, engine="hermes", turn_state=turn_handle.turn_telemetry)
             tools.observe(
                 ToolCallStart(
                     session_update="tool_call",
@@ -1061,7 +1061,7 @@ def test_concurrent_sse_streams_reusing_call_id_isolate_commit_discard_and_ambig
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
     snapshot = _make_snapshot(tmp_path)
     trusted = build_trusted_tools_from_snapshot(snapshot)
 
@@ -1105,7 +1105,7 @@ def test_concurrent_sse_streams_reusing_call_id_isolate_commit_discard_and_ambig
     # B 仍活跃：绝不可误将 B 的工具事件关联到已提交的 A（含 MCP 元信息）
     assert state1.resolve_tool_call("call_conc_1").id_source == "execution_only"
     with provider.get_tracer("test").start_as_current_span("invoke_agent ai-benny-313-01"):
-        tools = HermesToolSpans(otel_context.get_current(), turn_state=state1)
+        tools = ToolExecutionSpans(otel_context.get_current(), engine="hermes", turn_state=state1)
         tools.observe(
             ToolCallStart(
                 session_update="tool_call",

@@ -1,11 +1,9 @@
-"""由用户沙箱发起管控连接；支持单 Socket 多路复用并向下兼容旧版独立会话 WS/WSS。"""
+"""由用户沙箱发起 WSS 管控连接，单连接多路复用。"""
 
 import asyncio
 import json
 import logging
-import os
 import random
-import subprocess
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
@@ -19,7 +17,7 @@ from pydantic import SecretStr
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
-from . import lifecycle, upgrade
+from . import lifecycle, versions
 from .adapter import Adapter
 from .managed import registration_settings as _registration_settings
 from .managed import reuse_configuration
@@ -64,6 +62,53 @@ class DirectConnection(connect):
         return exc
 
 
+def control_connection(url, ticket):
+    origin(url)
+    if not ticket or not ticket.isascii() or not ticket.isprintable() or any(c.isspace() for c in ticket):
+        raise ValueError("invalid runner identity")
+    # websockets DEBUG logs include handshake headers and payloads.
+    wire_log = logging.Logger("runner.transport")
+    wire_log.disabled = True
+    return DirectConnection(
+        url, max_size=2**21, additional_headers={"X-Runner-Ticket": ticket}, proxy=None, logger=wire_log
+    )
+
+
+async def bootstrap_credential(url, ticket, sandbox_id, store, *, after_version=1):
+    for attempt in range(9):
+        try:
+            return await _bootstrap_once(url, ticket, sandbox_id, store, after_version)
+        except ConnectionClosed as exc:
+            if not exc.rcvd or exc.rcvd.code != 1013 or attempt == 8:
+                raise
+            await asyncio.sleep(min(2**attempt, 15))
+
+
+async def _bootstrap_once(url, ticket, sandbox_id, store, after_version):
+    async with control_connection(url, ticket) as socket:
+        await send_frame(
+            socket,
+            "runner.register",
+            sandbox_id=sandbox_id,
+            awaiting_credentials=True,
+            **lifecycle.waiting_trial(),
+            **({"after_version": after_version} if after_version > 1 else {}),
+        )
+        while True:
+            frame = json.loads(await asyncio.wait_for(socket.recv(), FIRST_REGISTRATION_TIMEOUT))
+            if frame.get("type") == "runner.waiting":
+                continue
+            version = frame.get("version")
+            if (
+                frame.get("type") != "credential.refresh"
+                or type(version) is not int
+                or version <= after_version
+                or not store.update(frame.get("access_token"), version=version)
+            ):
+                raise PermissionError("invalid business credential")
+            return
+
+
 async def send_frame(socket, kind: str, **fields: Any) -> None:
     await socket.send(json.dumps({"type": kind, **fields}, ensure_ascii=False))
 
@@ -93,25 +138,27 @@ class _MultiplexWriter:
 
     def __init__(self, socket, *, event_queue_size: int = MULTIPLEX_EVENT_QUEUE_SIZE):
         self._socket = socket
-        self._prepared_sent = asyncio.Event()
+        self._installing_sent = asyncio.Event()
         self._control: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         self._events: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=event_queue_size)
         self._wakeup = asyncio.Event()
+        self.events_pending = False
 
     async def send_control(self, kind: str, **fields: Any) -> None:
         self._control.put_nowait((kind, fields))
         self._wakeup.set()
 
-    async def report_prepared(self, **fields: Any) -> None:
+    async def report_installing(self, **fields: Any) -> None:
         # 交由唯一写协程发送。断连、背压或写协程已退出时，仍须执行已准备好的升级。
-        await self.send_control("adapter.prepared", **fields)
+        await self.send_control("adapter.updating", installing=True, **fields)
         try:
-            await asyncio.wait_for(self._prepared_sent.wait(), timeout=1)
+            await asyncio.wait_for(self._installing_sent.wait(), timeout=1)
         except TimeoutError:
             logger.warning("Adapter preparation notice timed out")
 
     async def send_event(self, kind: str, **fields: Any) -> None:
         await self._events.put((kind, fields))
+        self.events_pending = True
         self._wakeup.set()
 
     def restore_unsent_spans(self, pending: tuple[str, dict[str, Any]] | None = None) -> None:
@@ -132,12 +179,13 @@ class _MultiplexWriter:
                 while not self._control.empty():
                     current_control = self._control.get_nowait()
                     await send_frame(self._socket, current_control[0], **current_control[1])
-                    if current_control[0] == "adapter.prepared":
-                        self._prepared_sent.set()
+                    if current_control[0] == "adapter.updating" and current_control[1].get("installing"):
+                        self._installing_sent.set()
                     current_control = None
                 if not self._events.empty():
                     kind, fields = self._events.get_nowait()
                     await send_frame(self._socket, kind, **fields)
+                    self.events_pending = not self._events.empty()
                     continue
                 self._wakeup.clear()
                 if self._control.empty() and self._events.empty():
@@ -146,7 +194,7 @@ class _MultiplexWriter:
             self.restore_unsent_spans(current_control)
             raise
         finally:
-            self._prepared_sent.set()
+            self._installing_sent.set()
 
 
 async def _send_relay_spans_multiplex(writer: _MultiplexWriter, epoch: int) -> None:
@@ -167,7 +215,8 @@ def origin(url: str) -> tuple[str, int]:
     except ValueError as exc:
         raise ValueError("expected a WebSocket Channel URL") from exc
     if (
-        target.scheme not in _WS_DEFAULT_PORTS
+        target.scheme != "wss"
+        or "?" in url
         or not target.hostname
         or "@" in target.netloc
         or target.username is not None
@@ -191,13 +240,14 @@ async def _serve_multiplexed_runner(
     session_binding_ack: bool = False,
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict[str, Any] | None:
-    control = lifecycle.Lifecycle(epoch, adapter)
     preparing = None
-    verifying = False
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
+    status = lifecycle.RuntimeStatus(adapter, epoch)
     senders: dict[str, asyncio.Task] = {}
     cancellations: set[asyncio.Task] = set()
+    # 发送任务入队即可能结束，最后一帧仍需等 WebSocket 写完。
+    control = lifecycle.Lifecycle(epoch, adapter, lambda: bool(senders or cancellations or writer.events_pending))
 
     # 每个连接只保留在途轮次。重连时从 Journal 重建，旧连接的确认不能跨代次生效。
     windows: dict[tuple[str, str], _EventWindow] = {}
@@ -223,6 +273,7 @@ async def _serve_multiplexed_runner(
     def finish_sender(session: str, done: asyncio.Task) -> None:
         if senders.get(session) is done:
             senders.pop(session)
+            status.update("finished", len(senders))
 
     async def confirm_binding(session: str, run_id: str, known_id: str | None) -> None:
         key = (session, run_id)
@@ -287,7 +338,7 @@ async def _serve_multiplexed_runner(
             await writer.send_control("runner.heartbeat", epoch=epoch, check_adapter=await control.tick(writer))
         while True:
             await asyncio.sleep(HEARTBEAT_INTERVAL)
-            check = control.enabled and not verifying and await control.tick(writer)
+            check = control.enabled and await control.tick(writer)
             await writer.send_control("runner.heartbeat", epoch=epoch, **({"check_adapter": True} if check else {}))
             if relay:
                 await _send_relay_spans_multiplex(writer, epoch)
@@ -319,6 +370,9 @@ async def _serve_multiplexed_runner(
                 continue
             kind = frame.get("type")
             if control.enabled and frame.get("epoch") == epoch:
+                if kind == "runner.heartbeat_ack":
+                    status.update("heartbeat")
+                    continue
                 if kind == "adapter.check":
                     await writer.send_control("runner.heartbeat", epoch=epoch, check_adapter=True)
                     continue
@@ -326,58 +380,19 @@ async def _serve_multiplexed_runner(
                     if not control.pending and (preparing is None or preparing.done()):
                         preparing = asyncio.create_task(prepare_candidate(frame))
                     continue
-                if kind == "adapter.decision":
-                    verifying = True
-                    try:
-                        if await asyncio.to_thread(control.accept, frame.get("permit")):
-                            raise SystemExit(0)
-                    except (OSError, TimeoutError, subprocess.SubprocessError):
-                        logger.warning("Adapter permit persistence failed")
-                    finally:
-                        verifying = False
-                    if frame.get("permit"):
-                        await writer.send_control(
-                            "adapter.abort", epoch=epoch, operation=frame["permit"]["claims"]["operation"]
-                        )
+                if kind == "adapter.drain_status":
+                    if control.drained(frame):
+                        await writer.report_installing(epoch=epoch, operation=frame["operation"])
+                        raise SystemExit(0)
                     continue
                 if kind in {"chat.submit", "chat.resume"}:
                     control.idle = time.monotonic()
-            if kind == "adapter.upgrade" and frame.get("epoch") == epoch:
-                target = frame.get("version")
-                if not upgrade.should_upgrade(target):
-                    logger.info(
-                        "Skipping Adapter upgrade to %s; current version %s is already equal or newer",
-                        target,
-                        upgrade.CURRENT_VERSION,
-                    )
-                    continue
-                timings = {}
-                timing_token = upgrade.TIMINGS.set(timings)
-                try:
-                    reload = None
-                    source = frame.get("reload", frame)
-                    if "reload" in frame:
-                        if isinstance(source, dict):
-                            timings["generation"] = source.get("generation")
-                        reload = ReloadConfiguration.model_validate(source).for_runner(adapter.settings.version)
-                        if not adapter.settings.source_revision or reload["generation"] <= adapter.settings.generation:
-                            raise ValueError("stale update")
-                    carrier = {}
-                    _PROPAGATOR.inject(carrier, context=_PROPAGATOR.extract(source))
-                    directory = await upgrade.prepare_upgrade(target)
-                except Exception as exc:
-                    logger.warning("Adapter upgrade failed: %s", type(exc).__name__)
-                    await writer.send_control("adapter.upgrade_failed", epoch=epoch, **timings)
-                    continue
-                finally:
-                    upgrade.TIMINGS.reset(timing_token)
-                if reload or frame.get("report_upgrade"):
-                    await writer.report_prepared(epoch=epoch, **timings)
-                raise upgrade.RestartAdapter(directory, adapter.settings, reload, carrier)
             if kind == "config.reload" and frame.get("epoch") == epoch and adapter.settings.source_revision:
                 try:
                     if control.enabled and frame.get("reuse_runner_credential") is True:
                         frame["access_token"] = adapter.settings.access_token.get_secret_value()
+                    elif frame.get("credential_version") is None:
+                        raise ValueError("missing credential version")
                     change = ReloadConfiguration.model_validate(frame).for_runner(adapter.settings.version)
                     if change["generation"] <= adapter.settings.generation:
                         logger.info("Ignoring stale configuration generation")
@@ -399,9 +414,10 @@ async def _serve_multiplexed_runner(
                 token = frame.get("access_token")
                 version = frame.get("version")
                 if isinstance(token, str) and token.strip() and type(version) is int and version > 0:
-                    on_credential_refresh(token, version)
+                    if not on_credential_refresh(token, version):
+                        raise PermissionError("credential refresh rejected")
                 else:
-                    logger.warning("Ignoring invalid credential refresh frame")
+                    raise PermissionError("invalid credential refresh frame")
                 continue
             if frame.get("epoch") != epoch or kind is None:
                 continue
@@ -486,8 +502,10 @@ async def _serve_multiplexed_runner(
                 continue
             task = asyncio.create_task(stream_session(session, run_id, after, frame.get("remote_session_id")))
             senders[session] = task
+            status.update("started", len(senders))
             task.add_done_callback(lambda finished, key=session: finish_sender(key, finished))
     finally:
+        status.update("disconnected")
         if preparing:
             preparing.cancel()
             await asyncio.gather(preparing, return_exceptions=True)
@@ -504,18 +522,6 @@ async def _serve_multiplexed_runner(
         writer.restore_unsent_spans()
 
 
-def _restart_timings():
-    """仅用于首次注册的观测字段，不能参与配置回执重放判断。"""
-    prepared = os.environ.pop("AIDEV_UPGRADE_PREPARED_NS", "")
-    executed = os.environ.pop("AIDEV_UPGRADE_EXEC_NS", "")
-    if not all(value.isdecimal() and len(value) <= 20 for value in (prepared, executed)):
-        return {}
-    start, end, now = int(prepared), int(executed), time.monotonic_ns()
-    if not start <= end <= now:
-        return {}
-    return {"exit_ms": (end - start) // 1_000_000, "restart_ms": (now - end) // 1_000_000}
-
-
 async def serve_runner(
     adapter: Adapter,
     url: str,
@@ -528,13 +534,10 @@ async def serve_runner(
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict | None:
     receipt = receipt if receipt is not None else {}
-    restart_timings = _restart_timings()
     send_receipt = True
     receipt_attempts = 0
     deliveries = 0
     origin(url)
-    if urlsplit(url).scheme == "ws":
-        logger.warning("Runner configured with plaintext ws://; use only on trusted networks")
     ticket_value: str | None = (
         ticket_file.get_secret_value().strip()
         if isinstance(ticket_file, SecretStr)
@@ -562,22 +565,15 @@ async def serve_runner(
                             include_runtime_identity=False,
                             attributes={"aidev.sandbox.id": int(sandbox_id) if sandbox_id.isdecimal() else sandbox_id},
                         ):
-                            socket = await stack.enter_async_context(
-                                DirectConnection(
-                                    url,
-                                    max_size=2**21,
-                                    additional_headers=selected.gateway_headers(),
-                                    proxy=None,
-                                )
-                            )
+                            if ticket_value is None and isinstance(ticket_file, Path):
+                                ticket_value = ticket_file.read_text(encoding="utf-8").strip()
+                            socket = await stack.enter_async_context(control_connection(url, ticket_value))
                             grant = receipt if send_receipt else {}
                             if receipt:
                                 deliveries += 1
                                 send_receipt = not send_receipt
                             carrier = {}
                             _PROPAGATOR.inject(carrier)
-                            if ticket_value is None and isinstance(ticket_file, Path):
-                                ticket_value = ticket_file.read_text(encoding="utf-8").strip()
                             reconnect_ms = (
                                 max(0, int(round((time.monotonic() - disconnected_at) * 1000)))
                                 if disconnected_at is not None
@@ -588,13 +584,11 @@ async def serve_runner(
                                 "runner.register",
                                 sandbox_id=sandbox_id,
                                 session_multiplex=True,
-                                adapter_version=upgrade.CURRENT_VERSION,
+                                adapter_version=versions.CURRENT_VERSION,
                                 **lifecycle.registration(),
-                                combined_update=True,
                                 agent_version=selected.version,
                                 **({"credential_refresh": True} if on_credential_refresh is not None else {}),
                                 **({"persistent_sessions": True} if selected.persistent_sessions else {}),
-                                ticket=ticket_value,
                                 **(
                                     {
                                         "applied_revision": selected.source_revision,
@@ -604,14 +598,11 @@ async def serve_runner(
                                     else {}
                                 ),
                                 **grant,
-                                **restart_timings,
                                 **({"gateway_ready_ms": gateway_ready_ms} if gateway_ready_ms is not None else {}),
                                 **({"reconnect_ms": reconnect_ms} if reconnect_ms is not None else {}),
                                 **carrier,
                             )
                             ready = json.loads(await asyncio.wait_for(socket.recv(), 15))
-                            if ready.get("type") == "adapter.rollback":
-                                lifecycle.rollback(ready)
                             if ready.get("type") != "runner.ready":
                                 raise ValueError("runner registration rejected")
                         lifecycle.confirm(ready, selected)
@@ -631,7 +622,6 @@ async def serve_runner(
                         receipt.clear()
                         deliveries = 0
                         receipt_attempts = 0
-                        restart_timings.clear()
                         startup_trace = None
                         epoch = ready["epoch"]
                         relay = relay_enabled() and ready.get("span_relay") is True

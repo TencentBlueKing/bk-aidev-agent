@@ -116,9 +116,15 @@ async def test_failed_generation_restores_runtime_without_refetch(settings, monk
         if receipt:
             assert receipt == {"reload_proof": "proof", "reload_failed": True}
             assert selected.access_token.get_secret_value() == "fresh"
-        return {"revision": "b" * 64, "generation": 3 if receipt else 2, "access_token": "fresh", "proof": "proof"}
+        return {
+            "revision": "b" * 64,
+            "generation": 3 if receipt else 2,
+            "credential_version": 2,
+            "access_token": "fresh",
+            "proof": "proof",
+        }
 
-    await launcher.supervise_standard(settings, None, None, None, generation_fn=serve)
+    await launcher.supervise_standard(settings, None, None, generation_fn=serve)
     assert check.await_args_list == [call(settings.agent_app_code, "draft")] * 4
     assert seen == [(1, "old"), (2, "new"), (1, "old"), (3, "retry")]
     assert not (settings.root / "current").is_symlink()
@@ -163,11 +169,6 @@ async def test_openclaw_dual_uid_legacy_links(settings, platform, monkeypatch, t
     (agent / "skills").symlink_to(".revisions/current/skills")
     if unexpected_link:
         (agent / "SOUL.md").symlink_to(tmp_path / "outside")
-        with pytest.raises(ValueError, match="symlink"):
-            ConfigSynchronizer(settings, platform)
-    else:
-        await ConfigSynchronizer(settings, platform).sync()
-        assert not (agent / ".revisions").exists()
-        assert not (agent / "skills").is_symlink()
-        assert (agent / "skills/sample/SKILL.md").is_file()
+    with pytest.raises(ValueError, match="symlink"):
+        ConfigSynchronizer(settings, platform)
     await platform.close()

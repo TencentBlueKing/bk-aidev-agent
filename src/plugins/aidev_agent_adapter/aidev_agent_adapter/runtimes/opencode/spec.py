@@ -77,7 +77,7 @@ class OpenCodeSpec(RuntimeSpec):
         else:
             config.pop("mcp", None)
 
-        if settings.platform_model or settings.hermes_platform_model:
+        if settings.platform_model:
             if not bundle.model_code:
                 raise ValueError("OpenCode requires a bound platform model")
             providers = config.get("providers")

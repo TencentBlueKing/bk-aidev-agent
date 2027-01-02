@@ -61,8 +61,6 @@ class HermesLauncher(BaseRuntimeRunner):
     async def setup_model_proxy(self, stack: AsyncExitStack, settings: Settings) -> HermesModelProxy | None:
         if not self.uses_platform_model(settings):
             return None
-        if settings.config_source != "agent_info":
-            raise ValueError("Hermes platform model requires Agent Info")
         proxy, address = await stack.enter_async_context(
             serve_model_proxy(upstream_chat_url(settings), model_proxy_port(settings))
         )
@@ -91,21 +89,20 @@ class HermesLauncher(BaseRuntimeRunner):
     async def run_supervisor(
         self,
         settings: Settings,
-        preview: dict | None,
         binary: str,
         prompt: str | None,
         *,
         model_proxy: HermesModelProxy | None = None,
         credential_store: CredentialStore | None = None,
     ) -> None:
-        await supervise(settings, preview, model_proxy, prompt, credential_store=credential_store)
+        await supervise(settings, model_proxy, prompt, credential_store=credential_store)
 
 
 _LAUNCHER = HermesLauncher()
 
 
-async def _prepare(settings: Settings, preview: dict | None) -> Prepared:
-    return await _LAUNCHER.sync_snapshot(settings, preview)
+async def _prepare(settings: Settings) -> Prepared:
+    return await _LAUNCHER.sync_snapshot(settings)
 
 
 async def _generation(
@@ -130,7 +127,6 @@ async def _generation(
 
 async def supervise(
     settings: Settings,
-    preview: dict | None,
     proxy: HermesModelProxy | None,
     prompt: str | None,
     *,
@@ -138,7 +134,6 @@ async def supervise(
 ) -> None:
     await _LAUNCHER.supervise_standard(
         settings,
-        preview,
         proxy,
         prompt,
         credential_store=credential_store,

@@ -84,5 +84,5 @@ class RuntimeLauncher(ABC):
     engine: EngineType
 
     @abstractmethod
-    async def run(self, config: Path, prompt: str | None) -> None:
+    async def run(self, config: Path | dict, prompt: str | None) -> None:
         """基于配置文件启动常驻 Runner（prompt 为 None）或执行单轮推理。"""

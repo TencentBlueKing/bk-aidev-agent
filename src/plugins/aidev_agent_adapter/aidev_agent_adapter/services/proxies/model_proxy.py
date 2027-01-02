@@ -17,10 +17,10 @@ from .chat_telemetry import ChatResponseObserver, extract_request_telemetry
 from .model_fallback import FALLBACK_CANDIDATE_STATUSES, failure_reason, resolve_fallback
 from ...api.base import _is_blocked_local_host
 from ...enums import EngineType
-from ...packages import handoff_v1
 from ...packages.framework_prompt import apply_framework_prompt
 from ...packages.turn_model import SESSION_MODEL
 from ...protocols.models import GenerationOptions, Settings, gateway_headers
+from ...runtimes import resources
 from ...telemetry import otel
 from ...telemetry.genai_contract import (
     CHAT_SPAN_NAME,
@@ -76,7 +76,7 @@ class ModelRoute:
         return (
             settings.version == "draft"
             and settings.generation > 0
-            and bool(settings.openclaw_model_provider or settings.platform_model or settings.hermes_platform_model)
+            and bool(settings.openclaw_model_provider or settings.platform_model)
         )
 
 
@@ -184,7 +184,7 @@ class PlatformModelProxy:
         allowed_models = {route.model}
         if settings.openclaw_model_provider:
             allowed_models.add(f"{settings.openclaw_model_provider}/{route.model}")
-        if settings.platform_model or settings.hermes_platform_model:
+        if settings.platform_model:
             allowed_models.add(f"bkaidev/{route.model}")
         requested_model = body.get("model")
         if requested_model not in allowed_models:
@@ -233,6 +233,10 @@ class PlatformModelProxy:
                         and trace.get_current_span(parent).get_span_context().trace_id == hint_id
                     )
                 )
+            if settings.engine == EngineType.OPENCLAW and (
+                not prompt_bound or parent is None or not trace.get_current_span(parent).get_span_context().is_valid
+            ):
+                raise web.HTTPBadRequest(text="No matching active turn")
             if parent is None:
                 # OpenClaw 会把 403 记为供应商鉴权失败，连带冷却下一轮。
                 # 本地缺少可绑定的轮次时仍拒绝请求，不读取凭据或访问上游。
@@ -603,7 +607,7 @@ async def serve_model_proxy(
         runner = web.AppRunner(proxy_application(proxy), access_log=None, shutdown_timeout=2)
         try:
             await runner.setup()
-            await handoff_v1.listen(runner, "model", port)
+            await resources.listen(runner, "model", port)
             host, bound_port = runner.addresses[0]
             yield proxy, f"http://{host}:{bound_port}/v1"
         finally:

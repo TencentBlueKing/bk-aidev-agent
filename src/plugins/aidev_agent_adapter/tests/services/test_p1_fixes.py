@@ -73,11 +73,11 @@ def test_runner_apply_reload_change_preserves_fresher_rotated_credential(tmp_pat
     store.update("tok-v5", version=5)
     change = {"access_token": "tok-v1-stale", "revision": "a" * 64, "generation": 2, "mcp": {}}
 
-    updated, _, next_settings, _ = BaseRuntimeRunner().apply_reload_change(settings, None, change, store, None)
+    updated, next_settings = BaseRuntimeRunner().apply_reload_change(settings, change, store, None)
     assert updated.access_token.get_secret_value() == "tok-v5"
     assert next_settings.access_token.get_secret_value() == "tok-v5"
 
-    oc_updated, _, oc_next, _ = OpenClawLauncher().apply_reload_change(settings, None, change, store, None)
+    oc_updated, oc_next = OpenClawLauncher().apply_reload_change(settings, change, store, None)
     assert oc_updated.access_token.get_secret_value() == "tok-v5"
     assert oc_next.access_token.get_secret_value() == "tok-v5"
 

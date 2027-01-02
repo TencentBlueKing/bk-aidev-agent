@@ -13,10 +13,8 @@ from .acp import ACPRuntime
 from .base import RuntimeSpec
 from .hermes.acp import HermesACP
 from .hermes.edit_permission import can_edit, has_explicit_denial
-from .hermes.resident import HermesGateway
 from .hermes.spec import HermesSpec, observer_revision
 from .openclaw.acp import OpenClawACP
-from .openclaw.reload import ResidentGateway
 from .openclaw.spec import OpenClawSpec
 from .opencode.acp import OpenCodeACP
 from .opencode.spec import OpenCodeSpec
@@ -44,7 +42,6 @@ class EngineCapabilities:
 
     protocol: str
     supports_session_model: bool = False
-    supports_resident_handoff: bool = False
     reads_mounted_snapshot: bool = False
     supports_mcp_proxy: bool = True
     supports_platform_model: bool = True
@@ -86,21 +83,6 @@ class EngineDriver(ABC):
         del settings
         return {}
 
-    def should_enable_handoff(self, profile: Mapping[str, Any], environ: Mapping[str, str]) -> bool:
-        """在热升级/重启前是否需要启用 handoff_v1 常驻网关接管。"""
-        del profile, environ
-        return False
-
-    def adopt_handoff_gateway(self, incoming: dict[str, Any]) -> Any:
-        """从 handoff_v1 负载接管上一代常驻引擎网关。"""
-        del incoming
-        raise ValueError(f"{self.engine} does not support resident handoff")
-
-    def is_handoff_target_compatible(self, gateway: Any, package_dir: Path) -> bool:
-        """校验目标升级包是否支持接管当前常驻网关。"""
-        del gateway
-        return (package_dir / "packages/handoff_v1.py").is_file()
-
 
 class OpenClawDriver(EngineDriver):
     engine = EngineType.OPENCLAW
@@ -108,7 +90,6 @@ class OpenClawDriver(EngineDriver):
     capabilities = EngineCapabilities(
         protocol="gateway_ws",
         supports_session_model=True,
-        supports_resident_handoff=True,
         reads_mounted_snapshot=True,
         supports_mcp_proxy=True,
         supports_platform_model=True,
@@ -122,13 +103,6 @@ class OpenClawDriver(EngineDriver):
     def supports_session_model_for(self, settings: Settings) -> bool:
         return bool(settings.openclaw_model_provider)
 
-    def should_enable_handoff(self, profile: Mapping[str, Any], environ: Mapping[str, str]) -> bool:
-        del profile
-        return bool(environ.get("SANDBOX_ID"))
-
-    def adopt_handoff_gateway(self, incoming: dict[str, Any]) -> ResidentGateway:
-        return ResidentGateway.adopt(incoming)
-
 
 class OpenCodeDriver(EngineDriver):
     engine = EngineType.OPENCODE
@@ -136,7 +110,6 @@ class OpenCodeDriver(EngineDriver):
     capabilities = EngineCapabilities(
         protocol="acp",
         supports_session_model=False,
-        supports_resident_handoff=False,
         reads_mounted_snapshot=False,
         supports_mcp_proxy=True,
         supports_platform_model=True,
@@ -154,7 +127,6 @@ class HermesDriver(EngineDriver):
     capabilities = EngineCapabilities(
         protocol="acp",
         supports_session_model=False,
-        supports_resident_handoff=True,
         reads_mounted_snapshot=False,
         supports_mcp_proxy=True,
         supports_platform_model=True,
@@ -177,19 +149,6 @@ class HermesDriver(EngineDriver):
             "hermes_config_schema": 4,
         }
 
-    def should_enable_handoff(self, profile: Mapping[str, Any], environ: Mapping[str, str]) -> bool:
-        del profile
-        return environ.get("AIDEV_HERMES_MANAGED_GATEWAY") == "1" and bool(environ.get("SANDBOX_ID"))
-
-    def adopt_handoff_gateway(self, incoming: dict[str, Any]) -> HermesGateway:
-        return HermesGateway.adopt(incoming)
-
-    def is_handoff_target_compatible(self, gateway: Any, package_dir: Path) -> bool:
-        del gateway
-        return (package_dir / "packages/handoff_v1.py").is_file() and (
-            package_dir / "runtimes/hermes/resident.py"
-        ).is_file()
-
 
 class PiDriver(EngineDriver):
     engine = EngineType.PI
@@ -197,7 +156,6 @@ class PiDriver(EngineDriver):
     capabilities = EngineCapabilities(
         protocol="jsonl_rpc",
         supports_session_model=False,
-        supports_resident_handoff=False,
         reads_mounted_snapshot=False,
         supports_mcp_proxy=True,
         supports_platform_model=True,

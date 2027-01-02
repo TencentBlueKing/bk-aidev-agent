@@ -14,7 +14,6 @@ import httpx
 
 from .otel import drain_relay_spans, relay_enabled
 from ..exceptions import BuiltinMCPDiscoveryError
-from ..protocols.models import gateway_headers
 
 logger = logging.getLogger(__name__)
 _active = ContextVar("startup_progress", default=None)
@@ -120,7 +119,7 @@ class StartupReporter:
         for _ in range(attempts):
             try:
                 async with asyncio.timeout(2):
-                    response = await self.client.post(self.url, json=event, headers={"X-Startup-Ticket": self.ticket})
+                    response = await self.client.post(self.url, json=event, headers={"X-Runner-Ticket": self.ticket})
                 if response.is_success or response.status_code == 409:
                     return
                 if response.status_code == 400 and legacy_fallback is not None:
@@ -139,7 +138,7 @@ class StartupReporter:
             try:
                 async with asyncio.timeout(2):
                     response = await self.client.post(
-                        self.url, json={"spans": spans}, headers={"X-Startup-Ticket": self.ticket}
+                        self.url, json={"spans": spans}, headers={"X-Runner-Ticket": self.ticket}
                     )
                 if response.is_success or response.status_code < 500:
                     if not response.is_success:
@@ -352,40 +351,21 @@ def _same_origin(left: str, right: str, *, expected_schemes: set[str]) -> bool:
 @asynccontextmanager
 async def reporting():
     url = os.environ.pop("AIDEV_STARTUP_PROGRESS_URL", "")
-    # 兼容历史独立票据，默认复用 CHANNEL_RUNNER_TICKET（保留原变量供后续 bootstrap 落盘）。
-    ticket = os.environ.pop("AIDEV_STARTUP_PROGRESS_TICKET", "") or os.environ.get("CHANNEL_RUNNER_TICKET", "")
-    if not url or not ticket:
-        yield
-        return
-    parsed_url = _parsed_origin(url, allowed_schemes={"http", "https"})
-    if parsed_url is None or urlsplit(url).query:
-        logger.warning("Skipping invalid startup progress URL")
-        yield
-        return
-    url_scheme, _, _ = parsed_url
-    # 兼容历史独立身份环境变量；默认从 AIDEV_ADAPTER_CONFIG 读取，格式损坏时退化为空以保证失败仍可上报。
-    profile_app_code, profile_tenant, profile_endpoint = _profile_identity()
-    app_code = os.environ.pop("AIDEV_STARTUP_PROGRESS_APP_CODE", "") or profile_app_code
-    tenant = os.environ.pop("AIDEV_STARTUP_PROGRESS_TENANT_ID", "") or profile_tenant
+    ticket = os.environ.pop("AIDEV_STARTUP_PROGRESS_TICKET", "")
     runner_url = os.environ.get("CHANNEL_RUNNER_URL", "")
-    same_channel = _same_origin(runner_url, url, expected_schemes={"ws", "wss"})
-    same_platform = _same_origin(profile_endpoint, url, expected_schemes={"https"})
-    if url_scheme == "http":
-        # 明文 HTTP 仅允许显式与 ws:// CHANNEL_RUNNER_URL 同源（同协议配对、同主机、同端口），绝不放宽到任意 HTTP 主机。
-        if not same_channel:
-            logger.warning("Skipping untrusted plaintext startup progress URL")
-            yield
-            return
-        logger.warning("Startup progress configured with plaintext http://; use only on trusted networks")
-    elif runner_url and not (same_channel or same_platform):
-        logger.warning("Skipping startup progress URL due to origin mismatch")
+    _, _, platform = _profile_identity()
+    if (
+        not ticket
+        or not _parsed_origin(url, allowed_schemes={"https"})
+        or "?" in url
+        or not (
+            _same_origin(runner_url, url, expected_schemes={"wss"})
+            or _same_origin(platform, url, expected_schemes={"https"})
+        )
+    ):
         yield
         return
-    token = os.environ.get("AIDEV_ACCESS_TOKEN", "")
-    # 凭据边界：明文 HTTP 绝不发送 bk_app_secret。
-    secret = os.environ.get("AIDEV_APP_SECRET", "") if url_scheme == "https" and (same_channel or same_platform) else ""
-    headers = gateway_headers(app_code, tenant, token, secret) if app_code and token else {}
-    async with httpx.AsyncClient(follow_redirects=False, trust_env=False, headers=headers) as client:
+    async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
         reporter = StartupReporter(url, ticket, client)
         active_token = _active.set(reporter)
         try:

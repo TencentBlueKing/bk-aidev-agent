@@ -23,7 +23,6 @@ class ReloadConfiguration(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     generation: int = Field(gt=0, strict=True)
     agent_version: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[^\s/\\]+$")
-    mcp: dict = Field(default_factory=dict)
     access_token: str = Field(min_length=1, repr=False)
     proof: str = Field(min_length=1, repr=False)
 
@@ -84,18 +83,12 @@ class Settings(BaseModel):
     # Enable platform model selection for a deployment-owned OpenClaw provider.
     openclaw_model_provider: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]+$")
     platform_model: bool = False
-    hermes_platform_model: bool = False
     hermes_gateway_command: list[str] | None = Field(default=None, min_length=1)
     native_config: dict[str, Any] = Field(default_factory=dict, repr=False)
 
     @property
     def persistent_sessions(self) -> bool:
-        return (
-            self.mounted_storage
-            and self.config_source == "agent_info"
-            and not self.ephemeral_state
-            and self.version != "draft"
-        )
+        return self.mounted_storage and not self.ephemeral_state and self.version != "draft"
 
     @property
     def state_root(self) -> Path:
@@ -168,9 +161,9 @@ class Bundle(BaseModel):
     skills: list[dict[str, Any]] = Field(default_factory=list, repr=False)
 
 
-def load_settings(path: Path) -> Settings:
-    """从本地 JSON 配置文件加载 Settings，并从环境变量注入平台凭据。"""
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["access_token"] = os.environ["AIDEV_ACCESS_TOKEN"]
+def load_settings(path: Path | dict, *, session_token: str | None = None) -> Settings:
+    """受管 Runner 领证后在内存校验配置，独立 CLI 仍读取文件。"""
+    data = dict(path) if isinstance(path, dict) else json.loads(path.read_text(encoding="utf-8"))
+    data["access_token"] = os.environ["AIDEV_ACCESS_TOKEN"] if session_token is None else session_token
     data["app_secret"] = os.environ.get("AIDEV_APP_SECRET", "")
     return Settings.model_validate(data)

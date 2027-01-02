@@ -180,7 +180,13 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
             bundle.mcp_servers = {
                 "docs": {"url": "https://mcp.example.test", "headers": {"X-Test": "test-credential-content"}}
             }
-            change = {"revision": "b" * 64, "generation": 2, "proof": "receipt", "access_token": "fresh"}
+            change = {
+                "revision": "b" * 64,
+                "generation": 2,
+                "proof": "receipt",
+                "credential_version": 2,
+                "access_token": "fresh",
+            }
             if published:
                 bundle.version = "1.1.0"
                 change.update(agent_version=bundle.version, revision=published_revision(bundle.version, 2))
@@ -204,7 +210,7 @@ async def test_reload_preserves_gateway_rebinds_proxy_and_registers_after_apply(
     monkeypatch.setattr(runner, "wait_for_gateway", AsyncMock())
     monkeypatch.setattr(runner, "recover_stale_gateway_lock", AsyncMock(return_value="clean_start"))
     monkeypatch.setattr(runner._LAUNCHER, "serve_resident", register)
-    await runner.supervise(settings, None, "openclaw", None, model_proxy=proxy, credential_store=store)
+    await runner.supervise(settings, "openclaw", None, model_proxy=proxy, credential_store=store)
     expected = {"reload_proof": "receipt"}
     if missing:
         expected["reload_failed"] = True

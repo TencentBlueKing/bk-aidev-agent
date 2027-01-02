@@ -15,7 +15,7 @@ from aidev_agent_adapter.services import adapter as adapter_service
 from aidev_agent_adapter.services.adapter import Adapter
 from aidev_agent_adapter.services.journal import Journal
 from aidev_agent_adapter.services.proxies import ModelRoute, serve_model_proxy
-from aidev_agent_adapter.telemetry.hermes_tools import ToolExecutionSpans
+from aidev_agent_adapter.telemetry.acp_tools import ToolExecutionSpans
 from aidev_agent_adapter.telemetry.otel import RelaySpanProcessor, _engine_span
 from opentelemetry import context as otel_context
 from opentelemetry import trace

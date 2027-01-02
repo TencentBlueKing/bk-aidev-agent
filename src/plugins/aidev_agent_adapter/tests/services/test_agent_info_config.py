@@ -188,8 +188,8 @@ async def test_agent_info_trace_credentials_stay_out_of_bundle(tmp_path, version
         await client.close()
 
 
-async def test_preview_config_auth_failure_clears_previous_trace_targets(tmp_path, monkeypatch):
-    """同一客户端先获取多目标配置，随后切换至拒绝访问的 preview_config 时，必须同步清空单目标与多目标。"""
+async def test_agent_info_auth_failure_clears_previous_trace_targets(tmp_path, monkeypatch):
+    """同一客户端先获取多目标配置，随后访问被拒绝 时，必须同步清空单目标与多目标。"""
     monkeypatch.delenv("BKAI_AGENT_OTEL_EXPORTER_TYPE", raising=False)
     raw = base64.b64encode(
         json.dumps(
@@ -217,17 +217,17 @@ async def test_preview_config_auth_failure_clears_previous_trace_targets(tmp_pat
         assert client.trace_target is not None
         assert len(client.trace_targets) == 2
 
-        client.preview_config = {"allowed_access": False, "agent_code": settings.agent_app_code}
+        data["allowed_access"] = False
         with pytest.raises(PlatformError, match="not authorized"):
             await client.fetch()
         assert client.trace_target is None
         assert client.trace_targets == ()
 
-        # 恢复有效目标后，验证 preview agent_code 不匹配同样同步清空
-        client.preview_config = None
+        # 恢复有效目标后，验证 app_code 不匹配同样同步清空
+        data["allowed_access"] = True
         await client.fetch()
         assert len(client.trace_targets) == 2
-        client.preview_config = {"allowed_access": True, "agent_code": "other-agent"}
+        data["app_code"] = "other-agent"
         with pytest.raises(PlatformError, match="identity mismatch"):
             await client.fetch()
         assert client.trace_target is None
@@ -285,7 +285,7 @@ async def test_mounted_startup_records_kernel_mount_flag_before_config_fetch(tmp
     monkeypatch.setattr(PlatformClient, "fetch", fetch)
     try:
         with pytest.raises(PlatformError, match="test config fetch"):
-            await runner.prepare_generation(None, _build_settings(tmp_path), None, "openclaw")
+            await runner.prepare_generation(None, _build_settings(tmp_path), "openclaw")
         fetch.assert_awaited_once()
         (sync,) = exporter.get_finished_spans()
         assert sync.name == "adapter.config.sync"
@@ -394,23 +394,29 @@ async def test_agent_info_sync_keeps_previous_generation_when_download_is_invali
         await client.close()
 
 
-async def test_supervise_agent_info_reload_clears_preview_and_fetches_draft_again(tmp_path, monkeypatch):
+async def test_supervise_agent_info_reload_fetches_draft_again(tmp_path, monkeypatch):
     settings = _build_settings(tmp_path, version="draft", ephemeral_state=True)
     second = "b" * 64
-    seen_previews: list[dict | None] = []
+    generations: list[int] = []
 
-    async def fake_run_generation(profile, preview, binary, prompt, receipt, carrier, *, checkpoint, restore):
-        seen_previews.append(preview)
+    async def fake_run_generation(profile, binary, prompt, receipt, carrier, *, checkpoint, restore):
+        generations.append(profile.generation)
         change = (
-            {"revision": second, "generation": 200, "mcp": {}, "proof": "reload-proof", "access_token": "fresh-token"}
-            if len(seen_previews) == 1
+            {
+                "revision": second,
+                "generation": 200,
+                "credential_version": 2,
+                "proof": "reload-proof",
+                "access_token": "fresh-token",
+            }
+            if len(generations) == 1
             else None
         )
         return change, SimpleNamespace(checkpoint=checkpoint)
 
     monkeypatch.setattr(runner, "run_generation", AsyncMock(side_effect=fake_run_generation))
-    await runner.supervise(settings, None, "openclaw", None)
-    assert seen_previews == [None, None]
+    await runner.supervise(settings, "openclaw", None)
+    assert len(generations) == 2 and generations[1] > generations[0]
 
 
 async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(tmp_path, monkeypatch):
@@ -421,7 +427,6 @@ async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(t
 
     async def generation(
         settings,
-        preview,
         binary,
         prompt,
         receipt,
@@ -434,9 +439,13 @@ async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(t
     ):
         calls.append(settings.generation)
         if len(calls) == 1:
-            return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}, SimpleNamespace(
-                checkpoint=checkpoint
-            )
+            return {
+                "revision": "b" * 64,
+                "generation": 2,
+                "credential_version": 2,
+                "access_token": "fresh",
+                "proof": "proof",
+            }, SimpleNamespace(checkpoint=checkpoint)
         if settings.generation == 2:
             assert "AIDEV_MCP_0_HEADER_0" not in settings.engine_env
             raise ValueError("invalid new configuration")
@@ -452,7 +461,7 @@ async def test_openclaw_rollback_keeps_rotated_credential_and_old_snapshot_env(t
 
     monkeypatch.setattr(runner, "run_generation", generation)
     store = CredentialStore("before")
-    await runner.supervise(profile, None, "openclaw", None, credential_store=store)
+    await runner.supervise(profile, "openclaw", None, credential_store=store)
     assert calls == [1, 2, 1]
     assert store.token == "fresh"
 
@@ -504,7 +513,7 @@ async def test_openclaw_run_routes_model_through_local_proxy_without_engine_cred
 
     captured = {}
 
-    async def fake_supervise(settings, preview, binary, prompt, *, model_proxy=None, credential_store=None):
+    async def fake_supervise(settings, binary, prompt, *, model_proxy=None, credential_store=None):
         captured["engine_env"] = dict(settings.engine_env)
         captured["provider"] = dict(settings.native_config["models"]["providers"]["bkaidev"])
         captured["proxy"] = model_proxy

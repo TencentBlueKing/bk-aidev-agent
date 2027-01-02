@@ -13,12 +13,12 @@ from .mcp_proxy import runtime_mcp_config
 from .otel_plugin import SOCKET_ENV
 from .resident import HermesGateway
 from ..acp import ACPRuntime
-from ...packages import handoff_v1
 from ...packages.storage import engine_writable_directory
+from ...runtimes import resources
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute
 from ...services.tool_runtime import DiscoveryTracker
+from ...telemetry.acp_tools import ToolExecutionSpans
 from ...telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
-from ...telemetry.hermes_tools import HermesToolSpans
 from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ tracer = trace.get_tracer(__name__)
 @dataclass
 class HermesTurn:
     parent: context.Context
-    tools: HermesToolSpans
+    tools: ToolExecutionSpans
     model: HermesModelSpans
     affinity: str | None = None
 
@@ -74,7 +74,7 @@ class HermesACP(ACPRuntime):
             env["TMPDIR"] = str(tmp_dir)
             env["XDG_CACHE_HOME"] = str(cache_dir)
             try:
-                receiver = stack.enter_context(hermes_model_receiver(self._observe_model, self._associate_affinity))
+                receiver = stack.enter_context(hermes_model_receiver(self._associate_affinity))
             except (OSError, NotImplementedError) as exc:
                 logger.warning("Hermes model telemetry unavailable: error=%s", type(exc).__name__)
             else:
@@ -86,14 +86,14 @@ class HermesACP(ACPRuntime):
             try:
                 if settings.hermes_gateway_command:
                     env.pop("HERMES_TUI_GATEWAY_URL", None)
-                    state = handoff_v1.current()
-                    if state is not None and settings.config_source == "agent_info":
+                    state = resources.current()
+                    if state is not None:
                         if state.gateway is None:
                             state.gateway = HermesGateway()
                             state.stack.push_async_callback(state.gateway.close)
                         gateway = await state.gateway.prepare(settings.hermes_gateway_command, home, cwd, env, snapshot)
                     else:
-                        if settings.config_source == "agent_info" and (home / "state.db").is_file():
+                        if (home / "state.db").is_file():
                             await refresh_prompts(settings.hermes_gateway_command[0], cwd, env)
                         gateway = await stack.enter_async_context(
                             managed_gateway(settings.hermes_gateway_command, home=home, cwd=cwd, environment=env)
@@ -123,7 +123,7 @@ class HermesACP(ACPRuntime):
         )
 
     async def after_session_load(self, connection, session_id, response, settings, snapshot) -> None:
-        if not (settings.platform_model or settings.hermes_platform_model) or not snapshot.model_code:
+        if not (settings.platform_model) or not snapshot.model_code:
             return
         # Hermes 的 session/load 恢复持久化模型，可能覆盖新 config.yaml 的默认值。
         # 保持回环代理的模型白名单不变，只请求平台指定的 provider 和模型。
@@ -140,7 +140,7 @@ class HermesACP(ACPRuntime):
     @contextmanager
     def turn(self, session):
         parent = context.get_current()
-        active = HermesTurn(parent, HermesToolSpans(parent), HermesModelSpans(parent))
+        active = HermesTurn(parent, ToolExecutionSpans(parent, engine="hermes"), HermesModelSpans(parent))
         self.turns[session] = active
         try:
             yield
@@ -162,13 +162,6 @@ class HermesACP(ACPRuntime):
                 active.tools.observe(update)
             except Exception as exc:
                 logger.warning("Hermes tool telemetry failed: error=%s", type(exc).__name__)
-
-    def _observe_model(self, session, attempt, start_ns, end_ns, failed):
-        if active := self.turns.get(session):
-            try:
-                active.model.observe(attempt, start_ns, end_ns, failed)
-            except Exception as exc:
-                logger.warning("Hermes model telemetry failed: error=%s", type(exc).__name__)
 
     def _associate_affinity(self, session, affinity, started):
         active = self.turns.get(session)

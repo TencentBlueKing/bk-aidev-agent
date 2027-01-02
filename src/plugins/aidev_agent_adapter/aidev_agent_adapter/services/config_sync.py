@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import shutil
 import stat
 import tempfile
@@ -15,7 +14,6 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
 from opentelemetry import trace
 
 from .builtin_mcp import BUILTIN_NAME, BuiltinRoute
@@ -180,18 +178,6 @@ class ConfigSynchronizer:
         if any(parent.is_symlink() for parent in root.absolute().parents):
             raise ValueError("symlinked configuration parent is not allowed")
         excluded = set() if self.direct_layout else set(all_runtime_subdirs())
-        if self.mounted_layout and self.direct_layout and not root.is_symlink():
-            # 旧 .revisions 布局由 _install_agent_files 在锁内整体替换。
-            # 不沿链接收回权限，也不允许任意目标混入白名单。
-            legacy = root / ".revisions"
-            if not legacy.is_symlink() and legacy.is_dir():
-                links = {
-                    name
-                    for name in self._mounted_names()
-                    if (root / name).is_symlink() and (root / name).readlink() == Path(".revisions/current") / name
-                }
-                if links:
-                    excluded.update(links | {".revisions"})
         reclaim_adapter_directory(root, exclude_names=excluded)
         self.root = private_directory(root)
         self._lock = asyncio.Lock()
@@ -214,26 +200,10 @@ class ConfigSynchronizer:
                         raise ValueError("configuration identity mismatch; use a separate instance directory")
                 else:
                     write_private(owner, json.dumps({"identity": self.settings.identity}))
-                shared = None if self.settings.config_source == "agent_info" else self._shared_workspace()
-                if self.settings.source_revision and self.settings.config_source != "agent_info":
-                    manifest = yaml.safe_load((shared / "agent.yaml").read_text(encoding="utf-8"))
-                    private = (self.platform.preview_config or {}).get("mcp_server_config") or {}
-                    public = json.loads((shared / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
-                    servers = private.get("mcpServers") or {}
-                    if public.keys() != servers.keys() or any(
-                        public[name]["url"] != servers[name].get("url") for name in public
-                    ):
-                        raise PlatformError("MCP configuration does not match resource revision")
-                    self.platform.preview_config = {
-                        "allowed_access": True,
-                        "agent_code": self.settings.agent_app_code,
-                        "prompt_setting": {**manifest["model"], "content": []},
-                        "mcp_server_config": private,
-                    }
                 bundle = await self.platform.fetch()
                 packages: list[tuple[dict, bytes]] = []
                 volume_skills: list[tuple[dict, Path, str]] = []
-                if self.settings.config_source == "agent_info" and bundle.skills:
+                if bundle.skills:
                     with tempfile.TemporaryDirectory(prefix=".skills-", dir=self.root) as scratch:
                         volume_skills = await self._resolve_volume_skills(bundle.skills, Path(scratch))
                         if self.settings._effective_config:
@@ -246,10 +216,8 @@ class ConfigSynchronizer:
                                     )
                             except TimeoutError:
                                 self.settings._effective_config = None
-                        return self._publish(bundle, packages, shared, volume_skills)
-                if self.settings.config_source != "agent_info" and (not self.mounted_layout or shared is None):
-                    packages = [(skill, await self.platform.download(skill)) for skill in bundle.skills]
-                return self._publish(bundle, packages, shared, volume_skills)
+                        return self._publish(bundle, packages, volume_skills)
+                return self._publish(bundle, packages, volume_skills)
 
     async def _resolve_volume_skills(self, skills: list[dict[str, Any]], scratch: Path) -> list[tuple[dict, Path, str]]:
         """优先读取只读卷中的最新版本目录（skills/<skill_code>/）；不可见时直接从下载接口安装最新版本。"""
@@ -368,47 +336,10 @@ class ConfigSynchronizer:
         except FileNotFoundError:
             return False
 
-    def _shared_workspace(self) -> Path | None:
-        root = AGENT_VOLUME
-        if self.settings.source_revision:
-            root = root / "preview"
-            shared = (root / "revisions" / self.settings.source_revision).resolve(strict=True)
-            if shared.name != self.settings.source_revision:
-                raise PlatformError("unexpected preview resource revision")
-        elif self.settings.mounted_storage and self.platform.preview_config is None:
-            shared = (root / "current").resolve(strict=True)
-        else:
-            return None
-        if shared.parent != root / "revisions" or not re.fullmatch(r"[a-f0-9]{64}", shared.name):
-            raise PlatformError("invalid platform resource revision")
-        if self.settings.source_revision:
-            digest = hashlib.sha256()
-            for entry in sorted(shared.rglob("*")):
-                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
-                    raise PlatformError("invalid entry in pinned agent revision")
-                checksum = None
-                if entry.is_file():
-                    with entry.open("rb") as stream:
-                        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-                digest.update(
-                    json.dumps([entry.relative_to(shared).as_posix(), checksum, entry.stat().st_mode & 0o777]).encode()
-                )
-            if digest.hexdigest() != self.settings.source_revision:
-                raise PlatformError("agent revision checksum mismatch")
-        manifest = yaml.safe_load((shared / "agent.yaml").read_text(encoding="utf-8"))
-        if (manifest["tenant_id"], manifest["agent_code"], manifest["version"]) != (
-            self.settings.tenant_id,
-            self.settings.agent_code,
-            self.settings.version,
-        ):
-            raise PlatformError("platform resource revision belongs to a different agent or version")
-        return shared
-
     def _compute_revision(
         self,
         bundle: Bundle,
         packages: list[tuple[dict, bytes]],
-        shared: Path | None,
         volume_skills: list[tuple[dict, Path, str]] | None = None,
     ) -> str:
         # Avoid storing signed artifact URLs or plaintext tokens in metadata or fingerprint; archive digest suffices.
@@ -432,8 +363,6 @@ class ConfigSynchronizer:
             identity["volume_skills"] = [
                 (s.get("id"), s["version"], s["skill_code"], digest) for s, _path, digest in volume_skills
             ]
-        if shared:
-            identity["resource_revision"] = shared.name
         if bundle.model_code:
             identity["model"] = [self.settings.openclaw_model_provider, bundle.model_code]
         if bundle.runtime_generation is not None:
@@ -455,14 +384,13 @@ class ConfigSynchronizer:
         self,
         bundle: Bundle,
         packages: list[tuple[dict, bytes]],
-        shared: Path | None,
         volume_skills: list[tuple[dict, Path, str]] | None = None,
     ) -> Snapshot:
         stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
         try:
-            revision = self._compute_revision(bundle, packages, shared, volume_skills)
+            revision = self._compute_revision(bundle, packages, volume_skills)
             final = self.root if self.direct_layout else self.root / revision
-            self._render(stage, final, bundle, packages, shared, volume_skills or [])
+            self._render(stage, final, bundle, packages, volume_skills or [])
             write_private(
                 stage / "manifest.json",
                 json.dumps(
@@ -563,25 +491,9 @@ class ConfigSynchronizer:
     def _install_agent_files(self, stage: Path) -> None:
         """Replace just the managed entries under the sync lock. Keep the old files until commit."""
         names = self._mounted_names()
-        revisions = self.root / ".revisions"
-        if self.mounted_layout and (revisions.exists() or revisions.is_symlink()):
-            # Only retire the layout installed by the previous adapter image.
-            if (
-                revisions.is_symlink()
-                or not revisions.is_dir()
-                or not any(
-                    (self.root / name).is_symlink()
-                    and (self.root / name).readlink() == Path(".revisions/current") / name
-                    for name in names
-                )
-            ):
-                raise ValueError("unexpected legacy agent configuration directory")
-            names.append(".revisions")
         for name in names:
             target = self.root / name
-            if target.is_symlink() and (
-                ".revisions" not in names or target.readlink() != Path(".revisions/current") / name
-            ):
+            if target.is_symlink():
                 raise ValueError("unexpected symlink in managed agent configuration")
         with tempfile.TemporaryDirectory(prefix=".previous-", dir=self.root) as tmp:
             backup = Path(tmp)
@@ -704,20 +616,13 @@ class ConfigSynchronizer:
         final: Path,
         bundle: Bundle,
         packages: list[tuple[dict, bytes]],
-        shared: Path | None,
         volume_skills: list[tuple[dict, Path, str]] | None = None,
     ) -> None:
         if self.mounted_layout:
-            if shared is not None:
-                for name in self.spec.mounted_resources:
-                    self._copy_published_resource(shared / name, stage / name)
-                if not (stage / "SOUL.md").exists():
-                    self._copy_published_resource(shared / "AGENTS.md", stage / "SOUL.md")
-            else:
-                if bundle.prompt and bundle.prompt.strip():
-                    write_private(stage / "SOUL.md", bundle.prompt)
-                (stage / "skills").mkdir(mode=0o700, exist_ok=True)
-                (stage / "plugins").mkdir(mode=0o700, exist_ok=True)
+            if bundle.prompt and bundle.prompt.strip():
+                write_private(stage / "SOUL.md", bundle.prompt)
+            (stage / "skills").mkdir(mode=0o700, exist_ok=True)
+            (stage / "plugins").mkdir(mode=0o700, exist_ok=True)
             skills_dir = stage / "skills"
         else:
             if not self.direct_layout:
@@ -743,7 +648,7 @@ class ConfigSynchronizer:
             # 启动引擎时与其他代理路由一起换成随机回环 URL，快照不保存可访问的端点。
             definitions[BUILTIN_NAME] = {"url": "https://aidev-runtime.invalid/mcp"}
         servers = self.spec.render_mcp(definitions)
-        self.spec.render_config(stage, final, self.settings, bundle, servers, shared)
+        self.spec.render_config(stage, final, self.settings, bundle, servers, None)
 
     @classmethod
     def _copy_published_resource(cls, source: Path, target: Path) -> None:

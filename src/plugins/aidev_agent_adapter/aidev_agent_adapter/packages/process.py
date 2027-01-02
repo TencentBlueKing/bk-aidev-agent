@@ -12,6 +12,8 @@ from typing import Any
 
 from acp.transports import default_environment
 
+from .runtime_log import record
+
 _STDERR_READ_CHUNK = 4096
 _STDERR_MAX_BYTES = 8192
 _STDERR_SAFE_SIGNATURES: tuple[tuple[str, str], ...] = (
@@ -56,6 +58,7 @@ class BoundedStderrCollector:
             while chunk := await self._stream.read(_STDERR_READ_CHUNK):
                 self.total_bytes += len(chunk)
                 self._scan_hint(chunk)
+                record("stderr", component="engine", error=self._hint)
                 if len(chunk) >= self._max_bytes:
                     self._buffer = bytearray(chunk[-self._max_bytes :])
                     self.truncated = True

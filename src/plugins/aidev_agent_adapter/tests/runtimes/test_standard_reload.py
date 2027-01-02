@@ -73,7 +73,13 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
             _assert_model_input(adapter.snapshot, False)
             if settings.engine == "hermes":
                 assert proxy.route.expected_prompt == "before"
-            return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}
+            return {
+                "revision": "b" * 64,
+                "generation": 2,
+                "credential_version": 2,
+                "access_token": "fresh",
+                "proof": "proof",
+            }
         assert kwargs["receipt"] == {"reload_proof": "proof"}
         assert proxy.route.model == "two"
         if settings.engine == "hermes":
@@ -88,7 +94,7 @@ async def test_standard_reload_switches_snapshot_after_drain(settings, monkeypat
 
     monkeypatch.setattr(launcher, "create_adapter", connect)
     monkeypatch.setattr(launcher, "serve_resident", register)
-    await launcher.supervise_standard(settings, None, proxy, None, credential_store=CredentialStore("initial"))
+    await launcher.supervise_standard(settings, proxy, None, credential_store=CredentialStore("initial"))
     assert transitions == [("start", 1), ("stop", 1), ("start", 2), ("stop", 2)]
     assert proxy.route is None
 
@@ -129,13 +135,19 @@ async def test_rollback_failure_logs_stage_and_generations_before_exiting(settin
         yield SimpleNamespace(ready=ready, snapshot=snapshot, runtime=Mock())
 
     async def register(adapter, **kwargs):
-        return {"revision": "b" * 64, "generation": 2, "access_token": "fresh", "proof": "proof"}
+        return {
+            "revision": "b" * 64,
+            "generation": 2,
+            "credential_version": 2,
+            "access_token": "fresh",
+            "proof": "proof",
+        }
 
     monkeypatch.setattr(launcher, "create_adapter", connect)
     monkeypatch.setattr(launcher, "serve_resident", register)
 
     with caplog.at_level("WARNING"), pytest.raises(PlatformAPIError) as exc_info:
-        await launcher.supervise_standard(settings, None, proxy, None, credential_store=CredentialStore("initial"))
+        await launcher.supervise_standard(settings, proxy, None, credential_store=CredentialStore("initial"))
     assert exc_info.value.status_code == 409
     assert ready_calls == 2
     assert (

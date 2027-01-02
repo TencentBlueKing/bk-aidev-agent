@@ -37,7 +37,7 @@ from pydantic import SecretStr
 @pytest.mark.parametrize("vision", [True, False])
 async def test_hermes_platform_profile_renders_bound_model_without_credentials(settings, vision):
     settings.engine = "hermes"
-    settings.hermes_platform_model = True
+    settings.platform_model = True
     settings.config_source = "agent_info"
     settings.native_config["model"] = {
         "provider": "custom",
@@ -150,7 +150,7 @@ async def test_hermes_reload_restores_the_prepared_snapshot_without_refetch(sett
     monkeypatch.setattr(PlatformAPI, "agent_info", check)
     prepare_calls, calls = [], []
 
-    async def prepare(selected, preview):
+    async def prepare(selected):
         prepare_calls.append(selected.generation)
         if selected.generation == 2:
             raise ValueError("missing new configuration")
@@ -165,12 +165,18 @@ async def test_hermes_reload_restores_the_prepared_snapshot_without_refetch(sett
             )
         calls.append((selected.generation, prepared.snapshot.path, dict(receipt)))
         if len(calls) == 1:
-            return {"revision": "b" * 64, "generation": 2, "access_token": "next", "proof": "proof"}
+            return {
+                "revision": "b" * 64,
+                "generation": 2,
+                "access_token": "next",
+                "credential_version": 2,
+                "proof": "proof",
+            }
         return None
 
     monkeypatch.setattr(runner, "_prepare", prepare)
     monkeypatch.setattr(runner, "_generation", generation)
-    await runner.supervise(settings, None, None, None)
+    await runner.supervise(settings, None, None)
     check.assert_awaited_once_with(settings.agent_app_code, settings.version)
     assert (settings.root / "current").resolve() == old
     assert prepare_calls == [1, 2]

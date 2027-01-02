@@ -109,28 +109,6 @@ def test_engine_driver_capabilities_and_hooks(tmp_path):
     assert pi.requires_mcp_proxy(selected_mcp) is True
     assert pi.requires_mcp_proxy(disabled_mcp) is False
 
-    # Handoff 接管钩子
-    assert openclaw.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is True
-    assert openclaw.should_enable_handoff({}, {}) is False
-    assert hermes.should_enable_handoff({}, {"SANDBOX_ID": "sb-1", "AIDEV_HERMES_MANAGED_GATEWAY": "1"}) is True
-    assert hermes.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is False
-    assert opencode.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is False
-    assert pi.should_enable_handoff({}, {"SANDBOX_ID": "sb-1"}) is False
-
-    with pytest.raises(ValueError, match="resident handoff"):
-        opencode.adopt_handoff_gateway({})
-    with pytest.raises(ValueError, match="resident handoff"):
-        pi.adopt_handoff_gateway({})
-
-    pkg = tmp_path / "aidev_agent_adapter"
-    (pkg / "packages").mkdir(parents=True)
-    (pkg / "packages" / "handoff_v1.py").touch()
-    assert openclaw.is_handoff_target_compatible(None, pkg) is True
-    assert hermes.is_handoff_target_compatible(None, pkg) is False
-    (pkg / "runtimes" / "hermes").mkdir(parents=True)
-    (pkg / "runtimes" / "hermes" / "resident.py").touch()
-    assert hermes.is_handoff_target_compatible(None, pkg) is True
-
 
 def test_runtime_subdirs_aggregated_from_all_drivers():
     expected = COMMON_RUNTIME_SUBDIRS | {

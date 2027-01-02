@@ -40,8 +40,6 @@ async def test_platform_to_native_profile(settings, platform, engine):
         assert (plugin / "__init__.py").is_file()
         assert yaml.safe_load((plugin / "plugin.yaml").read_text())["provides_hooks"] == [
             "pre_api_request",
-            "post_api_request",
-            "api_request_error",
         ]
     assert servers["docs"]["toolFilter" if engine == "openclaw" else "tools"]["include"] == ["search"]
     assert (settings.root / "current").resolve() == snapshot.path

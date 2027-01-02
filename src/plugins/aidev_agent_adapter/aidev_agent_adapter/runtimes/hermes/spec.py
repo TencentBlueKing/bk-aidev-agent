@@ -21,8 +21,8 @@ _PLUGIN_SOURCE = Path(__file__).with_name("otel_plugin.py").read_bytes()
 _PLUGIN_MANIFEST = {
     "name": PLUGIN_NAME,
     "version": "1.0.0",
-    "description": "AIDev provider attempt observer",
-    "provides_hooks": ["pre_api_request", "post_api_request", "api_request_error"],
+    "description": "AIDev pre-request observer",
+    "provides_hooks": ["pre_api_request"],
 }
 _HERMES_OFFLINE_DEFAULTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("model_catalog",), {"enabled": False}),
@@ -98,7 +98,7 @@ class HermesSpec(RuntimeSpec):
             name: {key: value for key, value in server.items() if key != "headers"}
             for name, server in mcp_servers.items()
         }
-        if settings.platform_model or settings.hermes_platform_model:
+        if settings.platform_model:
             if not bundle.model_code:
                 raise ValueError("Hermes requires a bound platform model")
             model_section = config.get("model")

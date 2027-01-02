@@ -153,9 +153,12 @@ async def test_no_fallback_for_unbound_or_user_selection(settings, fallback, sel
         seen.append(json.loads(request.content)["model"])
         return httpx.Response(503)
 
-    async with proxy_client(settings, handler, fallback=fallback, selected=selected) as client:
-        assert (await client.post("chat/completions", json={"model": "backup"})).status_code == 403
-        r = await client.post("chat/completions", json={"model": "primary", "fallback_model": "arbitrary"})
+    tracer = TracerProvider().get_tracer(__name__)
+    with tracer.start_as_current_span("agent.execution") as span:
+        parent = trace.set_span_in_context(span) if selected else None
+        async with proxy_client(settings, handler, fallback=fallback, selected=selected, parent=parent) as client:
+            assert (await client.post("chat/completions", json={"model": "backup"})).status_code == 403
+            r = await client.post("chat/completions", json={"model": "primary", "fallback_model": "arbitrary"})
     assert seen == [selected or "primary"] and r.status_code == 503
 
 

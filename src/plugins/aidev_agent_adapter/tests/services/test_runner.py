@@ -3,9 +3,11 @@ import json
 import ssl
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aidev_agent_adapter.services import runner as runner_module
+from aidev_agent_adapter.services.proxies.credentials import CredentialStore
 from aidev_agent_adapter.services.runner import send_frame, serve_runner
 from aidev_agent_adapter.telemetry import otel
 from opentelemetry.sdk.trace import TracerProvider
@@ -18,11 +20,7 @@ from websockets.frames import Close
 from websockets.http11 import Response
 
 
-async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_path, monkeypatch):
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(runner_module.trace, "get_tracer", provider.get_tracer)
+def _tls(tmp_path, monkeypatch):
     cert = tmp_path / "localhost.pem"
     key = tmp_path / "localhost.key"
     subprocess.run(
@@ -51,15 +49,23 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
     monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
+    return tls
+
+
+async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_path, monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(runner_module.trace, "get_tracer", provider.get_tracer)
+    tls = _tls(tmp_path, monkeypatch)
     ticket = tmp_path / "ticket"
     ticket.write_text("runner-test")
     connections = asyncio.Queue()
 
     async def accept(ws):
-        assert ws.request.headers["X-Bk-Tenant-Id"] == adapter.settings.tenant_id
-        assert (
-            ws.request.headers["X-Bkapi-Authorization"] == adapter.settings.gateway_headers()["X-Bkapi-Authorization"]
-        )
+        assert ws.request.headers["X-Runner-Ticket"] == "runner-test"
+        assert "X-Bkapi-Authorization" not in ws.request.headers
+        assert "X-Bk-Tenant-Id" not in ws.request.headers
         await connections.put(ws)
         await ws.wait_closed()
 
@@ -79,10 +85,8 @@ async def test_runner_opens_session_and_resumes_on_separate_socket(adapter, tmp_
                     "type": "runner.register",
                     "sandbox_id": "instance",
                     "session_multiplex": True,
-                    "adapter_version": runner_module.upgrade.CURRENT_VERSION,
-                    "combined_update": True,
+                    "adapter_version": runner_module.versions.CURRENT_VERSION,
                     "agent_version": "1.0.0",
-                    "ticket": "runner-test",
                     "gateway_ready_ms": 1234,
                 }
                 await send_frame(control, "runner.ready", epoch=1, session_multiplex=True)
@@ -212,6 +216,8 @@ async def test_runner_relays_spans_only_when_channel_supports_it(tmp_path, monke
 async def test_runner_exits_on_registration_policy_rejection(adapter, tmp_path, monkeypatch):
     monkeypatch.setenv("AIDEV_UPGRADE_PREPARED_NS", "1000000")
     monkeypatch.setenv("AIDEV_UPGRADE_EXEC_NS", "2000000")
+
+    (tmp_path / "ticket").write_text("fixture")
 
     class Rejected:
         async def __aenter__(self):
@@ -591,11 +597,6 @@ async def test_runner_reconnect_reports_reconnect_ms_after_disconnect(adapter, t
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("ws://channel.example/runner", ("channel.example", 80)),
-        ("ws://channel.example:80/runner", ("channel.example", 80)),
-        ("ws://channel.example:8080/runner", ("channel.example", 8080)),
-        ("WS://Channel.Example/runner", ("channel.example", 80)),
-        ("ws://[2001:db8::1]/runner", ("2001:db8::1", 80)),
         ("wss://channel.example/runner", ("channel.example", 443)),
         ("wss://channel.example:443/runner", ("channel.example", 443)),
         ("wss://channel.example:8443/runner", ("channel.example", 8443)),
@@ -603,7 +604,7 @@ async def test_runner_reconnect_reports_reconnect_ms_after_disconnect(adapter, t
         ("wss://[2001:db8::1]/runner", ("2001:db8::1", 443)),
     ],
 )
-def test_runner_origin_accepts_ws_and_wss_with_default_ports(url, expected):
+def test_runner_origin_accepts_wss_with_default_ports(url, expected):
     assert runner_module.origin(url) == expected
 
 
@@ -639,46 +640,14 @@ def test_runner_origin_rejects_invalid_scheme_credentials_or_format(url):
         runner_module.origin(url)
 
 
-async def test_runner_connects_over_explicit_ws_and_multiplexes_session(adapter, tmp_path, monkeypatch, caplog):
-    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
-    ticket = tmp_path / "ticket"
-    ticket.write_text("ws-runner-ticket")
-    connections = asyncio.Queue()
-
-    async def accept(ws):
-        assert ws.request.headers["X-Bk-Tenant-Id"] == adapter.settings.tenant_id
-        assert (
-            ws.request.headers["X-Bkapi-Authorization"] == adapter.settings.gateway_headers()["X-Bkapi-Authorization"]
-        )
-        await connections.put(ws)
-        await ws.wait_closed()
-
-    with caplog.at_level("WARNING", logger=runner_module.logger.name):
-        async with serve(accept, "127.0.0.1", 0) as server:
-            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/runner"
-            task = asyncio.create_task(serve_runner(adapter, url, ticket, "ws-1"))
-            try:
-                async with asyncio.timeout(10):
-                    ws = await connections.get()
-                    register = json.loads(await ws.recv())
-                    assert register["type"] == "runner.register" and register["ticket"] == "ws-runner-ticket"
-                    await send_frame(ws, "runner.ready", epoch=1, session_multiplex=True)
-                    await send_frame(ws, "chat.submit", epoch=1, session_code="s-ws", run_id="r-ws", text="ping")
-                    while True:
-                        msg = json.loads(await ws.recv())
-                        if msg.get("type") == "session.event" and msg["event"]["type"] == "RUN_FINISHED":
-                            break
-            finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-    assert any("plaintext ws://" in record.message for record in caplog.records)
-    assert all(
-        "ws-runner-ticket" not in record.message and "127.0.0.1" not in record.message for record in caplog.records
-    )
+@pytest.mark.parametrize("url", ["ws://host/runner", "wss://host/runner?query=1"])
+async def test_no_connection_to_untrusted_url(adapter, url, monkeypatch):
+    monkeypatch.setattr(runner_module, "DirectConnection", lambda *a, **kw: pytest.fail("untrusted connection"))
+    with pytest.raises(ValueError):
+        await serve_runner(adapter, url, "fixture", "instance")
 
 
-async def test_runner_does_not_follow_redirect_on_ws(adapter, tmp_path, monkeypatch):
+async def test_runner_does_not_follow_redirect_on_wss(adapter, tmp_path, monkeypatch):
     monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
     ticket = tmp_path / "ticket"
     ticket.write_text("ws-redirect-ticket")
@@ -695,8 +664,10 @@ async def test_runner_does_not_follow_redirect_on_ws(adapter, tmp_path, monkeypa
         def redirect_request(_connection, _request):
             return Response(302, "Found", Headers([("Location", target_url)]))
 
-        async with serve(target_accept, "127.0.0.1", 0, process_request=redirect_request) as origin_server:
-            origin_url = f"ws://127.0.0.1:{origin_server.sockets[0].getsockname()[1]}/runner"
+        async with serve(
+            target_accept, "127.0.0.1", 0, ssl=_tls(tmp_path, monkeypatch), process_request=redirect_request
+        ) as origin_server:
+            origin_url = f"wss://localhost:{origin_server.sockets[0].getsockname()[1]}/runner"
             with pytest.raises(InvalidStatus) as exc_info:
                 await asyncio.wait_for(serve_runner(adapter, origin_url, ticket, "ws-redir"), 5)
             assert exc_info.value.response.status_code == 302
@@ -748,8 +719,8 @@ async def test_chat_cancel_reaches_acp_and_same_session_can_continue(adapter, tm
             if frame["type"] == "session.event" and frame["runId"] == run and frame["event"]["type"] in kinds:
                 return frame["event"]
 
-    async with serve(accept, "127.0.0.1", 0) as server:
-        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/runner"
+    async with serve(accept, "127.0.0.1", 0, ssl=_tls(tmp_path, monkeypatch)) as server:
+        url = f"wss://localhost:{server.sockets[0].getsockname()[1]}/runner"
         task = asyncio.create_task(serve_runner(adapter, url, ticket, "instance"))
         try:
             async with asyncio.timeout(8):
@@ -768,3 +739,95 @@ async def test_chat_cancel_reaches_acp_and_same_session_can_continue(adapter, tm
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_bootstrap_without_user_identity_waits_for_business_credential(tmp_path, monkeypatch, valid):
+    store = CredentialStore()
+    captured = []
+
+    async def accept(ws):
+        captured.append((ws.request.headers, json.loads(await ws.recv())))
+        await send_frame(ws, "runner.waiting")
+        await send_frame(ws, "credential.refresh", version=2 if valid else 1, access_token="test-session")
+        await ws.wait_closed()
+
+    async with serve(accept, "127.0.0.1", 0, ssl=_tls(tmp_path, monkeypatch)) as server:
+        url = f"wss://localhost:{server.sockets[0].getsockname()[1]}/runner"
+        if valid:
+            await runner_module.bootstrap_credential(url, "fixture", "7", store)
+            assert store.is_current("test-session", 2)
+        else:
+            with pytest.raises(PermissionError):
+                await runner_module.bootstrap_credential(url, "fixture", "7", store)
+            assert not store.token
+    headers, frame = captured[0]
+    assert headers["X-Runner-Ticket"] == "fixture"
+    assert "X-Bkapi-Authorization" not in headers
+    assert frame == {"type": "runner.register", "sandbox_id": "7", "awaiting_credentials": True}
+
+
+async def test_bootstrap_presents_trial_before_credentials(tmp_path, monkeypatch):
+    trial = {"operation": "installed", "target": "1.2.3"}
+    monkeypatch.setattr(runner_module.lifecycle, "waiting_trial", lambda: {"trial": trial})
+    store = CredentialStore()
+    captured = []
+
+    async def accept(ws):
+        captured.append(json.loads(await ws.recv()))
+        await send_frame(ws, "runner.waiting")
+        await send_frame(ws, "credential.refresh", version=4, access_token="session-four")
+        await ws.wait_closed()
+
+    async with serve(accept, "127.0.0.1", 0, ssl=_tls(tmp_path, monkeypatch)) as server:
+        await runner_module.bootstrap_credential(
+            f"wss://localhost:{server.sockets[0].getsockname()[1]}/runner", "fixture", "7", store
+        )
+    assert captured == [dict(type="runner.register", sandbox_id="7", awaiting_credentials=True, trial=trial)]
+    assert store.version == 4
+
+
+@pytest.mark.parametrize("code", [1008, 1013])
+async def test_bootstrap_retries_only_temporary_lease(monkeypatch, code):
+    attempt = AsyncMock(side_effect=[ConnectionClosedError(Close(code, ""), None)] * 7 + [None])
+    sleep = AsyncMock()
+    monkeypatch.setattr(runner_module, "_bootstrap_once", attempt)
+    monkeypatch.setattr(runner_module.asyncio, "sleep", sleep)
+    if code == 1008:
+        with pytest.raises(ConnectionClosedError):
+            await runner_module.bootstrap_credential("url", "test", "7", None)
+        sleep.assert_not_called()
+    else:
+        await runner_module.bootstrap_credential("url", "test", "7", None)
+        assert sum(call.args[0] for call in sleep.await_args_list) >= 60
+        assert attempt.await_count == 8
+
+
+@pytest.mark.parametrize("next_version", [2, 3])
+async def test_reconnect_after_rejection_waits_for_newer_business_credential(tmp_path, monkeypatch, next_version):
+    store = CredentialStore()
+    assert store.update("rejected", version=2)
+    trial = dict(operation="same-install", epoch=4, target="1.1.0")
+    monkeypatch.setattr(runner_module.lifecycle, "waiting_trial", lambda: {"trial": trial})
+    registrations = []
+
+    async def accept(ws):
+        registrations.append(json.loads(await ws.recv()))
+        for _ in range(3):
+            await send_frame(ws, "runner.waiting")
+        await send_frame(ws, "credential.refresh", version=next_version, access_token="renewed")
+        await ws.wait_closed()
+
+    async with serve(accept, "127.0.0.1", 0, ssl=_tls(tmp_path, monkeypatch)) as server:
+        url = f"wss://localhost:{server.sockets[0].getsockname()[1]}/runner"
+        attempt = runner_module.bootstrap_credential(url, "fixture", "7", store, after_version=2)
+        if next_version == 2:
+            with pytest.raises(PermissionError):
+                await attempt
+            assert store.is_current("rejected", 2)
+        else:
+            await attempt
+            assert store.is_current("renewed", 3)
+    assert registrations == [
+        dict(type="runner.register", sandbox_id="7", awaiting_credentials=True, trial=trial, after_version=2)
+    ]

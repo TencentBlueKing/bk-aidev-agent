@@ -91,7 +91,7 @@ class Adapter(ManagedAdapter):
         self._standby_connection = None
         self._granted_snapshot_path: Path | None = None
         self._persist_sessions = bool(settings.source_revision) or (
-            settings.config_source == "agent_info" and not settings.ephemeral_state and settings.version != "draft"
+            not settings.ephemeral_state and settings.version != "draft"
         )
 
     def has_active_turn(self) -> bool:

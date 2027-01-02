@@ -32,7 +32,7 @@ async def test_failed_candidate_restarts_previous_revision_and_reports_rollback(
     change = {
         "revision": second,
         "generation": 2,
-        "mcp": {},
+        "credential_version": 2,
         "proof": "change-receipt",
         "access_token": "test-new-grant",
     }
@@ -41,7 +41,7 @@ async def test_failed_candidate_restarts_previous_revision_and_reports_rollback(
     monkeypatch.setenv("AIDEV_STARTUP_TRACEPARENT", "00-" + "1" * 32 + "-" + "2" * 16 + "-01")
     change["traceparent"] = "00-" + "3" * 32 + "-" + "4" * 16 + "-01"
 
-    async def run(profile, preview, binary, prompt, receipt, carrier, *, checkpoint, restore):
+    async def run(profile, binary, prompt, receipt, carrier, *, checkpoint, restore):
         attempts.append((profile.source_revision, dict(receipt), dict(profile.engine_env)))
         parents.append(carrier["traceparent"])
         if len(attempts) == 1:
@@ -52,7 +52,7 @@ async def test_failed_candidate_restarts_previous_revision_and_reports_rollback(
         return None, restore
 
     monkeypatch.setattr(runner, "run_generation", AsyncMock(side_effect=run))
-    await runner.supervise(settings, {}, "openclaw", None)
+    await runner.supervise(settings, "openclaw", None)
     assert [revision for revision, _, _ in attempts] == [first, second, first]
     assert "AIDEV_MCP_OLD" not in attempts[1][2]
     assert attempts[2][1] == {"reload_proof": "change-receipt", "reload_failed": True}
@@ -88,7 +88,7 @@ async def test_generation_spans_end_at_readiness_and_propagate_to_registration(s
     monkeypatch.setattr(runner, "run_runner_with_gateway", registered)
     carrier = {"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01"}
     with nullcontext() if ready else pytest.raises(RuntimeError, match="private text"):
-        await runner.run_generation(settings, {}, "openclaw", None, {}, carrier)
+        await runner.run_generation(settings, "openclaw", None, {}, carrier)
     spans = {span.name: span for span in exporter.get_finished_spans()}
     prepare = spans.pop("adapter.prepare")
     assert prepare.context.trace_id == int("1" * 32, 16)
@@ -166,7 +166,7 @@ async def test_rollback_reinstalls_applied_draft_without_fetch(settings, monkeyp
     monkeypatch.setattr(runner, "run_runner_with_gateway", registered)
     for key in ("CHANNEL_RUNNER_URL", "CHANNEL_RUNNER_TICKET_FILE", "SANDBOX_ID"):
         monkeypatch.setenv(key, "test")
-    await runner.supervise(settings, None, "openclaw", None)
+    await runner.supervise(settings, "openclaw", None)
     assert check.await_count == 3
 
 

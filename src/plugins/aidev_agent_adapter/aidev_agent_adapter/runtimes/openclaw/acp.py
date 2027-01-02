@@ -9,7 +9,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 from .gateway_client import direct_gateway_enabled, open_gateway_connection
 from ..acp import ACPRuntime
 from ...packages.turn_model import SESSION_MODEL
-from ...telemetry.hermes_tools import ToolExecutionSpans
+from ...telemetry.acp_tools import ToolExecutionSpans
 
 logger = logging.getLogger(__name__)
 _DEFAULT_GATEWAY_PORT = 18789

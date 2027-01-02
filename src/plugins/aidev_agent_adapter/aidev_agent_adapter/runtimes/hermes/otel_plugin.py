@@ -38,29 +38,6 @@ def register(ctx):
         with suppress(OverflowError, ValueError):
             send(["affinity", task_id, affinity if _short_string(affinity) else None, int(started_at * 10**9)])
 
-    def report(failed, *, task_id=None, api_request_id=None, started_at=None, ended_at=None, **_):
-        # No model ID, raw request, response, URL, error, or credential leaves Hermes.
-        if (
-            not _short_string(task_id)
-            or not _short_string(api_request_id)
-            or type(started_at) not in (int, float)
-            or type(ended_at) not in (int, float)
-        ):
-            return
-        with suppress(OverflowError, ValueError):
-            send([task_id, api_request_id, int(started_at * 10**9), int(ended_at * 10**9), failed])
-
-    def success(**kwargs):
-        report(False, **kwargs)
-
-    def failure(**kwargs):
-        report(True, **kwargs)
-
-    for hook, callback in (
-        ("pre_api_request", associate),
-        ("post_api_request", success),
-        ("api_request_error", failure),
-    ):
-        # Older Hermes versions without provider-attempt hooks still run normally.
-        with suppress(ValueError):
-            ctx.register_hook(hook, callback)
+    # 模型调用由代理记录。这里只关联当前轮次与 Gateway 的会话标识。
+    with suppress(ValueError):
+        ctx.register_hook("pre_api_request", associate)
