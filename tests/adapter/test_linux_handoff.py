@@ -25,14 +25,11 @@ class HandoffTest(unittest.TestCase):
         (meta / "METADATA").touch()
         (env / "bin").mkdir()
         (env / "bin/python").symlink_to(sys.executable)
-        for location in (run, env):
-            (location / ".digest").write_text(json.dumps("a" * 64))
+        (env / ".version").write_text(json.dumps("1.2.3"))
         (run / "manifest.json").write_text(
             json.dumps(dict(version="1.2.3", schema_version=1, launcher_contract_version=1, default_impl="python"))
         )
-        claims = dict(
-            sandbox="7", epoch=1, operation="one", launcher_contract_version=1, target="1.2.3", sha256="a" * 64
-        )
+        claims = dict(sandbox="7", epoch=1, operation="one", launcher_contract_version=1, target="1.2.3")
         (ROOT / "candidate").write_text(json.dumps(dict(claims=claims, phase="attempted")))
         cli = env / "bin/aidev-agent-adapter"
         cli.write_text("""#!/usr/local/bin/python
@@ -41,13 +38,13 @@ from pathlib import Path
 from credentials import CredentialStore
 store=CredentialStore()
 assert "AIDEV_ACCESS_TOKEN" not in os.environ and not store.token
-if store.version==1:
+assert store.version == 0
+if Path("/app/adapter/candidate").exists():
     assert store.update("fictional-2",version=2)
     assert not store.update("fictional-1",version=1)
     Path("/app/adapter/candidate").rename("/app/adapter/.upgrade.json")
     raise SystemExit(1)
-assert store.version==2
-assert not store.update("other", version=2)
+assert store.version == 0
 assert store.update("fictional-2",version=2)
 assert store.apply_reload_token("fictional-3",version=3)=="fictional-3"
 Path("/app/adapter/ready").touch()
@@ -78,44 +75,7 @@ time.sleep(30)
         self.assertNotIn(b"fictional-", output)
         self.assertTrue((ROOT / "ready").exists())
         self.assertTrue((ROOT / ".upgrade.json").exists())
-        identity, version = json.loads((ROOT / ".credential-version").read_text())
-        self.assertEqual(version, 3)
-        state = Path("/dev/shm") / ("aidev-" + identity) / "credential"
-        self.assertNotIn(b"fictional-", state.read_bytes())
-        before = (ROOT / ".credential-version").read_bytes(), state.read_bytes()
-        for bad in ("x" * 8193, "bad\nvalue", ""):
-            result = subprocess.run(
-                [sys.executable, "-I", "-B", ROOT / "launcher", "--refresh-stdin"],
-                env={"AIDEV_HANDOFF_ID": identity},
-                input=json.dumps([4, bad]).encode(),
-                capture_output=True,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(before, ((ROOT / ".credential-version").read_bytes(), state.read_bytes()))
-        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
-        self.assertNotEqual(subprocess.run(["cat", state], user=1000, capture_output=True).returncode, 0)
+        self.assertFalse((ROOT / ".credential-version").exists())
+        self.assertFalse((ROOT / ".credential-pending").exists())
         for path in Path("/app/logs").glob("*"):
             self.assertNotIn(b"fictional-", path.read_bytes())
-        check = [
-            sys.executable,
-            "-c",
-            "from recovery import restore_credential;from installer import ROOT;import os;restore_credential(ROOT);assert 'AIDEV_ACCESS_TOKEN' not in os.environ and os.environ['AIDEV_CREDENTIAL_VERSION']=='3'",
-        ]
-
-        def restore(**kw):
-            return subprocess.run(check, env=dict(settings, **kw), capture_output=True).returncode
-
-        self.assertEqual(restore(), 0)
-        self.assertNotEqual(restore(CHANNEL_RUNNER_TICKET="allocation-two"), 0)
-        pending = ROOT / ".credential-pending"
-        pending.touch()
-        self.assertNotEqual(restore(), 0)
-        pending.unlink()
-        state.chmod(0o644)
-        self.assertNotEqual(restore(), 0)
-        state.chmod(0o600)
-        state.write_text("{}")
-        self.assertNotEqual(restore(), 0)
-        state.rename(state.with_suffix(".old"))
-        state.symlink_to(state.with_suffix(".old"))
-        self.assertNotEqual(restore(), 0)

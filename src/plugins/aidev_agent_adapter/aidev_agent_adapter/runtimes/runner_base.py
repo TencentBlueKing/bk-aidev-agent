@@ -513,10 +513,12 @@ class BaseRuntimeRunner(RuntimeLauncher):
                 previous = prev_settings, prev_preview
                 receipt = {"reload_proof": change["proof"]}
 
-    async def run(self, config: Path, prompt: str | None) -> None:
+    async def run(self, config: Path | dict, prompt: str | None) -> None:
         harden_process()
         self.validate_runtime_environment()
         ticket = load_runner_ticket()
+        if isinstance(config, dict) and not ticket:
+            raise PermissionError("missing Runner Ticket")
         store = None
         if (
             prompt is None
@@ -534,7 +536,7 @@ class BaseRuntimeRunner(RuntimeLauncher):
             settings._credential_version = store.version
         else:
             settings = load_settings(config)
-        if os.environ.pop("AIDEV_UNLINK_PROFILE", None) == "1":
+        if isinstance(config, Path) and os.environ.pop("AIDEV_UNLINK_PROFILE", None) == "1":
             config.unlink(missing_ok=True)
         if settings.engine != self.engine or (prompt is not None and not prompt.strip()):
             raise ValueError(f"expected a {self.display_name} profile and a nonempty prompt")

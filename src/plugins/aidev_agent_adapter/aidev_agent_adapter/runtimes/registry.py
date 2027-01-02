@@ -47,6 +47,10 @@ async def run_from_env() -> None:
 
 
 async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
+    if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1":
+        async with progress.reporting():
+            await _launch_from_env()
+        return
     environment = os.environ.copy()
     target = os.environ.pop("AIDEV_TARGET_ADAPTER_VERSION", "")
     try:
@@ -103,20 +107,21 @@ async def _run_from_env(*, driver: EngineDriver | None = None) -> None:
 
 
 async def _launch_from_env() -> None:
-    raw_profile = os.environ.pop("AIDEV_ADAPTER_CONFIG")
-    if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1":
-        raw_profile = json.dumps(lifecycle.restore_profile(json.loads(raw_profile)))
-    raw_ticket = os.environ.pop("CHANNEL_RUNNER_TICKET")
-    store_runner_ticket(raw_ticket)
+    profile = json.loads(os.environ.pop("AIDEV_ADAPTER_CONFIG"))
+    store_runner_ticket(os.environ.pop("CHANNEL_RUNNER_TICKET"))
     os.environ.pop("CHANNEL_RUNNER_TICKET_FILE", None)
-    with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
-        profile = Path(directory) / "profile.json"
-        write_private(profile, raw_profile)
-        os.environ["AIDEV_UNLINK_PROFILE"] = "1"
-        engine = json.loads(raw_profile).get("engine")
-        launcher = get_runtime_launcher(engine)
-        try:
-            await launcher.run(profile, None)
-        finally:
-            os.environ.pop("AIDEV_UNLINK_PROFILE", None)
-            clear_runner_ticket()
+    try:
+        launcher = get_runtime_launcher(profile.get("engine"))
+        if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1":
+            await launcher.run(lifecycle.restore_profile(profile), None)
+            return
+        with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
+            path = Path(directory) / "profile.json"
+            write_private(path, json.dumps(profile))
+            os.environ["AIDEV_UNLINK_PROFILE"] = "1"
+            try:
+                await launcher.run(path, None)
+            finally:
+                os.environ.pop("AIDEV_UNLINK_PROFILE", None)
+    finally:
+        clear_runner_ticket()

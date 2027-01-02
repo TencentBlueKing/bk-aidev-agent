@@ -104,7 +104,7 @@ async def _bootstrap_once(url, ticket, sandbox_id, store, after_version):
                 frame.get("type") != "credential.refresh"
                 or type(version) is not int
                 or version <= after_version
-                or not await asyncio.to_thread(store.update, frame.get("access_token"), version=version)
+                or not store.update(frame.get("access_token"), version=version)
             ):
                 raise PermissionError("invalid business credential")
             return
@@ -143,6 +143,7 @@ class _MultiplexWriter:
         self._control: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         self._events: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=event_queue_size)
         self._wakeup = asyncio.Event()
+        self.events_pending = False
 
     async def send_control(self, kind: str, **fields: Any) -> None:
         self._control.put_nowait((kind, fields))
@@ -158,6 +159,7 @@ class _MultiplexWriter:
 
     async def send_event(self, kind: str, **fields: Any) -> None:
         await self._events.put((kind, fields))
+        self.events_pending = True
         self._wakeup.set()
 
     def restore_unsent_spans(self, pending: tuple[str, dict[str, Any]] | None = None) -> None:
@@ -186,6 +188,7 @@ class _MultiplexWriter:
                 if not self._events.empty():
                     kind, fields = self._events.get_nowait()
                     await send_frame(self._socket, kind, **fields)
+                    self.events_pending = not self._events.empty()
                     continue
                 self._wakeup.clear()
                 if self._control.empty() and self._events.empty():
@@ -240,13 +243,14 @@ async def _serve_multiplexed_runner(
     session_binding_ack: bool = False,
     on_credential_refresh: Callable[[str, int], bool] | None = None,
 ) -> dict[str, Any] | None:
-    control = lifecycle.Lifecycle(epoch, adapter)
     preparing = None
     writer = _MultiplexWriter(socket)
     writer_task = asyncio.create_task(writer.run())
     status = lifecycle.RuntimeStatus(adapter, epoch)
     senders: dict[str, asyncio.Task] = {}
     cancellations: set[asyncio.Task] = set()
+    # 发送任务入队即可能结束，最后一帧仍需等 WebSocket 写完。
+    control = lifecycle.Lifecycle(epoch, adapter, lambda: bool(senders or cancellations or writer.events_pending))
 
     # 每个连接只保留在途轮次。重连时从 Journal 重建，旧连接的确认不能跨代次生效。
     windows: dict[tuple[str, str], _EventWindow] = {}
@@ -445,7 +449,7 @@ async def _serve_multiplexed_runner(
                 token = frame.get("access_token")
                 version = frame.get("version")
                 if isinstance(token, str) and token.strip() and type(version) is int and version > 0:
-                    if not await asyncio.to_thread(on_credential_refresh, token, version):
+                    if not on_credential_refresh(token, version):
                         raise PermissionError("credential refresh rejected")
                 else:
                     raise PermissionError("invalid credential refresh frame")

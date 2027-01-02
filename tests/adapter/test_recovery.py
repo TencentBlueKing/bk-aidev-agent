@@ -9,7 +9,7 @@ from launcher import diagnostics, recovery
 @pytest.fixture
 def interrupted(tmp_path, monkeypatch):
     monkeypatch.setenv("SANDBOX_ID", "12")
-    claims = dict(sandbox="12", operation="op", epoch=1, target="1.2.3", sha256="a" * 64, launcher_contract_version=1)
+    claims = dict(sandbox="12", operation="op", epoch=1, target="1.2.3", launcher_contract_version=1)
     receipt = tmp_path / ".upgrade.json"
     receipt.write_text(json.dumps(dict(phase="attempted", claims=claims)))
     return receipt, claims
@@ -21,7 +21,6 @@ def test_switched_tree_never_reinstalls(interrupted, monkeypatch, phase):
     receipt.write_text(json.dumps(dict(phase=phase, claims=data)))
     run = receipt.parent / "run"
     run.mkdir()
-    (run / ".digest").write_text(json.dumps(data["sha256"]))
     monkeypatch.setattr(recovery, "ensure_environment", Mock())
     monkeypatch.setattr(recovery, "installed_version", lambda _: data["target"])
     install = Mock()
@@ -144,7 +143,7 @@ def test_diagnostics_truncated_and_lock_timeout(tmp_path, monkeypatch, capsys):
         diagnostics.write_line("errors.jsonl", "ignored")
 
 
-@pytest.mark.parametrize("field", ["sandbox", "epoch", "phase", "sha256", "target", "launcher_contract_version"])
+@pytest.mark.parametrize("field", ["sandbox", "epoch", "phase", "target", "launcher_contract_version"])
 def test_invalid_receipt_never_installs(interrupted, monkeypatch, field):
     receipt, claims = interrupted
     claims[field] = True if field in ("epoch", "launcher_contract_version") else "invalid"
@@ -162,12 +161,11 @@ def test_local_install_then_restart_without_gateway(interrupted, monkeypatch):
     receipt, claims = interrupted
     receipt.write_text(json.dumps(dict(phase="preparing", claims=claims)))
 
-    def install(root, archive, digest, version):
+    def install(root, archive, version):
         assert json.loads(receipt.read_bytes())["started_installs"] == 1
         assert archive.name == "1.2.3.zip" and version == claims["target"]
         stage = root / "run.next"
         stage.mkdir()
-        (stage / ".digest").write_text(json.dumps(digest))
 
     monkeypatch.setattr(recovery, "install", install)
     monkeypatch.setattr(recovery, "event", Mock())

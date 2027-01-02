@@ -13,7 +13,7 @@ from ..assets import runtime_files
 from ...packages.storage import engine_writable_directory
 from ...services.proxies import runtime_mcp_config
 from ...services.tool_runtime import DiscoveryTracker
-from ...telemetry.hermes_tools import ToolExecutionSpans
+from ...telemetry.acp_tools import ToolExecutionSpans
 
 logger = logging.getLogger(__name__)
 

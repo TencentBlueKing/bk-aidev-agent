@@ -1,15 +1,15 @@
 import asyncio
-import hashlib
 import io
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 import pytest
 from aidev_agent_adapter.runtimes import registry
+from aidev_agent_adapter.runtimes.openclaw import runner as openclaw_runner
+from aidev_agent_adapter.services import adapter_archive, runner
 from aidev_agent_adapter.services import lifecycle as lc
-from aidev_agent_adapter.services import runner
 from aidev_agent_adapter.services.adapter_archive import STARTUP
 from aidev_agent_adapter.services.session_manager import SessionManager
 
@@ -19,7 +19,7 @@ from aidev_agent_adapter.services.session_manager import SessionManager
     [(599, False, False, False), (600, False, False, True), (0, True, False, True), (700, True, True, False)],
 )
 def test_window(elapsed, immediate, busy, expected):
-    control = lc.Lifecycle(1, SimpleNamespace(can_reuse_configuration=lambda: not busy))
+    control = lc.Lifecycle(1, SimpleNamespace(can_reuse_configuration=lambda: not busy), lambda: False)
     control.candidate = {"immediate": immediate}
     assert control.due(control.idle + elapsed) == expected
 
@@ -33,8 +33,8 @@ async def test_local_switch_only_after_drain(tmp_path, monkeypatch, outcome):
     adapter = Mock()
     adapter.last_finished_at = 0
     writer = AsyncMock()
-    control = lc.Lifecycle(5, adapter)
-    await control.prepare(dict(version="2.0.0", sha256="a" * 64, immediate=True))
+    control = lc.Lifecycle(5, adapter, lambda: False)
+    await control.prepare(dict(version="2.0.0", immediate=True))
     await control.tick(writer)
     path = tmp_path / ".upgrade.json"
     assert not path.exists()
@@ -101,9 +101,9 @@ async def test_refresh_survives_lost_drain_ack(monkeypatch):
     now = [0.0]
     monkeypatch.setattr(lc, "time", SimpleNamespace(monotonic=lambda: now[0]))
     writer = SimpleNamespace(send_control=AsyncMock())
-    control = lc.Lifecycle(1, SimpleNamespace(can_reuse_configuration=lambda: True))
+    control = lc.Lifecycle(1, SimpleNamespace(can_reuse_configuration=lambda: True), lambda: False)
     assert await control.tick(writer)
-    control.candidate = {"version": "1.0.1", "sha256": "a" * 64, "immediate": True}
+    control.candidate = {"version": "1.0.1", "immediate": True}
     now[0] = 1
     assert not await control.tick(writer)
     now[0] = 61
@@ -131,11 +131,11 @@ def test_registration_boundary(identity, key, tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "ROOT", tmp_path)
     monkeypatch.setattr(lc, "engine_identity", lambda: identity)
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1" if key else "0")
-    assert bool(lc.registration()) == lc.Lifecycle(1, None).enabled == (identity and key)
+    assert bool(lc.registration()) == lc.Lifecycle(1, None, lambda: False).enabled == (identity and key)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["digest", "invalid", "valid", "network"])
+@pytest.mark.parametrize("case", ["download", "invalid", "valid", "network", "wrong_version", "bad_crc"])
 @pytest.mark.parametrize("scheme", ["http", "https"])
 async def test_prefetch_cache(case, tmp_path, monkeypatch, scheme):
     monkeypatch.setattr(lc, "ROOT", tmp_path)
@@ -147,13 +147,22 @@ async def test_prefetch_cache(case, tmp_path, monkeypatch, scheme):
             z.writestr(name, b"entry")
         z.writestr(
             "manifest.json",
-            '{"version":"9.9.9","schema_version":1,"default_impl":"python","launcher_contract_version":1}',
+            json.dumps(
+                dict(
+                    version="9.9.8" if case == "wrong_version" else "9.9.9",
+                    schema_version=1,
+                    default_impl="python",
+                    launcher_contract_version=1,
+                )
+            ),
         )
         wheel = io.BytesIO()
         with ZipFile(wheel, "w") as inner:
+            inner.writestr("pkg/", b"")
             inner.writestr("pkg/module.py", "pass")
         for name in ("python/aidev_agent_adapter-9.9.9-py3-none-any.whl", "python/deps/example-1-py3-none-any.whl"):
-            z.writestr(name, wheel.getvalue())
+            payload = wheel.getvalue()
+            z.writestr(name, payload.replace(b"pass", b"fail") if case == "bad_crc" else payload)
     data = buf.getvalue()
     if case == "invalid":
         data = b"not zip"
@@ -163,18 +172,17 @@ async def test_prefetch_cache(case, tmp_path, monkeypatch, scheme):
     response.status = 500 if case == "network" else 200
     response.read.side_effect = [data, b""]
     monkeypatch.setattr(lc, "HTTPSConnection" if scheme == "https" else "HTTPConnection", conn)
-    control = lc.Lifecycle(1, None)
+    control = lc.Lifecycle(1, None, lambda: False)
     await control.prepare(
         dict(
             version="9.9.9",
-            sha256=hashlib.sha256(data).hexdigest(),
             url=f"{scheme}://cdn.example:8080/download/pkg?token=test",
             immediate=True,
         )
     )
     assert conn.call_count == int(case != "valid")
     assert not path.with_suffix(".part").exists()
-    assert bool(control.candidate) == path.exists() == (case in ("valid", "digest"))
+    assert bool(control.candidate) == path.exists() == (case in ("valid", "download"))
     if control.candidate:
         assert path.read_bytes() == data
 
@@ -221,20 +229,31 @@ async def test_runner_control_frames(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_registry_restores_revision(tmp_path, monkeypatch):
+@pytest.mark.parametrize("engine", ["pi", "openclaw", "hermes", "opencode", "openclaw_cli"])
+async def test_registry_restores_revision(tmp_path, monkeypatch, engine):
+    direct = engine == "openclaw_cli"
+    if direct:
+        engine = "openclaw"
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
-    monkeypatch.setenv("AIDEV_ADAPTER_CONFIG", '{"engine":"pi"}')
+    monkeypatch.setenv("AIDEV_ADAPTER_CONFIG", json.dumps({"engine": engine}))
     monkeypatch.setenv("CHANNEL_RUNNER_TICKET", "test")
     monkeypatch.setattr(lc, "ROOT", tmp_path)
     lc.atomic(tmp_path / ".revision", dict(version="v3", generation=3, engine="other"))
 
     async def launch(profile, _):
-        assert json.loads(profile.read_text()) == dict(engine="pi", version="v3", generation=3)
+        assert profile == dict(engine=engine, version="v3", generation=3)
 
     monkeypatch.setattr(registry, "get_runtime_launcher", lambda engine: SimpleNamespace(run=launch))
     monkeypatch.setattr(registry, "store_runner_ticket", Mock())
     monkeypatch.setattr(registry, "clear_runner_ticket", Mock())
-    await registry._launch_from_env()
+    monkeypatch.setattr(registry.tempfile, "TemporaryDirectory", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(registry.upgrade, "should_upgrade", Mock(side_effect=AssertionError))
+    if direct:
+        monkeypatch.setattr(openclaw_runner, "harden_process", Mock())
+        monkeypatch.setattr(openclaw_runner, "run", launch)
+        await openclaw_runner.run_bootstrap()
+    else:
+        await registry._run_from_env()
 
 
 @pytest.mark.asyncio
@@ -278,13 +297,13 @@ def test_waiting_trial_proves_installed_adapter_and_keeps_receipt(tmp_path, monk
         operation="op",
         epoch=2,
         target=lc.CURRENT_VERSION,
-        sha256="a" * 64,
         launcher_contract_version=1,
         publication=dict(agent_version="v3", generation=3, revision="r"),
     )
     for sub in ("run", ".venv"):
         (tmp_path / sub).mkdir()
-        lc.atomic(tmp_path / sub / ".digest", "b" * 64 if sub == bad else claims["sha256"])
+    lc.atomic(tmp_path / "run/manifest.json", {"version": "wrong" if bad == "run" else lc.CURRENT_VERSION})
+    lc.atomic(tmp_path / ".venv/.version", "wrong" if bad == ".venv" else lc.CURRENT_VERSION)
     if bad in ("target", "sandbox"):
         claims[bad] = "wrong"
     receipt = tmp_path / ".upgrade.json"
@@ -310,3 +329,95 @@ async def test_install_notice_sent_after_local_decision_without_reply(monkeypatc
     assert json.loads(socket.send.await_args.args[0]) == dict(
         type="adapter.updating", operation="op", epoch=4, installing=True
     )
+
+
+@pytest.mark.parametrize(
+    "path,mode,data,valid",
+    [
+        ("pkg/", 0, b"", True),
+        ("pkg/", 0o040755, b"", True),
+        ("pkg/", 0o040755, b"x", False),
+        ("pkg/", 0o100644, b"", False),
+        ("pkg/", 0o120777, b"", False),
+        ("pkg", 0o040755, b"", False),
+        ("pkg//", 0, b"", False),
+        ("pkg//sub/", 0, b"", False),
+        ("pkg/../", 0, b"", False),
+        ("/pkg/", 0, b"", False),
+        ("pkg/module.py/", 0, b"", False),
+    ],
+)
+def test_wheel_directory_entries(path, mode, data, valid):
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as wheel:
+        wheel.writestr("pkg/module.py", "pass")
+        entry = ZipInfo(path)
+        entry.external_attr = (mode << 16) | 0x10
+        wheel.writestr(entry, data)
+    with ZipFile(buf) as wheel:
+        if valid:
+            adapter_archive._validate_wheel(wheel)
+        else:
+            with pytest.raises(ValueError, match="unsafe wheel"):
+                adapter_archive._validate_wheel(wheel)
+
+
+@pytest.mark.parametrize("pending", ["sender", "cancel", "writing"])
+async def test_upgrade_waits_for_session_delivery(monkeypatch, tmp_path, pending):
+    monkeypatch.setattr(lc, "ROOT", tmp_path)
+    monkeypatch.setattr(lc, "registration", lambda: {"lifecycle": 1})
+    monkeypatch.setenv("SANDBOX_ID", "7")
+    adapter = Mock(last_finished_at=0)
+    adapter.can_reuse_configuration.return_value = True
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def events(*args):
+        if pending == "sender":
+            started.set()
+            await finish.wait()
+        yield {"sequence": 1, "event": {"type": "RUN_FINISHED"}}
+
+    async def cancel(*args):
+        started.set()
+        await finish.wait()
+
+    async def send(raw):
+        if json.loads(raw)["type"] == "session.event":
+            started.set()
+            await finish.wait()
+
+    adapter.events = events
+    adapter.cancel = cancel
+    socket = AsyncMock()
+    socket.send.side_effect = send
+    kind = "chat.cancel" if pending == "cancel" else "chat.resume"
+    control = None
+    lifecycle_class = lc.Lifecycle
+
+    def capture(*args):
+        nonlocal control
+        control = lifecycle_class(*args)
+        return control
+
+    monkeypatch.setattr(lc, "Lifecycle", capture)
+    frames = asyncio.Queue()
+    socket.recv.side_effect = frames.get
+    frames.put_nowait(json.dumps(dict(type=kind, epoch=1, session_code="s", run_id="r")))
+    task = asyncio.create_task(runner._serve_multiplexed_runner(adapter, socket, 1, relay=False))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.sleep(0)
+        control.candidate = {"version": "2.0.0", "immediate": True}
+        assert not control.due(lc.time.monotonic())
+        control.pending = dict(control.candidate, operation="op")
+        assert not control.drained(dict(operation="op", drained=True))
+        assert not (tmp_path / ".upgrade.json").exists()
+        finish.set()
+        async with asyncio.timeout(2):
+            while control.busy():
+                await asyncio.sleep(0)
+        assert control.drained(dict(operation="op", drained=True))
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

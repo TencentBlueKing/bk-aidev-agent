@@ -17,8 +17,6 @@ from pydantic import SecretStr
 
 def test_restart_version_and_rejected_refresh(tmp_path, monkeypatch):
     monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
-    monkeypatch.setenv("AIDEV_HANDOFF_ID", "fake")
-    monkeypatch.setenv("AIDEV_CREDENTIAL_VERSION", "3")
     monkeypatch.setenv("AIDEV_ACCESS_TOKEN", "fictional")
     profile = tmp_path / "config"
     profile.write_text(
@@ -35,17 +33,14 @@ def test_restart_version_and_rejected_refresh(tmp_path, monkeypatch):
         )
     )
     settings = load_settings(profile)
-    assert settings._credential_version == 3
+    assert settings._credential_version == 0
     store = CredentialStore("fictional")
-    persist = Mock()
-    monkeypatch.setattr(store, "_persist_version", persist)
     refresh = BaseRuntimeRunner.make_credential_refresher(store, SimpleNamespace(settings=settings))
     assert refresh("fictional", 3)
     for token in ("x" * 8193, "界" * 3000, "\n", "bad\0value", "\ud800"):
         assert not refresh(token, 4)
         assert store.apply_reload_token(token, version=4) == "fictional"
     assert not refresh("old", 2)
-    persist.assert_not_called()
     assert store.version == settings._credential_version == 3
 
 
@@ -103,7 +98,8 @@ async def test_gateway_pipe_closed_even_when_termination_fails(monkeypatch):
     collector.return_value.close.assert_awaited_once()
 
 
-async def test_unsupervised_bootstrap_keeps_version_and_retries_expired_token(settings, tmp_path, monkeypatch):
+@pytest.mark.parametrize("managed", [True, False])
+async def test_bootstrap_keeps_version_and_retries_expired_token(settings, tmp_path, monkeypatch, managed):
     for key in ("AIDEV_ACCESS_TOKEN", "AIDEV_ADAPTER_SUPERVISED", "AIDEV_RELOAD_PROOF"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("CHANNEL_RUNNER_URL", "wss://trusted/runner")
@@ -143,6 +139,9 @@ async def test_unsupervised_bootstrap_keeps_version_and_retries_expired_token(se
         await BaseRuntimeRunner.supervise_with_checkpoints(launcher, *args, **kwargs, generation_fn=generation)
 
     launcher.run_supervisor = supervise
+    if managed:
+        monkeypatch.setenv("AIDEV_ADAPTER_SUPERVISED", "1")
+        profile = json.loads(profile.read_text())
     await BaseRuntimeRunner.run(launcher, profile, None)
     assert attempts == [(7, "expired"), (8, "fresh")]
     assert [v for v, _ in saved] == [1, 7]

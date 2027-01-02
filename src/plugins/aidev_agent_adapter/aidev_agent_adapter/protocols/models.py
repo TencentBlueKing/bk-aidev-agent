@@ -168,14 +168,9 @@ class Bundle(BaseModel):
     skills: list[dict[str, Any]] = Field(default_factory=list, repr=False)
 
 
-def load_settings(path: Path, *, session_token: str | None = None) -> Settings:
-    """从本地 JSON 配置文件加载 Settings，并从环境变量注入平台凭据。"""
-    data = json.loads(path.read_text(encoding="utf-8"))
+def load_settings(path: Path | dict, *, session_token: str | None = None) -> Settings:
+    """受管 Runner 领证后在内存校验配置，独立 CLI 仍读取文件。"""
+    data = dict(path) if isinstance(path, dict) else json.loads(path.read_text(encoding="utf-8"))
     data["access_token"] = os.environ["AIDEV_ACCESS_TOKEN"] if session_token is None else session_token
     data["app_secret"] = os.environ.get("AIDEV_APP_SECRET", "")
-    settings = Settings.model_validate(data)
-    if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1" and os.environ.get("AIDEV_HANDOFF_ID"):
-        settings._credential_version = int(os.environ["AIDEV_CREDENTIAL_VERSION"])
-        if settings._credential_version < 1:
-            raise ValueError("invalid credential version")
-    return settings
+    return Settings.model_validate(data)

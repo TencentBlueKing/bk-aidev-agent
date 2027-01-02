@@ -4,6 +4,10 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
+
+# Runtime 过滤 PYTHONPATH 后，独立测试进程仍应使用本次检出的观察插件。
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from aidev_agent_adapter.runtimes.hermes.otel_plugin import register
 
@@ -24,24 +28,9 @@ class Hooks(dict):
 def report_model_attempts(session):
     hooks = Hooks()
     register(hooks)
-    end = time.time()
-    parameters = {
-        "ended_at": end,
-        "started_at": end - 0.001,
-        "request": {"messages": ["test-only raw provider input"]},
-        "response": {"content": "test-only raw response"},
-        "error": {"message": "test-only secret"},
-        "model": "test-only model ID",
-    }
-    hooks["pre_api_request"](task_id=session, started_at=end, request=parameters["request"])
-    hooks["pre_api_request"](task_id=session, started_at=time.time())
-    hooks["post_api_request"](task_id=session, api_request_id="success", **parameters)
-    hooks["post_api_request"](task_id=session, api_request_id="success", **parameters)
-    hooks["api_request_error"](task_id=session, api_request_id="retryable", **parameters)
-    hooks["post_api_request"](task_id="foreign", api_request_id="foreign", **parameters)
-    hooks["post_api_request"](
-        task_id=session, api_request_id="old", **{**parameters, "started_at": end - 100, "ended_at": end - 99}
-    )
+    assert set(hooks) == {"pre_api_request"}
+    for started in (time.time() - 100, time.time(), time.time()):
+        hooks["pre_api_request"](task_id=session, started_at=started, request={"messages": ["test-only input"]})
 
 
 sessions = 0

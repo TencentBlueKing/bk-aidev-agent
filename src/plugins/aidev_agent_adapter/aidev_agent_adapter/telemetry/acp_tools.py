@@ -98,7 +98,7 @@ class ToolExecutionSpans:
         self,
         parent: context.Context,
         *,
-        engine: str = "hermes",
+        engine: str,
         turn_state: TurnTelemetryState | None = None,
     ):
         self._parent = parent
@@ -244,16 +244,3 @@ class ToolExecutionSpans:
                 span.end()
         self._spans.clear()
         self._names.clear()
-
-
-class HermesToolSpans(ToolExecutionSpans):
-    def __init__(
-        self,
-        parent: context.Context,
-        *,
-        turn_state: TurnTelemetryState | None = None,
-    ):
-        super().__init__(parent, engine="hermes", turn_state=turn_state)
-
-
-__all__ = ["HermesToolSpans", "ToolExecutionSpans"]

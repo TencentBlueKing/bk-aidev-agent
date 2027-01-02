@@ -21,8 +21,8 @@ _PLUGIN_SOURCE = Path(__file__).with_name("otel_plugin.py").read_bytes()
 _PLUGIN_MANIFEST = {
     "name": PLUGIN_NAME,
     "version": "1.0.0",
-    "description": "AIDev provider attempt observer",
-    "provides_hooks": ["pre_api_request", "post_api_request", "api_request_error"],
+    "description": "AIDev pre-request observer",
+    "provides_hooks": ["pre_api_request"],
 }
 _HERMES_OFFLINE_DEFAULTS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("model_catalog",), {"enabled": False}),

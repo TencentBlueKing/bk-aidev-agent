@@ -33,6 +33,7 @@ from aidev_agent_adapter.services.proxies.chat_telemetry import (
 )
 from aidev_agent_adapter.services.proxies.model_proxy import DEFAULT_SESSION_HEADER, ModelRoute, serve_model_proxy
 from aidev_agent_adapter.telemetry import otel
+from aidev_agent_adapter.telemetry.acp_tools import ToolExecutionSpans
 from aidev_agent_adapter.telemetry.engine_relay import engine_records
 from aidev_agent_adapter.telemetry.genai_contract import (
     MODEL_PROXY_SCOPE_NAME,
@@ -41,7 +42,6 @@ from aidev_agent_adapter.telemetry.genai_contract import (
     encode_tool_payload,
     redact_sensitive_text,
 )
-from aidev_agent_adapter.telemetry.hermes_tools import HermesToolSpans, ToolExecutionSpans
 from aidev_agent_adapter.telemetry.platform_otlp import PlatformTraceTarget
 from aidev_agent_adapter.telemetry.turn_context import (
     ModelToolCallRef,
@@ -403,7 +403,7 @@ def test_opencode_reverse_parallel_and_ambiguous_concurrency_isolation(monkeypat
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
 
     runtime = OpenCodeACP()
     tracer = provider.get_tracer("test")
@@ -648,7 +648,7 @@ def test_hermes_single_and_batch_wrapper_never_fabricates_model_id(monkeypatch):
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
 
     with provider.get_tracer("test").start_as_current_span("agent.run"):
         state = TurnTelemetryState(engine="hermes", run_id="rh", thread_id="th")
@@ -663,7 +663,7 @@ def test_hermes_single_and_batch_wrapper_never_fabricates_model_id(monkeypatch):
                 ),
             ]
         )
-        tools = HermesToolSpans(attach_turn_telemetry(state), turn_state=state)
+        tools = ToolExecutionSpans(attach_turn_telemetry(state), engine="hermes", turn_state=state)
         tools.observe(
             ToolCallStart(session_update="tool_call", tool_call_id="wrap_single", title="kb", status="in_progress")
         )
@@ -715,11 +715,11 @@ def test_redaction_and_structured_truncation_always_emit_standard_tool_span(monk
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
     with provider.get_tracer("test").start_as_current_span(
         "agent.execution", attributes={"aidev.engine_code": "hermes"}
     ):
-        tools = HermesToolSpans(trace.context_api.get_current())
+        tools = ToolExecutionSpans(trace.context_api.get_current(), engine="hermes")
         tools.observe(
             ToolCallStart(session_update="tool_call", tool_call_id="c1", title="x", kind="execute", status="completed")
         )
@@ -883,7 +883,7 @@ async def test_sensitive_tool_description_filtered_by_default_and_redacted_when_
             provider = TracerProvider()
             provider.add_span_processor(relay)
             monkeypatch.setattr(proxy_mod, "_TRACER", provider.get_tracer(MODEL_PROXY_SCOPE_NAME))
-            monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+            monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
 
             direct_target = PlatformTraceTarget(
                 f"http://127.0.0.1:{grpc_port}", "tok-direct", "grpc", capture_content=False
@@ -1255,7 +1255,7 @@ def test_streaming_tool_name_overflow_bounded_and_not_used_for_correlation(monke
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
     with provider.get_tracer("test").start_as_current_span("agent.run"):
         state = TurnTelemetryState(engine="opencode", run_id="r-ovf", thread_id="t-ovf")
         state.register_model_tool_calls(refs)
@@ -1291,7 +1291,7 @@ def test_non_hermes_calls_argument_not_unwrapped_and_split_tool_name_concatenate
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", provider.get_tracer)
     with provider.get_tracer("test").start_as_current_span("agent.run"):
         state = TurnTelemetryState(engine="opencode", run_id="r1", thread_id="t1")
         state.register_model_tool_calls(refs)
@@ -1505,7 +1505,7 @@ for raw in sys.stdin:
     acp_provider = TracerProvider()
     acp_provider.add_span_processor(SimpleSpanProcessor(acp_exporter))
     monkeypatch.setattr("aidev_agent_adapter.services.adapter.trace.get_tracer", acp_provider.get_tracer)
-    monkeypatch.setattr("aidev_agent_adapter.telemetry.hermes_tools.trace.get_tracer", acp_provider.get_tracer)
+    monkeypatch.setattr("aidev_agent_adapter.telemetry.acp_tools.trace.get_tracer", acp_provider.get_tracer)
 
     acp_adapter = Adapter(acp_settings, acp_snapshot)
 

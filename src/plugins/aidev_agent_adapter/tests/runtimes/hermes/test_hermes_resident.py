@@ -91,7 +91,7 @@ async def test_failed_refresh_cannot_reuse_uncertain_process(runtime):
 
 async def _exec_test():
     async with handoff_v1.lifetime() as (state, incoming):
-        with hermes_model_receiver(Mock(), Mock()) as receiver:
+        with hermes_model_receiver(Mock()) as receiver:
             address = str(receiver.pathname)
         if incoming:
             assert address == os.environ["OBSERVER"]

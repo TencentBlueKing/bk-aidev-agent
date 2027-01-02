@@ -21,6 +21,29 @@ def unique(pairs):
     return dict(pairs)
 
 
+def _validate_wheel(package):
+    paths = set()
+    for entry in package.infolist():
+        path = entry.filename.removesuffix("/")
+        kind = stat.S_IFMT(entry.external_attr >> 16)
+        if (
+            entry.orig_filename != entry.filename
+            or path in paths
+            or "\\" in path
+            or ":" in path
+            or any(part in ("", ".", "..") for part in path.split("/"))
+        ):
+            raise ValueError("unsafe wheel")
+        if entry.is_dir():
+            if kind not in (0, stat.S_IFDIR) or entry.file_size:
+                raise ValueError("unsafe wheel")
+        elif kind not in (0, stat.S_IFREG):
+            raise ValueError("unsafe wheel")
+        paths.add(path)
+    if not paths or package.testzip():
+        raise ValueError("unsafe wheel")
+
+
 def validate_archive(archive, version):
     entries = archive.infolist()
     names = set(archive.namelist())
@@ -50,21 +73,8 @@ def validate_archive(archive, version):
     expanded = 0
     for name in [wheel, *deps]:
         with ZipFile(io.BytesIO(archive.read(name))) as package:
-            paths = package.namelist()
             expanded += sum(i.file_size for i in package.infolist())
-            if (
-                expanded > 512 * 1024**2
-                or not paths
-                or len(set(paths)) != len(paths)
-                or any(
-                    i.orig_filename != i.filename
-                    or stat.S_IFMT(i.external_attr >> 16) not in (0, stat.S_IFREG)
-                    or "\\" in i.filename
-                    or ":" in i.filename
-                    or any(part in ("", ".", "..") for part in i.filename.split("/"))
-                    for i in package.infolist()
-                )
-                or package.testzip()
-            ):
+            if expanded > 512 * 1024**2:
                 raise ValueError("unsafe wheel")
+            _validate_wheel(package)
     return wheel, deps

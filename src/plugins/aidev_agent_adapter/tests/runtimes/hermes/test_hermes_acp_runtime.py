@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-from aidev_agent_adapter.runtimes.hermes import acp
+from aidev_agent_adapter.runtimes.hermes import acp, otel_plugin
 from aidev_agent_adapter.services.config_sync import Snapshot
 from opentelemetry import context
 
@@ -55,3 +55,18 @@ def test_shared_affinity_never_links_two_active_turns():
             assert runtime.trace_parent(affinity) is None
         assert runtime.trace_parent(affinity) is parent
     assert runtime.trace_parent(affinity) is None
+
+
+@pytest.mark.parametrize("affinity", ["gwk_" + "b" * 24, None])
+async def test_observer_only_sends_turn_binding_and_start_time(monkeypatch, affinity):
+    hooks = {}
+    received = []
+    with acp.hermes_model_receiver(lambda *args: received.append(args)) as receiver:
+        monkeypatch.setenv(otel_plugin.SOCKET_ENV, str(receiver.pathname))
+        monkeypatch.setattr(otel_plugin, "get_affinity_scope", (lambda: affinity) if affinity else None)
+        otel_plugin.register(SimpleNamespace(register_hook=hooks.__setitem__))
+        assert set(hooks) == {"pre_api_request"}
+        hooks["pre_api_request"](task_id="session", started_at=1.5, request={"content": "private"})
+        hooks["pre_api_request"](task_id="", started_at=1.5)
+        receiver.drain()
+    assert received == [("session", affinity, 1500000000)]

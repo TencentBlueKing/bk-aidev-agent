@@ -1,7 +1,6 @@
 """沙箱验证制品并自主决定升级，切换前与派单端同步排空。"""
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -82,10 +81,11 @@ def waiting_trial():
         data["phase"] != "attempted"
         or claims["target"] != CURRENT_VERSION
         or claims["sandbox"] != os.environ["SANDBOX_ID"]
-        or any(json.loads((ROOT / subdir / ".digest").read_bytes()) != claims["sha256"] for subdir in ("run", ".venv"))
+        or json.loads((ROOT / "run/manifest.json").read_bytes())["version"] != CURRENT_VERSION
+        or json.loads((ROOT / ".venv/.version").read_bytes()) != CURRENT_VERSION
     ):
         raise ValueError("installed trial mismatch")
-    trial = {k: claims[k] for k in ("operation", "sandbox", "epoch", "target", "sha256", "launcher_contract_version")}
+    trial = {k: claims[k] for k in ("operation", "sandbox", "epoch", "target", "launcher_contract_version")}
     if claims.get("publication"):
         trial["publication"] = {k: claims["publication"][k] for k in ("agent_version", "generation", "revision")}
     return {"trial": trial}
@@ -109,14 +109,11 @@ def confirm(ready, selected):
         receipt.unlink()
 
 
-def check_zip(path, digest, version):
+def check_zip(path, version):
     if path.is_symlink() or path.stat().st_size > 256 * 1024**2:
         raise ValueError("invalid archive")
-    with path.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != digest:
-            raise ValueError("invalid digest")
-        with ZipFile(f) as z:
-            validate_archive(z, version)
+    with ZipFile(path) as z:
+        validate_archive(z, version)
 
 
 def download(offer):
@@ -129,7 +126,7 @@ def download(offer):
     path = ROOT / "bundle" / (version + ".zip")
     if path.exists() or path.is_symlink():
         try:
-            check_zip(path, offer["sha256"], version)
+            check_zip(path, version)
             return
         except (ValueError, BadZipFile, KeyError, TypeError):
             path.unlink()
@@ -152,14 +149,15 @@ def download(offer):
                         out.write(block)
         finally:
             connection.close()
-        check_zip(part, offer["sha256"], version)
+        check_zip(part, version)
         part.replace(path)
     finally:
         part.unlink(missing_ok=True)
 
 
 class Lifecycle:
-    def __init__(self, epoch, adapter):
+    def __init__(self, epoch, adapter, has_pending):
+        self.has_pending = has_pending
         self.epoch = epoch
         self.adapter = adapter
         self.idle = time.monotonic()
@@ -170,7 +168,7 @@ class Lifecycle:
         self.enabled = bool(registration())
 
     def busy(self):
-        return not self.adapter.can_reuse_configuration()
+        return self.has_pending() or not self.adapter.can_reuse_configuration()
 
     def due(self, now):
         self.idle = max(self.idle, getattr(self.adapter, "last_finished_at", 0))
@@ -186,7 +184,7 @@ class Lifecycle:
         except Exception as exc:
             logger.warning("Adapter prefetch failed: %s", type(exc).__name__)
             return
-        self.candidate = {k: frame[k] for k in ("version", "sha256", "immediate")}
+        self.candidate = {k: frame[k] for k in ("version", "immediate")}
         if frame.get("publication"):
             self.candidate["publication"] = {
                 k: frame["publication"][k] for k in ("agent_version", "generation", "revision")
@@ -209,7 +207,6 @@ class Lifecycle:
                 epoch=self.epoch,
                 operation=self.pending["operation"],
                 version=self.pending["version"],
-                sha256=self.pending["sha256"],
                 publication=self.pending.get("publication"),
             )
         return check
@@ -233,7 +230,6 @@ class Lifecycle:
             sandbox=os.environ["SANDBOX_ID"],
             epoch=self.epoch,
             target=pending["version"],
-            sha256=pending["sha256"],
             launcher_contract_version=1,
         )
         if pending.get("publication"):

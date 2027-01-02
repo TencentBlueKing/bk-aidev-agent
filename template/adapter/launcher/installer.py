@@ -1,6 +1,5 @@
 """离线安装和进程组检查。"""
 
-import hashlib
 import io
 import json
 import os
@@ -122,6 +121,29 @@ def unique(pairs):
     return dict(pairs)
 
 
+def _validate_wheel(package):
+    paths = set()
+    for entry in package.infolist():
+        path = entry.filename.removesuffix("/")
+        kind = stat.S_IFMT(entry.external_attr >> 16)
+        if (
+            entry.orig_filename != entry.filename
+            or path in paths
+            or "\\" in path
+            or ":" in path
+            or any(part in ("", ".", "..") for part in path.split("/"))
+        ):
+            raise ValueError("unsafe wheel")
+        if entry.is_dir():
+            if kind not in (0, stat.S_IFDIR) or entry.file_size:
+                raise ValueError("unsafe wheel")
+        elif kind not in (0, stat.S_IFREG):
+            raise ValueError("unsafe wheel")
+        paths.add(path)
+    if not paths or package.testzip():
+        raise ValueError("unsafe wheel")
+
+
 def validate_archive(archive, version):
     entries = archive.infolist()
     names = set(archive.namelist())
@@ -151,40 +173,21 @@ def validate_archive(archive, version):
     expanded = 0
     for name in [wheel, *deps]:
         with ZipFile(io.BytesIO(archive.read(name))) as package:
-            paths = package.namelist()
             expanded += sum(i.file_size for i in package.infolist())
-            if (
-                expanded > 512 * 1024**2
-                or not paths
-                or len(set(paths)) != len(paths)
-                or any(
-                    i.orig_filename != i.filename
-                    or stat.S_IFMT(i.external_attr >> 16) not in (0, stat.S_IFREG)
-                    or "\\" in i.filename
-                    or ":" in i.filename
-                    or any(part in ("", ".", "..") for part in i.filename.split("/"))
-                    for i in package.infolist()
-                )
-                or package.testzip()
-            ):
+            if expanded > 512 * 1024**2:
                 raise ValueError("unsafe wheel")
+            _validate_wheel(package)
     return wheel, deps
 
 
-def verified_archive(path, digest, stage):
+def verified_archive(path, version, stage):
     if path.is_symlink() or path.stat().st_size > 256 * 1024**2:
         raise ValueError("invalid archive")
-    with path.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != digest:
-            raise ValueError("invalid archive digest")
-        with ZipFile(source) as archive:
-            if archive.getinfo("manifest.json").file_size > 4096:
-                raise ValueError("invalid manifest")
-            version = json.loads(archive.read("manifest.json"), object_pairs_hook=unique)["version"]
-            wheel, deps = validate_archive(archive, version)
-            if str(Version(version)) != version:
-                raise ValueError("invalid version")
-            archive.extractall(stage, members=["manifest.json", wheel, *deps])
+    with ZipFile(path) as archive:
+        if str(Version(version)) != version:
+            raise ValueError("invalid version")
+        wheel, deps = validate_archive(archive, version)
+        archive.extractall(stage, members=["manifest.json", wheel, *deps])
     for name in [wheel, *deps]:
         with ZipFile(stage / name) as package:
             paths = package.namelist()
@@ -202,16 +205,16 @@ def verified_archive(path, digest, stage):
                 or (name != wheel and dist.lower() == "aidev_agent_adapter")
             ):
                 raise ValueError("invalid wheel metadata")
-    return version, stage / wheel
+    return stage / wheel
 
 
-def install_environment(root, stage, wheel, digest):
+def install_environment(root, stage, wheel, version):
     # venv 内的脚本带有绝对路径，始终在最终位置创建。最后才发布安装标记。
     env = root / ".venv"
     if env.is_symlink():
         raise ValueError("unsafe Adapter environment")
     if env.exists():
-        (env / ".digest").unlink(missing_ok=True)
+        (env / ".version").unlink(missing_ok=True)
         shutil.rmtree(env)
     clean = {"PATH": os.defpath, "PIP_CONFIG_FILE": os.devnull}
     subprocess.run(
@@ -242,7 +245,7 @@ def install_environment(root, stage, wheel, digest):
     )
     if not os.access(env / "bin/aidev-agent-adapter", os.X_OK):
         raise ValueError("missing Adapter CLI")
-    atomic(env / ".digest", digest)
+    atomic(env / ".version", version)
 
 
 def ensure_environment(root):
@@ -250,8 +253,7 @@ def ensure_environment(root):
     run = root / "run"
     version = installed_version(run)
     env = root / ".venv"
-    digest = json.loads((run / ".digest").read_bytes())
-    if not re.fullmatch("[a-f0-9]{64}", digest) or env.is_symlink():
+    if env.is_symlink():
         raise ValueError("invalid Adapter environment")
     site = env / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
     if (
@@ -259,27 +261,22 @@ def ensure_environment(root):
         and os.access(env / "bin/aidev-agent-adapter", os.X_OK)
         and (site / "aidev_agent_adapter/cli.py").is_file()
         and (site / f"aidev_agent_adapter-{version}.dist-info/METADATA").is_file()
-        and (env / ".digest").is_file()
-        and (env / ".digest").read_bytes() == json.dumps(digest).encode()
+        and (env / ".version").is_file()
+        and (env / ".version").read_bytes() == json.dumps(version).encode()
     ):
         return
     raise ValueError("incomplete installation")
 
 
-def install(root, archive, digest, expected=None):
+def install(root, archive, version):
     target = root / "run.next"
     target.mkdir()
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp)
-        version, wheel = verified_archive(archive, digest, stage)
-        if expected and version != expected:
-            raise ValueError("unexpected candidate")
-        for name in ("manifest.json",):
-            (stage / name).rename(target / name)
-        install_environment(root, stage, wheel, digest)
-    installed_version(target)
-    atomic(target / ".digest", digest)
-    return version
+        wheel = verified_archive(archive, version, stage)
+        (stage / "manifest.json").rename(target / "manifest.json")
+        install_environment(root, stage, wheel, version)
+    return installed_version(target)
 
 
 def probe(root, version):

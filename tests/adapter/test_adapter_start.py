@@ -26,9 +26,6 @@ def root(tmp_path):
     (tmp_path / "supervisord.conf").write_text(conf.replace("startsecs=5", "startsecs=1"))
     for module in (tmp_path / "launcher").glob("*.py"):
         module.write_text(module.read_text().replace("/app/adapter", str(tmp_path)).replace("/app/logs", str(tmp_path)))
-    # 宿主仅验证 Supervisor 进程组，真实凭据交接由隔离 Linux 用例覆盖。
-    entry = tmp_path / "launcher/__main__.py"
-    entry.write_text(entry.read_text().replace("    restore_credential(ROOT)", "    pass"))
     run = tmp_path / "run"
     run.mkdir()
     env = tmp_path / ".venv"
@@ -43,8 +40,7 @@ def root(tmp_path):
     cli = env / "bin/aidev-agent-adapter"
     cli.write_text("#!/bin/sh\necho $$ >> ../registered; exec sleep 60")
     cli.chmod(0o755)
-    for directory in (env, run):
-        (directory / ".digest").write_text(json.dumps("a" * 64))
+    (env / ".version").write_text(json.dumps("0.2.93rc94"))
     (run / "manifest.json").write_text(
         json.dumps(dict(schema_version=1, launcher_contract_version=1, version="0.2.93rc94", default_impl="python"))
     )

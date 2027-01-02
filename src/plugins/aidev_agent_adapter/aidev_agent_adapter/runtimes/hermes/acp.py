@@ -17,8 +17,8 @@ from ...packages import handoff_v1
 from ...packages.storage import engine_writable_directory
 from ...services.builtin_mcp import BUILTIN_NAME, BuiltinRoute
 from ...services.tool_runtime import DiscoveryTracker
+from ...telemetry.acp_tools import ToolExecutionSpans
 from ...telemetry.hermes_model import AFFINITY_SCOPE, HermesModelReceiver, HermesModelSpans, hermes_model_receiver
-from ...telemetry.hermes_tools import HermesToolSpans
 from ...telemetry.startup import startup_span
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ tracer = trace.get_tracer(__name__)
 @dataclass
 class HermesTurn:
     parent: context.Context
-    tools: HermesToolSpans
+    tools: ToolExecutionSpans
     model: HermesModelSpans
     affinity: str | None = None
 
@@ -74,7 +74,7 @@ class HermesACP(ACPRuntime):
             env["TMPDIR"] = str(tmp_dir)
             env["XDG_CACHE_HOME"] = str(cache_dir)
             try:
-                receiver = stack.enter_context(hermes_model_receiver(self._observe_model, self._associate_affinity))
+                receiver = stack.enter_context(hermes_model_receiver(self._associate_affinity))
             except (OSError, NotImplementedError) as exc:
                 logger.warning("Hermes model telemetry unavailable: error=%s", type(exc).__name__)
             else:
@@ -140,7 +140,7 @@ class HermesACP(ACPRuntime):
     @contextmanager
     def turn(self, session):
         parent = context.get_current()
-        active = HermesTurn(parent, HermesToolSpans(parent), HermesModelSpans(parent))
+        active = HermesTurn(parent, ToolExecutionSpans(parent, engine="hermes"), HermesModelSpans(parent))
         self.turns[session] = active
         try:
             yield
@@ -162,13 +162,6 @@ class HermesACP(ACPRuntime):
                 active.tools.observe(update)
             except Exception as exc:
                 logger.warning("Hermes tool telemetry failed: error=%s", type(exc).__name__)
-
-    def _observe_model(self, session, attempt, start_ns, end_ns, failed):
-        if active := self.turns.get(session):
-            try:
-                active.model.observe(attempt, start_ns, end_ns, failed)
-            except Exception as exc:
-                logger.warning("Hermes model telemetry failed: error=%s", type(exc).__name__)
 
     def _associate_affinity(self, session, affinity, started):
         active = self.turns.get(session)

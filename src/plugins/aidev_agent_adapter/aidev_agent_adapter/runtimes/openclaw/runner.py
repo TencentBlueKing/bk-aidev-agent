@@ -48,6 +48,7 @@ from ...packages.storage import (
     write_private,
 )
 from ...protocols.models import Settings
+from ...services import lifecycle
 from ...services.adapter import Adapter
 from ...services.config_sync import AGENT_VOLUME, ConfigSynchronizer, Snapshot
 from ...services.managed import enter_generation
@@ -796,7 +797,7 @@ async def supervise(
         )
 
 
-async def run(config: Path, prompt: str | None) -> None:
+async def run(config: Path | dict, prompt: str | None) -> None:
     await _LAUNCHER.run(config, prompt)
 
 
@@ -807,6 +808,10 @@ async def run_bootstrap():
         store_runner_ticket(os.environ.pop("CHANNEL_RUNNER_TICKET"))
         os.environ.pop("CHANNEL_RUNNER_TICKET_FILE", None)
         try:
+            if os.environ.get("AIDEV_ADAPTER_SUPERVISED") == "1":
+                profile = json.loads(os.environ.pop("AIDEV_ADAPTER_CONFIG"))
+                await run(lifecycle.restore_profile(profile), None)
+                return
             with tempfile.TemporaryDirectory(prefix="aidev-bootstrap-") as directory:
                 profile = Path(directory) / "profile.json"
                 write_private(profile, os.environ.pop("AIDEV_ADAPTER_CONFIG"))

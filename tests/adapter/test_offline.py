@@ -1,9 +1,8 @@
-import hashlib
 import io
 import json
 from pathlib import Path
 from unittest.mock import Mock
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 import pytest
 from launcher import __main__ as entry
@@ -33,7 +32,7 @@ def wheel(name, version, files):
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("case", ["ok", "digest", "path", "link", "metadata", "ambiguous"])
+@pytest.mark.parametrize("case", ["ok", "version", "path", "link", "metadata", "ambiguous"])
 def test_offline_bundle(tmp_path, case):
     archive = tmp_path / "bundle.zip"
     with ZipFile(archive, "w") as z:
@@ -48,7 +47,10 @@ def test_offline_bundle(tmp_path, case):
             wheel(
                 "aidev_agent_adapter",
                 "1.0.0",
-                {"aidev_agent_adapter/cli.py": "import sys\ndef main(): assert sys.argv[1:] == ['serve','--help']"},
+                {
+                    "aidev_agent_adapter/": b"",
+                    "aidev_agent_adapter/cli.py": "import sys\ndef main(): assert sys.argv[1:] == ['serve','--help']",
+                },
             ),
         )
         z.writestr(
@@ -56,26 +58,27 @@ def test_offline_bundle(tmp_path, case):
             wheel(
                 "ExAmPle",
                 "2" if case == "metadata" else "1",
-                {"extra-1.dist-info/METADATA": "bad"} if case == "ambiguous" else {},
+                {"extra-1.dist-info/METADATA": "bad"}
+                if case == "ambiguous"
+                else {"example/": b"", "example/__init__.py": b""},
             ),
         )
         if case == "path":
             z.writestr("../outside", "bad")
         if case == "link":
             z.getinfo("launcher/installer.py").external_attr = 0o120777 << 16
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if case != "ok":
         with pytest.raises((ValueError, KeyError)):
-            start.install(tmp_path, archive, "0" * 64 if case == "digest" else digest)
+            start.install(tmp_path, archive, "1.0.1" if case == "version" else "1.0.0")
         assert not (tmp_path / "outside").exists()
         return
-    assert start.install(tmp_path, archive, digest) == "1.0.0"
+    assert start.install(tmp_path, archive, "1.0.0") == "1.0.0"
     (tmp_path / "run.next").rename(tmp_path / "run")
     start.probe(tmp_path, "1.0.0")
     assert not (tmp_path / "run/python").exists()
     assert not (tmp_path / "run/launcher").exists()
     start.ensure_environment(tmp_path)
-    (tmp_path / ".venv/.digest").unlink()
+    (tmp_path / ".venv/.version").unlink()
     with pytest.raises(ValueError, match="incomplete"):
         start.ensure_environment(tmp_path)
 
@@ -97,7 +100,7 @@ def test_pac_template_has_only_startup_files():
         assert item.is_dir() if name == "launcher" else item.is_file()
 
 
-def test_install_only_runs_openclaw_bridge(tmp_path, monkeypatch):
+def test_install_only_does_not_patch_openclaw(tmp_path, monkeypatch):
     root = tmp_path / "adapter"
     root.mkdir()
     (root / "install.zip").touch()
@@ -110,9 +113,40 @@ def test_install_only_runs_openclaw_bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "install", Mock(return_value="1.0.0"))
     monkeypatch.setattr(entry, "probe", Mock())
     bridge = Mock()
-    monkeypatch.setattr(entry.subprocess, "run", bridge)
-    assert entry.main(["--install-only", "a" * 64]) == 0
-    assert bridge.call_args.args[0][-2:] == ["aidev_agent_adapter.runtimes.openclaw.trace_bridge", str(openclaw)]
+    monkeypatch.setattr("subprocess.run", bridge)
+    assert entry.main(["--install-only", "1.0.0"]) == 0
+    bridge.assert_not_called()
     assert (root / "run").exists() and not (root / "install.zip").exists()
     with pytest.raises(ValueError):
-        entry.main(["--install-only", "a" * 64])
+        entry.main(["--install-only", "1.0.0"])
+
+
+@pytest.mark.parametrize(
+    "path,mode,data,valid",
+    [
+        ("pkg/", 0, b"", True),
+        ("pkg/", 0o040755, b"", True),
+        ("pkg/", 0o040755, b"x", False),
+        ("pkg/", 0o100644, b"", False),
+        ("pkg/", 0o120777, b"", False),
+        ("pkg", 0o040755, b"", False),
+        ("pkg//", 0, b"", False),
+        ("pkg//sub/", 0, b"", False),
+        ("pkg/../", 0, b"", False),
+        ("/pkg/", 0, b"", False),
+        ("pkg/module.py/", 0, b"", False),
+    ],
+)
+def test_wheel_directory_entries(path, mode, data, valid):
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as wheel:
+        wheel.writestr("pkg/module.py", "pass")
+        entry = ZipInfo(path)
+        entry.external_attr = (mode << 16) | 0x10
+        wheel.writestr(entry, data)
+    with ZipFile(buf) as wheel:
+        if valid:
+            start._validate_wheel(wheel)
+        else:
+            with pytest.raises(ValueError, match="unsafe wheel"):
+                start._validate_wheel(wheel)
